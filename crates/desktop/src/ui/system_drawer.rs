@@ -3,36 +3,76 @@
 //! 遵循 `PRODUCT.md`（低频高级选项默认折叠）与 `DESIGN.md`（不新增第 4 个顶层页签）：
 //! - 仅在 `store.model().system_drawer` 为 `Some(section)` 时渲染 468px 右侧 `DetailDrawer`；
 //! - 顶部通过 `SegmentedUnderline` 在 6 个低频分区间原地淡入切换：`插件` / `网络` / `日志` / `同步` / `远程节点` / `更新`；
+//! - 全部 6 个分区具备完整读写闭环（Live 与 Demo 双模式可用）；
 //! - 遵循 `The Jobs Rule` 与 `The Hairline Within Rule`：抽屉内全宽发丝线分区，零框中框卡片、零 `·` 拼接、零教学说明；
-//! - 遵循 `The Status-Only Color Rule` 与 `The Real Event Rule`：静态健康态（`Online` / `UpToDate` / `Ready`）保持中性墨色，
-//!   `live_fg` 严格保留给 1.4s 真实事件亮起并通过 `window.request_animation_frame()` 在活跃期平滑褪回（空闲零后台定时任务）；
-//! - 遵循 `The Fixed Position Rule`：全部二次确认危险按钮、OTA 动作按钮（`116px`）、插件回退槽位与状态圆点槽位均固定占位，防止挤动相邻控件。
+//! - 遵循 `The Status-Only Color Rule` 与 `The Real Event Rule`：静态健康态保持中性墨色，
+//!   `live_fg` 严格保留给 1.4s 真实事件亮起并通过 `window.request_animation_frame()` 平滑褪回；
+//! - 遵循 `The Fixed Position Rule`：全部二次确认危险按钮、OTA 动作按钮（`116px`）、插件回退槽位与状态圆点槽位均固定占位。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, px, uniform_list,
 };
-use zenpie_api::{NetworkZone, PeerHealth, SyncResolutionChoice};
+use serde_json::Value;
+use zenpie_api::{
+    AddPeerRequest, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerHealth, PeerInfo,
+    PluginUpdateStatus, ProtocolConfig, ProtocolLossyMode, SyncConfigDto, SyncResolutionChoice,
+    UpdatePeerRequest, ZoneProfile,
+};
+use zenpie_decl::{ActionStyle, FieldKind, StatusTone as DeclStatusTone};
 use zenpie_x::ota::UpdateState;
 
-use crate::plugins::ApprovalDialogModel;
+use crate::plugins::{ApprovalDialogModel, PluginHost};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     DetailDrawer, OverflowTooltipText, SegmentItem, SegmentedUnderline, StatusTone, ZpButton,
-    smart_truncate_path,
+    ZpInput, smart_truncate_path,
 };
 use crate::ui::state::{DangerAction, DesktopModel, DesktopStore, SystemSection};
+use crate::ui::state_system::FilteredLogLine;
+use crate::updater::UpdatePreferences;
+
+/// 抽屉内全部可编辑输入框与多行编辑器的延迟初始化集合（在首帧 `render` 中按需创建，不改动 `new` 签名）。
+struct SystemDrawerInputs {
+    // 1. 远程节点表单
+    peer_name: Entity<InputState>,
+    peer_url: Entity<InputState>,
+    peer_admin_url: Entity<InputState>,
+    peer_api_key: Entity<InputState>,
+    // 1b. 本机访问密钥创建
+    api_key_label: Entity<InputState>,
+    admin_key_label: Entity<InputState>,
+    // 1c. 安全域策略表单
+    zone_id: Entity<InputState>,
+    zone_label: Entity<InputState>,
+    zone_envs: Entity<InputState>,
+    // 2. 网络代理表单
+    net_proxy_url: Entity<InputState>,
+    net_no_proxy: Entity<InputState>,
+    net_test_url: Entity<InputState>,
+    // 3. 跨设备同步表单与 JSON 快照导入
+    sync_remote_url: Entity<InputState>,
+    sync_branch: Entity<InputState>,
+    sync_device_name: Entity<InputState>,
+    sync_import_json: Entity<TextareaState>,
+    // 4. 插件索引目录搜索
+    catalog_search: Entity<InputState>,
+    // 6. 日志关键词搜索
+    log_search: Entity<InputState>,
+}
 
 /// 468px 低频系统抽屉视图（观察 `Entity<DesktopStore>`，仅在 `system_drawer` 打开时渲染）。
 pub struct SystemDrawerView {
@@ -40,6 +80,36 @@ pub struct SystemDrawerView {
     last_section: Option<SystemSection>,
     network_lit_started: Option<Instant>,
     log_scroll_handle: UniformListScrollHandle,
+    inputs: Option<SystemDrawerInputs>,
+
+    // 远程节点草稿状态
+    peer_form_open: bool,
+    peer_editing_id: Option<String>,
+    peer_zone: NetworkZone,
+    // 安全域策略草稿状态
+    zone_form_open: bool,
+    zone_editing_id: Option<String>,
+    zone_allow_local: bool,
+    zone_allow_intranet: bool,
+    zone_allow_external: bool,
+
+    // 网络代理草稿状态
+    network_inputs_synced: bool,
+    network_mode_draft: Option<String>,
+
+    // 跨设备同步草稿状态
+    sync_inputs_synced: bool,
+    sync_enabled_draft: Option<bool>,
+    sync_prefs_draft: Option<bool>,
+    sync_agents_md_draft: Option<bool>,
+    sync_secrets_draft: Option<bool>,
+
+    // 插件目录搜索与声明式配置草稿
+    catalog_query: String,
+    plugin_ui_bool_drafts: BTreeMap<(String, String), bool>,
+    plugin_ui_str_drafts: BTreeMap<(String, String), String>,
+    plugin_ui_text_inputs: BTreeMap<(String, String), Entity<InputState>>,
+
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,6 +132,26 @@ impl SystemDrawerView {
             last_section: initial_section,
             network_lit_started: None,
             log_scroll_handle: UniformListScrollHandle::new(),
+            inputs: None,
+            peer_form_open: false,
+            peer_editing_id: None,
+            peer_zone: NetworkZone::External,
+            zone_form_open: false,
+            zone_editing_id: None,
+            zone_allow_local: true,
+            zone_allow_intranet: true,
+            zone_allow_external: false,
+            network_inputs_synced: false,
+            network_mode_draft: None,
+            sync_inputs_synced: false,
+            sync_enabled_draft: None,
+            sync_prefs_draft: None,
+            sync_agents_md_draft: None,
+            sync_secrets_draft: None,
+            catalog_query: String::new(),
+            plugin_ui_bool_drafts: BTreeMap::new(),
+            plugin_ui_str_drafts: BTreeMap::new(),
+            plugin_ui_text_inputs: BTreeMap::new(),
             _subscriptions: vec![sub],
         };
         view.sync_lit_events(&store, cx);
@@ -76,8 +166,10 @@ impl SystemDrawerView {
     /// 触发代理连通性测试并标记 1.4s `live` 褪色起算时刻（由 `request_animation_frame` 驱动，零后台定时器）。
     pub fn trigger_network_test(&mut self, cx: &mut Context<Self>) {
         self.network_lit_started = Some(Instant::now());
-        self.store
-            .update(cx, |s, cx| s.test_network_proxy(None, None, cx));
+        let (draft_cfg, target_url) = self.read_network_draft(cx);
+        self.store.update(cx, |s, cx| {
+            s.test_network_proxy_flow(draft_cfg, target_url, cx)
+        });
         cx.notify();
     }
 
@@ -101,6 +193,448 @@ impl SystemDrawerView {
         if is_lit {
             self.network_lit_started.get_or_insert_with(Instant::now);
         }
+    }
+
+    fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inputs.is_some() {
+            return;
+        }
+        let peer_name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：香港 GPU"));
+        let peer_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://node.example.com:3625"));
+        let peer_admin_url = cx
+            .new(|cx| InputState::new(window, cx).placeholder("可选管理地址（https://node:3626）"));
+        let peer_api_key = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("对端推理密钥（留空则编辑时保持原密钥）")
+        });
+        let api_key_label =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如：工作站推理密钥"));
+        let admin_key_label =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如：远端运维管理密钥"));
+        let zone_id = cx.new(|cx| InputState::new(window, cx).placeholder("策略 ID（可选）"));
+        let zone_label =
+            cx.new(|cx| InputState::new(window, cx).placeholder("策略名称，如：仅本机与内网"));
+        let zone_envs =
+            cx.new(|cx| InputState::new(window, cx).placeholder("环境标签，逗号分隔（可选）"));
+        let net_proxy_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("http://127.0.0.1:7897 或 socks5://...")
+        });
+        let net_no_proxy =
+            cx.new(|cx| InputState::new(window, cx).placeholder("localhost,127.0.0.1,.internal"));
+        let net_test_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.github.com"));
+        let sync_remote_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("git@github.com:user/zenpie-sync.git")
+        });
+        let sync_branch = cx.new(|cx| InputState::new(window, cx).placeholder("main"));
+        let sync_device_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("本机设备名（如 MacBook-Pro）"));
+        let sync_import_json =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("粘贴跨设备配置快照 JSON…"));
+        let catalog_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索插件名称、ID 或槽位"));
+        let log_search = cx.new(|cx| InputState::new(window, cx).placeholder("按关键词筛选日志"));
+
+        let cat_sub = cx.subscribe_in(
+            &catalog_search,
+            window,
+            |this, state, ev: &InputEvent, _window, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.catalog_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let log_sub = cx.subscribe_in(
+            &log_search,
+            window,
+            |this, state, ev: &InputEvent, _window, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let query = state.read(cx).value().to_string();
+                    this.store
+                        .update(cx, |s, cx| s.set_log_search_query(query, cx));
+                }
+            },
+        );
+        self._subscriptions.push(cat_sub);
+        self._subscriptions.push(log_sub);
+
+        self.inputs = Some(SystemDrawerInputs {
+            peer_name,
+            peer_url,
+            peer_admin_url,
+            peer_api_key,
+            api_key_label,
+            admin_key_label,
+            zone_id,
+            zone_label,
+            zone_envs,
+            net_proxy_url,
+            net_no_proxy,
+            net_test_url,
+            sync_remote_url,
+            sync_branch,
+            sync_device_name,
+            sync_import_json,
+            catalog_search,
+            log_search,
+        });
+    }
+
+    fn sync_section_inputs(
+        &mut self,
+        section: SystemSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(inputs) = self.inputs.as_ref() else {
+            return;
+        };
+        match section {
+            SystemSection::Network if !self.network_inputs_synced => {
+                let cfg = self.store.read(cx).model().network_config().clone();
+                let proxy_val = cfg
+                    .all_proxy
+                    .clone()
+                    .or_else(|| cfg.https_proxy.clone())
+                    .or_else(|| cfg.http_proxy.clone())
+                    .unwrap_or_default();
+                let no_proxy = cfg.no_proxy.clone();
+                let net_proxy_url = inputs.net_proxy_url.clone();
+                let net_no_proxy = inputs.net_no_proxy.clone();
+                net_proxy_url.update(cx, |s, cx| s.set_value(proxy_val, window, cx));
+                net_no_proxy.update(cx, |s, cx| s.set_value(no_proxy, window, cx));
+                self.network_mode_draft = Some(cfg.mode);
+                self.network_inputs_synced = true;
+            }
+            SystemSection::Sync if !self.sync_inputs_synced => {
+                let cfg = self.store.read(cx).model().sync_status().config.clone();
+                let remote = cfg.remote_url.clone();
+                let branch = if cfg.branch.trim().is_empty() {
+                    "main".to_string()
+                } else {
+                    cfg.branch.clone()
+                };
+                let device = cfg.device_name.clone();
+                let sync_remote = inputs.sync_remote_url.clone();
+                let sync_branch = inputs.sync_branch.clone();
+                let sync_device = inputs.sync_device_name.clone();
+                sync_remote.update(cx, |s, cx| s.set_value(remote, window, cx));
+                sync_branch.update(cx, |s, cx| s.set_value(branch, window, cx));
+                sync_device.update(cx, |s, cx| s.set_value(device, window, cx));
+                self.sync_enabled_draft = Some(cfg.enabled);
+                self.sync_prefs_draft = Some(cfg.sync_desktop_prefs);
+                self.sync_agents_md_draft = Some(cfg.sync_agents_md);
+                self.sync_secrets_draft = Some(cfg.sync_secrets);
+                self.sync_inputs_synced = true;
+            }
+            SystemSection::Plugins => {
+                self.ensure_plugin_ui_field_inputs(window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn ensure_plugin_ui_field_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plugin_id) = self
+            .store
+            .read(cx)
+            .model()
+            .selected_plugin_ui_id()
+            .map(ToString::to_string)
+        else {
+            return;
+        };
+        let fields = self
+            .store
+            .read(cx)
+            .model()
+            .plugin_ui(&plugin_id)
+            .and_then(|e| e.describe.as_ref())
+            .and_then(|d| d.config_schema.as_ref())
+            .map(|s| s.fields.clone())
+            .unwrap_or_default();
+
+        for field in fields {
+            let map_key = (plugin_id.clone(), field.key.clone());
+            match field.kind {
+                FieldKind::Bool => {
+                    self.plugin_ui_bool_drafts
+                        .entry(map_key)
+                        .or_insert_with(|| {
+                            field
+                                .default
+                                .as_ref()
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        });
+                }
+                FieldKind::Select { ref options } => {
+                    self.plugin_ui_str_drafts.entry(map_key).or_insert_with(|| {
+                        field
+                            .default
+                            .as_ref()
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                            .or_else(|| options.first().map(|o| o.value.clone()))
+                            .unwrap_or_default()
+                    });
+                }
+                FieldKind::MultiSelect { .. } => {
+                    self.plugin_ui_str_drafts.entry(map_key).or_insert_with(|| {
+                        field
+                            .default
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            })
+                            .unwrap_or_default()
+                    });
+                }
+                FieldKind::Secret { .. } => {}
+                _ => {
+                    if let std::collections::btree_map::Entry::Vacant(e) =
+                        self.plugin_ui_text_inputs.entry(map_key)
+                    {
+                        let placeholder = field
+                            .placeholder
+                            .clone()
+                            .unwrap_or_else(|| field.label.clone());
+                        let initial = format_field_default(field.default.as_ref());
+                        let input = cx.new(|cx| {
+                            let mut st = InputState::new(window, cx).placeholder(placeholder);
+                            if !initial.is_empty() {
+                                st.set_value(initial, window, cx);
+                            }
+                            st
+                        });
+                        e.insert(input);
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_network_draft(&self, cx: &App) -> (Option<NetworkConfigDto>, Option<String>) {
+        let current = self.store.read(cx).model().network_config().clone();
+        let Some(inputs) = self.inputs.as_ref() else {
+            return (None, None);
+        };
+        let mode = self
+            .network_mode_draft
+            .clone()
+            .unwrap_or_else(|| current.mode.clone());
+        let proxy_raw = inputs.net_proxy_url.read(cx).value().trim().to_string();
+        let no_proxy = inputs.net_no_proxy.read(cx).value().trim().to_string();
+        let test_url_raw = inputs.net_test_url.read(cx).value().trim().to_string();
+
+        let draft = NetworkConfigDto {
+            mode: mode.clone(),
+            http_proxy: None,
+            https_proxy: None,
+            all_proxy: if mode == "custom" && !proxy_raw.is_empty() {
+                Some(proxy_raw)
+            } else {
+                None
+            },
+            no_proxy,
+            effective_source: current.effective_source,
+            effective_proxy: current.effective_proxy,
+        };
+        let test_url = if test_url_raw.is_empty() {
+            None
+        } else {
+            Some(test_url_raw)
+        };
+        (Some(draft), test_url)
+    }
+
+    fn open_add_peer_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.peer_form_open = true;
+        self.peer_editing_id = None;
+        self.peer_zone = NetworkZone::External;
+        if let Some(inputs) = self.inputs.as_ref() {
+            let n = inputs.peer_name.clone();
+            let u = inputs.peer_url.clone();
+            let a = inputs.peer_admin_url.clone();
+            let k = inputs.peer_api_key.clone();
+            n.update(cx, |s, cx| s.set_value("", window, cx));
+            u.update(cx, |s, cx| s.set_value("", window, cx));
+            a.update(cx, |s, cx| s.set_value("", window, cx));
+            k.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_edit_peer_form(
+        &mut self,
+        peer: &PeerInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.peer_form_open = true;
+        self.peer_editing_id = Some(peer.id.clone());
+        self.peer_zone = peer.zone;
+        if let Some(inputs) = self.inputs.as_ref() {
+            let n = inputs.peer_name.clone();
+            let u = inputs.peer_url.clone();
+            let a = inputs.peer_admin_url.clone();
+            let k = inputs.peer_api_key.clone();
+            n.update(cx, |s, cx| s.set_value(peer.name.clone(), window, cx));
+            u.update(cx, |s, cx| {
+                s.set_value(peer.inference_url.clone(), window, cx)
+            });
+            a.update(cx, |s, cx| {
+                s.set_value(peer.admin_url.clone().unwrap_or_default(), window, cx)
+            });
+            k.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn submit_peer_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = self.inputs.as_ref() else {
+            return;
+        };
+        let name = inputs.peer_name.read(cx).value().trim().to_string();
+        let url = inputs.peer_url.read(cx).value().trim().to_string();
+        let admin_url = inputs.peer_admin_url.read(cx).value().trim().to_string();
+        let api_key = inputs.peer_api_key.read(cx).value().trim().to_string();
+        let zone = self.peer_zone;
+
+        let res = if let Some(editing_id) = self.peer_editing_id.clone() {
+            let req = UpdatePeerRequest {
+                name: if name.is_empty() { None } else { Some(name) },
+                zone: Some(zone),
+                inference_url: Some(url),
+                admin_url: Some(admin_url),
+                api_key: if api_key.is_empty() {
+                    None
+                } else {
+                    Some(api_key)
+                },
+                ..UpdatePeerRequest::default()
+            };
+            self.store
+                .update(cx, |s, cx| s.update_peer_flow(editing_id, req, cx))
+        } else {
+            let req = AddPeerRequest {
+                id: String::new(),
+                name,
+                zone: Some(zone),
+                inference_url: url,
+                admin_url: if admin_url.is_empty() {
+                    None
+                } else {
+                    Some(admin_url)
+                },
+                api_key,
+                enabled: true,
+                ..AddPeerRequest::default()
+            };
+            self.store.update(cx, |s, cx| s.add_peer_flow(req, cx))
+        };
+
+        if res.is_ok() {
+            self.peer_form_open = false;
+            self.peer_editing_id = None;
+            if let Some(inputs) = self.inputs.as_ref() {
+                let k = inputs.peer_api_key.clone();
+                k.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_add_zone_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.zone_form_open = true;
+        self.zone_editing_id = None;
+        self.zone_allow_local = true;
+        self.zone_allow_intranet = true;
+        self.zone_allow_external = false;
+        if let Some(inputs) = self.inputs.as_ref() {
+            let id_in = inputs.zone_id.clone();
+            let lbl_in = inputs.zone_label.clone();
+            let env_in = inputs.zone_envs.clone();
+            id_in.update(cx, |s, cx| s.set_value("", window, cx));
+            lbl_in.update(cx, |s, cx| s.set_value("", window, cx));
+            env_in.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_edit_zone_form(
+        &mut self,
+        zone: &ZoneProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.zone_form_open = true;
+        self.zone_editing_id = Some(zone.id.clone());
+        self.zone_allow_local = zone.allowed_zones.contains(&NetworkZone::Local);
+        self.zone_allow_intranet = zone.allowed_zones.contains(&NetworkZone::Intranet);
+        self.zone_allow_external = zone.allowed_zones.contains(&NetworkZone::External);
+        if let Some(inputs) = self.inputs.as_ref() {
+            let id_in = inputs.zone_id.clone();
+            let lbl_in = inputs.zone_label.clone();
+            let env_in = inputs.zone_envs.clone();
+            id_in.update(cx, |s, cx| s.set_value(zone.id.clone(), window, cx));
+            lbl_in.update(cx, |s, cx| s.set_value(zone.label.clone(), window, cx));
+            env_in.update(cx, |s, cx| {
+                s.set_value(zone.allowed_envs.join(", "), window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    fn submit_zone_form(&mut self, cx: &mut Context<Self>) {
+        let Some(inputs) = self.inputs.as_ref() else {
+            return;
+        };
+        let is_edit = self.zone_editing_id.is_some();
+        let id = self
+            .zone_editing_id
+            .clone()
+            .unwrap_or_else(|| inputs.zone_id.read(cx).value().trim().to_string());
+        let label = inputs.zone_label.read(cx).value().trim().to_string();
+        let envs_raw = inputs.zone_envs.read(cx).value().to_string();
+        let allowed_envs: Vec<String> = envs_raw
+            .split([',', '，'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut allowed_zones = Vec::new();
+        if self.zone_allow_local {
+            allowed_zones.push(NetworkZone::Local);
+        }
+        if self.zone_allow_intranet {
+            allowed_zones.push(NetworkZone::Intranet);
+        }
+        if self.zone_allow_external {
+            allowed_zones.push(NetworkZone::External);
+        }
+
+        let res = self.store.update(cx, |s, cx| {
+            s.save_zone_profile_flow(
+                is_edit,
+                ZoneProfile {
+                    id,
+                    label,
+                    allowed_zones,
+                    allowed_envs,
+                },
+                cx,
+            )
+        });
+        if res.is_ok() {
+            self.zone_form_open = false;
+            self.zone_editing_id = None;
+        }
+        cx.notify();
     }
 
     fn render_section_tabs(
@@ -149,24 +683,47 @@ impl SystemDrawerView {
             )
     }
 
+    // ========================================================================
+    // 分区 4：插件管理（SystemSection::Plugins）
+    // ========================================================================
+
     fn render_plugins_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let model = self.store.read(cx).model();
-
-        let mcp_enabled = model.is_mcp_enabled();
-        let skills_enabled = model.is_skills_enabled();
-        let approval = model.pending_approval().cloned();
-        let installed = model.local_plugins().installed.clone();
-        let slots = model.local_plugins().exclusive_slots.clone();
-        let syncing = model.is_catalog_syncing();
+        let (
+            mcp_enabled,
+            skills_enabled,
+            approval,
+            installed,
+            slots,
+            catalog,
+            syncing,
+            selected_ui_id,
+            pipeline_status,
+            protocol_status,
+        ) = {
+            let model = self.store.read(cx).model();
+            (
+                model.is_mcp_enabled(),
+                model.is_skills_enabled(),
+                model.pending_approval().cloned(),
+                model.local_plugins().installed.clone(),
+                model.local_plugins().exclusive_slots.clone(),
+                model.remote_catalog().catalog.clone(),
+                model.is_catalog_syncing(),
+                model.selected_plugin_ui_id().map(ToString::to_string),
+                model.effective_pipeline_status(),
+                model.protocol_status().clone(),
+            )
+        };
 
         let store_mcp = self.store.clone();
         let store_skills = self.store.clone();
         let store_sync = self.store.clone();
+        let store_catalog_sync = self.store.clone();
 
-        // 1. 内置能力（ADR-0014），全宽发丝线分区
+        // 1. 内置能力（ADR-0014）
         let hubs_section = v_flex()
             .w_full()
             .border_b_1()
@@ -199,12 +756,17 @@ impl SystemDrawerView {
                 cx,
             ));
 
-        // 2. Stage 0 权限 Diff 审批确认区（全宽发丝线分区，无框中框）
+        // 2. Stage 0 权限 Diff 审批确认区
         let approval_panel = approval
             .as_ref()
             .map(|dialog| self.render_approval_panel(dialog, cx).into_any_element());
 
-        // 3. 本地已装插件清单
+        // 3. `zenpie-decl 1.1` 声明式设置与状态面板（点击插件「设置与状态」展开）
+        let plugin_ui_panel = selected_ui_id
+            .as_deref()
+            .map(|pid| self.render_plugin_ui_panel(pid, cx).into_any_element());
+
+        // 4. 本地已装插件清单
         let mut installed_section = v_flex().w_full().border_b_1().border_color(c.line).child(
             h_flex()
                 .w_full()
@@ -259,18 +821,39 @@ impl SystemDrawerView {
                 let plugin_id = plugin.id.clone();
                 let host = plugin.host;
                 let enabled = plugin.enabled;
+                let pinned = plugin.pinned;
+                let has_update = matches!(
+                    plugin.update,
+                    Some(PluginUpdateStatus::UpdateAvailable { .. })
+                );
+                let pending_sha = if !plugin.pending_reasons.is_empty() {
+                    plugin.sha256.clone()
+                } else {
+                    None
+                };
+                let ui_selected = selected_ui_id.as_deref() == Some(plugin_id.as_str());
                 let danger = DangerAction::RemovePlugin {
                     id: plugin_id.clone(),
                     host,
                 };
-                let armed = model.is_danger_armed(&danger);
+                let armed = self.store.read(cx).model().is_danger_armed(&danger);
                 let remove_label = if armed { "确认卸载" } else { "卸载" };
 
                 let store_toggle = self.store.clone();
                 let id_toggle = plugin_id.clone();
+                let store_pin = self.store.clone();
+                let id_pin = plugin_id.clone();
+                let store_reload = self.store.clone();
+                let id_reload = plugin_id.clone();
                 let store_rollback = self.store.clone();
                 let id_rollback = plugin_id.clone();
                 let store_remove = self.store.clone();
+                let store_ui = self.store.clone();
+                let id_ui = plugin_id.clone();
+                let store_upd = self.store.clone();
+                let id_upd = plugin_id.clone();
+                let store_confirm = self.store.clone();
+                let id_confirm = plugin_id.clone();
 
                 list = list.child(
                     v_flex()
@@ -297,12 +880,31 @@ impl SystemDrawerView {
                                         .min_w_0()
                                         .gap(tokens.spacing.xxs)
                                         .child(
-                                            div()
+                                            h_flex()
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_color(c.ink)
-                                                .zp_text(tokens.typography.name, &fonts)
-                                                .child(plugin.name),
+                                                .items_baseline()
+                                                .gap(tokens.spacing.xs)
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_color(c.ink)
+                                                        .zp_text(tokens.typography.name, &fonts)
+                                                        .child(plugin.name),
+                                                )
+                                                .when(pinned, |this| {
+                                                    this.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .whitespace_nowrap()
+                                                            .text_color(c.ink_3)
+                                                            .zp_text(
+                                                                tokens.typography.label,
+                                                                &fonts,
+                                                            )
+                                                            .child("已锁定"),
+                                                    )
+                                                }),
                                         )
                                         .child(
                                             h_flex()
@@ -348,7 +950,13 @@ impl SystemDrawerView {
                                     div()
                                         .flex_shrink_0()
                                         .whitespace_nowrap()
-                                        .text_color(if plugin.active { c.ink_2 } else { c.ink_3 })
+                                        .text_color(if !plugin.pending_reasons.is_empty() {
+                                            c.warn_fg
+                                        } else if plugin.active {
+                                            c.ink_2
+                                        } else {
+                                            c.ink_3
+                                        })
                                         .zp_text(tokens.typography.label, &fonts)
                                         .child(plugin.state_label),
                                 ),
@@ -357,53 +965,104 @@ impl SystemDrawerView {
                             h_flex()
                                 .w_full()
                                 .items_center()
-                                .justify_end()
-                                .gap(tokens.spacing.sm)
+                                .justify_between()
+                                .gap(tokens.spacing.xs)
                                 .child(
-                                    Switch::new(SharedString::from(format!(
-                                        "system-plugin-toggle-{plugin_id}"
-                                    )))
-                                    .small()
-                                    .checked(enabled)
-                                    .accessibility_label(format!("切换插件 {plugin_id}"))
-                                    .tooltip(if enabled {
-                                        "停用插件"
-                                    } else {
-                                        "启用插件"
-                                    })
-                                    .on_change(
-                                        move |&next, _, cx| {
-                                            store_toggle.update(cx, |s, cx| {
-                                                s.set_plugin_enabled(
-                                                    id_toggle.clone(),
-                                                    host,
-                                                    next,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ),
-                                )
-                                // 预留固定宽度槽位，避免「回退版本」出现或隐藏时横推左侧开关
-                                .child(
-                                    div()
-                                        .w(px_to_rems(68.0))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .justify_end()
-                                        .when(plugin.can_rollback, |this| {
+                                    h_flex()
+                                        .items_center()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "system-plugin-ui-{plugin_id}"
+                                            )))
+                                            .ghost()
+                                            .small()
+                                            .label(if ui_selected {
+                                                "收起设置"
+                                            } else {
+                                                "设置"
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                store_ui.update(cx, |s, cx| {
+                                                    if ui_selected {
+                                                        s.close_plugin_ui_panel(cx);
+                                                    } else {
+                                                        s.open_plugin_ui_panel(id_ui.clone(), cx);
+                                                    }
+                                                });
+                                            }),
+                                        )
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "system-plugin-pin-{plugin_id}"
+                                            )))
+                                            .ghost()
+                                            .small()
+                                            .label(if pinned {
+                                                "解锁版本"
+                                            } else {
+                                                "锁定版本"
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                store_pin.update(cx, |s, cx| {
+                                                    s.set_plugin_pinned_flow(
+                                                        id_pin.clone(),
+                                                        host,
+                                                        !pinned,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "system-plugin-reload-{plugin_id}"
+                                            )))
+                                            .ghost()
+                                            .small()
+                                            .label("重载")
+                                            .on_click(move |_, _, cx| {
+                                                store_reload.update(cx, |s, cx| {
+                                                    s.reload_plugin_flow(
+                                                        id_reload.clone(),
+                                                        host,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
+                                        .when(has_update, |this| {
                                             this.child(
                                                 ZpButton::new(SharedString::from(format!(
-                                                    "system-plugin-rollback-{plugin_id}"
+                                                    "system-plugin-update-{plugin_id}"
                                                 )))
-                                                .ghost()
                                                 .small()
-                                                .label("回退版本")
+                                                .label("更新")
                                                 .on_click(move |_, _, cx| {
-                                                    store_rollback.update(cx, |s, cx| {
-                                                        s.rollback_plugin(
-                                                            id_rollback.clone(),
+                                                    store_upd.update(cx, |s, cx| {
+                                                        s.preview_plugin_update_flow(
+                                                            id_upd.clone(),
                                                             host,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                            )
+                                        })
+                                        .when_some(pending_sha, |this, sha| {
+                                            this.child(
+                                                ZpButton::new(SharedString::from(format!(
+                                                    "system-plugin-confirm-{plugin_id}"
+                                                )))
+                                                .primary()
+                                                .small()
+                                                .label("确认信任")
+                                                .on_click(move |_, _, cx| {
+                                                    store_confirm.update(cx, |s, cx| {
+                                                        s.confirm_pending_plugin_flow(
+                                                            id_confirm.clone(),
+                                                            host,
+                                                            sha.clone(),
                                                             cx,
                                                         );
                                                     });
@@ -412,21 +1071,74 @@ impl SystemDrawerView {
                                         }),
                                 )
                                 .child(
-                                    ZpButton::new(SharedString::from(format!(
-                                        "system-plugin-remove-{plugin_id}"
-                                    )))
-                                    .danger()
-                                    .small()
-                                    .fixed_width(px(84.0))
-                                    .confirm_pending(armed)
-                                    .label(remove_label)
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            store_remove.update(cx, |s, cx| {
-                                                s.trigger_danger_action(danger.clone(), cx);
-                                            });
-                                        },
-                                    ),
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            Switch::new(SharedString::from(format!(
+                                                "system-plugin-toggle-{plugin_id}"
+                                            )))
+                                            .small()
+                                            .checked(enabled)
+                                            .accessibility_label(format!("切换插件 {plugin_id}"))
+                                            .tooltip(if enabled {
+                                                "停用插件"
+                                            } else {
+                                                "启用插件"
+                                            })
+                                            .on_change(move |&next, _, cx| {
+                                                store_toggle.update(cx, |s, cx| {
+                                                    s.set_plugin_enabled_flow(
+                                                        id_toggle.clone(),
+                                                        host,
+                                                        next,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px_to_rems(68.0))
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .justify_end()
+                                                .when(plugin.can_rollback, |this| {
+                                                    this.child(
+                                                        ZpButton::new(SharedString::from(format!(
+                                                            "system-plugin-rollback-{plugin_id}"
+                                                        )))
+                                                        .ghost()
+                                                        .small()
+                                                        .label("回退版本")
+                                                        .on_click(move |_, _, cx| {
+                                                            store_rollback.update(cx, |s, cx| {
+                                                                s.rollback_plugin_flow(
+                                                                    id_rollback.clone(),
+                                                                    host,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "system-plugin-remove-{plugin_id}"
+                                            )))
+                                            .danger()
+                                            .small()
+                                            .fixed_width(px(84.0))
+                                            .confirm_pending(armed)
+                                            .label(remove_label)
+                                            .on_click(move |_, _, cx| {
+                                                store_remove.update(cx, |s, cx| {
+                                                    s.trigger_danger_action(danger.clone(), cx);
+                                                });
+                                            }),
+                                        ),
                                 ),
                         ),
                 );
@@ -434,13 +1146,56 @@ impl SystemDrawerView {
             installed_section = installed_section.child(list);
         }
 
-        // 4. 独占能力槽位
+        // 5. 独占能力槽位切换器
         let slots_section = if slots.is_empty() {
             None
         } else {
             let mut box_el = v_flex().w_full();
             for slot in slots {
-                let active_text = slot.active_id.unwrap_or_else(|| "内置默认".to_string());
+                let active_id = slot
+                    .active_id
+                    .clone()
+                    .unwrap_or_else(|| "内置默认".to_string());
+                let slot_name = slot.slot.clone();
+                let slot_host = slot.host;
+                let mut candidates_row = h_flex().items_center().gap(tokens.spacing.xs);
+                if slot.candidates.len() > 1 {
+                    for cand in slot.candidates {
+                        let is_cur = slot.active_id.as_deref() == Some(cand.as_str());
+                        let store_sw = self.store.clone();
+                        let cand_id = cand.clone();
+                        let slot_for_click = slot_name.clone();
+                        candidates_row = candidates_row.child(
+                            ZpButton::new(SharedString::from(format!(
+                                "system-slot-{slot_name}-{cand}"
+                            )))
+                            .small()
+                            .when(is_cur, ZpButton::primary)
+                            .when(!is_cur, ZpButton::ghost)
+                            .label(cand)
+                            .on_click(move |_, _, cx| {
+                                store_sw.update(cx, |s, cx| {
+                                    s.switch_exclusive_slot_flow(
+                                        cand_id.clone(),
+                                        slot_for_click.clone(),
+                                        slot_host,
+                                        cx,
+                                    );
+                                });
+                            }),
+                        );
+                    }
+                } else {
+                    candidates_row = candidates_row.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(c.ink)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .child(active_id),
+                    );
+                }
+
                 box_el = box_el.child(
                     h_flex()
                         .w_full()
@@ -471,37 +1226,956 @@ impl SystemDrawerView {
                                         .child(slot.host.label()),
                                 ),
                         )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(c.ink)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(active_text),
-                        ),
+                        .child(candidates_row),
                 );
             }
             Some(
                 v_flex()
                     .w_full()
+                    .border_b_1()
+                    .border_color(c.line)
                     .child(
                         div()
                             .px(tokens.spacing.xl)
                             .pt(tokens.spacing.lg)
                             .pb(tokens.spacing.sm)
-                            .child(section_heading("当前接管插件", cx)),
+                            .child(section_heading("独占能力槽位", cx)),
                     )
                     .child(box_el),
             )
         };
+
+        // 6. 中间件管线与协议转换控制
+        let pipeline_section =
+            self.render_pipeline_and_protocol_section(&pipeline_status, &protocol_status, cx);
+
+        // 7. 远端插件目录（registry.json）
+        let query = self.catalog_query.trim().to_ascii_lowercase();
+        let filtered_catalog: Vec<_> = catalog
+            .into_iter()
+            .filter(|row| {
+                if query.is_empty() {
+                    return true;
+                }
+                row.entry.id.to_ascii_lowercase().contains(&query)
+                    || row.entry.name.to_ascii_lowercase().contains(&query)
+                    || row.entry.description.to_ascii_lowercase().contains(&query)
+                    || row
+                        .entry
+                        .slots
+                        .iter()
+                        .any(|s| s.slot.to_ascii_lowercase().contains(&query))
+            })
+            .collect();
+
+        let mut catalog_section = v_flex()
+            .id("system-plugins-catalog")
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .pt(tokens.spacing.lg)
+                    .pb(tokens.spacing.sm)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .items_baseline()
+                            .gap(tokens.spacing.xs)
+                            .child(section_heading("远端插件目录", cx))
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(filtered_catalog.len().to_string()),
+                            ),
+                    )
+                    .child(
+                        ZpButton::new("system-catalog-refresh")
+                            .small()
+                            .label("刷新目录")
+                            .disabled(syncing)
+                            .on_click(move |_, _, cx| {
+                                store_catalog_sync
+                                    .update(cx, |s, cx| s.sync_plugins(true, true, cx));
+                            }),
+                    ),
+            )
+            .when_some(self.inputs.as_ref(), |this, inputs| {
+                this.child(div().px(tokens.spacing.xl).pb(tokens.spacing.sm).child(
+                    ZpInput::filter("system-catalog-search", &inputs.catalog_search),
+                ))
+            });
+
+        if filtered_catalog.is_empty() {
+            catalog_section = catalog_section.child(
+                div()
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.lg)
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.body, &fonts)
+                    .child(if query.is_empty() {
+                        "暂无可安装的目录插件"
+                    } else {
+                        "未找到匹配的目录插件"
+                    }),
+            );
+        } else {
+            let mut cat_list = v_flex().w_full();
+            for row in filtered_catalog {
+                let entry_id = row.entry.id.clone();
+                let source_id = row.source_id.clone();
+                let host = row.host;
+                let installed_flag = row.installed;
+                let incompatible = row.incompatible.clone();
+                let store_install = self.store.clone();
+                let id_install = entry_id.clone();
+                cat_list = cat_list.child(
+                    h_flex()
+                        .id(SharedString::from(format!("system-catalog-row-{entry_id}")))
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.sm)
+                        .border_t_1()
+                        .border_color(c.line)
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(tokens.spacing.xxs)
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .items_baseline()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(c.ink)
+                                                .zp_text(tokens.typography.name, &fonts)
+                                                .child(row.entry.name),
+                                        )
+                                        .when(row.new_in_registry, |this| {
+                                            this.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .whitespace_nowrap()
+                                                    .text_color(c.warn_fg)
+                                                    .zp_text(tokens.typography.label, &fonts)
+                                                    .child("新上架"),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(if let Some(reason) = incompatible.clone() {
+                                            reason
+                                        } else {
+                                            row.entry.description
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_baseline()
+                                        .gap(tokens.spacing.sm)
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .child(entry_id.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(format!("v{}", row.entry.version)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            ZpButton::new(SharedString::from(format!(
+                                "system-catalog-install-{entry_id}"
+                            )))
+                            .small()
+                            .fixed_width(px(76.0))
+                            .disabled(installed_flag || incompatible.is_some())
+                            .label(if installed_flag {
+                                "已安装"
+                            } else {
+                                "安装预览"
+                            })
+                            .on_click(move |_, _, cx| {
+                                store_install.update(cx, |s, cx| {
+                                    s.preview_plugin_install_flow(
+                                        id_install.clone(),
+                                        Some(source_id.clone()),
+                                        host,
+                                        cx,
+                                    );
+                                });
+                            }),
+                        ),
+                );
+            }
+            catalog_section = catalog_section.child(cat_list);
+        }
 
         v_flex()
             .id("system-section-plugins")
             .w_full()
             .child(hubs_section)
             .when_some(approval_panel, |this, panel| this.child(panel))
+            .when_some(plugin_ui_panel, |this, panel| this.child(panel))
             .child(installed_section)
             .when_some(slots_section, |this, s| this.child(s))
+            .child(pipeline_section)
+            .child(catalog_section)
+    }
+
+    fn render_plugin_ui_panel(
+        &self,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+        let entry = model.plugin_ui(plugin_id).cloned();
+        let host = model
+            .local_plugins()
+            .installed
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .map(|p| p.host)
+            .unwrap_or(PluginHost::Gateway);
+
+        let pid_owned = plugin_id.to_string();
+        let store_close = self.store.clone();
+        let store_reload = self.store.clone();
+        let pid_reload = pid_owned.clone();
+
+        let mut panel = v_flex()
+            .id(SharedString::from(format!(
+                "system-plugin-ui-panel-{plugin_id}"
+            )))
+            .test_support()
+            .w_full()
+            .bg(c.bench)
+            .border_b_1()
+            .border_color(c.line)
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .items_baseline()
+                            .gap(tokens.spacing.sm)
+                            .child(section_heading("插件设置与状态", cx))
+                            .child(
+                                div()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(pid_owned.clone()),
+                            ),
+                    )
+                    .child(
+                        ZpButton::new("system-plugin-ui-close")
+                            .ghost()
+                            .small()
+                            .label("收起")
+                            .on_click(move |_, _, cx| {
+                                store_close.update(cx, |s, cx| s.close_plugin_ui_panel(cx));
+                            }),
+                    ),
+            );
+
+        let Some(entry) = entry else {
+            return panel.child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.body, &fonts)
+                    .child("该插件未声明 zenpie-decl 1.1 设置面板"),
+            );
+        };
+
+        if entry.loading {
+            return panel.child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.body, &fonts)
+                    .child("正在加载插件声明与运行状态…"),
+            );
+        }
+
+        if let Some(err) = entry.error {
+            return panel
+                .child(
+                    div()
+                        .text_color(c.err_fg)
+                        .zp_text(tokens.typography.control, &fonts)
+                        .child(err),
+                )
+                .child(
+                    ZpButton::new("system-plugin-ui-retry")
+                        .small()
+                        .label("重新加载")
+                        .on_click(move |_, _, cx| {
+                            store_reload.update(cx, |s, cx| {
+                                s.open_plugin_ui_panel(pid_reload.clone(), cx);
+                            });
+                        }),
+                );
+        }
+
+        let describe = entry.describe.clone();
+        let status_view = entry
+            .status_view
+            .clone()
+            .or_else(|| describe.as_ref().and_then(|d| d.status.clone()));
+
+        if let Some(sv) = status_view {
+            let mut sv_box = v_flex()
+                .w_full()
+                .border_t_1()
+                .border_color(c.line)
+                .pt(tokens.spacing.sm)
+                .gap(tokens.spacing.xs);
+            if let Some(summary) = sv.summary {
+                let tone_color = match sv.tone {
+                    DeclStatusTone::Warn => c.warn_fg,
+                    DeclStatusTone::Error => c.err_fg,
+                    _ => c.ink_2,
+                };
+                sv_box = sv_box.child(
+                    div()
+                        .text_color(tone_color)
+                        .zp_text(tokens.typography.control, &fonts)
+                        .child(summary),
+                );
+            }
+            for item in sv.items {
+                let val_color = match item.tone {
+                    DeclStatusTone::Warn => c.warn_fg,
+                    DeclStatusTone::Error => c.err_fg,
+                    _ => c.ink_2,
+                };
+                sv_box = sv_box.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(item.label),
+                        )
+                        .child(
+                            div()
+                                .text_color(val_color)
+                                .zp_text(
+                                    if item.mono {
+                                        tokens.typography.mono
+                                    } else {
+                                        tokens.typography.control
+                                    },
+                                    &fonts,
+                                )
+                                .zp_tabular_nums()
+                                .child(item.value),
+                        ),
+                );
+            }
+            for notice in sv.notices {
+                sv_box = sv_box.child(
+                    div()
+                        .text_color(c.warn_fg)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child(notice),
+                );
+            }
+            panel = panel.child(sv_box);
+        }
+
+        if let Some(schema) = describe.as_ref().and_then(|d| d.config_schema.as_ref()) {
+            let module = schema
+                .module
+                .clone()
+                .unwrap_or_else(|| "default".to_string());
+            let mut schema_box = v_flex()
+                .w_full()
+                .border_t_1()
+                .border_color(c.line)
+                .pt(tokens.spacing.sm)
+                .gap(tokens.spacing.sm);
+
+            if let Some(title) = &schema.title {
+                schema_box = schema_box.child(
+                    div()
+                        .text_color(c.ink)
+                        .zp_text(tokens.typography.name, &fonts)
+                        .child(title.clone()),
+                );
+            }
+
+            for field in &schema.fields {
+                let fkey = field.key.clone();
+                let flabel = if field.label.is_empty() {
+                    field.key.clone()
+                } else {
+                    field.label.clone()
+                };
+                let map_key = (pid_owned.clone(), fkey.clone());
+
+                match &field.kind {
+                    FieldKind::Bool => {
+                        let checked = self
+                            .plugin_ui_bool_drafts
+                            .get(&map_key)
+                            .copied()
+                            .unwrap_or_else(|| {
+                                field
+                                    .default
+                                    .as_ref()
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false)
+                            });
+                        let mk = map_key.clone();
+                        schema_box = schema_box.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_2)
+                                        .zp_text(tokens.typography.control, &fonts)
+                                        .child(flabel.clone()),
+                                )
+                                .child(
+                                    Switch::new(SharedString::from(format!(
+                                        "system-pui-bool-{pid_owned}-{fkey}"
+                                    )))
+                                    .small()
+                                    .checked(checked)
+                                    .accessibility_label(flabel)
+                                    .on_change(cx.listener(move |this, &next, _, cx| {
+                                        this.plugin_ui_bool_drafts.insert(mk.clone(), next);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                    FieldKind::Select { options } => {
+                        let active_val = self
+                            .plugin_ui_str_drafts
+                            .get(&map_key)
+                            .cloned()
+                            .or_else(|| {
+                                field
+                                    .default
+                                    .as_ref()
+                                    .and_then(Value::as_str)
+                                    .map(ToString::to_string)
+                            })
+                            .or_else(|| options.first().map(|o| o.value.clone()))
+                            .unwrap_or_default();
+                        let seg_items: Vec<SegmentItem> = options
+                            .iter()
+                            .map(|o| {
+                                let label = if o.label.is_empty() {
+                                    o.value.clone()
+                                } else {
+                                    o.label.clone()
+                                };
+                                SegmentItem::new(o.value.clone(), label)
+                            })
+                            .collect();
+                        let mk = map_key.clone();
+                        schema_box = schema_box.child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(flabel),
+                                )
+                                .child(
+                                    SegmentedUnderline::new(
+                                        SharedString::from(format!(
+                                            "system-pui-select-{pid_owned}-{fkey}"
+                                        )),
+                                        seg_items,
+                                        active_val,
+                                    )
+                                    .on_select(cx.listener(
+                                        move |this, selected: &SharedString, _, cx| {
+                                            this.plugin_ui_str_drafts
+                                                .insert(mk.clone(), selected.to_string());
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+                    FieldKind::Secret { pool } => {
+                        schema_box = schema_box.child(kv_row(
+                            "加密密钥池",
+                            format!("{flabel}（{pool}）"),
+                            true,
+                            cx,
+                        ));
+                    }
+                    _ => {
+                        if let Some(input_entity) = self.plugin_ui_text_inputs.get(&map_key) {
+                            schema_box = schema_box.child(
+                                v_flex()
+                                    .w_full()
+                                    .gap(tokens.spacing.xs)
+                                    .child(
+                                        div()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child(flabel),
+                                    )
+                                    .child(ZpInput::new(
+                                        SharedString::from(format!(
+                                            "system-pui-input-{pid_owned}-{fkey}"
+                                        )),
+                                        input_entity,
+                                    )),
+                            );
+                        }
+                    }
+                }
+            }
+
+            let pid_save = pid_owned.clone();
+            let fields_for_save = schema.fields.clone();
+            schema_box = schema_box.child(
+                h_flex().w_full().justify_end().child(
+                    ZpButton::new(SharedString::from(format!("system-pui-save-{pid_owned}")))
+                        .primary()
+                        .small()
+                        .label("保存插件设置")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut map = serde_json::Map::new();
+                            for f in &fields_for_save {
+                                let mk = (pid_save.clone(), f.key.clone());
+                                match f.kind {
+                                    FieldKind::Bool => {
+                                        let val = this
+                                            .plugin_ui_bool_drafts
+                                            .get(&mk)
+                                            .copied()
+                                            .unwrap_or(false);
+                                        map.insert(f.key.clone(), Value::Bool(val));
+                                    }
+                                    FieldKind::Select { .. } => {
+                                        if let Some(val) = this.plugin_ui_str_drafts.get(&mk) {
+                                            map.insert(f.key.clone(), Value::String(val.clone()));
+                                        }
+                                    }
+                                    FieldKind::StringList => {
+                                        if let Some(inp) = this.plugin_ui_text_inputs.get(&mk) {
+                                            let list: Vec<Value> = inp
+                                                .read(cx)
+                                                .value()
+                                                .split([',', '，'])
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .map(|s| Value::String(s.to_string()))
+                                                .collect();
+                                            map.insert(f.key.clone(), Value::Array(list));
+                                        }
+                                    }
+                                    FieldKind::Integer { .. } => {
+                                        if let Some(inp) = this.plugin_ui_text_inputs.get(&mk)
+                                            && let Ok(n) =
+                                                inp.read(cx).value().trim().parse::<i64>()
+                                        {
+                                            map.insert(f.key.clone(), Value::from(n));
+                                        }
+                                    }
+                                    FieldKind::Number { .. } => {
+                                        if let Some(inp) = this.plugin_ui_text_inputs.get(&mk)
+                                            && let Ok(n) =
+                                                inp.read(cx).value().trim().parse::<f64>()
+                                        {
+                                            map.insert(f.key.clone(), Value::from(n));
+                                        }
+                                    }
+                                    FieldKind::Secret { .. } => {}
+                                    _ => {
+                                        if let Some(inp) = this.plugin_ui_text_inputs.get(&mk) {
+                                            map.insert(
+                                                f.key.clone(),
+                                                Value::String(inp.read(cx).value().to_string()),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            this.store.update(cx, |s, cx| {
+                                s.save_plugin_ui_settings(
+                                    pid_save.clone(),
+                                    host,
+                                    module.clone(),
+                                    Value::Object(map),
+                                    cx,
+                                );
+                            });
+                        })),
+                ),
+            );
+            panel = panel.child(schema_box);
+        }
+
+        // 声明式动作按钮
+        let mut all_actions = Vec::new();
+        if let Some(desc) = describe.as_ref() {
+            if let Some(schema) = &desc.config_schema {
+                all_actions.extend(schema.actions.clone());
+            }
+            all_actions.extend(desc.actions.clone());
+        }
+        if !all_actions.is_empty() {
+            let mut actions_row = h_flex()
+                .w_full()
+                .border_t_1()
+                .border_color(c.line)
+                .pt(tokens.spacing.sm)
+                .items_center()
+                .gap(tokens.spacing.sm);
+            for action in all_actions {
+                let label = if action.label.is_empty() {
+                    action.id.clone()
+                } else {
+                    action.label.clone()
+                };
+                let aid = action.id.clone();
+                let pid_act = pid_owned.clone();
+                let store_act = self.store.clone();
+                let mut btn = ZpButton::new(SharedString::from(format!(
+                    "system-pui-action-{pid_owned}-{aid}"
+                )))
+                .small()
+                .label(label);
+                btn = match action.style {
+                    ActionStyle::Primary => btn.primary(),
+                    ActionStyle::Danger => btn.danger(),
+                    _ => btn,
+                };
+                actions_row = actions_row.child(btn.on_click(move |_, _, cx| {
+                    store_act.update(cx, |s, cx| {
+                        s.invoke_plugin_ui_action(
+                            pid_act.clone(),
+                            aid.clone(),
+                            serde_json::json!({}),
+                            cx,
+                        );
+                    });
+                }));
+            }
+            panel = panel.child(actions_row);
+        }
+
+        panel
+    }
+
+    fn render_pipeline_and_protocol_section(
+        &self,
+        pipeline: &zenpie_api::PipelineStatus,
+        protocol: &zenpie_api::ProtocolStatus,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let mut root = v_flex().w_full().border_b_1().border_color(c.line).child(
+            div()
+                .px(tokens.spacing.xl)
+                .pt(tokens.spacing.lg)
+                .pb(tokens.spacing.sm)
+                .child(section_heading("中间件与协议管线", cx)),
+        );
+
+        // 中间件列表（启用开关 + 顺序上下移动）
+        let mw_len = pipeline.middlewares.len();
+        for (ix, mw) in pipeline.middlewares.iter().enumerate() {
+            let pid = mw.plugin_id.clone();
+            let enabled = mw.enabled;
+            let store_toggle = self.store.clone();
+            let pid_toggle = pid.clone();
+            let store_up = self.store.clone();
+            let store_down = self.store.clone();
+
+            root = root.child(
+                h_flex()
+                    .id(SharedString::from(format!("system-middleware-{pid}")))
+                    .w_full()
+                    .h(tokens.height.dense_row)
+                    .px(tokens.spacing.xl)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_baseline()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(pid.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(format!("{} 次", mw.requests_processed)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                ZpButton::new(SharedString::from(format!("system-mw-up-{pid}")))
+                                    .ghost()
+                                    .small()
+                                    .disabled(ix == 0)
+                                    .label("上移")
+                                    .on_click(move |_, _, cx| {
+                                        store_up.update(cx, |s, cx| {
+                                            s.mutate_pipeline_flow(
+                                                |cfg| {
+                                                    if ix > 0 && ix < cfg.middlewares.len() {
+                                                        cfg.middlewares.swap(ix - 1, ix);
+                                                    }
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .child(
+                                ZpButton::new(SharedString::from(format!("system-mw-down-{pid}")))
+                                    .ghost()
+                                    .small()
+                                    .disabled(ix + 1 >= mw_len)
+                                    .label("下移")
+                                    .on_click(move |_, _, cx| {
+                                        store_down.update(cx, |s, cx| {
+                                            s.mutate_pipeline_flow(
+                                                |cfg| {
+                                                    if ix + 1 < cfg.middlewares.len() {
+                                                        cfg.middlewares.swap(ix, ix + 1);
+                                                    }
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Switch::new(SharedString::from(format!("system-mw-toggle-{pid}")))
+                                    .small()
+                                    .checked(enabled)
+                                    .accessibility_label(format!("切换中间件 {pid}"))
+                                    .on_change(move |&next, _, cx| {
+                                        store_toggle.update(cx, |s, cx| {
+                                            s.mutate_pipeline_flow(
+                                                |cfg| {
+                                                    if let Some(m) = cfg
+                                                        .middlewares
+                                                        .iter_mut()
+                                                        .find(|m| m.plugin_id == pid_toggle)
+                                                    {
+                                                        m.enabled = next;
+                                                    }
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            ),
+                    ),
+            );
+        }
+
+        // 观察者列表（手动刷盘）
+        for obs in &pipeline.observers {
+            let oid = obs.plugin_id.clone();
+            let oid_click = oid.clone();
+            let store_flush = self.store.clone();
+            root = root.child(
+                h_flex()
+                    .id(SharedString::from(format!("system-observer-{oid}")))
+                    .w_full()
+                    .h(tokens.height.dense_row)
+                    .px(tokens.spacing.xl)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_baseline()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink_2)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(oid.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(format!(
+                                        "队列 {} / 已送达 {}",
+                                        obs.queued, obs.delivered_events
+                                    )),
+                            ),
+                    )
+                    .child(
+                        ZpButton::new(SharedString::from(format!("system-observer-flush-{oid}")))
+                            .small()
+                            .label("立即刷盘")
+                            .on_click(move |_, _, cx| {
+                                store_flush.update(cx, |s, cx| {
+                                    s.flush_observer_flow(oid_click.clone(), cx);
+                                });
+                            }),
+                    ),
+            );
+        }
+
+        // 协议转换配置（`SaveProtocol`）
+        let cur_proto_cfg = protocol.config.clone();
+        let active_lossy = cur_proto_cfg.lossy_mode.as_str();
+        let store_lossy = self.store.clone();
+        let cfg_for_lossy = cur_proto_cfg.clone();
+        let store_warn_hdr = self.store.clone();
+        let cfg_for_hdr = cur_proto_cfg.clone();
+
+        let lossy_selector = SegmentedUnderline::new(
+            "system-protocol-lossy-mode",
+            vec![
+                SegmentItem::new("best_effort", "尽力兼容"),
+                SegmentItem::new("strict", "严格校验"),
+            ],
+            active_lossy,
+        )
+        .on_select(move |val: &SharedString, _, cx| {
+            let mut next = cfg_for_lossy.clone();
+            next.lossy_mode =
+                ProtocolLossyMode::parse(val.as_ref()).unwrap_or(ProtocolLossyMode::BestEffort);
+            store_lossy.update(cx, |s, cx| s.save_protocol_flow(next, cx));
+        });
+
+        root.child(
+            v_flex()
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.md)
+                .border_t_1()
+                .border_color(c.line)
+                .gap(tokens.spacing.sm)
+                .child(kv_row(
+                    "协议转换插件",
+                    protocol
+                        .active_plugin
+                        .clone()
+                        .unwrap_or_else(|| "内置默认".to_string()),
+                    true,
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("不对称特性降级"),
+                        )
+                        .child(lossy_selector),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink_2)
+                                .zp_text(tokens.typography.control, &fonts)
+                                .child("响应头暴露降级告警"),
+                        )
+                        .child(
+                            Switch::new("system-protocol-warn-header")
+                                .small()
+                                .checked(cur_proto_cfg.expose_warning_header)
+                                .accessibility_label("响应头暴露降级告警")
+                                .on_change(move |&next, _, cx| {
+                                    let mut cfg: ProtocolConfig = cfg_for_hdr.clone();
+                                    cfg.expose_warning_header = next;
+                                    store_warn_hdr.update(cx, |s, cx| {
+                                        s.save_protocol_flow(cfg, cx);
+                                    });
+                                }),
+                        ),
+                ),
+        )
     }
 
     fn render_approval_panel(
@@ -524,6 +2198,7 @@ impl SystemDrawerView {
             None => format!("首次安装 v{}", dialog.to_version),
         };
         let sha_short = truncate_sha(&dialog.new_combined_sha256);
+        let pkg_sha_short = truncate_sha(&dialog.package_sha256);
 
         let store_confirm = self.store.clone();
         let store_cancel = self.store.clone();
@@ -533,6 +2208,7 @@ impl SystemDrawerView {
                 "system-approval-panel-{}",
                 dialog.plugin_id
             )))
+            .test_support()
             .w_full()
             .px(tokens.spacing.xl)
             .py(tokens.spacing.lg)
@@ -583,7 +2259,8 @@ impl SystemDrawerView {
             )
             .child(kv_row("版本变更", version_transition, true, cx))
             .child(kv_row("运行方式", dialog.kind.clone(), true, cx))
-            .child(kv_row("校验指纹（SHA-256）", sha_short, true, cx))
+            .child(kv_row("联合校验（SHA-256）", sha_short, true, cx))
+            .child(kv_row("安装包校验（SHA-256）", pkg_sha_short, true, cx))
             .child(kv_row("来源仓库", dialog.repository.clone(), true, cx));
 
         if !dialog.permission_diffs.is_empty() {
@@ -651,11 +2328,15 @@ impl SystemDrawerView {
                         .small()
                         .label(dialog.primary_action)
                         .on_click(move |_, _, cx| {
-                            store_confirm.update(cx, |s, cx| s.confirm_plugin_approval(cx));
+                            store_confirm.update(cx, |s, cx| s.apply_plugin_approval_flow(cx));
                         }),
                 ),
         )
     }
+
+    // ========================================================================
+    // 分区 2：网络代理（SystemSection::Network）
+    // ========================================================================
 
     fn render_network_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -669,25 +2350,36 @@ impl SystemDrawerView {
         let lit_intensity = self.network_lit_intensity(model);
         let lit_alpha = ease_out_cubic(lit_intensity);
 
-        let mode_items = vec![
-            SegmentItem::new("system", "跟随系统"),
-            SegmentItem::new("custom", "自定义代理"),
-            SegmentItem::new("direct", "直连"),
-        ];
-
-        let active_mode = match cfg.mode.as_str() {
+        let active_mode = match self
+            .network_mode_draft
+            .as_deref()
+            .unwrap_or(cfg.mode.as_str())
+        {
             "custom" => "custom",
             "direct" => "direct",
             _ => "system",
         };
-        let cfg_for_mode = cfg.clone();
-        let store_mode = self.store.clone();
+        let mode_items = vec![
+            SegmentItem::new("system", "跟随系统"),
+            SegmentItem::new("direct", "直连"),
+            SegmentItem::new("custom", "自定义代理"),
+        ];
+
         let mode_selector = SegmentedUnderline::new("system-network-mode", mode_items, active_mode)
-            .on_select(move |mode: &SharedString, _, cx| {
-                let mut next = cfg_for_mode.clone();
-                next.mode = mode.to_string();
-                store_mode.update(cx, |s, cx| s.save_network_config(next, cx));
-            });
+            .on_select(cx.listener(|this, mode: &SharedString, _, cx| {
+                let next_mode = mode.to_string();
+                this.network_mode_draft = Some(next_mode.clone());
+                if next_mode != "custom" {
+                    let (draft, _) = this.read_network_draft(cx);
+                    if let Some(mut next_cfg) = draft {
+                        next_cfg.mode = next_mode;
+                        this.store.update(cx, |s, cx| {
+                            let _ = s.save_network_config_flow(next_cfg, cx);
+                        });
+                    }
+                }
+                cx.notify();
+            }));
 
         let effective_source = cfg
             .effective_source
@@ -699,7 +2391,7 @@ impl SystemDrawerView {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "无（直连）".to_string());
 
-        let mut status_block = v_flex()
+        let mut config_block = v_flex()
             .w_full()
             .px(tokens.spacing.xl)
             .py(tokens.spacing.lg)
@@ -708,55 +2400,94 @@ impl SystemDrawerView {
             .gap(tokens.spacing.sm)
             .child(section_heading("本机代理配置", cx))
             .child(mode_selector)
-            .child(kv_row("代理模式", network_mode_label(&cfg.mode), false, cx))
             .child(kv_row("生效来源", effective_source, true, cx))
             .child(kv_row("生效代理", effective_proxy, true, cx));
 
-        if let Some(ref p) = cfg.http_proxy
-            && !p.trim().is_empty()
-        {
-            status_block = status_block.child(kv_row("HTTP 代理", p.clone(), true, cx));
-        }
-        if let Some(ref p) = cfg.https_proxy
-            && !p.trim().is_empty()
-        {
-            status_block = status_block.child(kv_row("HTTPS 代理", p.clone(), true, cx));
-        }
-        if let Some(ref p) = cfg.all_proxy
-            && !p.trim().is_empty()
-        {
-            status_block = status_block.child(kv_row("全局代理", p.clone(), true, cx));
-        }
-        if !cfg.no_proxy.trim().is_empty() {
-            status_block = status_block.child(kv_row("绕过规则", cfg.no_proxy.clone(), true, cx));
+        if let Some(inputs) = self.inputs.as_ref() {
+            if active_mode == "custom" {
+                config_block = config_block.child(
+                    v_flex()
+                        .w_full()
+                        .gap(tokens.spacing.xs)
+                        .child(field_label("自定义代理地址", cx))
+                        .child(ZpInput::new(
+                            "system-network-proxy-url",
+                            &inputs.net_proxy_url,
+                        )),
+                );
+            }
+            config_block = config_block
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(tokens.spacing.xs)
+                        .child(field_label("绕过规则（NO_PROXY）", cx))
+                        .child(ZpInput::new(
+                            "system-network-no-proxy",
+                            &inputs.net_no_proxy,
+                        )),
+                )
+                .child(
+                    h_flex().w_full().justify_end().pt(tokens.spacing.xs).child(
+                        ZpButton::new("system-network-save")
+                            .primary()
+                            .small()
+                            .label("保存代理配置")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let (draft, _) = this.read_network_draft(cx);
+                                if let Some(next_cfg) = draft {
+                                    this.store.update(cx, |s, cx| {
+                                        let _ = s.save_network_config_flow(next_cfg, cx);
+                                    });
+                                }
+                            })),
+                    ),
+                );
         }
 
         let test_section = v_flex()
             .w_full()
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
                     .px(tokens.spacing.xl)
                     .pt(tokens.spacing.lg)
                     .pb(tokens.spacing.sm)
-                    .items_center()
-                    .justify_between()
                     .gap(tokens.spacing.sm)
-                    .child(section_heading("测试连通", cx))
                     .child(
-                        ZpButton::new("system-network-test")
-                            .small()
-                            .fixed_width(px(96.0))
-                            .label(if testing {
-                                "测试中…"
-                            } else {
-                                "测试代理连通"
-                            })
-                            .disabled(testing)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.trigger_network_test(cx);
-                            })),
-                    ),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(section_heading("测试连通", cx))
+                            .child(
+                                ZpButton::new("system-network-test")
+                                    .small()
+                                    .fixed_width(px(96.0))
+                                    .label(if testing {
+                                        "测试中…"
+                                    } else {
+                                        "测试代理连通"
+                                    })
+                                    .disabled(testing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.trigger_network_test(cx);
+                                    })),
+                            ),
+                    )
+                    .when_some(self.inputs.as_ref(), |this, inputs| {
+                        this.child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(field_label("测试目标 URL", cx))
+                                .child(ZpInput::new(
+                                    "system-network-test-url",
+                                    &inputs.net_test_url,
+                                )),
+                        )
+                    }),
             )
             .child(match test_result {
                 Some(Ok(res)) => {
@@ -789,7 +2520,6 @@ impl SystemDrawerView {
                                     h_flex()
                                         .items_center()
                                         .gap(tokens.spacing.sm)
-                                        // 永久固定 5×5px 状态点槽位，仅变 opacity，零 HTTP 200 水平抖动
                                         .child(
                                             div()
                                                 .id("system-network-live-dot")
@@ -868,9 +2598,13 @@ impl SystemDrawerView {
         v_flex()
             .id("system-section-network")
             .w_full()
-            .child(status_block)
+            .child(config_block)
             .child(test_section)
     }
+
+    // ========================================================================
+    // 分区 6：运行日志（SystemSection::Logs）
+    // ========================================================================
 
     fn render_logs_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -880,55 +2614,49 @@ impl SystemDrawerView {
 
         let files = model.log_files().to_vec();
         let loading = model.is_log_tail_loading();
-        let current_tail = model
-            .log_tail()
-            .map(|(f, t)| (f.to_string(), t.to_string()));
-        let live_logs = model.logs().to_vec();
+        let current_tail_name = model.log_tail().map(|(f, _)| f.to_string());
+        let selected_level = model
+            .selected_log_level()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| "all".to_string());
+        let (filtered_lines, total_lines) = model.filtered_log_lines();
+        let diag_summary = model.build_diagnostic_summary();
 
-        let refresh_target_file = current_tail
-            .as_ref()
-            .map(|(f, _)| f.clone())
+        let refresh_target_file = current_tail_name
+            .clone()
             .or_else(|| files.first().map(|f| f.name.clone()));
 
         let store_open_dir = self.store.clone();
         let store_refresh = self.store.clone();
+        let store_copy_summary = self.store.clone();
+        let store_level = self.store.clone();
 
-        let header = h_flex()
+        let header = v_flex()
             .w_full()
             .px(tokens.spacing.xl)
             .pt(tokens.spacing.lg)
             .pb(tokens.spacing.sm)
-            .items_center()
-            .justify_between()
             .gap(tokens.spacing.sm)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(tokens.spacing.xxs)
-                    .child(section_heading("日志文件", cx))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.mono, &fonts)
-                            .child("~/.zenpie/logs/"),
-                    ),
-            )
-            .child(
                 h_flex()
-                    .flex_shrink_0()
+                    .w_full()
                     .items_center()
-                    .gap(tokens.spacing.xs)
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
                     .child(
-                        ZpButton::new("system-logs-open-dir")
-                            .ghost()
-                            .small()
-                            .label("打开目录")
-                            .on_click(move |_, _, cx| {
-                                store_open_dir.update(cx, |s, cx| s.open_logs_dir(cx));
-                            }),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(tokens.spacing.xxs)
+                            .child(section_heading("日志文件", cx))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child("~/.zenpie/logs/"),
+                            ),
                     )
                     .child(
                         ZpButton::new("system-logs-refresh")
@@ -936,11 +2664,40 @@ impl SystemDrawerView {
                             .label("刷新日志")
                             .on_click(move |_, _, cx| {
                                 store_refresh.update(cx, |s, cx| {
-                                    s.open_system_drawer(SystemSection::Logs, cx);
-                                    if let Some(ref file) = refresh_target_file {
-                                        s.load_log_tail(file.clone(), 200, cx);
-                                    }
+                                    s.refresh_logs_flow(refresh_target_file.clone(), cx);
                                 });
+                            }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        ZpButton::new("system-logs-copy-summary")
+                            .small()
+                            .label("复制排障摘要")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    diag_summary.clone(),
+                                ));
+                                store_copy_summary.update(cx, |s, cx| {
+                                    s.notify_system_toast(
+                                        "已复制排障摘要至剪贴板",
+                                        StatusTone::Live,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    )
+                    .child(
+                        ZpButton::new("system-logs-open-dir")
+                            .ghost()
+                            .small()
+                            .label("打开日志目录")
+                            .on_click(move |_, _, cx| {
+                                store_open_dir.update(cx, |s, cx| s.open_logs_dir_flow(cx));
                             }),
                     ),
             );
@@ -956,7 +2713,7 @@ impl SystemDrawerView {
                 .child("暂无日志文件")
                 .into_any_element()
         } else {
-            let selected_file = current_tail.as_ref().map(|(f, _)| f.as_str());
+            let selected_file = current_tail_name.as_deref();
             let mut list = v_flex().w_full().border_b_1().border_color(c.line);
             for file in &files {
                 let is_active = selected_file == Some(file.name.as_str());
@@ -976,8 +2733,9 @@ impl SystemDrawerView {
                         .gap(tokens.spacing.sm)
                         .hover(move |s| s.bg(c.hover_on(if is_active { c.bench } else { c.slab })))
                         .on_click(move |_, _, cx| {
-                            store_tail
-                                .update(cx, |s, cx| s.load_log_tail(file_name.clone(), 200, cx));
+                            store_tail.update(cx, |s, cx| {
+                                s.load_log_tail_flow(file_name.clone(), 200, cx);
+                            });
                         })
                         .child(
                             div()
@@ -1002,45 +2760,72 @@ impl SystemDrawerView {
             list.into_any_element()
         };
 
-        let (preview_heading, preview_file, log_lines): (
-            &'static str,
-            Option<String>,
-            Vec<SharedString>,
-        ) = if loading {
-            (
-                "最新日志",
-                None,
-                vec![SharedString::from("正在加载最新日志…")],
+        let level_items = vec![
+            SegmentItem::new("all", "全部"),
+            SegmentItem::new("info", "INFO"),
+            SegmentItem::new("warn", "WARN"),
+            SegmentItem::new("error", "ERROR"),
+        ];
+        let filter_bar = v_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .pt(tokens.spacing.md)
+            .pb(tokens.spacing.sm)
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        SegmentedUnderline::new(
+                            "system-logs-level-filter",
+                            level_items,
+                            selected_level,
+                        )
+                        .on_select(move |lvl: &SharedString, _, cx| {
+                            let target = if lvl.as_ref() == "all" {
+                                None
+                            } else {
+                                Some(lvl.to_string())
+                            };
+                            store_level.update(cx, |s, cx| s.set_log_level_filter(target, cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .zp_tabular_nums()
+                            .child(format!("{} / {} 行", filtered_lines.len(), total_lines)),
+                    ),
             )
-        } else if let Some((name, content)) = current_tail {
-            let lines: Vec<SharedString> = if content.trim().is_empty() {
-                vec![SharedString::from("文件当前为空")]
-            } else {
-                content
-                    .lines()
-                    .map(|line| SharedString::from(line.to_string()))
-                    .collect()
-            };
-            ("最新日志", Some(name), lines)
-        } else if !live_logs.is_empty() {
-            let lines = live_logs
-                .iter()
-                .map(|entry| {
-                    SharedString::from(format!(
-                        "[{}] {} {}: {}",
-                        entry.level.to_uppercase(),
-                        entry.plugin,
-                        entry.target,
-                        entry.message
-                    ))
-                })
-                .collect();
-            ("实时网关日志", None, lines)
+            .when_some(self.inputs.as_ref(), |this, inputs| {
+                this.child(ZpInput::filter("system-logs-search", &inputs.log_search))
+            });
+
+        let display_lines: Vec<FilteredLogLine> = if loading {
+            vec![FilteredLogLine {
+                text: "正在加载最新日志…".into(),
+                level: "",
+            }]
+        } else if filtered_lines.is_empty() {
+            vec![FilteredLogLine {
+                text: if total_lines == 0 {
+                    "暂无日志内容".into()
+                } else {
+                    "当前筛选条件下无匹配日志".into()
+                },
+                level: "",
+            }]
         } else {
-            ("最新日志", None, vec![SharedString::from("暂无日志内容")])
+            filtered_lines
         };
 
-        let log_lines_rc = Rc::new(log_lines);
+        let log_lines_rc = Rc::new(display_lines);
         let line_count = log_lines_rc.len();
         let log_list = uniform_list(
             "system-logs-tail-list",
@@ -1052,6 +2837,11 @@ impl SystemDrawerView {
                 range
                     .filter_map(|ix| {
                         let line = log_lines_rc.get(ix)?;
+                        let text_color = match line.level {
+                            "ERROR" => c.err_fg,
+                            "WARN" => c.warn_fg,
+                            _ => c.ink_2,
+                        };
                         Some(
                             div()
                                 .id(("system-log-line", ix))
@@ -1066,9 +2856,9 @@ impl SystemDrawerView {
                                         .w_full()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(c.ink_2)
+                                        .text_color(text_color)
                                         .zp_text(tokens.typography.mono, &fonts)
-                                        .child(line.clone()),
+                                        .child(SharedString::from(line.text.clone())),
                                 )
                                 .into_any_element(),
                         )
@@ -1080,19 +2870,24 @@ impl SystemDrawerView {
         .py(tokens.spacing.sm)
         .size_full();
 
+        let preview_heading = if current_tail_name.is_some() {
+            "最新日志"
+        } else {
+            "实时网关日志"
+        };
+
         let tail_preview = v_flex()
             .w_full()
             .child(
                 h_flex()
                     .w_full()
                     .px(tokens.spacing.xl)
-                    .pt(tokens.spacing.lg)
-                    .pb(tokens.spacing.sm)
+                    .pb(tokens.spacing.xs)
                     .items_center()
                     .justify_between()
                     .gap(tokens.spacing.sm)
                     .child(section_heading(preview_heading, cx))
-                    .when_some(preview_file, |this, name| {
+                    .when_some(current_tail_name, |this, name| {
                         this.child(
                             div()
                                 .min_w_0()
@@ -1126,20 +2921,24 @@ impl SystemDrawerView {
             .w_full()
             .child(header)
             .child(files_list)
+            .child(filter_bar)
             .child(tail_preview)
     }
+
+    // ========================================================================
+    // 分区 3：跨设备同步（SystemSection::Sync）
+    // ========================================================================
 
     fn render_sync_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let sync = self.store.read(cx).model().sync_status().clone();
+        let model = self.store.read(cx).model();
+        let sync = model.sync_status().clone();
+        let ssh_pubkey = model.generated_sync_key().map(ToString::to_string);
+        let exported_snapshot = model.sync_snapshot_export().map(ToString::to_string);
+        let import_status = model.sync_snapshot_import_status().cloned();
 
-        let status_text = if sync.enabled {
-            "已启用"
-        } else {
-            "未启用"
-        };
         let git_text = if sync.git_available {
             sync.git_version
                 .clone()
@@ -1147,25 +2946,25 @@ impl SystemDrawerView {
         } else {
             "未检测到系统 git".to_string()
         };
-        let remote_text = if sync.config.remote_url.trim().is_empty() {
-            "未配置私有仓库".to_string()
-        } else {
-            sync.config.remote_url.clone()
-        };
-        let branch_text = if sync.config.branch.trim().is_empty() {
-            "main".to_string()
-        } else {
-            sync.config.branch.clone()
-        };
         let last_commit = sync
             .last_synced_commit
             .as_deref()
             .map(truncate_sha)
             .unwrap_or_else(|| "尚未同步".to_string());
 
+        let sync_enabled = self.sync_enabled_draft.unwrap_or(sync.config.enabled);
+        let sync_prefs = self
+            .sync_prefs_draft
+            .unwrap_or(sync.config.sync_desktop_prefs);
+        let sync_agents = self
+            .sync_agents_md_draft
+            .unwrap_or(sync.config.sync_agents_md);
+        let sync_secrets = self.sync_secrets_draft.unwrap_or(sync.config.sync_secrets);
+
         let store_fetch = self.store.clone();
         let store_pull = self.store.clone();
         let store_push = self.store.clone();
+        let store_export = self.store.clone();
 
         let actions_bar = h_flex()
             .w_full()
@@ -1177,28 +2976,28 @@ impl SystemDrawerView {
                     .small()
                     .label("检查远端")
                     .on_click(move |_, _, cx| {
-                        store_fetch.update(cx, |s, cx| s.sync_fetch(cx));
+                        store_fetch.update(cx, |s, cx| s.sync_fetch_flow(cx));
                     }),
             )
             .child(
                 ZpButton::new("system-sync-pull")
                     .small()
-                    .label("拉取同步")
+                    .label("拉取并应用")
                     .on_click(move |_, _, cx| {
-                        store_pull.update(cx, |s, cx| s.sync_pull(true, cx));
+                        store_pull.update(cx, |s, cx| s.sync_pull_flow(true, cx));
                     }),
             )
             .child(
                 ZpButton::new("system-sync-push")
                     .primary()
                     .small()
-                    .label("推送同步")
+                    .label("推送本地")
                     .on_click(move |_, _, cx| {
-                        store_push.update(cx, |s, cx| s.sync_push(None, cx));
+                        store_push.update(cx, |s, cx| s.sync_push_flow(None, cx));
                     }),
             );
 
-        let summary = v_flex()
+        let mut git_config_form = v_flex()
             .w_full()
             .px(tokens.spacing.xl)
             .py(tokens.spacing.lg)
@@ -1206,10 +3005,7 @@ impl SystemDrawerView {
             .border_color(c.line)
             .gap(tokens.spacing.sm)
             .child(section_heading("跨设备 Git 同步", cx))
-            .child(kv_row("同步状态", status_text, false, cx))
             .child(kv_row("系统 Git", git_text, true, cx))
-            .child(kv_row("私有仓库", remote_text, true, cx))
-            .child(kv_row("分支", branch_text, true, cx))
             .child(kv_row("最近提交", last_commit, true, cx))
             .child(
                 h_flex()
@@ -1260,32 +3056,198 @@ impl SystemDrawerView {
             )
             .child(actions_bar);
 
+        if let Some(inputs) = self.inputs.as_ref() {
+            let base_cfg = sync.config.clone();
+            git_config_form = git_config_form
+                .child(
+                    v_flex()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(c.line)
+                        .pt(tokens.spacing.sm)
+                        .gap(tokens.spacing.xs)
+                        .child(field_label("私有 Git 仓库地址", cx))
+                        .child(ZpInput::new(
+                            "system-sync-remote-url",
+                            &inputs.sync_remote_url,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(tokens.spacing.xs)
+                                .child(field_label("同步分支", cx))
+                                .child(ZpInput::new("system-sync-branch", &inputs.sync_branch)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(tokens.spacing.xs)
+                                .child(field_label("设备名称", cx))
+                                .child(ZpInput::new(
+                                    "system-sync-device",
+                                    &inputs.sync_device_name,
+                                )),
+                        ),
+                )
+                .child(inline_switch_row(
+                    "system-sync-enabled-toggle",
+                    "启用跨设备同步",
+                    sync_enabled,
+                    cx.listener(|this, &next, _, cx| {
+                        this.sync_enabled_draft = Some(next);
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(inline_switch_row(
+                    "system-sync-prefs-toggle",
+                    "同步桌面端偏好",
+                    sync_prefs,
+                    cx.listener(|this, &next, _, cx| {
+                        this.sync_prefs_draft = Some(next);
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(inline_switch_row(
+                    "system-sync-agents-toggle",
+                    "同步受管 AGENTS.md",
+                    sync_agents,
+                    cx.listener(|this, &next, _, cx| {
+                        this.sync_agents_md_draft = Some(next);
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(inline_switch_row(
+                    "system-sync-secrets-toggle",
+                    "同步加密凭据",
+                    sync_secrets,
+                    cx.listener(|this, &next, _, cx| {
+                        this.sync_secrets_draft = Some(next);
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .child(
+                    h_flex().w_full().justify_end().child(
+                        ZpButton::new("system-sync-save-config")
+                            .primary()
+                            .small()
+                            .label("保存同步配置")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(inp) = this.inputs.as_ref() else {
+                                    return;
+                                };
+                                let mut next: SyncConfigDto = base_cfg.clone();
+                                next.enabled = this.sync_enabled_draft.unwrap_or(base_cfg.enabled);
+                                next.remote_url = inp.sync_remote_url.read(cx).value().to_string();
+                                next.branch = inp.sync_branch.read(cx).value().to_string();
+                                next.device_name =
+                                    inp.sync_device_name.read(cx).value().to_string();
+                                next.sync_desktop_prefs =
+                                    this.sync_prefs_draft.unwrap_or(base_cfg.sync_desktop_prefs);
+                                next.sync_agents_md =
+                                    this.sync_agents_md_draft.unwrap_or(base_cfg.sync_agents_md);
+                                next.sync_secrets =
+                                    this.sync_secrets_draft.unwrap_or(base_cfg.sync_secrets);
+                                this.store.update(cx, |s, cx| {
+                                    let _ = s.save_sync_config_flow(next, cx);
+                                });
+                            })),
+                    ),
+                );
+        }
+
+        // SSH 同步公钥展示与复制
+        let ssh_key_section = ssh_pubkey.map(|key| {
+            let key_copy = key.clone();
+            let store_copy = self.store.clone();
+            v_flex()
+                .id("system-sync-ssh-key")
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.md)
+                .border_b_1()
+                .border_color(c.line)
+                .gap(tokens.spacing.xs)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(section_heading("SSH 同步公钥", cx))
+                        .child(
+                            ZpButton::new("system-sync-copy-pubkey")
+                                .small()
+                                .label("复制公钥")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        key_copy.clone(),
+                                    ));
+                                    store_copy.update(cx, |s, cx| {
+                                        s.notify_system_toast(
+                                            "已复制 SSH 同步公钥",
+                                            StatusTone::Live,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                )
+                .child(
+                    OverflowTooltipText::new(
+                        "system-sync-pubkey-text",
+                        smart_truncate_path(&key, 54),
+                    )
+                    .full_text(key)
+                    .role(tokens.typography.mono)
+                    .color(c.ink_2)
+                    .w_full(),
+                )
+        });
+
+        // 逐文件冲突裁决（保留本机 / 采用远端）
         let conflicts_section = if sync.conflicts.is_empty() {
             None
         } else {
-            let mut conflicts_box = v_flex().id("system-sync-conflicts").w_full().child(
-                h_flex()
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .pt(tokens.spacing.lg)
-                    .pb(tokens.spacing.sm)
-                    .items_center()
-                    .gap(tokens.spacing.xs)
-                    .child(
-                        div()
-                            .size(tokens.layout.status_dot_size)
-                            .rounded(tokens.radius.full)
-                            .bg(c.err),
-                    )
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .text_color(c.err_fg)
-                            .zp_text(tokens.typography.headline, &fonts)
-                            .zp_tabular_nums()
-                            .child(format!("待处理冲突（{}）", sync.conflicts.len())),
-                    ),
-            );
+            let mut conflicts_box = v_flex()
+                .id("system-sync-conflicts")
+                .test_support()
+                .w_full()
+                .border_b_1()
+                .border_color(c.line)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .pt(tokens.spacing.lg)
+                        .pb(tokens.spacing.sm)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            div()
+                                .size(tokens.layout.status_dot_size)
+                                .rounded(tokens.radius.full)
+                                .bg(c.err),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.err_fg)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .zp_tabular_nums()
+                                .child(format!("待处理冲突（{}）", sync.conflicts.len())),
+                        ),
+                );
             for (ix, conflict) in sync.conflicts.into_iter().enumerate() {
                 let path_keep = conflict.path.clone();
                 let path_accept = conflict.path.clone();
@@ -1315,6 +3277,26 @@ impl SystemDrawerView {
                             .color(c.ink)
                             .w_full(),
                         )
+                        .when(!conflict.local_preview.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(format!("本机：{}", conflict.local_preview)),
+                            )
+                        })
+                        .when(!conflict.remote_preview.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(format!("远端：{}", conflict.remote_preview)),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .items_center()
@@ -1329,7 +3311,7 @@ impl SystemDrawerView {
                                     .on_click(
                                         move |_, _, cx| {
                                             store_keep.update(cx, |s, cx| {
-                                                s.sync_resolve(
+                                                s.sync_resolve_flow(
                                                     path_keep.clone(),
                                                     SyncResolutionChoice::KeepLocal,
                                                     cx,
@@ -1343,11 +3325,11 @@ impl SystemDrawerView {
                                         "system-sync-accept-{path_accept}"
                                     )))
                                     .small()
-                                    .label("采纳远端")
+                                    .label("采用远端")
                                     .on_click(
                                         move |_, _, cx| {
                                             store_accept.update(cx, |s, cx| {
-                                                s.sync_resolve(
+                                                s.sync_resolve_flow(
                                                     path_accept.clone(),
                                                     SyncResolutionChoice::AcceptRemote,
                                                     cx,
@@ -1362,12 +3344,148 @@ impl SystemDrawerView {
             Some(conflicts_box)
         };
 
+        // JSON 配置快照导出与粘贴导入
+        let mut snapshot_section = v_flex()
+            .id("system-sync-snapshot-section")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(section_heading("配置快照 JSON", cx))
+                    .child(
+                        ZpButton::new("system-sync-export-snapshot")
+                            .small()
+                            .label("导出快照 JSON")
+                            .on_click(move |_, _, cx| {
+                                store_export.update(cx, |s, cx| {
+                                    s.export_sync_snapshot(false, cx);
+                                });
+                            }),
+                    ),
+            );
+
+        if let Some(json) = exported_snapshot {
+            let json_copy = json.clone();
+            let store_copy_snap = self.store.clone();
+            let preview_snippet = json.lines().take(5).collect::<Vec<_>>().join("\n");
+            snapshot_section = snapshot_section.child(
+                v_flex()
+                    .id("system-sync-exported-preview")
+                    .test_support()
+                    .w_full()
+                    .p(tokens.spacing.sm)
+                    .bg(c.bench)
+                    .border_1()
+                    .border_color(c.line)
+                    .rounded(tokens.radius.sm)
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_2)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .child(preview_snippet),
+                    )
+                    .child(
+                        h_flex().w_full().justify_end().child(
+                            ZpButton::new("system-sync-copy-snapshot")
+                                .small()
+                                .label("复制快照 JSON")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        json_copy.clone(),
+                                    ));
+                                    store_copy_snap.update(cx, |s, cx| {
+                                        s.notify_system_toast(
+                                            "已复制配置快照 JSON",
+                                            StatusTone::Live,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                    ),
+            );
+        }
+
+        if let Some(inputs) = self.inputs.as_ref() {
+            snapshot_section = snapshot_section
+                .child(field_label("粘贴快照 JSON 导入", cx))
+                .child(
+                    div()
+                        .w_full()
+                        .zp_text(tokens.typography.mono, &fonts)
+                        .child(
+                            Textarea::new(&inputs.sync_import_json)
+                                .h(px_to_rems(96.0))
+                                .bordered(true)
+                                .appearance(true),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(match import_status {
+                            Some(Ok(msg)) => div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(c.ink_2)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(msg)
+                                .into_any_element(),
+                            Some(Err(err)) => div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(c.err_fg)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(err)
+                                .into_any_element(),
+                            None => div().into_any_element(),
+                        })
+                        .child(
+                            ZpButton::new("system-sync-import-snapshot")
+                                .small()
+                                .label("导入快照 JSON")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let Some(inp) = this.inputs.as_ref() else {
+                                        return;
+                                    };
+                                    let raw = inp.sync_import_json.read(cx).value().to_string();
+                                    let ok = this
+                                        .store
+                                        .update(cx, |s, cx| s.import_sync_snapshot(raw, cx))
+                                        .is_ok();
+                                    if ok {
+                                        let ed = inp.sync_import_json.clone();
+                                        ed.update(cx, |st, cx| st.set_value("", window, cx));
+                                    }
+                                })),
+                        ),
+                );
+        }
+
         v_flex()
             .id("system-section-sync")
             .w_full()
-            .child(summary)
+            .child(git_config_form)
+            .when_some(ssh_key_section, |this, el| this.child(el))
             .when_some(conflicts_section, |this, el| this.child(el))
+            .child(snapshot_section)
     }
+
+    // ========================================================================
+    // 分区 1：远程节点（SystemSection::Federation）
+    // ========================================================================
 
     fn render_federation_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -1377,7 +3495,10 @@ impl SystemDrawerView {
 
         let gw = model.gateway_status().cloned();
         let peers = model.peers().to_vec();
+        let api_keys = model.api_keys().to_vec();
+        let admin_keys = model.admin_keys().to_vec();
         let zones = model.zone_profiles().to_vec();
+        let issued_banner = model.issued_key_banner().cloned();
 
         let (local_id, local_zone, inference_addr) = match gw {
             Some(status) => (
@@ -1392,6 +3513,7 @@ impl SystemDrawerView {
             ),
         };
 
+        // 1. 本机节点信息
         let local_section = v_flex()
             .w_full()
             .px(tokens.spacing.xl)
@@ -1404,24 +3526,241 @@ impl SystemDrawerView {
             .child(kv_row("安全域", local_zone, false, cx))
             .child(kv_row("网关地址", inference_addr, true, cx));
 
+        // 2. 一次性签发密钥横幅（明文仅显示一次，提供显式复制与关闭）
+        let issued_banner_el = issued_banner.map(|banner| {
+            let kind_text = if banner.kind == "admin_key" {
+                "管理密钥"
+            } else {
+                "推理密钥"
+            };
+            let secret_copy = banner.secret.clone();
+            let store_copy = self.store.clone();
+            let store_dismiss = self.store.clone();
+            v_flex()
+                .id("system-issued-key-banner")
+                .test_support()
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.md)
+                .bg(c.warn_soft)
+                .border_b_1()
+                .border_color(c.warn_line)
+                .gap(tokens.spacing.xs)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.warn_fg)
+                                .zp_text(tokens.typography.name, &fonts)
+                                .child(format!("新签发{kind_text}（仅展示一次）")),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(c.ink_2)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(banner.label),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(c.ink)
+                        .zp_text(tokens.typography.mono, &fonts)
+                        .child(banner.secret),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            ZpButton::new("system-issued-key-copy")
+                                .primary()
+                                .small()
+                                .label("复制密钥")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        secret_copy.clone(),
+                                    ));
+                                    store_copy.update(cx, |s, cx| {
+                                        s.notify_system_toast(
+                                            "已复制密钥至剪贴板",
+                                            StatusTone::Live,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            ZpButton::new("system-issued-key-dismiss")
+                                .ghost()
+                                .small()
+                                .label("关闭提示")
+                                .on_click(move |_, _, cx| {
+                                    store_dismiss.update(cx, |s, cx| {
+                                        s.dismiss_issued_key_banner(cx);
+                                    });
+                                }),
+                        ),
+                )
+        });
+
+        // 3. 远程节点清单 + 添加/编辑表单
         let mut peers_section = v_flex().w_full().border_b_1().border_color(c.line).child(
             h_flex()
                 .w_full()
                 .px(tokens.spacing.xl)
                 .pt(tokens.spacing.lg)
                 .pb(tokens.spacing.sm)
-                .items_baseline()
-                .gap(tokens.spacing.xs)
-                .child(section_heading("远程节点", cx))
+                .items_center()
+                .justify_between()
+                .gap(tokens.spacing.sm)
                 .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .zp_tabular_nums()
-                        .child(peers.len().to_string()),
+                    h_flex()
+                        .items_baseline()
+                        .gap(tokens.spacing.xs)
+                        .child(section_heading("远程节点", cx))
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(peers.len().to_string()),
+                        ),
+                )
+                .child(
+                    ZpButton::new("system-peer-add-toggle")
+                        .small()
+                        .label(if self.peer_form_open && self.peer_editing_id.is_none() {
+                            "收起表单"
+                        } else {
+                            "添加远程节点"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.peer_form_open && this.peer_editing_id.is_none() {
+                                this.peer_form_open = false;
+                                cx.notify();
+                            } else {
+                                this.open_add_peer_form(window, cx);
+                            }
+                        })),
                 ),
         );
+
+        if self.peer_form_open
+            && let Some(inputs) = self.inputs.as_ref()
+        {
+            let zone_id_str = network_zone_id(self.peer_zone);
+            let zone_items = vec![
+                SegmentItem::new("local", "本机"),
+                SegmentItem::new("intranet", "内网"),
+                SegmentItem::new("external", "远端"),
+            ];
+            let submit_label = if self.peer_editing_id.is_some() {
+                "保存节点修改"
+            } else {
+                "保存远程节点"
+            };
+            peers_section = peers_section.child(
+                v_flex()
+                    .id("system-peer-form")
+                    .test_support()
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.md)
+                    .bg(c.bench)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xs)
+                            .child(field_label("节点名称", cx))
+                            .child(ZpInput::new("system-peer-name-input", &inputs.peer_name)),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xs)
+                            .child(field_label("推理端点 URL", cx))
+                            .child(ZpInput::new("system-peer-url-input", &inputs.peer_url)),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xs)
+                            .child(field_label("管理端点 URL（可选）", cx))
+                            .child(ZpInput::new(
+                                "system-peer-admin-url-input",
+                                &inputs.peer_admin_url,
+                            )),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xs)
+                            .child(field_label("访问密钥（推理 / 管理密钥）", cx))
+                            .child(ZpInput::new("system-peer-key-input", &inputs.peer_api_key)),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(field_label("安全域", cx))
+                            .child(
+                                SegmentedUnderline::new(
+                                    "system-peer-zone-select",
+                                    zone_items,
+                                    zone_id_str,
+                                )
+                                .on_select(cx.listener(
+                                    |this, id: &SharedString, _, cx| {
+                                        this.peer_zone = network_zone_from_id(id.as_ref());
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_end()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                ZpButton::new("system-peer-form-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("取消")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.peer_form_open = false;
+                                        this.peer_editing_id = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                ZpButton::new("system-peer-form-submit")
+                                    .primary()
+                                    .small()
+                                    .label(submit_label)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_peer_form(window, cx);
+                                    })),
+                            ),
+                    ),
+            );
+        }
 
         if peers.is_empty() {
             peers_section = peers_section.child(
@@ -1435,8 +3774,8 @@ impl SystemDrawerView {
         } else {
             let mut list = v_flex().w_full();
             for peer in peers {
+                let peer_clone = peer.clone();
                 let peer_id = peer.id.clone();
-                // 遵循 Status-Only Color Rule：静态在线为中性墨色，仅降级/不可达着色
                 let (health_label, health_fg, dot_color) = match peer.health {
                     PeerHealth::Online => ("在线", c.ink_2, None),
                     PeerHealth::Degraded => ("降级", c.warn_fg, Some(c.warn)),
@@ -1530,7 +3869,6 @@ impl SystemDrawerView {
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap(tokens.spacing.xs)
-                                        // 永久固定 6×6px 远程节点健康点槽位，零在线/降级横跳
                                         .child(
                                             div()
                                                 .size(px(6.0))
@@ -1585,13 +3923,24 @@ impl SystemDrawerView {
                                         .gap(tokens.spacing.xs)
                                         .child(
                                             ZpButton::new(SharedString::from(format!(
+                                                "system-peer-edit-{peer_id}"
+                                            )))
+                                            .ghost()
+                                            .small()
+                                            .label("编辑")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_edit_peer_form(&peer_clone, window, cx);
+                                            })),
+                                        )
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
                                                 "system-peer-probe-{peer_id}"
                                             )))
                                             .small()
                                             .label("测试连通")
                                             .on_click(move |_, _, cx| {
                                                 store_probe.update(cx, |s, cx| {
-                                                    s.probe_peer(id_probe.clone(), cx);
+                                                    s.probe_peer_flow(id_probe.clone(), cx);
                                                 });
                                             }),
                                         )
@@ -1617,13 +3966,355 @@ impl SystemDrawerView {
             peers_section = peers_section.child(list);
         }
 
-        let mut zones_section = v_flex().w_full().child(
+        // 4. 本机推理 API Key 与管理 Admin Key
+        let mut keys_section = v_flex().w_full().border_b_1().border_color(c.line).child(
             div()
                 .px(tokens.spacing.xl)
                 .pt(tokens.spacing.lg)
                 .pb(tokens.spacing.sm)
-                .child(section_heading("安全域策略", cx)),
+                .child(section_heading("本机推理与管理密钥", cx)),
         );
+
+        if let Some(inputs) = self.inputs.as_ref() {
+            keys_section = keys_section
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .pb(tokens.spacing.sm)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(div().flex_1().min_w_0().child(ZpInput::new(
+                            "system-create-api-key-input",
+                            &inputs.api_key_label,
+                        )))
+                        .child(
+                            ZpButton::new("system-create-api-key-btn")
+                                .small()
+                                .fixed_width(px(92.0))
+                                .label("创建推理密钥")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let Some(inp) = this.inputs.as_ref() else {
+                                        return;
+                                    };
+                                    let label = inp.api_key_label.read(cx).value().to_string();
+                                    let ok = this
+                                        .store
+                                        .update(cx, |s, cx| {
+                                            s.create_api_key_flow(
+                                                NewKeyRequest {
+                                                    label,
+                                                    ..NewKeyRequest::default()
+                                                },
+                                                cx,
+                                            )
+                                        })
+                                        .is_ok();
+                                    if ok {
+                                        let st = inp.api_key_label.clone();
+                                        st.update(cx, |i, cx| i.set_value("", window, cx));
+                                    }
+                                })),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .pb(tokens.spacing.md)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(div().flex_1().min_w_0().child(ZpInput::new(
+                            "system-create-admin-key-input",
+                            &inputs.admin_key_label,
+                        )))
+                        .child(
+                            ZpButton::new("system-create-admin-key-btn")
+                                .small()
+                                .fixed_width(px(92.0))
+                                .label("创建管理密钥")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let Some(inp) = this.inputs.as_ref() else {
+                                        return;
+                                    };
+                                    let label = inp.admin_key_label.read(cx).value().to_string();
+                                    let ok = this
+                                        .store
+                                        .update(cx, |s, cx| s.create_admin_key_flow(label, cx))
+                                        .is_ok();
+                                    if ok {
+                                        let st = inp.admin_key_label.clone();
+                                        st.update(cx, |i, cx| i.set_value("", window, cx));
+                                    }
+                                })),
+                        ),
+                );
+        }
+
+        for key in api_keys {
+            let key_id = key.id.clone();
+            let danger = DangerAction::RemoveApiKey { id: key_id.clone() };
+            let armed = model.is_danger_armed(&danger);
+            let store_rev = self.store.clone();
+            keys_section = keys_section.child(
+                h_flex()
+                    .id(SharedString::from(format!("system-apikey-row-{key_id}")))
+                    .w_full()
+                    .h(tokens.height.dense_row)
+                    .px(tokens.spacing.xl)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child(if key.label.is_empty() {
+                                        key_id.clone()
+                                    } else {
+                                        key.label
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(format!("推理密钥  {key_id}")),
+                            ),
+                    )
+                    .child(
+                        ZpButton::new(SharedString::from(format!("system-apikey-revoke-{key_id}")))
+                            .danger()
+                            .small()
+                            .fixed_width(px(84.0))
+                            .confirm_pending(armed)
+                            .label(if armed {
+                                "确认吊销"
+                            } else {
+                                "吊销密钥"
+                            })
+                            .on_click(move |_, _, cx| {
+                                store_rev.update(cx, |s, cx| {
+                                    s.trigger_danger_action(danger.clone(), cx);
+                                });
+                            }),
+                    ),
+            );
+        }
+
+        for key in admin_keys {
+            let key_id = key.id.clone();
+            let danger = DangerAction::RemoveAdminKey { id: key_id.clone() };
+            let armed = model.is_danger_armed(&danger);
+            let store_rev = self.store.clone();
+            keys_section = keys_section.child(
+                h_flex()
+                    .id(SharedString::from(format!("system-adminkey-row-{key_id}")))
+                    .w_full()
+                    .h(tokens.height.dense_row)
+                    .px(tokens.spacing.xl)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child(if key.label.is_empty() {
+                                        key_id.clone()
+                                    } else {
+                                        key.label
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(format!("管理密钥  {key_id}")),
+                            ),
+                    )
+                    .child(
+                        ZpButton::new(SharedString::from(format!(
+                            "system-adminkey-revoke-{key_id}"
+                        )))
+                        .danger()
+                        .small()
+                        .fixed_width(px(84.0))
+                        .confirm_pending(armed)
+                        .label(if armed {
+                            "确认吊销"
+                        } else {
+                            "吊销密钥"
+                        })
+                        .on_click(move |_, _, cx| {
+                            store_rev.update(cx, |s, cx| {
+                                s.trigger_danger_action(danger.clone(), cx);
+                            });
+                        }),
+                    ),
+            );
+        }
+
+        // 5. 安全域策略清单 + 添加/编辑/两段删除
+        let mut zones_section = v_flex().w_full().child(
+            h_flex()
+                .w_full()
+                .px(tokens.spacing.xl)
+                .pt(tokens.spacing.lg)
+                .pb(tokens.spacing.sm)
+                .items_center()
+                .justify_between()
+                .gap(tokens.spacing.sm)
+                .child(section_heading("安全域策略", cx))
+                .child(
+                    ZpButton::new("system-zone-add-toggle")
+                        .small()
+                        .label(if self.zone_form_open && self.zone_editing_id.is_none() {
+                            "收起表单"
+                        } else {
+                            "新增安全域策略"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.zone_form_open && this.zone_editing_id.is_none() {
+                                this.zone_form_open = false;
+                                cx.notify();
+                            } else {
+                                this.open_add_zone_form(window, cx);
+                            }
+                        })),
+                ),
+        );
+
+        if self.zone_form_open
+            && let Some(inputs) = self.inputs.as_ref()
+        {
+            zones_section = zones_section.child(
+                v_flex()
+                    .id("system-zone-form")
+                    .test_support()
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.md)
+                    .bg(c.bench)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xs)
+                            .child(field_label("策略名称", cx))
+                            .child(ZpInput::new("system-zone-label-input", &inputs.zone_label)),
+                    )
+                    .when(self.zone_editing_id.is_none(), |this| {
+                        this.child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(field_label("策略 ID（留空自动生成）", cx))
+                                .child(ZpInput::new("system-zone-id-input", &inputs.zone_id)),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .child(field_label("允许访问", cx))
+                            .child(
+                                ZpButton::new("system-zone-toggle-local")
+                                    .small()
+                                    .when(self.zone_allow_local, ZpButton::primary)
+                                    .when(!self.zone_allow_local, ZpButton::ghost)
+                                    .label("本机")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.zone_allow_local = !this.zone_allow_local;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                ZpButton::new("system-zone-toggle-intranet")
+                                    .small()
+                                    .when(self.zone_allow_intranet, ZpButton::primary)
+                                    .when(!self.zone_allow_intranet, ZpButton::ghost)
+                                    .label("内网")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.zone_allow_intranet = !this.zone_allow_intranet;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                ZpButton::new("system-zone-toggle-external")
+                                    .small()
+                                    .when(self.zone_allow_external, ZpButton::primary)
+                                    .when(!self.zone_allow_external, ZpButton::ghost)
+                                    .label("远端")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.zone_allow_external = !this.zone_allow_external;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xs)
+                            .child(field_label("环境标签（逗号分隔）", cx))
+                            .child(ZpInput::new("system-zone-envs-input", &inputs.zone_envs)),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_end()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                ZpButton::new("system-zone-form-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("取消")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.zone_form_open = false;
+                                        this.zone_editing_id = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                ZpButton::new("system-zone-form-submit")
+                                    .primary()
+                                    .small()
+                                    .label(if self.zone_editing_id.is_some() {
+                                        "保存策略修改"
+                                    } else {
+                                        "保存安全域策略"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.submit_zone_form(cx);
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
         if zones.is_empty() {
             zones_section = zones_section.child(
                 div()
@@ -1636,6 +4327,13 @@ impl SystemDrawerView {
         } else {
             let mut list = v_flex().w_full();
             for zone in zones {
+                let zone_clone = zone.clone();
+                let zone_id = zone.id.clone();
+                let danger = DangerAction::RemoveZoneProfile {
+                    id: zone_id.clone(),
+                };
+                let armed = model.is_danger_armed(&danger);
+                let store_del = self.store.clone();
                 let zones_desc = if zone.allowed_zones.is_empty() {
                     "不限安全域".to_string()
                 } else {
@@ -1647,7 +4345,7 @@ impl SystemDrawerView {
                 };
                 list = list.child(
                     h_flex()
-                        .id(SharedString::from(format!("system-zone-{}", zone.id)))
+                        .id(SharedString::from(format!("system-zone-{zone_id}")))
                         .w_full()
                         .h(tokens.height.dense_row)
                         .px(tokens.spacing.xl)
@@ -1657,25 +4355,67 @@ impl SystemDrawerView {
                         .justify_between()
                         .gap(tokens.spacing.sm)
                         .child(
-                            div()
+                            v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .text_color(c.ink)
-                                .zp_text(tokens.typography.control, &fonts)
-                                .child(if zone.label.is_empty() {
-                                    zone.id
-                                } else {
-                                    zone.label
-                                }),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(c.ink)
+                                        .zp_text(tokens.typography.control, &fonts)
+                                        .child(if zone.label.is_empty() {
+                                            zone_id.clone()
+                                        } else {
+                                            zone.label
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(zones_desc),
+                                ),
                         )
                         .child(
-                            div()
+                            h_flex()
                                 .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child(zones_desc),
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    ZpButton::new(SharedString::from(format!(
+                                        "system-zone-edit-{zone_id}"
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .label("编辑")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_edit_zone_form(&zone_clone, window, cx);
+                                    })),
+                                )
+                                .child(
+                                    ZpButton::new(SharedString::from(format!(
+                                        "system-zone-remove-{zone_id}"
+                                    )))
+                                    .danger()
+                                    .small()
+                                    .fixed_width(px(84.0))
+                                    .confirm_pending(armed)
+                                    .label(if armed {
+                                        "确认移除"
+                                    } else {
+                                        "移除策略"
+                                    })
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_del.update(cx, |s, cx| {
+                                                s.trigger_danger_action(danger.clone(), cx);
+                                            });
+                                        },
+                                    ),
+                                ),
                         ),
                 );
             }
@@ -1686,9 +4426,15 @@ impl SystemDrawerView {
             .id("system-section-federation")
             .w_full()
             .child(local_section)
+            .when_some(issued_banner_el, |this, el| this.child(el))
             .child(peers_section)
+            .child(keys_section)
             .child(zones_section)
     }
+
+    // ========================================================================
+    // 分区 5：应用更新（SystemSection::Updates）
+    // ========================================================================
 
     fn render_updates_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -1701,10 +4447,13 @@ impl SystemDrawerView {
             .map(|s| format!("v{}", s.version))
             .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
         let autostart = model.is_autostart_enabled();
+        let update_prefs = model.effective_update_prefs();
         let ota_state = model
             .ota()
             .map(|o| o.state.clone())
             .unwrap_or(UpdateState::Idle);
+        let storage = model.storage().cloned();
+        let install_info = model.install_info().cloned();
 
         let store_check = self.store.clone();
         let store_download = self.store.clone();
@@ -1712,8 +4461,12 @@ impl SystemDrawerView {
         let store_autostart = self.store.clone();
         let store_cache = self.store.clone();
         let store_daemon = self.store.clone();
+        let store_auto_check = self.store.clone();
+        let store_auto_dl = self.store.clone();
+        let prefs_for_check = update_prefs.clone();
+        let prefs_for_dl = update_prefs.clone();
 
-        // 静态健康态（UpToDate / Ready）使用中性色，绝不滥用 live；全部 7 态锁定 116px 按钮宽度
+        // 全部 7 态锁定 116px 按钮宽度，避免文案切换抖动
         let (ota_status_text, ota_tone, ota_action_el) = match ota_state {
             UpdateState::Idle => (
                 "尚未检查更新".to_string(),
@@ -1724,7 +4477,7 @@ impl SystemDrawerView {
                     .fixed_width(px(116.0))
                     .label("检查更新")
                     .on_click(move |_, _, cx| {
-                        store_check.update(cx, |s, cx| s.ota_check(cx));
+                        store_check.update(cx, |s, cx| s.ota_check_flow(cx));
                     })
                     .into_any_element(),
             ),
@@ -1746,7 +4499,7 @@ impl SystemDrawerView {
                     .fixed_width(px(116.0))
                     .label("重新检查")
                     .on_click(move |_, _, cx| {
-                        store_check.update(cx, |s, cx| s.ota_check(cx));
+                        store_check.update(cx, |s, cx| s.ota_check_flow(cx));
                     })
                     .into_any_element(),
             ),
@@ -1761,7 +4514,8 @@ impl SystemDrawerView {
                         .fixed_width(px(116.0))
                         .label("下载更新")
                         .on_click(move |_, _, cx| {
-                            store_download.update(cx, |s, cx| s.ota_download(offer.clone(), cx));
+                            store_download
+                                .update(cx, |s, cx| s.ota_download_flow(offer.clone(), cx));
                         })
                         .into_any_element(),
                 )
@@ -1785,7 +4539,7 @@ impl SystemDrawerView {
                     .fixed_width(px(116.0))
                     .label("重启并应用更新")
                     .on_click(move |_, _, cx| {
-                        store_restart.update(cx, |s, cx| s.ota_restart_and_apply(cx));
+                        store_restart.update(cx, |s, cx| s.ota_restart_and_apply_flow(cx));
                     })
                     .into_any_element(),
             ),
@@ -1797,7 +4551,7 @@ impl SystemDrawerView {
                     .fixed_width(px(116.0))
                     .label("重试检查")
                     .on_click(move |_, _, cx| {
-                        store_check.update(cx, |s, cx| s.ota_check(cx));
+                        store_check.update(cx, |s, cx| s.ota_check_flow(cx));
                     })
                     .into_any_element(),
             ),
@@ -1809,6 +4563,112 @@ impl SystemDrawerView {
             StatusTone::Warn => c.warn_fg,
             StatusTone::Err => c.err_fg,
         };
+
+        let storage_section = storage.map(|stats| {
+            let store_clear = self.store.clone();
+            v_flex()
+                .id("system-updates-storage")
+                .test_support()
+                .w_full()
+                .border_b_1()
+                .border_color(c.line)
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.lg)
+                .gap(tokens.spacing.sm)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(section_heading("本机存储占用", cx))
+                        .child(
+                            ZpButton::new("system-storage-clear-cache")
+                                .small()
+                                .label("清理缓存")
+                                .on_click(move |_, _, cx| {
+                                    store_clear.update(cx, |s, cx| s.clear_cache_flow(cx));
+                                }),
+                        ),
+                )
+                .child(kv_row("数据目录", stats.home_dir, true, cx))
+                .child(kv_row(
+                    "配置与数据",
+                    format_bytes(stats.source_bytes),
+                    true,
+                    cx,
+                ))
+                .child(kv_row(
+                    "可重建缓存",
+                    format_bytes(stats.cache_bytes),
+                    true,
+                    cx,
+                ))
+                .child(kv_row("运行日志", format_bytes(stats.logs_bytes), true, cx))
+                .child(kv_row(
+                    "运行态文件",
+                    format_bytes(stats.state_bytes),
+                    true,
+                    cx,
+                ))
+        });
+
+        let windows_install_section = install_info.map(|info| {
+            let store_fix = self.store.clone();
+            v_flex()
+                .id("system-windows-install")
+                .test_support()
+                .w_full()
+                .border_t_1()
+                .border_color(c.line)
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.lg)
+                .gap(tokens.spacing.sm)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(section_heading("Windows 快捷方式", cx))
+                        .child(
+                            ZpButton::new("system-windows-recreate-shortcuts")
+                                .small()
+                                .label("修复快捷方式")
+                                .on_click(move |_, _, cx| {
+                                    store_fix.update(cx, |s, cx| {
+                                        s.recreate_windows_shortcuts_flow(cx);
+                                    });
+                                }),
+                        ),
+                )
+                .child(kv_row(
+                    "安装目录",
+                    info.bin_dir.display().to_string(),
+                    true,
+                    cx,
+                ))
+                .child(kv_row(
+                    "桌面快捷方式",
+                    if info.desktop_shortcut_exists {
+                        "已创建"
+                    } else {
+                        "缺失"
+                    },
+                    false,
+                    cx,
+                ))
+                .child(kv_row(
+                    "开始菜单快捷方式",
+                    if info.start_menu_shortcut_exists {
+                        "已创建"
+                    } else {
+                        "缺失"
+                    },
+                    false,
+                    cx,
+                ))
+        });
 
         v_flex()
             .id("system-section-updates")
@@ -1826,7 +4686,8 @@ impl SystemDrawerView {
                             .pb(tokens.spacing.md)
                             .gap(tokens.spacing.sm)
                             .child(section_heading("客户端与网关版本", cx))
-                            .child(kv_row("当前版本", current_version, true, cx)),
+                            .child(kv_row("当前版本", current_version, true, cx))
+                            .child(kv_row("发布通道", "稳定版（Official）", false, cx)),
                     )
                     .child(
                         h_flex()
@@ -1847,8 +4708,69 @@ impl SystemDrawerView {
                                     .child(ota_status_text),
                             )
                             .child(ota_action_el),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(tokens.height.dense_row)
+                            .px(tokens.spacing.xl)
+                            .border_t_1()
+                            .border_color(c.line)
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child("自动检查更新"),
+                            )
+                            .child(
+                                Switch::new("system-ota-auto-check")
+                                    .small()
+                                    .checked(update_prefs.auto_check)
+                                    .accessibility_label("自动检查更新")
+                                    .on_change(move |&next, _, cx| {
+                                        let mut p: UpdatePreferences = prefs_for_check.clone();
+                                        p.auto_check = next;
+                                        store_auto_check.update(cx, |s, cx| {
+                                            s.set_update_prefs_flow(p, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(tokens.height.dense_row)
+                            .px(tokens.spacing.xl)
+                            .border_t_1()
+                            .border_color(c.line)
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child("自动下载已校验更新包"),
+                            )
+                            .child(
+                                Switch::new("system-ota-auto-download")
+                                    .small()
+                                    .checked(update_prefs.auto_download)
+                                    .accessibility_label("自动下载已校验更新包")
+                                    .on_change(move |&next, _, cx| {
+                                        let mut p: UpdatePreferences = prefs_for_dl.clone();
+                                        p.auto_download = next;
+                                        store_auto_dl.update(cx, |s, cx| {
+                                            s.set_update_prefs_flow(p, cx);
+                                        });
+                                    }),
+                            ),
                     ),
             )
+            .when_some(storage_section, |this, el| this.child(el))
             .child(
                 v_flex()
                     .w_full()
@@ -1934,7 +4856,9 @@ impl SystemDrawerView {
                                             .small()
                                             .label("清理缓存")
                                             .on_click(move |_, _, cx| {
-                                                store_cache.update(cx, |s, cx| s.clear_cache(cx));
+                                                store_cache.update(cx, |s, cx| {
+                                                    s.clear_cache_flow(cx);
+                                                });
                                             }),
                                     )
                                     .child(
@@ -1950,11 +4874,14 @@ impl SystemDrawerView {
                             ),
                     ),
             )
+            .when_some(windows_install_section, |this, el| this.child(el))
     }
 }
 
 impl Render for SystemDrawerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_inputs(window, cx);
+
         let active_section = self.active_section(cx);
         let closing = active_section.is_none();
         let section = match active_section {
@@ -1967,6 +4894,10 @@ impl Render for SystemDrawerView {
                 None => return div().id("system-drawer-closed").into_any_element(),
             },
         };
+
+        if !closing {
+            self.sync_section_inputs(section, window, cx);
+        }
 
         // 仅在网络分区且 1.4s live 褪色尚在进行时通过 request_animation_frame 驱动逐帧褪回（零后台定时任务）
         if !closing && section == SystemSection::Network {
@@ -2044,6 +4975,35 @@ fn network_mode_label(mode: &str) -> &'static str {
     }
 }
 
+fn network_zone_id(zone: NetworkZone) -> &'static str {
+    match zone {
+        NetworkZone::Local => "local",
+        NetworkZone::Intranet => "intranet",
+        NetworkZone::External | _ => "external",
+    }
+}
+
+fn network_zone_from_id(id: &str) -> NetworkZone {
+    match id {
+        "local" => NetworkZone::Local,
+        "intranet" => NetworkZone::Intranet,
+        _ => NetworkZone::External,
+    }
+}
+
+fn format_field_default(default: Option<&Value>) -> String {
+    match default {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        Some(other) => other.to_string(),
+    }
+}
+
 fn truncate_sha(sha: &str) -> String {
     if sha.len() <= 16 {
         sha.to_string()
@@ -2070,6 +5030,47 @@ fn section_heading(title: impl Into<SharedString>, cx: &App) -> impl IntoElement
         .text_color(c.ink)
         .zp_text(tokens.typography.headline, &fonts)
         .child(title.into())
+}
+
+fn field_label(label: &'static str, cx: &App) -> impl IntoElement {
+    let tokens = zp_tokens(cx);
+    let c = tokens.colors;
+    let fonts = zp_fonts(cx);
+    div()
+        .whitespace_nowrap()
+        .text_color(c.ink_3)
+        .zp_text(tokens.typography.label, &fonts)
+        .child(label)
+}
+
+fn inline_switch_row(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let tokens = zp_tokens(cx);
+    let c = tokens.colors;
+    let fonts = zp_fonts(cx);
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(tokens.spacing.sm)
+        .child(
+            div()
+                .text_color(c.ink_2)
+                .zp_text(tokens.typography.control, &fonts)
+                .child(label),
+        )
+        .child(
+            Switch::new(id)
+                .small()
+                .checked(checked)
+                .accessibility_label(label)
+                .on_change(on_change),
+        )
 }
 
 fn kv_row(
@@ -2186,14 +5187,13 @@ fn hub_toggle_row(
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::AppContext as _;
     use tokio::sync::mpsc::unbounded_channel;
     use zenpie_api::{CapabilityDiff, LogFileInfo, PeerInfo, PluginUpdateDiff, ZoneProfile};
 
     use super::*;
     use crate::demo::DemoMode;
     use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
-    use crate::session::{Command, Update};
+    use crate::session::{Command, IssuedKeyBanner, Update};
     use crate::theme::apply_theme;
     use crate::tokens::ThemeMode;
     use crate::ui::shell::NavTab;
@@ -2203,13 +5203,33 @@ mod tests {
         assert_eq!(SystemSection::ALL.len(), 6);
         for section in SystemSection::ALL {
             assert_eq!(section_from_id(section.id()), Some(section));
-            assert!(!section_short_label(section).is_empty());
+            let short = section_short_label(section);
+            assert!(!short.is_empty());
+            assert!(!short.contains("联邦"));
+            assert!(!short.contains("对等节点"));
+            assert!(!section.label().contains("联邦"));
+            assert!(!section.label().contains("对等节点"));
         }
+        assert_eq!(section_short_label(SystemSection::Federation), "远程节点");
+        assert_eq!(SystemSection::Federation.label(), "远程节点");
         assert_eq!(format_bytes(512), "512B");
         assert_eq!(format_bytes(2048), "2.0KB");
         assert_eq!(format_bytes(2 * 1024 * 1024), "2.0MB");
         assert_eq!(truncate_sha("abcdef1234567890fedcba"), "abcdef12…fedcba");
         assert!(!env!("CARGO_PKG_VERSION").is_empty());
+    }
+
+    #[test]
+    fn system_drawer_source_contains_zero_forbidden_terminology() {
+        // 仅检查 UI 生产代码段（测试模块之前），防止旧术语或裸色值回归
+        let src = include_str!("system_drawer.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        for forbidden in ["节点联邦", "对等节点", "联邦", "备援"] {
+            assert!(
+                !prod.contains(forbidden),
+                "system_drawer.rs 生产代码禁止出现旧术语：{forbidden}"
+            );
+        }
     }
 
     #[gpui_kit::test]
@@ -2236,11 +5256,12 @@ mod tests {
                 window.draw(cx).clear(cx);
             }
 
-            // 插件分区：切换内置 MCP / Skills Hub 开关
+            // 插件分区：切换内置 MCP / Skills Hub 开关 + 打开声明式插件设置面板
             store.update(cx, |s, cx| {
                 s.open_system_drawer(SystemSection::Plugins, cx);
                 s.set_mcp_enabled(false, cx);
                 s.set_skills_enabled(false, cx);
+                s.open_plugin_ui_panel("middleware-redact".into(), cx);
             });
             assert!(!store.read(cx).model().is_mcp_enabled());
             assert!(!store.read(cx).model().is_skills_enabled());
@@ -2265,6 +5286,26 @@ mod tests {
             );
             window.draw(cx).clear(cx);
 
+            // 远程节点分区：展开添加节点与安全域策略表单并渲染
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Federation, cx);
+                s.create_api_key_flow(
+                    NewKeyRequest {
+                        label: "测试推理密钥".into(),
+                        ..NewKeyRequest::default()
+                    },
+                    cx,
+                )
+                .expect("create api key");
+            });
+            view.update(cx, |v, cx| {
+                v.open_add_peer_form(window, cx);
+                v.open_add_zone_form(window, cx);
+            });
+            window.draw(cx).clear(cx);
+            store.update(cx, |s, cx| s.dismiss_issued_key_banner(cx));
+            window.draw(cx).clear(cx);
+
             // 关闭抽屉
             store.update(cx, |s, cx| s.close_system_drawer(cx));
             assert_eq!(view.read(cx).active_section(cx), None);
@@ -2286,7 +5327,6 @@ mod tests {
         let store =
             cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
 
-        // 注入插件清单、Stage 0 权限 Diff 审批模型、日志文件、尾部内容、远程节点与安全域
         let approval = ApprovalDialogModel::from_diff(
             PluginUpdateDiff {
                 id: "provider-extra".into(),
@@ -2342,6 +5382,14 @@ mod tests {
             .send(Update::Approval(approval))
             .expect("send approval");
         upd_tx
+            .send(Update::IssuedKey(IssuedKeyBanner {
+                kind: "api_key".into(),
+                id: "key_live_01".into(),
+                label: "CI Runner".into(),
+                secret: "zp_live_secret_once_only".into(),
+            }))
+            .expect("send issued key banner");
+        upd_tx
             .send(Update::LogFiles(vec![LogFileInfo {
                 name: "zenpied.log".into(),
                 path: "~/.zenpie/logs/zenpied.log".into(),
@@ -2352,7 +5400,9 @@ mod tests {
         upd_tx
             .send(Update::LogTail {
                 file: "zenpied.log".into(),
-                content: "2026-12-09 INFO zenpied ready\n".into(),
+                content:
+                    "2026-12-09 INFO zenpied ready\n2026-12-09 WARN retry\n2026-12-09 ERROR fail\n"
+                        .into(),
             })
             .expect("send log tail");
         upd_tx
@@ -2388,7 +5438,7 @@ mod tests {
             }
 
             // 确认 Stage 0 权限审批应发出 Command::ConfirmApply
-            store.update(cx, |s, cx| s.confirm_plugin_approval(cx));
+            store.update(cx, |s, cx| s.apply_plugin_approval_flow(cx));
             assert!(store.read(cx).model().pending_approval().is_none());
             window.draw(cx).clear(cx);
         });
@@ -2504,5 +5554,256 @@ mod tests {
             );
         })
         .expect("ready ota width check");
+    }
+
+    #[gpui_kit::test]
+    async fn system_drawer_exercises_issued_key_banner_sync_snapshot_and_log_filter_in_window(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::WorstCase, NavTab::Workbench, cx));
+        let store_win = store.clone();
+        let (handle, _view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(520.0), px(760.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_, cx| cx.new(|cx| SystemDrawerView::new(store_win, cx)),
+                )
+            })
+            .await
+            .expect("open SystemDrawerView window");
+
+        cx.update_window(handle, |_, window, cx| {
+            // 1. 远程节点：创建推理密钥 -> 显示一次性横幅 -> 关闭横幅
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Federation, cx);
+                s.create_api_key_flow(
+                    NewKeyRequest {
+                        label: "本地测试密钥".into(),
+                        ..NewKeyRequest::default()
+                    },
+                    cx,
+                )
+                .expect("create key");
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("system-issued-key-banner").is_some());
+
+            store.update(cx, |s, cx| s.dismiss_issued_key_banner(cx));
+            window.render_frame(cx);
+            assert!(window.try_find("system-issued-key-banner").is_none());
+
+            // 2. 跨设备同步：导出 JSON 快照 + 冲突裁决
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Sync, cx);
+                s.export_sync_snapshot(false, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("system-sync-exported-preview").is_some());
+            assert!(window.try_find("system-sync-conflicts").is_some());
+
+            store.update(cx, |s, cx| {
+                s.sync_resolve_flow(
+                    "gateway/router.json".into(),
+                    SyncResolutionChoice::KeepLocal,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("system-sync-conflicts").is_none());
+
+            // 3. 插件管理：触发远端目录安装预览 -> 出现 Stage 0 审批卡 -> 确认后关闭
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Plugins, cx);
+                s.preview_plugin_install_flow(
+                    "observer-otlp".into(),
+                    Some("official".into()),
+                    PluginHost::Gateway,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find("system-approval-panel-observer-otlp")
+                    .is_some()
+            );
+
+            store.update(cx, |s, cx| s.apply_plugin_approval_flow(cx));
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find("system-approval-panel-observer-otlp")
+                    .is_none()
+            );
+
+            // 4. 运行日志：级别过滤 + 关键词过滤
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Logs, cx);
+                s.set_log_level_filter(Some("ERROR".into()), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("system-log-line", 0usize)).is_some());
+            assert!(window.try_find(("system-log-line", 1usize)).is_none());
+
+            // 5. 应用更新：无 install_info 时不显示 Windows 快捷方式分区，存在 storage 时显示存储统计
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Updates, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("system-updates-storage").is_some());
+            assert!(window.try_find("system-windows-install").is_none());
+        })
+        .expect("interactive window assertions");
+    }
+
+    #[gpui_kit::test]
+    async fn system_drawer_submits_peer_and_zone_forms_and_renders_windows_shortcuts_when_present(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
+
+        use crate::win_install::InstallInfo;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Dark, cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+        let store_win = store.clone();
+        let (handle, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(520.0), px(760.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_, cx| cx.new(|cx| SystemDrawerView::new(store_win, cx)),
+                )
+            })
+            .await
+            .expect("open SystemDrawerView window");
+
+        cx.update_window(handle, |_, window, cx| {
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Federation, cx);
+            });
+            window.render_frame(cx);
+
+            // 打开并提交远程节点表单
+            view.update(cx, |v, cx| {
+                v.open_add_peer_form(window, cx);
+                let inputs = v.inputs.as_ref().expect("inputs initialized");
+                let name = inputs.peer_name.clone();
+                let url = inputs.peer_url.clone();
+                let key = inputs.peer_api_key.clone();
+                name.update(cx, |i, cx| i.set_value("新加坡节点", window, cx));
+                url.update(cx, |i, cx| {
+                    i.set_value("https://sg.example.com:3625", window, cx)
+                });
+                key.update(cx, |i, cx| i.set_value("zp_sg_secret", window, cx));
+                v.submit_peer_form(window, cx);
+            });
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .peers()
+                    .iter()
+                    .any(|p| p.name == "新加坡节点")
+            );
+
+            // 打开并提交安全域策略表单
+            view.update(cx, |v, cx| {
+                v.open_add_zone_form(window, cx);
+                let inputs = v.inputs.as_ref().expect("inputs initialized");
+                let label = inputs.zone_label.clone();
+                let envs = inputs.zone_envs.clone();
+                label.update(cx, |i, cx| i.set_value("研发隔离域", window, cx));
+                envs.update(cx, |i, cx| i.set_value("研发, 沙盒", window, cx));
+                v.submit_zone_form(cx);
+            });
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .zone_profiles()
+                    .iter()
+                    .any(|z| z.label == "研发隔离域")
+            );
+            window.render_frame(cx);
+        })
+        .expect("peer and zone form checks");
+
+        // 注入 install_info（通过 Live 通道）验证 Windows 快捷方式修复区渲染
+        let (cmd_tx, _cmd_rx) = unbounded_channel::<Command>();
+        let (upd_tx, upd_rx) = unbounded_channel::<Update>();
+        let live_store =
+            cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
+        upd_tx
+            .send(Update::InstallInfo(InstallInfo {
+                bin_dir: std::path::PathBuf::from("C:/Users/demo/.zenpie/bin"),
+                installed_exe: std::path::PathBuf::from(
+                    "C:/Users/demo/.zenpie/bin/zenpie-desktop.exe",
+                ),
+                current_exe: None,
+                running_from_install_dir: true,
+                installed_exe_exists: true,
+                installed_daemon_exists: true,
+                desktop_shortcut: None,
+                desktop_shortcut_exists: false,
+                start_menu_shortcut: None,
+                start_menu_shortcut_exists: true,
+                portable_override: false,
+            }))
+            .expect("send install info");
+        cx.run_until_parked();
+
+        let live_store_win = live_store.clone();
+        let (live_handle, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(520.0), px(760.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_, cx| cx.new(|cx| SystemDrawerView::new(live_store_win, cx)),
+                )
+            })
+            .await
+            .expect("open live SystemDrawerView window");
+
+        cx.update_window(live_handle, |_, window, cx| {
+            live_store.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Updates, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("system-windows-install").is_some());
+        })
+        .expect("windows install section check");
     }
 }
