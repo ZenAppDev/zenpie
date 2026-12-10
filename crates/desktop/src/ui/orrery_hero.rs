@@ -10,38 +10,39 @@
 //! - `reduced_motion` 下完全静止且停止调度 `on_next_frame`，静态零 CPU 占用。
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::component::IconName;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
-    App, BorderStyle, Bounds, Context, EventEmitter, Font, FontWeight, Hitbox, HitboxBehavior,
-    Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, PathBuilder, Pixels, Point, Render, Rgba, SharedString, Styled,
-    TestSupportExt as _, TextAlign, TextRun, Window, canvas, div, fill, font, outline, point, px,
-    size,
+    App, BorderStyle, Bounds, BoxShadow, Context, EventEmitter, Font, FontWeight, Hitbox,
+    HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Point, Render, Rgba, ShapedLine,
+    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, TextAlign, TextRun,
+    Window, canvas, div, fill, font, outline, point, px, size,
 };
 
 use crate::orrery::{
-    CameraPose, CorePointProjected, CubicBezier2D, HitRegion, HitTarget, MatrixDot, NodeStatus,
+    CameraPose, CubicBezier2D, HitRegion, HitTarget, MatrixDot, NodeStatus,
     OPERATIONAL_SLAB_WIDTH_PX, OrreryFrame, OrreryPalette, OrrerySimulation, ProjectedAgent,
     ProjectedPool, ProjectedRoute, ProjectedTool, RgbaColor, RingId, RingSnapshot, RouteRequest,
-    Vec2, VernierSpring, snap_to_device_pixel, vernier_metrics,
+    Vec2, VernierSpring, ring_point_3d, snap_to_device_pixel, vernier_metrics,
 };
 use crate::theme::{FontFamilies, zp_fonts, zp_mode, zp_tokens};
-use crate::tokens::{ColorTokens, DesignTokens, ThemeMode};
-use crate::ui::components::ZpButton;
+use crate::tokens::{ColorTokens, DesignTokens, ThemeMode, px_to_rems};
 
 /// 默认游标刻度尺上限（TPS）。实际读数超过此值时自动温和扩容，保证指针不过界裁切。
 const DEFAULT_TPS_SCALE_MAX: f64 = 200.0;
 
-/// 游标刻度尺总刻度数（31 格 × 4px 步距 - 2.5px = 121.5px，稳妥落入 176px 实面内）。
-const VERNIER_TICK_COUNT: usize = 31;
+/// 游标刻度尺总刻度数（24 格，每 6 格一主刻度，总宽 93.5px 稳妥落入 176px 实面内）。
+const VERNIER_TICK_COUNT: usize = 24;
 
-/// 游标刻度尺主刻度间隔（每 5 格一主刻度）。
-const VERNIER_MAJOR_EVERY: usize = 5;
+/// 游标刻度尺主刻度间隔（每 6 格一主刻度）。
+const VERNIER_MAJOR_EVERY: usize = 6;
 
 /// 展开态底部最多展示的真实调用记录条数。
 const MAX_RECENT_CALLS_DISPLAY: usize = 3;
@@ -49,14 +50,20 @@ const MAX_RECENT_CALLS_DISPLAY: usize = 3;
 /// 单帧时间增量安全上限（秒），避免系统休眠恢复时产生巨幅跳变。
 const MAX_FRAME_DT_SECS: f64 = 0.10;
 
-/// 椭圆背景视场分级层数（纯色同心椭圆带，零模糊/零光晕）。
-const BACKDROP_ELLIPSE_BANDS: usize = 14;
+/// 椭圆背景视场分级层数（36 层纯色同心椭圆带，消除深色模式椭圆形色带，零模糊/零光晕）。
+const BACKDROP_ELLIPSE_BANDS: usize = 36;
 
-/// 环弧分段批次数量（用于按前后景深 `ring-back / ring-mid / ring-front` 分级描边）。
-const RING_ARC_SEGMENTS: usize = 48;
+/// 环弧几何分段数量（180 段平滑三维椭圆弧 + 连续景深透明度）。
+const RING_ARC_SEGMENTS: usize = 180;
+
+/// 单半球环弧透明度分级桶数（18 档连续渐变，单档步进 < 0.02 alpha，零跳变且高帧率合批）。
+const RING_DEPTH_BUCKETS: usize = 18;
 
 /// 三次贝塞尔曲线拟合四分之一圆/椭圆的经典控制点系数 `4/3 * (√2 - 1)`。
 const ELLIPSE_KAPPA: f64 = 0.552_284_749_830_793_6;
+
+/// 画布排版文字缓存上限（防止极端动态文本无限增长）。
+const MAX_TEXT_CACHE_ENTRIES: usize = 256;
 
 type StringCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type PoseCallback = Rc<dyn Fn(CameraPose, &mut Window, &mut App)>;
@@ -82,12 +89,16 @@ pub struct OrreryCallRecord {
     pub id: SharedString,
     /// 发起请求的 Agent 名称。
     pub agent_label: SharedString,
-    /// 命中的模型密钥池名称。
+    /// 命中的模型或工具名称。
     pub pool_label: SharedString,
     /// 真实耗时（毫秒）。
     pub latency_ms: u64,
     /// 对象级状态色语义。
     pub status: NodeStatus,
+    /// 可选真实触发时间戳（`HH:MM:SS` 格式，缺省时显示 `—`）。
+    pub timestamp: Option<SharedString>,
+    /// 是否为工具星点调用（为 `true` 时目标列以 `live` 色标出）。
+    pub is_tool: bool,
 }
 
 impl OrreryCallRecord {
@@ -106,13 +117,42 @@ impl OrreryCallRecord {
             pool_label: pool_label.into(),
             latency_ms,
             status,
+            timestamp: None,
+            is_tool: false,
         }
+    }
+
+    /// 附加真实触发时间戳（如 `"13:02:15"`）。
+    #[must_use]
+    pub fn with_timestamp(mut self, timestamp: impl Into<SharedString>) -> Self {
+        self.timestamp = Some(timestamp.into());
+        self
+    }
+
+    /// 标记是否为外环工具调用。
+    #[must_use]
+    pub fn with_is_tool(mut self, is_tool: bool) -> Self {
+        self.is_tool = is_tool;
+        self
     }
 }
 
-/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵缓冲区，零每帧堆分配）。
+/// 画布排版文字缓存键（避免 60–120Hz 逐帧重复二分 `shape_line`）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TextCacheKey {
+    text: String,
+    max_width_px: i32,
+    family_tag: u8,
+    font_size_tenths: i32,
+    weight_num: u16,
+    color_rgba_bits: u32,
+    scale_hundredths: i32,
+}
+
+/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵缓冲区与排版文字缓存）。
 struct CanvasSharedState {
     dot_buffer: Vec<MatrixDot>,
+    text_cache: HashMap<TextCacheKey, ShapedLine>,
     last_bounds: Bounds<Pixels>,
     last_hit_regions: Vec<HitRegion>,
     last_viewport_width: f64,
@@ -122,6 +162,7 @@ impl Default for CanvasSharedState {
     fn default() -> Self {
         Self {
             dot_buffer: Vec::with_capacity(4096),
+            text_cache: HashMap::with_capacity(64),
             last_bounds: Bounds::default(),
             last_hit_regions: Vec::new(),
             last_viewport_width: 1200.0,
@@ -139,6 +180,9 @@ struct GaugeSnapshot {
     formatted_tps: String,
     vernier_ratio: f64,
     tip_is_live: bool,
+    is_degraded: bool,
+    ttft_ms: Option<u64>,
+    key_counts: Option<(usize, usize)>,
     morph_m: f64,
     labels_opacity: f64,
     recent_calls: Vec<OrreryCallRecord>,
@@ -152,6 +196,8 @@ pub struct OrreryHeroView {
     base_tps: f64,
     preview_tps: Option<f64>,
     tps_scale_max: f64,
+    ttft_ms: Option<u64>,
+    key_counts: Option<(usize, usize)>,
     recent_calls: Vec<OrreryCallRecord>,
     hovered_target: Option<HitTarget>,
     reduced_motion_override: Option<bool>,
@@ -201,6 +247,8 @@ impl OrreryHeroView {
             base_tps: 0.0,
             preview_tps: None,
             tps_scale_max: DEFAULT_TPS_SCALE_MAX,
+            ttft_ms: None,
+            key_counts: None,
             recent_calls: Vec::new(),
             hovered_target: None,
             reduced_motion_override: override_flag,
@@ -329,6 +377,58 @@ impl OrreryHeroView {
         calls.truncate(MAX_RECENT_CALLS_DISPLAY);
         self.recent_calls = calls;
         cx.notify();
+    }
+
+    /// 更新左侧仪表展示的真实首字延迟（ms）；传入 `None` 时回退到最近调用记录或显示 `—`。
+    pub fn set_ttft_ms(&mut self, ttft_ms: Option<u64>, cx: &mut Context<Self>) {
+        if self.ttft_ms != ttft_ms {
+            self.ttft_ms = ttft_ms;
+            cx.notify();
+        }
+    }
+
+    /// 更新左侧仪表展示的可用密钥与总密钥计数（`available / total`）；未设置时由激活密钥池自动推导。
+    pub fn set_key_counts(&mut self, available: usize, total: usize, cx: &mut Context<Self>) {
+        let next = Some((available, total));
+        if self.key_counts != next {
+            self.key_counts = next;
+            cx.notify();
+        }
+    }
+
+    /// 清除显式密钥计数覆盖，恢复由已同步场景自动聚合。
+    pub fn clear_key_counts(&mut self, cx: &mut Context<Self>) {
+        if self.key_counts.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 更新指定 Agent 在天体仪上的对象级状态色（如冲突 `Err`、待同步 `Warn`）。
+    pub fn set_agent_status(&mut self, agent_id: &str, status: NodeStatus, cx: &mut Context<Self>) {
+        self.simulation.set_agent_status(agent_id, status);
+        cx.notify();
+    }
+
+    /// 批量替换 Agent 在天体仪上的对象级状态色映射。
+    pub fn set_agent_statuses(
+        &mut self,
+        statuses: HashMap<String, NodeStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        self.simulation.set_agent_statuses(statuses);
+        cx.notify();
+    }
+
+    /// 读取当前显式设置的首字延迟（ms）。
+    #[must_use]
+    pub fn ttft_ms(&self) -> Option<u64> {
+        self.ttft_ms
+    }
+
+    /// 读取当前显式设置的密钥计数 `(available, total)`。
+    #[must_use]
+    pub fn key_counts(&self) -> Option<(usize, usize)> {
+        self.key_counts
     }
 
     /// 切换镜头姿态（收起 360ms / 展开 440ms，`ease-drawer`；不改变 TPS 读数，指针保持静止）。
@@ -531,6 +631,9 @@ impl OrreryHeroView {
                     cb(&tool_id, window, cx);
                 }
             }
+            HitTarget::Core => {
+                self.toggle_pose(window, cx);
+            }
         }
     }
 
@@ -620,6 +723,23 @@ impl Render for OrreryHeroView {
                         let tip_is_live = view.tps_spring.target() > 0.0
                             || !view.tps_spring.is_settled()
                             || view.simulation.active_route_count() > 0;
+                        let is_degraded = prepaint
+                            .frame
+                            .pools
+                            .iter()
+                            .any(|p| matches!(p.status, NodeStatus::Warn | NodeStatus::Err));
+                        let derived_keys = if prepaint.frame.pools.is_empty() {
+                            None
+                        } else {
+                            let avail: usize =
+                                prepaint.frame.pools.iter().map(|p| p.available_keys).sum();
+                            let total: usize =
+                                prepaint.frame.pools.iter().map(|p| p.total_keys).sum();
+                            (total > 0).then_some((avail, total))
+                        };
+                        let ttft_ms = view
+                            .ttft_ms
+                            .or_else(|| view.recent_calls.first().map(|r| r.latency_ms));
                         GaugeSnapshot {
                             formatted_tps: format_tps_readout(&view.tps_spring),
                             vernier_ratio: view.tps_spring.normalized_ratio(
@@ -628,6 +748,9 @@ impl Render for OrreryHeroView {
                                 false,
                             ),
                             tip_is_live,
+                            is_degraded,
+                            ttft_ms,
+                            key_counts: view.key_counts.or(derived_keys),
                             morph_m: prepaint.frame.morph_m,
                             labels_opacity: prepaint.frame.labels_opacity,
                             recent_calls: view.recent_calls.clone(),
@@ -635,49 +758,116 @@ impl Render for OrreryHeroView {
                         }
                     };
 
-                    // 1. 椭圆视场底色（纯色分层椭圆，零光晕/零模糊）
+                    // 1. 椭圆视场底色（36 层纯色平滑椭圆带，零光晕/零模糊/零深色条带）
                     paint_void_backdrop(bounds, &palette, window);
 
-                    // 2. 10px 测量点阵 + 操作态左侧 176px 实面与 132px 半色调过渡带
+                    // 2. 10px 测量点阵 + 零切缝半色调过渡带（100% 不透明 slab 方格 10px -> 0px）
                     {
                         let state = shared_paint.borrow();
                         paint_dot_matrix_and_halftone(
                             bounds,
                             &state.dot_buffer,
-                            prepaint.frame.morph_m,
+                            prepaint.frame.plate_x,
                             &palette,
                             &tokens.colors,
                             window,
                         );
                     }
 
-                    // 3. 三环后半段（depth < 0：在 ZenPie 核心之后）
-                    paint_rings_half(bounds.origin, &prepaint.frame, &palette, false, window);
-
-                    // 4. 纪元对齐线（经度差 ≤ 3° 时出现）
-                    paint_alignments(bounds.origin, &prepaint.frame, &palette, window);
-
-                    // 5. 水平入口与出口导管曲线（Agent → ZenPie 入口，ZenPie 出口 → 模型池）
-                    paint_conduits(
+                    // 3. 三环后半段（depth < 0：三维倾角 180 段平滑景深 + 360 粒子带）
+                    paint_rings_half(
                         bounds.origin,
                         &prepaint.frame,
-                        &palette,
+                        mode,
                         &tokens.colors,
+                        false,
                         window,
                     );
 
-                    // 6. ZenPie 点云核心（无圆盘底座、无徽章、无环绕星环）
-                    paint_core_point_cloud(
+                    // 4. 西侧子午弧（锚定本机 Agent）
+                    paint_west_meridian(
                         bounds.origin,
-                        &prepaint.frame.core_points,
+                        &prepaint.frame,
+                        mode,
                         &tokens.colors,
                         window,
                     );
 
-                    // 7. 三环前半段（depth >= 0：在 ZenPie 核心之前）
-                    paint_rings_half(bounds.origin, &prepaint.frame, &palette, true, window);
+                    // 5. 水平入口与出口导管曲线（活跃 Agent → Core → 活跃 Pool 脊梁线醒目，其余隐退）
+                    paint_conduits(bounds.origin, &prepaint.frame, mode, &tokens.colors, window);
 
-                    // 8. 在途连续请求路由光点与拖尾
+                    // 6. ZenPie 4-Path 折面点云核心（2 暗面 + 2 实面 + 对角高光带 + :3625 端口读数）
+                    let mut state = shared_paint.borrow_mut();
+                    paint_core_point_cloud(
+                        bounds,
+                        &prepaint.frame,
+                        &palette,
+                        &tokens,
+                        &fonts,
+                        prepaint.scale_factor,
+                        &mut state.text_cache,
+                        window,
+                        cx,
+                    );
+
+                    // 7. 三环前半段（depth >= 0）与纪元对齐线
+                    paint_rings_half(
+                        bounds.origin,
+                        &prepaint.frame,
+                        mode,
+                        &tokens.colors,
+                        true,
+                        window,
+                    );
+                    paint_alignments(bounds.origin, &prepaint.frame, mode, &tokens.colors, window);
+
+                    // 8. 外环工具星点与渐细衍射星芒（II / III 环黄金角 + textHalo 标签）
+                    paint_tools(
+                        bounds,
+                        &prepaint.frame.tools,
+                        &prepaint.frame,
+                        gauge.hovered_target.as_ref(),
+                        mode,
+                        &palette,
+                        &tokens,
+                        &fonts,
+                        prepaint.scale_factor,
+                        &mut state.text_cache,
+                        window,
+                        cx,
+                    );
+
+                    // 9. I 环模型密钥池（无描边 3D 相位宝石球体 + 前后深度排序 1.5px 卫星 + textHalo 标签）
+                    paint_pools(
+                        bounds,
+                        &prepaint.frame.pools,
+                        &prepaint.frame,
+                        gauge.hovered_target.as_ref(),
+                        &palette,
+                        &tokens,
+                        &fonts,
+                        prepaint.scale_factor,
+                        &mut state.text_cache,
+                        window,
+                        cx,
+                    );
+
+                    // 10. 西侧子午弧 Agent 方形像素与 textHalo 标签
+                    paint_agents(
+                        bounds,
+                        &prepaint.frame.agents,
+                        &prepaint.frame,
+                        gauge.hovered_target.as_ref(),
+                        &palette,
+                        &tokens,
+                        &fonts,
+                        prepaint.scale_factor,
+                        &mut state.text_cache,
+                        window,
+                        cx,
+                    );
+
+                    // 11. 在途连续请求路由（虚线转移螺线 + 22 段 420ms 彗尾 + 双层像素光子）
                     paint_routes(
                         bounds.origin,
                         &prepaint.frame.routes,
@@ -686,59 +876,18 @@ impl Render for OrreryHeroView {
                         window,
                     );
 
-                    let viewport_w = f64::from(bounds.size.width).max(320.0);
-
-                    // 9. 外环工具星点与调用星芒（II / III 环黄金角）
-                    paint_tools(
-                        bounds.origin,
-                        viewport_w,
-                        &prepaint.frame.tools,
-                        &prepaint.frame,
-                        gauge.hovered_target.as_ref(),
-                        &palette,
-                        &tokens,
-                        &fonts,
-                        window,
-                        cx,
-                    );
-
-                    // 10. I 环模型密钥池（相位受光球体 + 绕池 Key 卫星 + 可用/总数读数）
-                    paint_pools(
-                        bounds.origin,
-                        viewport_w,
-                        &prepaint.frame.pools,
-                        &prepaint.frame,
-                        gauge.hovered_target.as_ref(),
-                        mode,
-                        &palette,
-                        &tokens,
-                        &fonts,
-                        window,
-                        cx,
-                    );
-
-                    // 11. 西侧子午弧 Agent 方形像素与不漂移标签
-                    paint_agents(
-                        bounds.origin,
-                        &prepaint.frame.agents,
-                        &prepaint.frame,
-                        gauge.hovered_target.as_ref(),
-                        &tokens,
-                        &fonts,
-                        window,
-                        cx,
-                    );
-
-                    // 12. 左侧仪表区：唯一 Geist Pixel Square TPS 主读数 + VernierSpring 游标刻度尺 + 展开态真实调用记录
+                    // 12. 左侧仪表区（Geist Pixel Square TPS + tok/s + 24 格居中游标 + 首字延迟/可用密钥 KPI + 4 列调用日志）
                     paint_tps_gauge(
                         bounds,
                         &gauge,
                         prepaint.scale_factor,
                         &tokens,
                         &fonts,
+                        &mut state.text_cache,
                         window,
                         cx,
                     );
+                    drop(state);
 
                     // 13. 基于每帧命中区域的指针悬停与点击分发（按钮与节点保持原生箭头光标）
                     let hitbox_move = prepaint.hitbox.clone();
@@ -791,10 +940,16 @@ impl Render for OrreryHeroView {
         )
         .size_full();
 
-        let (toggle_label, toggle_icon) = match pose {
-            CameraPose::Expanded => ("收起", IconName::ChevronUp),
-            CameraPose::Operational => ("展开", IconName::ChevronDown),
+        let (toggle_tip, toggle_icon) = match pose {
+            CameraPose::Expanded => ("收起天体仪", IconName::ChevronUp),
+            CameraPose::Operational => ("展开天体仪", IconName::ChevronDown),
         };
+        let toggle_focus = window
+            .use_keyed_state("orrery-pose-toggle-focus", cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
 
         div()
             .id("orrery-hero")
@@ -805,26 +960,51 @@ impl Render for OrreryHeroView {
             .flex_shrink_0()
             .overflow_hidden()
             .border_b_1()
-            .border_color(c.line)
+            .border_color(if pose == CameraPose::Expanded {
+                c.line_strong
+            } else {
+                c.line
+            })
             .child(orrery_canvas)
-            // 姿态切换按钮固定在右上角（top = 12px, right = 24px），展开态与操作态坐标完全恒定不漂移。
+            // 姿态切换按钮：轻声 26×26 纯图标箭头锚定于 Hero 右下角（right = 14px, bottom = 10px）
             .child(
                 div()
                     .id("orrery-pose-toggle-slot")
                     .test_support()
                     .absolute()
-                    .top(tokens.spacing.md)
-                    .right(tokens.spacing.xl)
+                    .right(px(14.0))
+                    .bottom(px(10.0))
                     .occlude()
                     .child(
-                        ZpButton::new("orrery-pose-toggle")
-                            .ghost()
-                            .small()
-                            .icon(toggle_icon)
-                            .label(toggle_label)
+                        div()
+                            .id("orrery-pose-toggle")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(26.0))
+                            .rounded(tokens.radius.md)
+                            .text_color(c.ink_3)
+                            .track_focus(&toggle_focus)
+                            .focus_visible(move |s| {
+                                s.shadow(vec![
+                                    BoxShadow::new(px(0.0), px(0.0), c.ink)
+                                        .blur_radius(px(0.0))
+                                        .spread_radius(px(1.5)),
+                                ])
+                            })
+                            .hover(move |s| s.bg(c.hover).text_color(c.ink))
+                            .active(move |s| s.bg(c.pressed).text_color(c.ink))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(SharedString::from(toggle_tip)).build(window, cx)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_pose(window, cx);
-                            })),
+                            }))
+                            .child(Icon::new(toggle_icon).size(px_to_rems(14.0))),
                     ),
             )
     }
@@ -884,30 +1064,112 @@ fn square_bounds_centered(origin: Point<Pixels>, center: Vec2, side_px: f64) -> 
 }
 
 fn hit_test_regions(regions: &[HitRegion], pt: Vec2) -> Option<HitTarget> {
-    let mut best: Option<(f64, &HitTarget)> = None;
+    let mut best_non_core: Option<(f64, &HitTarget)> = None;
+    let mut best_core: Option<(f64, &HitTarget)> = None;
     for region in regions {
         let d = region.center.distance(pt);
         if d <= region.radius_px {
-            match best {
-                None => best = Some((d, &region.target)),
-                Some((best_d, _)) if d < best_d => best = Some((d, &region.target)),
+            let slot = if matches!(region.target, HitTarget::Core) {
+                &mut best_core
+            } else {
+                &mut best_non_core
+            };
+            match slot {
+                None => *slot = Some((d, &region.target)),
+                Some((best_d, _)) if d < *best_d => *slot = Some((d, &region.target)),
                 _ => {}
             }
         }
     }
-    best.map(|(_, target)| target.clone())
+    best_non_core
+        .or(best_core)
+        .map(|(_, target)| target.clone())
 }
 
-/// 格式化 TPS 主读数：运动期间随指针平滑滚动，整定后返回精确整数或一位小数。
+/// 格式化 TPS 主读数：
+/// - `>= 1_000_000`（或四舍五入达 1000.0K）：紧凑 `1.0M` 格式；
+/// - `>= 10_000`：紧凑 `10.0K` / `999.9K` 格式，绝不撑破 176px 实面；
+/// - `>= 1_000`：千分位逗号 `1,234`；
+/// - `< 1_000`：整数或一位小数。
 pub(crate) fn format_tps_readout(spring: &VernierSpring) -> String {
     let val = spring.display_value().max(0.0);
     let target = spring.target().max(0.0);
+    if val >= 999_950.0 {
+        return format!("{:.1}M", val / 1_000_000.0);
+    }
+    if val >= 10_000.0 {
+        return format!("{:.1}K", val / 1_000.0);
+    }
     let use_integer = target >= 10.0 || (target - target.round()).abs() < 0.05;
     if use_integer {
-        format!("{}", val.round() as u64)
+        let rounded = val.round() as u64;
+        if rounded >= 1_000 {
+            format_u64_with_commas(rounded)
+        } else {
+            format!("{rounded}")
+        }
     } else {
         format!("{val:.1}")
     }
+}
+
+fn format_u64_with_commas(n: u64) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[inline]
+fn light_weight_boost(mode: ThemeMode) -> f32 {
+    match mode {
+        ThemeMode::Dark => 1.0,
+        ThemeMode::Light => 1.18,
+    }
+}
+
+#[inline]
+fn smoothstep_f64(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let denom = edge1 - edge0;
+    if denom.abs() < 1e-12 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / denom).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 在给定局部坐标处采样精确的椭圆视场底色（供 `textHalo` 无痕擦除背衬使用）。
+fn sample_backdrop_color(bounds: Bounds<Pixels>, palette: &OrreryPalette, local_pos: Vec2) -> Hsla {
+    let w = f64::from(bounds.size.width).max(1.0);
+    let h = f64::from(bounds.size.height).max(1.0);
+    let cx = w * f64::from(palette.backdrop_center_x_ratio);
+    let cy = h * 0.50;
+    let max_rx = (w * f64::from(palette.backdrop_ellipse_width_ratio)).max(1.0);
+    let max_ry = (h * f64::from(palette.backdrop_ellipse_height_ratio)).max(1.0);
+    let nx = (local_pos.x - cx) / max_rx;
+    let ny = (local_pos.y - cy) / max_ry;
+    let r_norm = (nx.hypot(ny) as f32).clamp(0.0, 1.0);
+    let mid_stop = palette.backdrop_mid_stop.clamp(0.1, 0.9);
+    let rgba = if r_norm <= mid_stop {
+        lerp_rgba(
+            palette.backdrop_center,
+            palette.backdrop_mid,
+            r_norm / mid_stop,
+        )
+    } else {
+        lerp_rgba(
+            palette.backdrop_mid,
+            palette.backdrop_edge,
+            (r_norm - mid_stop) / (1.0 - mid_stop),
+        )
+    };
+    rgba_to_hsla(rgba)
 }
 
 /// 用四段三次贝塞尔构造闭合椭圆填充路径。
@@ -931,7 +1193,7 @@ fn build_filled_ellipse(center: Point<Pixels>, rx: f64, ry: f64) -> Option<gpui_
     builder.build().ok()
 }
 
-/// Layer 0: 绘制铺满整个 Hero 的弱椭圆视场底色（`docs/specs/orrery.md` §3）。
+/// Layer 0: 绘制铺满整个 Hero 的弱椭圆视场底色（36 层纯色平滑过渡，消除深色条带，零光晕/零模糊）。
 fn paint_void_backdrop(bounds: Bounds<Pixels>, palette: &OrreryPalette, window: &mut Window) {
     window.paint_quad(fill(bounds, rgba_to_hsla(palette.backdrop_edge)));
 
@@ -949,7 +1211,6 @@ fn paint_void_backdrop(bounds: Bounds<Pixels>, palette: &OrreryPalette, window: 
     let max_ry = h * f64::from(palette.backdrop_ellipse_height_ratio);
     let mid_stop = palette.backdrop_mid_stop.clamp(0.1, 0.9);
 
-    // 从外向内逐层叠加纯色椭圆带，还原中心 → mid_stop → 边缘的微弱镜场明暗。
     for band in (0..BACKDROP_ELLIPSE_BANDS).rev() {
         let r_norm = (band as f32 + 1.0) / (BACKDROP_ELLIPSE_BANDS as f32);
         let rgba = if r_norm <= mid_stop {
@@ -967,11 +1228,11 @@ fn paint_void_backdrop(bounds: Bounds<Pixels>, palette: &OrreryPalette, window: 
     }
 }
 
-/// Layer 1: 绘制 10px 测量点阵方点与操作态左侧 176px 实面 + 132px 半色调过渡带。
+/// Layer 1: 绘制 10px 测量点阵方点与零切缝半色调过渡带（100% 不透明 `slab` 方格 10px → 0px）。
 fn paint_dot_matrix_and_halftone(
     bounds: Bounds<Pixels>,
     dots: &[MatrixDot],
-    morph_m: f64,
+    plate_x: f64,
     palette: &OrreryPalette,
     colors: &ColorTokens,
     window: &mut Window,
@@ -979,59 +1240,69 @@ fn paint_dot_matrix_and_halftone(
     let base_dot = rgba_to_hsla(palette.grid_dot);
     let base_alpha = palette.grid_dot.a;
     let origin = bounds.origin;
+    let viewport_w = f64::from(bounds.size.width);
 
-    // 1. 虚材质点阵（1 / 1.5 / 2 px 锐利方点，含背景噪声、引力透镜与有向涟漪位移/亮度/对象染色）
-    for dot in dots {
-        let covered_by_solid_slab = morph_m >= 0.99 && dot.position.x <= OPERATIONAL_SLAB_WIDTH_PX;
-        if covered_by_solid_slab {
-            continue;
-        }
-        if dot.brightness > 0.015 && dot.halftone_coverage < 0.95 {
-            let color = match dot.tint {
-                NodeStatus::Neutral => {
-                    let alpha = (base_alpha * dot.brightness as f32).clamp(0.0, 0.72);
-                    base_dot.alpha(alpha)
-                }
-                status => {
-                    let s_color = status_color(status, colors, base_dot);
-                    let ripple_alpha = (base_alpha * 1.4
-                        + (dot.brightness as f32 - 0.85).max(0.0) * 0.36)
-                        .clamp(base_alpha, 0.75);
-                    s_color.alpha(ripple_alpha)
-                }
-            };
-            let rect = square_bounds_centered(origin, dot.position, dot.size.as_px());
-            window.paint_quad(fill(rect, color));
-        }
-
-        // 半色调过渡带：方点逐格放大直到相接成实面（零分隔线、零阴影、零模糊渐变）
-        if dot.halftone_coverage > 0.01 {
-            let slab_alpha = (dot.halftone_coverage as f32 * 1.35).clamp(0.0, 1.0);
-            let rect = square_bounds_centered(origin, dot.position, dot.render_size_px);
-            window.paint_quad(fill(rect, colors.slab.alpha(slab_alpha)));
-        }
-    }
-
-    // 2. 操作态完全凝结后，用整块 176px 固定宽度实面保证仪表底板零子像素缝隙
-    if morph_m >= 0.99 {
-        let slab_w = OPERATIONAL_SLAB_WIDTH_PX.min(f64::from(bounds.size.width)) as f32;
+    // 1. 实面底板随 morph_m 从左侧平滑滑入（plate_x: -132 -> +176），彻底消除 morph_m >= 0.99 的硬跳变
+    if plate_x > 0.0 {
+        let slab_w = plate_x.min(viewport_w) as f32;
         let slab_rect = Bounds::new(origin, size(px(slab_w), bounds.size.height));
         window.paint_quad(fill(slab_rect, colors.slab));
     }
+
+    // 2. 半色调过渡带（100% 不透明 slab 方格 10px -> 0px）+ 虚材质宇宙点阵（按 1 - u 同步淡出）
+    for dot in dots {
+        let u = dot.halftone_coverage;
+        if u > 0.001 {
+            if dot.grid_position.x + 5.0 <= plate_x {
+                continue;
+            }
+            if dot.render_size_px >= 0.25 {
+                let rect = square_bounds_centered(origin, dot.grid_position, dot.render_size_px);
+                window.paint_quad(fill(rect, colors.slab));
+            }
+            if u > 0.92 {
+                continue;
+            }
+        }
+
+        if dot.brightness <= 0.015 {
+            continue;
+        }
+        let fade_out = (1.0 - u as f32).clamp(0.0, 1.0);
+        let color = match dot.tint {
+            NodeStatus::Neutral => {
+                let alpha = (base_alpha * dot.brightness as f32 * fade_out).clamp(0.0, 0.78);
+                base_dot.alpha(alpha)
+            }
+            status => {
+                let s_color = status_color(status, colors, base_dot);
+                let ripple_alpha = ((base_alpha * 1.4
+                    + (dot.brightness as f32 - 0.85).max(0.0) * 0.42)
+                    * fade_out)
+                    .clamp(0.0, 0.78);
+                s_color.alpha(ripple_alpha)
+            }
+        };
+        if color.a < 0.008 {
+            continue;
+        }
+        let rect = square_bounds_centered(origin, dot.position, dot.size.as_px());
+        window.paint_quad(fill(rect, color));
+    }
 }
 
-/// 按前后深度（`front_half == false` 为核心后方，`true` 为核心前方）绘制三环、刻度与 II 环粒子带。
+/// 按前后深度（`front_half == false` 为核心后方，`true` 为核心前方）绘制三维倾角三环、精密刻度与 360 粒子带。
 fn paint_rings_half(
     origin: Point<Pixels>,
     frame: &OrreryFrame,
-    palette: &OrreryPalette,
+    mode: ThemeMode,
+    colors: &ColorTokens,
     front_half: bool,
     window: &mut Window,
 ) {
-    let ring_back = rgba_to_hsla(palette.ring_back);
-    let ring_mid = rgba_to_hsla(palette.ring_mid);
-    let ring_front = rgba_to_hsla(palette.ring_front);
-    let ring_spec = rgba_to_hsla(palette.ring_spec);
+    let fade_ops = (1.0 - 0.68 * frame.morph_m) as f32;
+    let light_k = light_weight_boost(mode);
+    let tick_ops = (1.0 - frame.morph_m).clamp(0.0, 1.0) as f32;
 
     for ring in &frame.rings {
         if ring.draw_progress <= 1e-3 {
@@ -1039,43 +1310,78 @@ fn paint_rings_half(
         }
         if ring.has_stroke {
             paint_stroked_ring_half(
-                origin,
-                frame.center,
-                ring,
-                front_half,
-                ring_back,
-                ring_mid,
-                ring_front,
-                window,
+                origin, frame, ring, front_half, fade_ops, light_k, colors.ink, window,
             );
         } else {
-            // II 环不画线：仅绘制按黄金角排布的锐利方点粒子带
             paint_ring_ii_particles_half(
-                origin, ring, front_half, ring_back, ring_mid, ring_front, window,
+                origin, frame, ring, front_half, light_k, colors.ink, window,
             );
         }
 
-        // 刻度与纪元刻度
+        // 精密表盘刻度与纪元刻度（操作态随 1 - m 平滑淡出）
+        if tick_ops <= 0.01 {
+            continue;
+        }
         let max_angle = ring.draw_progress * TAU;
+        let epoch_conj_boost: f32 = frame
+            .alignments
+            .iter()
+            .filter(|a| a.inner == ring.id || a.outer == ring.id)
+            .map(|a| a.intensity as f32)
+            .fold(0.0_f32, f32::max);
+
         for tick in &ring.ticks {
-            let is_front = tick.depth >= 0.0;
-            if is_front != front_half {
+            if (tick.depth >= 0.0) != front_half {
                 continue;
             }
-            let rel_angle = (tick.longitude_rad - ring.epoch_longitude_rad).rem_euclid(TAU);
-            if rel_angle > max_angle + 1e-4 {
+            if ring.has_stroke {
+                let rel_angle = (tick.longitude_rad - ring.epoch_longitude_rad).rem_euclid(TAU);
+                if rel_angle > max_angle + 1e-4 {
+                    continue;
+                }
+            }
+            let facing = tick.depth.max(0.0) as f32;
+            let alpha = if !ring.has_stroke {
+                // II 环纪元短标
+                let base = if tick.depth >= 0.0 { 0.36 } else { 0.14 };
+                (base * light_k + epoch_conj_boost * 0.5) * tick_ops
+            } else {
+                let depth_base = if tick.depth >= 0.0 {
+                    0.16 + 0.34 * facing
+                } else {
+                    0.07
+                };
+                let tier = if tick.is_epoch {
+                    1.7
+                } else if tick.is_major {
+                    1.25
+                } else {
+                    0.8
+                };
+                let conj_add = if tick.is_epoch {
+                    epoch_conj_boost * 0.5
+                } else {
+                    0.0
+                };
+                (depth_base * tier * fade_ops * light_k + conj_add) * tick_ops
+            };
+            let alpha = alpha.clamp(0.0, 0.95);
+            if alpha < 0.01 {
                 continue;
             }
-            let stroke_w = if tick.is_epoch { px(1.5) } else { px(1.0) };
-            let depth_factor = (0.38 + 0.62 * (0.5 + 0.5 * tick.depth)) as f32;
-            let base = if tick.is_epoch { ring_spec } else { ring_front };
-            let color = base.alpha((base.a * depth_factor).clamp(0.04, 0.95));
+            let stroke_w = if tick.is_epoch {
+                px(1.2)
+            } else if tick.is_major {
+                px(1.0)
+            } else {
+                px(0.7)
+            };
 
             let mut builder = PathBuilder::stroke(stroke_w);
             builder.move_to(to_window_pt(origin, tick.inner_point));
             builder.line_to(to_window_pt(origin, tick.outer_point));
             if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
+                window.paint_path(path, colors.ink.alpha(alpha));
             }
         }
     }
@@ -1084,188 +1390,314 @@ fn paint_rings_half(
 #[allow(clippy::too_many_arguments)]
 fn paint_stroked_ring_half(
     origin: Point<Pixels>,
-    center: Vec2,
+    frame: &OrreryFrame,
     ring: &RingSnapshot,
     front_half: bool,
-    ring_back: Hsla,
-    ring_mid: Hsla,
-    ring_front: Hsla,
+    fade_ops: f32,
+    light_k: f32,
+    ink: Hsla,
     window: &mut Window,
 ) {
     let total_steps = ((RING_ARC_SEGMENTS as f64) * ring.draw_progress)
         .ceil()
         .max(1.0) as usize;
     let d_theta = (ring.draw_progress * TAU) / (total_steps as f64);
+    let is_ring_i = ring.id == RingId::RingI;
+    let stroke_w = if is_ring_i { px(1.1) } else { px(0.85) };
 
-    // 将弧段按深度分成 3 档色桶（back / mid / front），每档合批一次描边。
-    let mut back_builder = PathBuilder::stroke(px(1.0));
-    let mut mid_builder = PathBuilder::stroke(px(1.0));
-    let mut front_builder = PathBuilder::stroke(px(1.0));
-    let mut has_back = false;
-    let mut has_mid = false;
-    let mut has_front = false;
+    // 18 档平滑深度桶：兼具 180 段真 3D 倾角光滑度、连续景深渐变（无 3 档硬跳变）与高效 GPU 合批
+    let mut buckets: Vec<(PathBuilder, bool, f32)> = (0..RING_DEPTH_BUCKETS)
+        .map(|b| {
+            let frac = (b as f32 + 0.5) / (RING_DEPTH_BUCKETS as f32);
+            let alpha = if front_half {
+                let al = if is_ring_i {
+                    0.20 + 0.34 * frac
+                } else {
+                    0.12 + 0.22 * frac
+                };
+                al * fade_ops * light_k
+            } else {
+                // frac = 0 对应 z = -1（最远），frac = 1 对应 z = 0（侧面）
+                let z = frac - 1.0;
+                let al = (if is_ring_i { 0.10 } else { 0.06 }) * (1.0 + z * 0.5);
+                al * fade_ops * light_k
+            };
+            (PathBuilder::stroke(stroke_w), false, alpha.clamp(0.0, 0.92))
+        })
+        .collect();
 
-    for i in 0..total_steps {
-        let a0 = ring.epoch_longitude_rad + (i as f64) * d_theta;
-        let a1 = a0 + d_theta;
-        let mid_a = 0.5 * (a0 + a1);
-        let depth = mid_a.sin();
-        if (depth >= 0.0) != front_half {
-            continue;
-        }
-        let p0 = to_window_pt(
-            origin,
-            Vec2::new(
-                center.x + ring.radius_x * a0.cos(),
-                center.y + ring.radius_y * a0.sin(),
-            ),
+    let (mut prev_pt, mut prev_depth, _) = ring_point_3d(
+        frame.center,
+        ring.radius,
+        ring.inclination_deg,
+        ring.epoch_longitude_rad,
+        frame.ez,
+        frame.tk,
+    );
+
+    for i in 1..=total_steps {
+        let a1 = ring.epoch_longitude_rad + (i as f64) * d_theta;
+        let (next_pt, next_depth, _) = ring_point_3d(
+            frame.center,
+            ring.radius,
+            ring.inclination_deg,
+            a1,
+            frame.ez,
+            frame.tk,
         );
-        let p1 = to_window_pt(
-            origin,
-            Vec2::new(
-                center.x + ring.radius_x * a1.cos(),
-                center.y + ring.radius_y * a1.sin(),
-            ),
-        );
-        if depth < -0.25 {
-            back_builder.move_to(p0);
-            back_builder.line_to(p1);
-            has_back = true;
-        } else if depth > 0.25 {
-            front_builder.move_to(p0);
-            front_builder.line_to(p1);
-            has_front = true;
-        } else {
-            mid_builder.move_to(p0);
-            mid_builder.line_to(p1);
-            has_mid = true;
+        let mid_depth = 0.5 * (prev_depth + next_depth);
+        if (mid_depth >= 0.0) == front_half {
+            let norm = if front_half {
+                mid_depth.clamp(0.0, 1.0)
+            } else {
+                (mid_depth + 1.0).clamp(0.0, 1.0)
+            };
+            let bucket_ix =
+                ((norm * (RING_DEPTH_BUCKETS as f64)).floor() as usize).min(RING_DEPTH_BUCKETS - 1);
+            let (builder, used, _) = &mut buckets[bucket_ix];
+            builder.move_to(to_window_pt(origin, prev_pt));
+            builder.line_to(to_window_pt(origin, next_pt));
+            *used = true;
         }
+        prev_pt = next_pt;
+        prev_depth = next_depth;
     }
 
-    if has_back && let Ok(path) = back_builder.build() {
-        window.paint_path(path, ring_back);
-    }
-    if has_mid && let Ok(path) = mid_builder.build() {
-        window.paint_path(path, ring_mid);
-    }
-    if has_front && let Ok(path) = front_builder.build() {
-        window.paint_path(path, ring_front);
+    for (builder, used, alpha) in buckets {
+        if used
+            && alpha >= 0.006
+            && let Ok(path) = builder.build()
+        {
+            window.paint_path(path, ink.alpha(alpha));
+        }
     }
 }
 
 fn paint_ring_ii_particles_half(
     origin: Point<Pixels>,
+    frame: &OrreryFrame,
     ring: &RingSnapshot,
     front_half: bool,
-    ring_back: Hsla,
-    ring_mid: Hsla,
-    ring_front: Hsla,
+    light_k: f32,
+    ink: Hsla,
     window: &mut Window,
 ) {
-    let max_angle = ring.draw_progress * TAU;
+    let belt_fade = ((1.0 - 0.7 * frame.morph_m) * ring.draw_progress) as f32;
+    if belt_fade <= 0.01 {
+        return;
+    }
     for particle in &ring.particles {
         if (particle.depth >= 0.0) != front_half {
             continue;
         }
-        let rel_angle = (particle.longitude_rad - ring.epoch_longitude_rad).rem_euclid(TAU);
-        if rel_angle > max_angle + 1e-4 {
+        let facing = particle.depth as f32;
+        let al = if particle.depth >= 0.0 {
+            0.15 + 0.28 * facing
+        } else {
+            0.06 + 0.04 * (1.0 + facing)
+        };
+        let alpha = (al * belt_fade * light_k).clamp(0.0, 0.85);
+        if alpha < 0.008 {
             continue;
         }
-        let color = if particle.depth < -0.25 {
-            ring_back
-        } else if particle.depth > 0.25 {
-            ring_front
-        } else {
-            ring_mid
-        };
         let rect = square_bounds_centered(origin, particle.position, particle.size.as_px());
-        window.paint_quad(fill(rect, color));
+        window.paint_quad(fill(rect, ink.alpha(alpha)));
     }
 }
 
-/// Layer 3: 纪元刻度经度差 ≤ 3° 时沿该经线绘制核心对齐线。
+/// 绘制西侧子午弧（锚定西侧 Agent 节点，操作态随 1 - m 平滑淡出）。
+fn paint_west_meridian(
+    origin: Point<Pixels>,
+    frame: &OrreryFrame,
+    mode: ThemeMode,
+    colors: &ColorTokens,
+    window: &mut Window,
+) {
+    if frame.west_meridian.len() < 2 {
+        return;
+    }
+    let startup_fade = smoothstep_f64(0.12, 0.68, frame.startup_progress);
+    let alpha =
+        (0.13 * startup_fade * (1.0 - frame.morph_m) * f64::from(light_weight_boost(mode))) as f32;
+    if alpha < 0.005 {
+        return;
+    }
+    let mut builder = PathBuilder::stroke(px(0.8));
+    for (idx, pt) in frame.west_meridian.iter().enumerate() {
+        let p = to_window_pt(origin, *pt);
+        if idx == 0 {
+            builder.move_to(p);
+        } else {
+            builder.line_to(p);
+        }
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, colors.ink.alpha(alpha.clamp(0.0, 0.45)));
+    }
+}
+
+/// 纪元刻度经度差 ≤ 3° 时沿该经线绘制带两端柔隐的核心对齐线（展开态可见）。
 fn paint_alignments(
     origin: Point<Pixels>,
     frame: &OrreryFrame,
-    palette: &OrreryPalette,
+    mode: ThemeMode,
+    colors: &ColorTokens,
     window: &mut Window,
 ) {
-    if frame.alignments.is_empty() || frame.labels_opacity <= 0.01 {
+    if frame.alignments.is_empty() || frame.labels_opacity <= 0.01 || frame.morph_m >= 0.5 {
         return;
     }
-    let spec = rgba_to_hsla(palette.ring_spec);
+    let light_k = light_weight_boost(mode);
+    let morph_fade = (1.0 - 2.0 * frame.morph_m).clamp(0.0, 1.0) as f32;
+    let segments = 24usize;
+
     for alignment in &frame.alignments {
-        let alpha =
-            (spec.a * alignment.intensity as f32 * frame.labels_opacity as f32).clamp(0.0, 0.85);
-        if alpha <= 0.01 {
-            continue;
-        }
-        let mut builder = PathBuilder::stroke(px(1.0));
-        builder.move_to(to_window_pt(origin, alignment.start));
-        builder.line_to(to_window_pt(origin, alignment.end));
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, spec.alpha(alpha));
+        let a_inner = frame.ring_base_radius * alignment.inner.radius_ratio();
+        let a_outer = frame.ring_base_radius * alignment.outer.radius_ratio();
+        let a_end = a_outer + 12.0;
+        let inc_inner = alignment.inner.inclination_deg();
+        let inc_outer = alignment.outer.inclination_deg();
+
+        let mut prev: Option<Vec2> = None;
+        for n in 0..=segments {
+            let frac = (n as f64) / (segments as f64);
+            let a = 34.0 + (a_end - 34.0) * frac;
+            let inc = if a <= a_inner {
+                inc_inner
+            } else {
+                let u = ((a - a_inner) / (a_outer - a_inner).max(1.0)).clamp(0.0, 1.0);
+                inc_inner + (inc_outer - inc_inner) * u
+            };
+            let (pt, _, _) = ring_point_3d(
+                frame.center,
+                a,
+                inc,
+                alignment.longitude_rad,
+                frame.ez,
+                frame.tk,
+            );
+            if let Some(p0) = prev {
+                let fade_ends = ((n as f32) / 4.0)
+                    .min(((segments - n) as f32) / 4.0)
+                    .min(1.0);
+                let alpha = (0.32
+                    * alignment.intensity as f32
+                    * fade_ends
+                    * morph_fade
+                    * frame.labels_opacity as f32
+                    * light_k)
+                    .clamp(0.0, 0.85);
+                if alpha >= 0.008 {
+                    let mut builder = PathBuilder::stroke(px(0.8));
+                    builder.move_to(to_window_pt(origin, p0));
+                    builder.line_to(to_window_pt(origin, pt));
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, colors.ink.alpha(alpha));
+                    }
+                }
+            }
+            prev = Some(pt);
         }
     }
 }
 
-/// Layer 4: 绘制 Agent → ZenPie 入口与 ZenPie 出口 → 模型池的水平三次贝塞尔导管。
+/// 导管视觉层级：活跃 Agent → Core → 活跃 Pool 脊梁线（1.3px, 0.86 alpha `ink`）；其余隐退（0.13–0.15）；冲突虚线 `err`。
 fn paint_conduits(
     origin: Point<Pixels>,
     frame: &OrreryFrame,
-    palette: &OrreryPalette,
+    mode: ThemeMode,
     colors: &ColorTokens,
     window: &mut Window,
 ) {
     if frame.labels_opacity <= 0.01 {
         return;
     }
-    let mid = rgba_to_hsla(palette.ring_mid);
-    let front = rgba_to_hsla(palette.ring_front);
+    let intro = frame.labels_opacity as f32;
+    let idle_alpha = match mode {
+        ThemeMode::Dark => 0.13_f32,
+        ThemeMode::Light => 0.15_f32,
+    };
 
-    for agent in &frame.agents {
-        if agent.opacity <= 0.01 {
-            continue;
+    // 先画非选中 Agent 导管，再画选中 Agent 导管压顶，保证主脊梁清晰无遮挡
+    for pass_selected in [false, true] {
+        for agent in &frame.agents {
+            if agent.selected != pass_selected || agent.opacity <= 0.01 {
+                continue;
+            }
+            let vis = (agent.opacity as f32 * intro).clamp(0.0, 1.0);
+            let (col, alpha, width, dash) = if agent.selected {
+                match agent.status {
+                    NodeStatus::Err => (colors.err, 0.90, 1.3, Some((4.0, 3.0))),
+                    NodeStatus::Warn => (colors.warn, 0.90, 1.3, None),
+                    _ => (colors.ink, 0.86, 1.3, None),
+                }
+            } else {
+                match agent.status {
+                    NodeStatus::Err => (colors.err, 0.42, 0.9, Some((2.0, 3.0))),
+                    NodeStatus::Warn => (colors.warn, 0.38, 0.9, None),
+                    _ => (colors.ink, idle_alpha, 0.8, None),
+                }
+            };
+            stroke_conduit_bezier(
+                origin,
+                agent.conduit_curve,
+                px(width),
+                col.alpha((alpha * vis).clamp(0.0, 0.95)),
+                dash,
+                window,
+            );
         }
-        let base = if agent.selected { front } else { mid };
-        let alpha = (base.a * agent.opacity as f32 * frame.labels_opacity as f32).clamp(0.0, 0.65);
-        stroke_cubic_bezier(
-            origin,
-            agent.conduit_curve,
-            px(1.0),
-            base.alpha(alpha),
-            window,
-        );
     }
 
-    for pool in &frame.pools {
-        if pool.opacity <= 0.01 {
-            continue;
+    // 先画非活跃密钥池导管，再画活跃密钥池导管压顶
+    for pass_active in [false, true] {
+        for pool in &frame.pools {
+            if pool.is_active != pass_active || pool.opacity <= 0.01 {
+                continue;
+            }
+            let vis = (pool.opacity as f32 * intro).clamp(0.0, 1.0);
+            let (col, alpha, width, dash) = if pool.is_active {
+                match pool.status {
+                    NodeStatus::Err => (colors.err, 0.90, 1.3, Some((4.0, 3.0))),
+                    NodeStatus::Warn => (colors.warn, 0.90, 1.3, None),
+                    _ => (colors.ink, 0.86, 1.3, None),
+                }
+            } else {
+                match pool.status {
+                    NodeStatus::Err => (colors.err, 0.42, 0.9, Some((2.0, 3.0))),
+                    NodeStatus::Warn => (colors.warn, 0.38, 0.9, None),
+                    _ => (colors.ink, idle_alpha, 0.8, None),
+                }
+            };
+            stroke_conduit_bezier(
+                origin,
+                pool.conduit_curve,
+                px(width),
+                col.alpha((alpha * vis).clamp(0.0, 0.95)),
+                dash,
+                window,
+            );
         }
-        let base = match pool.status {
-            NodeStatus::Warn => colors.warn.alpha(0.45),
-            NodeStatus::Err => colors.err.alpha(0.45),
-            NodeStatus::Live => colors.live.alpha(0.42),
-            NodeStatus::Neutral => mid,
-        };
-        let alpha = (base.a * pool.opacity as f32 * frame.labels_opacity as f32).clamp(0.0, 0.65);
-        stroke_cubic_bezier(
-            origin,
-            pool.conduit_curve,
-            px(1.0),
-            base.alpha(alpha),
-            window,
-        );
     }
 }
 
-fn stroke_cubic_bezier(
+fn stroke_conduit_bezier(
     origin: Point<Pixels>,
     curve: CubicBezier2D,
     width: Pixels,
     color: Hsla,
+    dash: Option<(f64, f64)>,
     window: &mut Window,
 ) {
+    if let Some((dash_len, gap_len)) = dash {
+        let samples = 48usize;
+        let mut pts = Vec::with_capacity(samples + 1);
+        for i in 0..=samples {
+            pts.push(curve.eval((i as f64) / (samples as f64)));
+        }
+        stroke_dashed_polyline(origin, &pts, width, color, dash_len, gap_len, window);
+        return;
+    }
     let mut builder = PathBuilder::stroke(width);
     builder.move_to(to_window_pt(origin, curve.p0));
     builder.cubic_bezier_to(
@@ -1278,30 +1710,141 @@ fn stroke_cubic_bezier(
     }
 }
 
-/// Layer 5: 绘制 ZenPie 品牌点云核心（纯方形点云，无圆盘底座、无徽章、无外环）。
-fn paint_core_point_cloud(
+fn stroke_dashed_polyline(
     origin: Point<Pixels>,
-    points: &[CorePointProjected],
-    colors: &ColorTokens,
+    pts: &[Vec2],
+    width: Pixels,
+    color: Hsla,
+    dash_len: f64,
+    gap_len: f64,
     window: &mut Window,
 ) {
-    for pt in points {
-        if pt.alpha <= 0.01 {
+    if pts.len() < 2 || dash_len <= 0.1 {
+        return;
+    }
+    let period = dash_len + gap_len.max(0.1);
+    let mut builder = PathBuilder::stroke(width);
+    let mut has_segments = false;
+    let mut accum = 0.0_f64;
+
+    for pair in pts.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let seg_len = a.distance(b);
+        if seg_len < 1e-4 {
             continue;
         }
-        let color = if pt.illumination > 0.05 {
-            let t = pt.illumination.clamp(0.0, 1.0) as f32;
-            let blended = colors.ink.blend(colors.live.alpha(t));
-            blended.alpha((pt.alpha as f32).max(0.75 + 0.25 * t).clamp(0.0, 1.0))
-        } else {
-            colors.ink.alpha((pt.alpha as f32).clamp(0.0, 1.0))
-        };
-        let rect = square_bounds_centered(origin, pt.position, pt.size.as_px());
-        window.paint_quad(fill(rect, color));
+        let mut s = 0.0_f64;
+        while s < seg_len {
+            let phase = (accum + s) % period;
+            let in_dash = phase < dash_len;
+            let step = if in_dash {
+                (dash_len - phase).min(seg_len - s)
+            } else {
+                (period - phase).min(seg_len - s)
+            };
+            if in_dash && step > 0.05 {
+                let p0 = a.lerp(b, s / seg_len);
+                let p1 = a.lerp(b, (s + step) / seg_len);
+                builder.move_to(to_window_pt(origin, p0));
+                builder.line_to(to_window_pt(origin, p1));
+                has_segments = true;
+            }
+            s += step.max(0.05);
+        }
+        accum += seg_len;
+    }
+
+    if has_segments && let Ok(path) = builder.build() {
+        window.paint_path(path, color);
     }
 }
 
-/// Layer 7: 绘制在途连续请求光点与衰减拖尾（对象级状态色，锐利方点，零光晕）。
+/// Layer 5: 绘制 ZenPie 4-Path 折面点云核心与 `:3625` 端口读数（无底座、无徽章、无外环）。
+#[allow(clippy::too_many_arguments)]
+fn paint_core_point_cloud(
+    bounds: Bounds<Pixels>,
+    frame: &OrreryFrame,
+    palette: &OrreryPalette,
+    tokens: &DesignTokens,
+    fonts: &FontFamilies,
+    scale_factor: f64,
+    text_cache: &mut HashMap<TextCacheKey, ShapedLine>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let origin = bounds.origin;
+    let colors = &tokens.colors;
+    for pt in &frame.core_points {
+        if pt.alpha <= 0.01 {
+            continue;
+        }
+        let color = if pt.illumination > 0.02 {
+            let t = (pt.illumination * 1.2).clamp(0.0, 1.0) as f32;
+            let accent = status_color(pt.tint, colors, rgba_to_hsla(palette.star));
+            colors
+                .ink
+                .blend(accent.alpha(t))
+                .alpha((pt.alpha as f32).clamp(0.0, 1.0))
+        } else {
+            colors.ink.alpha((pt.alpha as f32).clamp(0.0, 1.0))
+        };
+        let side = pt.render_size_px.max(0.65);
+        let rect = square_bounds_centered(origin, pt.position, side);
+        window.paint_quad(fill(rect, color));
+    }
+
+    // `:3625` 端口读数：展开态位于核心下方居中，操作态位于核心右侧，均带 textHalo 擦除背衬
+    if frame.labels_opacity > 0.02 {
+        let la = frame.labels_opacity as f32;
+        let port_expanded_a = ((1.0 - frame.morph_m) as f32 * 0.90 * la).clamp(0.0, 1.0);
+        if port_expanded_a > 0.02 {
+            let port_pos = Vec2::new(frame.center.x, frame.center.y + 42.0 * frame.core_k - 7.0);
+            paint_text_with_halo(
+                bounds,
+                palette,
+                text_cache,
+                port_pos,
+                ":3625",
+                0.0,
+                fonts.mono.clone(),
+                1,
+                tokens.typography.label.size_px,
+                FontWeight::MEDIUM,
+                colors.ink_3.alpha(port_expanded_a),
+                TextAlign::Center,
+                port_expanded_a,
+                scale_factor,
+                window,
+                cx,
+            );
+        }
+        let port_ops_a = (frame.morph_m as f32 * la).clamp(0.0, 1.0);
+        if port_ops_a > 0.02 {
+            let port_pos = Vec2::new(frame.center.x + 28.0, frame.center.y - 7.0);
+            paint_text_with_halo(
+                bounds,
+                palette,
+                text_cache,
+                port_pos,
+                ":3625",
+                0.0,
+                fonts.mono.clone(),
+                1,
+                tokens.typography.label.size_px,
+                FontWeight::MEDIUM,
+                colors.ink_2.alpha(port_ops_a),
+                TextAlign::Left,
+                port_ops_a,
+                scale_factor,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+/// Layer 10: 绘制在途请求路由（虚线 `[1, 4]` 转移螺线 + 22 段 420ms 彗尾 + 双层 5px/2px 像素光子）。
 fn paint_routes(
     origin: Point<Pixels>,
     routes: &[ProjectedRoute],
@@ -1312,18 +1855,92 @@ fn paint_routes(
     for route in routes {
         let route_color = status_color(route.status, colors, colors.live);
 
-        // 1. 拖尾轨迹（由新到旧逐段衰减透明度）
+        // 1. 飞向工具星点时绘制虚线 [1, 4] 三维等角转移螺线
+        if route.spiral_opacity > 0.01 && route.spiral_path.len() >= 2 {
+            let k = route.spiral_opacity as f32;
+            let mut front_seg = Vec::new();
+            let mut back_seg = Vec::new();
+            for pair in route.spiral_path.windows(2) {
+                let (a, _) = pair[0];
+                let (b, is_front) = pair[1];
+                if is_front {
+                    if !back_seg.is_empty() {
+                        stroke_dashed_polyline(
+                            origin,
+                            &back_seg,
+                            px(1.0),
+                            route_color.alpha(0.25 * k),
+                            1.0,
+                            4.0,
+                            window,
+                        );
+                        back_seg.clear();
+                    }
+                    if front_seg.is_empty() {
+                        front_seg.push(a);
+                    }
+                    front_seg.push(b);
+                } else {
+                    if !front_seg.is_empty() {
+                        stroke_dashed_polyline(
+                            origin,
+                            &front_seg,
+                            px(1.0),
+                            route_color.alpha(0.55 * k),
+                            1.0,
+                            4.0,
+                            window,
+                        );
+                        front_seg.clear();
+                    }
+                    if back_seg.is_empty() {
+                        back_seg.push(a);
+                    }
+                    back_seg.push(b);
+                }
+            }
+            if front_seg.len() >= 2 {
+                stroke_dashed_polyline(
+                    origin,
+                    &front_seg,
+                    px(1.0),
+                    route_color.alpha(0.55 * k),
+                    1.0,
+                    4.0,
+                    window,
+                );
+            }
+            if back_seg.len() >= 2 {
+                stroke_dashed_polyline(
+                    origin,
+                    &back_seg,
+                    px(1.0),
+                    route_color.alpha(0.25 * k),
+                    1.0,
+                    4.0,
+                    window,
+                );
+            }
+        }
+
+        // 2. 22 段 420ms 彗尾（新 → 旧衰减，宽 0.6 + r * 1.4）
         if route.trail.len() >= 2 {
             let seg_count = route.trail.len() - 1;
             for ix in 0..seg_count {
-                let p0 = route.trail[ix];
-                let p1 = route.trail[ix + 1];
-                if p0.distance(p1) < 0.2 {
+                let v0 = route.trail_vis.get(ix).copied().unwrap_or(1.0);
+                let v1 = route.trail_vis.get(ix + 1).copied().unwrap_or(1.0);
+                let vis = v0.min(v1) as f32;
+                if vis <= 0.01 {
                     continue;
                 }
-                let frac = 1.0 - (ix as f32) / (seg_count as f32);
-                let seg_alpha = (0.78 * frac * frac).clamp(0.06, 0.85);
-                let stroke_w = px(1.0 + 0.6 * frac);
+                let p0 = route.trail[ix];
+                let p1 = route.trail[ix + 1];
+                if p0.distance(p1) < 0.15 {
+                    continue;
+                }
+                let r = 1.0 - (ix as f32) / (seg_count as f32);
+                let seg_alpha = (r * r * 0.90 * vis).clamp(0.02, 0.92);
+                let stroke_w = px(0.6 + r * 1.4);
                 let mut builder = PathBuilder::stroke(stroke_w);
                 builder.move_to(to_window_pt(origin, p0));
                 builder.line_to(to_window_pt(origin, p1));
@@ -1333,33 +1950,50 @@ fn paint_routes(
             }
         }
 
-        // 2. 光点头部（吸附整像素的锐利 3px 方点）
-        let snapped = Vec2::new(
-            snap_to_device_pixel(route.head_position.x, scale_factor),
-            snap_to_device_pixel(route.head_position.y, scale_factor),
-        );
-        let head_rect = square_bounds_centered(origin, snapped, 3.0);
-        window.paint_quad(fill(head_rect, route_color));
+        // 3. 双层像素光子（5px 着色外框 @ 0.50 + 2px 明亮内核 @ 1.0；穿越核心内部时隐藏）
+        if !route.head_inside_core {
+            let dim = if route.phase == crate::orrery::RoutePhase::SpiralToTool && !route.head_front
+            {
+                0.55_f32
+            } else {
+                1.0_f32
+            };
+            let snapped = Vec2::new(
+                snap_to_device_pixel(route.head_position.x, scale_factor),
+                snap_to_device_pixel(route.head_position.y, scale_factor),
+            );
+            let outer_rect = square_bounds_centered(origin, snapped, 5.0);
+            window.paint_quad(fill(outer_rect, route_color.alpha(0.50 * dim)));
+            let nucleus_rect = square_bounds_centered(origin, snapped, 2.0);
+            window.paint_quad(fill(nucleus_rect, colors.ink.alpha(dim)));
+        }
     }
 }
 
-/// Layer 8: 绘制 II / III 环黄金角工具星点与调用星芒（零径向光晕）。
+/// Layer 7: 绘制 II / III 环黄金角工具星点、渐细衍射星芒与 `textHalo` 名称标签。
 #[allow(clippy::too_many_arguments)]
 fn paint_tools(
-    origin: Point<Pixels>,
-    viewport_width: f64,
+    bounds: Bounds<Pixels>,
     tools: &[ProjectedTool],
     frame: &OrreryFrame,
     hovered: Option<&HitTarget>,
+    mode: ThemeMode,
     palette: &OrreryPalette,
     tokens: &DesignTokens,
     fonts: &FontFamilies,
+    scale_factor: f64,
+    text_cache: &mut HashMap<TextCacheKey, ShapedLine>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let fade = ((1.0 - frame.morph_m).powi(2) * frame.labels_opacity) as f32;
+    if fade < 0.02 {
+        return;
+    }
+    let origin = bounds.origin;
+    let viewport_width = f64::from(bounds.size.width).max(320.0);
     let star_color = rgba_to_hsla(palette.star);
-    let rest_front = rgba_to_hsla(palette.ring_front);
-    let rest_back = rgba_to_hsla(palette.ring_mid);
+    let light_k = light_weight_boost(mode);
 
     for tool in tools {
         if tool.opacity <= 0.01 {
@@ -1367,93 +2001,120 @@ fn paint_tools(
         }
         let is_hovered = matches!(hovered, Some(HitTarget::Tool(id)) if id == &tool.id);
         let op = tool.opacity as f32;
+        let facing = tool.depth as f32;
+        let base_a = if tool.depth >= 0.0 {
+            0.38 + 0.28 * facing
+        } else {
+            0.18
+        };
+        let rest_color = if is_hovered {
+            tokens.colors.ink.alpha((op * fade).clamp(0.0, 1.0))
+        } else {
+            tokens
+                .colors
+                .ink
+                .alpha((base_a * fade * op * light_k).clamp(0.04, 0.85))
+        };
+        let dot_rect = square_bounds_centered(origin, tool.position, 2.0);
+        window.paint_quad(fill(dot_rect, rest_color));
 
-        // 调用星芒：8 向锐利星芒线（140ms 绽放，3s 衰减），绝不用模糊圆晕
+        // 调用星芒：5 段渐细衍射十字芒线 + 45° 短斜芒 + 3×3 中心方点（零模糊光晕）
         if tool.starburst_intensity > 0.01 {
-            let s = tool.starburst_intensity;
-            let cardinal_len = 3.5 + 7.5 * s;
-            let diag_len = 2.0 + 4.5 * s;
-            let ray_alpha = (0.95 * s as f32 * op).clamp(0.0, 1.0);
-
-            let mut rays = PathBuilder::stroke(px(1.0));
+            let bloom = tool.starburst_intensity as f32;
+            let ray_len = 15.0 * f64::from(bloom) + 3.0;
             let c = tool.position;
-            let dirs: [(f64, f64, f64); 8] = [
-                (1.0, 0.0, cardinal_len),
-                (-1.0, 0.0, cardinal_len),
-                (0.0, 1.0, cardinal_len),
-                (0.0, -1.0, cardinal_len),
-                (FRAC_1_SQRT_2, FRAC_1_SQRT_2, diag_len),
-                (-FRAC_1_SQRT_2, FRAC_1_SQRT_2, diag_len),
-                (FRAC_1_SQRT_2, -FRAC_1_SQRT_2, diag_len),
-                (-FRAC_1_SQRT_2, -FRAC_1_SQRT_2, diag_len),
-            ];
-            for (dx, dy, len) in dirs {
-                rays.move_to(to_window_pt(origin, c));
-                rays.line_to(to_window_pt(
+            let taper_steps = 5usize;
+
+            for (ux, uy) in [(1.0_f64, 0.0_f64), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                for seg in 0..taper_steps {
+                    let t0 = (seg as f64) / (taper_steps as f64);
+                    let t1 = ((seg + 1) as f64) / (taper_steps as f64);
+                    let mid = 0.5 * (t0 + t1);
+                    let seg_alpha =
+                        (0.95 * bloom * (1.0 - mid as f32).powf(1.5) * op).clamp(0.0, 1.0);
+                    let seg_w = (1.1 - 0.6 * mid as f32).max(0.5);
+                    if seg_alpha < 0.01 {
+                        continue;
+                    }
+                    let mut b = PathBuilder::stroke(px(seg_w));
+                    b.move_to(to_window_pt(
+                        origin,
+                        Vec2::new(c.x + ux * ray_len * t0, c.y + uy * ray_len * t0),
+                    ));
+                    b.line_to(to_window_pt(
+                        origin,
+                        Vec2::new(c.x + ux * ray_len * t1, c.y + uy * ray_len * t1),
+                    ));
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, star_color.alpha(seg_alpha));
+                    }
+                }
+            }
+
+            let diag_len = ray_len * 0.32;
+            let mut diag = PathBuilder::stroke(px(0.7));
+            for (dx, dy) in [
+                (FRAC_1_SQRT_2, FRAC_1_SQRT_2),
+                (-FRAC_1_SQRT_2, FRAC_1_SQRT_2),
+                (FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
+                (-FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
+            ] {
+                diag.move_to(to_window_pt(origin, c));
+                diag.line_to(to_window_pt(
                     origin,
-                    Vec2::new(c.x + dx * len, c.y + dy * len),
+                    Vec2::new(c.x + dx * diag_len, c.y + dy * diag_len),
                 ));
             }
-            if let Ok(path) = rays.build() {
-                window.paint_path(path, star_color.alpha(ray_alpha));
+            if let Ok(path) = diag.build() {
+                window.paint_path(path, star_color.alpha((0.5 * bloom * op).clamp(0.0, 0.85)));
             }
 
             let core_rect = square_bounds_centered(origin, c, 3.0);
-            window.paint_quad(fill(core_rect, star_color.alpha(op)));
-        } else {
-            let base = if tool.depth >= 0.0 {
-                rest_front
-            } else {
-                rest_back
-            };
-            let color = if is_hovered {
-                tokens.colors.ink.alpha(op)
-            } else {
-                base.alpha((base.a * op * 1.25).clamp(0.05, 0.85))
-            };
-            let side = if is_hovered {
-                3.0
-            } else if tool.ring == RingId::RingII {
-                2.0
-            } else {
-                1.5
-            };
-            let rect = square_bounds_centered(origin, tool.position, side);
-            window.paint_quad(fill(rect, color));
+            window.paint_quad(fill(
+                core_rect,
+                star_color.alpha((bloom + 0.2).min(1.0) * op),
+            ));
         }
 
-        // 仅在悬停或星芒高亮且处于展开态时展示工具名称，保持星图克制清晰
-        if (is_hovered || (tool.starburst_intensity > 0.35 && frame.morph_m < 0.5))
-            && frame.labels_opacity > 0.05
-        {
+        // 仅在悬停或星芒绽放且处于展开态时展示带 textHalo 的工具名称
+        if (is_hovered || tool.starburst_intensity > 0.20) && frame.morph_m < 0.5 {
             let text_alpha = if is_hovered {
-                op * frame.labels_opacity as f32
+                (op * fade).clamp(0.0, 1.0)
             } else {
-                (tool.starburst_intensity as f32 * op * frame.labels_opacity as f32).clamp(0.0, 1.0)
+                (tool.starburst_intensity as f32 * op * fade).clamp(0.0, 1.0)
             };
-            let label_color = if tool.starburst_intensity > 0.2 {
+            let label_color = if tool.starburst_intensity > 0.20 {
                 star_color.alpha(text_alpha)
             } else {
-                tokens.colors.ink_2.alpha(text_alpha)
+                tokens.colors.ink.alpha(text_alpha)
             };
-            let text_x = tool.position.x + 8.0;
+            let on_right = tool.position.x >= frame.center.x;
+            let text_x = tool.position.x + if on_right { 12.0 } else { -12.0 };
             let text_y = tool.position.y - 7.0;
-            let right_limit = if text_y < 46.0 {
-                viewport_width - 104.0
+            let max_w = if on_right {
+                (viewport_width - 24.0 - text_x).max(24.0)
             } else {
-                viewport_width - 24.0
+                (text_x - 24.0).max(24.0)
             };
-            let max_w = (right_limit - text_x).max(24.0);
-            paint_canvas_text_truncated(
-                origin,
+            paint_text_with_halo(
+                bounds,
+                palette,
+                text_cache,
                 Vec2::new(text_x, text_y),
                 &tool.label,
                 max_w,
-                fonts.sans.clone(),
+                fonts.mono.clone(),
+                1,
                 tokens.typography.label.size_px,
-                tokens.typography.label.weight,
+                FontWeight::MEDIUM,
                 label_color,
-                TextAlign::Left,
+                if on_right {
+                    TextAlign::Left
+                } else {
+                    TextAlign::Right
+                },
+                text_alpha,
+                scale_factor,
                 window,
                 cx,
             );
@@ -1461,140 +2122,191 @@ fn paint_tools(
     }
 }
 
-/// Layer 9: 绘制 I 环模型密钥池（受光面朝向核心的相位球体 + 绕池 Key 卫星 + `可用/总数` 读数）。
+/// Layer 8: 绘制 I 环模型密钥池（无描边宝石比例 3D 相位球体 + 前后深度排序 1.5px 卫星 + `textHalo` 名称与计数）。
 #[allow(clippy::too_many_arguments)]
 fn paint_pools(
-    origin: Point<Pixels>,
-    viewport_width: f64,
+    bounds: Bounds<Pixels>,
     pools: &[ProjectedPool],
     frame: &OrreryFrame,
     hovered: Option<&HitTarget>,
-    mode: ThemeMode,
     palette: &OrreryPalette,
     tokens: &DesignTokens,
     fonts: &FontFamilies,
+    scale_factor: f64,
+    text_cache: &mut HashMap<TextCacheKey, ShapedLine>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let c = &tokens.colors;
-    let orbit_color = rgba_to_hsla(palette.ring_back);
-    let radius = 7.5 - 1.5 * frame.morph_m;
+    let origin = bounds.origin;
+    let viewport_width = f64::from(bounds.size.width).max(320.0);
+    let m = frame.morph_m;
 
     for pool in pools {
         if pool.opacity <= 0.01 {
             continue;
         }
-        let op = pool.opacity as f32;
+        let la = (pool.opacity * frame.labels_opacity) as f32;
         let is_hovered = matches!(hovered, Some(HitTarget::Pool(id)) if id == &pool.id);
+        let is_lit = pool.is_active || is_hovered;
+        let is_status = matches!(pool.status, NodeStatus::Warn | NodeStatus::Err);
+        let sphere_col = match pool.status {
+            NodeStatus::Warn => c.warn,
+            NodeStatus::Err => c.err,
+            NodeStatus::Live => c.live,
+            NodeStatus::Neutral => c.ink,
+        };
 
-        // 1. 卫星轨道淡细椭圆（展开态且有启用卫星时）
-        if frame.morph_m < 0.6 && !pool.satellites.is_empty() {
-            let orbit_alpha =
-                ((1.0 - frame.morph_m / 0.6) as f32 * orbit_color.a * op).clamp(0.0, 0.35);
-            if orbit_alpha > 0.01 {
-                stroke_ellipse(
-                    to_window_pt(origin, pool.position),
-                    13.5,
-                    13.5 * 0.58,
-                    px(0.75),
-                    orbit_color.alpha(orbit_alpha),
-                    window,
-                );
+        // 宝石比例半径：展开 4.4 / 3.2px，操作 2.8 / 2.2px，加上抵达微闪
+        let r_expanded = if is_lit { 4.4 } else { 3.2 };
+        let r_ops = if is_lit { 2.8 } else { 2.2 };
+        let radius = r_expanded + (r_ops - r_expanded) * m + pool.glint * 1.2;
+        let lit_alpha = (if is_lit || is_status { 0.95 } else { 0.55 }) * la;
+
+        // 1. 绕池 1.5px 微卫星按前后深度分两次绘制（移除卡通 13.5px 轨道椭圆线）
+        let moon_a = ((1.0 - m) as f32 * la).clamp(0.0, 1.0);
+        let paint_moon = |sat: &crate::orrery::ProjectedKeySatellite, window: &mut Window| {
+            let depth_mul = (0.65 + 0.35 * sat.depth) as f32;
+            let base = (if is_lit { 0.85 } else { 0.45 }) * depth_mul * moon_a;
+            let col = match sat.status {
+                NodeStatus::Warn => c.warn.alpha(base.max(0.85 * moon_a)),
+                NodeStatus::Err => c.err.alpha(base.max(0.85 * moon_a)),
+                NodeStatus::Live => c.live.alpha(base),
+                NodeStatus::Neutral => c.ink.alpha(base),
+            };
+            let snapped = Vec2::new(
+                snap_to_device_pixel(sat.position.x, scale_factor),
+                snap_to_device_pixel(sat.position.y, scale_factor),
+            );
+            let rect = square_bounds_centered(origin, snapped, 1.5);
+            window.paint_quad(fill(rect, col));
+        };
+
+        if moon_a > 0.02 {
+            for sat in &pool.satellites {
+                if sat.depth < 0.0 {
+                    paint_moon(sat, window);
+                }
             }
         }
 
-        // 2. 相位受光球体（受光面严格朝向 ZenPie 核心，零光晕/零模糊）
+        // 2. 无描边 3D 相位宝石球体（0.22 暗面 + 真实 3D 视角到核心 cosPhase 晨昏线）
+        let cos_phase = if m < 0.5 {
+            let w = pool.world_pos;
+            let len = (w.x * w.x + w.y * w.y + w.z * w.z).sqrt().max(1.0);
+            let sin_e = frame.ez;
+            let cos_e = (1.0 - sin_e * sin_e).max(0.0).sqrt();
+            (-w.y * sin_e - w.z * cos_e) / len
+        } else {
+            0.0
+        };
         paint_phase_sphere(
             to_window_pt(origin, pool.position),
             radius,
             pool.light_dir_to_core,
-            pool.status,
-            is_hovered,
-            op,
-            mode,
-            c,
+            cos_phase,
+            sphere_col,
+            lit_alpha,
             window,
         );
 
-        // 3. 绕池公转的 API Key 卫星（停用 Key 已被仿真层排除，仅可用为中性色、限流 429 为 warn）
-        for sat in &pool.satellites {
-            let sat_color = match sat.status {
-                NodeStatus::Warn => c.warn,
-                NodeStatus::Err => c.err,
-                NodeStatus::Live => c.live,
-                NodeStatus::Neutral => c.ink_2,
-            };
-            let sat_side = if sat.status == NodeStatus::Warn {
-                3.0
-            } else {
-                2.5
-            };
-            let rect = square_bounds_centered(origin, sat.position, sat_side);
-            window.paint_quad(fill(rect, sat_color.alpha(op)));
+        if moon_a > 0.02 {
+            for sat in &pool.satellites {
+                if sat.depth >= 0.0 {
+                    paint_moon(sat, window);
+                }
+            }
         }
 
-        // 4. 密钥池名称与 `可用/总数` 读数（不漂移，位于行星右侧）
+        // 3. 密钥池名称与 `可用/总数` 读数（全部配 textHalo 擦除背衬，环线永不穿透文字）
         if frame.labels_opacity > 0.05 {
-            let label_alpha = (op * frame.labels_opacity as f32).clamp(0.0, 1.0);
             let title_color = match pool.status {
-                NodeStatus::Warn => c.warn.alpha(label_alpha),
-                NodeStatus::Err => c.err.alpha(label_alpha),
-                NodeStatus::Live => c.live.alpha(label_alpha),
+                NodeStatus::Warn => c.warn.alpha(la),
+                NodeStatus::Err => c.err.alpha(la),
+                NodeStatus::Live => c.live.alpha(la),
                 NodeStatus::Neutral => {
-                    if is_hovered {
-                        c.ink.alpha(label_alpha)
+                    if is_lit {
+                        c.ink.alpha(la)
                     } else {
-                        c.ink_2.alpha(label_alpha)
+                        c.ink_3.alpha(la)
                     }
                 }
             };
             let count_color = match pool.status {
-                NodeStatus::Warn => c.warn.alpha(label_alpha),
-                NodeStatus::Err => c.err.alpha(label_alpha),
-                _ => c.ink_3.alpha(label_alpha),
+                NodeStatus::Warn => c.warn.alpha(la),
+                NodeStatus::Err => c.err.alpha(la),
+                _ => {
+                    if is_lit {
+                        c.ink_2.alpha(la)
+                    } else {
+                        c.ink_4.alpha(la)
+                    }
+                }
             };
 
-            let text_x = pool.position.x + radius + 10.0;
-            let text_y = pool.position.y - 7.5;
-            // 右上角姿态切换按钮占位 top=12..36, right=24, width≈72；纵向重叠时止步于其左缘，否则对齐 24px 右边距
-            let right_limit = if text_y < 35.0 {
-                viewport_width - 104.0
+            let font_px = 12.0 - 1.0 * (m as f32);
+            let lx = pool.position.x + (19.0 + (10.0 - 19.0) * m);
+            let text_y = pool.position.y - f64::from(font_px) * 0.62;
+            // 右下角 26×26 切换按钮在 bottom=10, right=14，若处于底部重叠区则留出 44px 右边界
+            let hero_h = f64::from(bounds.size.height);
+            let right_limit = if text_y > hero_h - 44.0 {
+                viewport_width - 48.0
             } else {
-                viewport_width - 24.0
+                viewport_width - 20.0
             };
 
             let count_text = format!("{}/{}", pool.available_keys, pool.total_keys);
-            let shaped_count = shape_canvas_text(
+            let count_w = measure_cached_text_width(
+                text_cache,
                 &count_text,
+                0.0,
                 fonts.mono.clone(),
+                1,
                 tokens.typography.label.size_px,
                 FontWeight::NORMAL,
                 count_color,
+                scale_factor,
                 window,
             );
-            let count_w = f64::from(shaped_count.width());
-            let max_name_w = (right_limit - text_x - count_w - 6.0).max(20.0);
+            let max_name_w = (right_limit - lx - count_w - 8.0).max(20.0);
 
-            let name_w = paint_canvas_text_truncated(
-                origin,
-                Vec2::new(text_x, text_y),
+            let name_w = paint_text_with_halo(
+                bounds,
+                palette,
+                text_cache,
+                Vec2::new(lx, text_y),
                 &pool.label,
                 max_name_w,
                 fonts.sans.clone(),
-                tokens.typography.label.size_px,
+                0,
+                font_px,
                 FontWeight::MEDIUM,
                 title_color,
                 TextAlign::Left,
+                la,
+                scale_factor,
                 window,
                 cx,
             );
 
-            let line_h = px((tokens.typography.label.size_px * 1.4).round());
-            let _ = shaped_count.paint(
-                to_window_pt(origin, Vec2::new(text_x + name_w + 6.0, text_y)),
-                line_h,
+            let sub_x = (lx + name_w + 8.0)
+                .max(lx + 72.0 - 6.0 * m)
+                .min(right_limit - count_w);
+            paint_text_with_halo(
+                bounds,
+                palette,
+                text_cache,
+                Vec2::new(sub_x, text_y + 0.5),
+                &count_text,
+                0.0,
+                fonts.mono.clone(),
+                1,
+                tokens.typography.label.size_px,
+                FontWeight::NORMAL,
+                count_color,
                 TextAlign::Left,
-                None,
+                la,
+                scale_factor,
                 window,
                 cx,
             );
@@ -1602,67 +2314,34 @@ fn paint_pools(
     }
 }
 
+/// 绘制无描边、0.22 暗面 + 真实 3D `cosPhase` 晨昏线的宝石比例行星球体。
 #[allow(clippy::too_many_arguments)]
 fn paint_phase_sphere(
     center: Point<Pixels>,
     radius: f64,
     light_dir: Vec2,
-    status: NodeStatus,
-    is_hovered: bool,
-    opacity: f32,
-    mode: ThemeMode,
-    colors: &ColorTokens,
+    cos_phase: f64,
+    col: Hsla,
+    lit_alpha: f32,
     window: &mut Window,
 ) {
-    let (shadow_fill, lit_fill, stroke_color) = match status {
-        NodeStatus::Warn => (
-            colors.warn.alpha(0.28 * opacity),
-            colors.warn.alpha(opacity),
-            colors.warn.alpha(opacity),
-        ),
-        NodeStatus::Err => (
-            colors.err.alpha(0.28 * opacity),
-            colors.err.alpha(opacity),
-            colors.err.alpha(opacity),
-        ),
-        NodeStatus::Live => (
-            colors.live.alpha(0.26 * opacity),
-            colors.live.alpha(opacity),
-            colors.live.alpha(opacity),
-        ),
-        NodeStatus::Neutral => match mode {
-            // 浅色墨面纸底：背光面为深墨色，朝向核心的受光面为明净实面
-            ThemeMode::Light => (
-                colors.ink_2.alpha(0.85 * opacity),
-                colors.slab.alpha(opacity),
-                colors
-                    .ink
-                    .alpha((if is_hovered { 1.0 } else { 0.88 }) * opacity),
-            ),
-            // 深色宇宙底：背光面为暗面，朝向核心的受光面为亮墨色
-            ThemeMode::Dark => (
-                colors.slab.alpha(opacity),
-                colors.ink.alpha(0.92 * opacity),
-                colors
-                    .ink_2
-                    .alpha((if is_hovered { 1.0 } else { 0.85 }) * opacity),
-            ),
-        },
-    };
-
-    // 1. 球体暗面整圆
-    if let Some(base_circle) = build_filled_ellipse(center, radius, radius) {
-        window.paint_path(base_circle, shadow_fill);
+    if radius <= 0.3 || lit_alpha <= 0.01 {
+        return;
     }
 
-    // 2. 朝向核心的受光相位半球（外半圆 + 晨昏线椭圆弧，约 60% 凸月受光相位）
+    // 1. 细腻暗面整圆（0.22 倍透明度，无任何硬描边）
+    if let Some(base_circle) = build_filled_ellipse(center, radius, radius) {
+        window.paint_path(base_circle, col.alpha((0.22 * lit_alpha).clamp(0.0, 1.0)));
+    }
+
+    // 2. 朝向核心的受光相位面：外半圆 + 真实 3D cosPhase 晨昏线椭圆弧
     let dir = light_dir.normalized_or(Vec2::new(-1.0, 0.0));
     let perp = Vec2::new(-dir.y, dir.x);
     let cx = f64::from(center.x);
     let cy = f64::from(center.y);
 
     let mut phase = PathBuilder::fill();
-    let outer_steps = 20usize;
+    let outer_steps = 18usize;
     for i in 0..=outer_steps {
         let a = -0.5 * PI + PI * (i as f64) / (outer_steps as f64);
         let px_v = cx + radius * (a.cos() * dir.x + a.sin() * perp.x);
@@ -1675,125 +2354,110 @@ fn paint_phase_sphere(
         }
     }
     let terminator_steps = 12usize;
-    let terminator_bulge = -0.24 * radius;
+    // cos_phase > 0（凸月，背向核心侧延伸），cos_phase < 0（蛾眉月，向受光侧内收）
+    let terminator_x = -cos_phase.clamp(-0.98, 0.98) * radius;
     for i in 1..terminator_steps {
         let a = 0.5 * PI - PI * (i as f64) / (terminator_steps as f64);
-        let px_v = cx + terminator_bulge * a.cos() * dir.x + radius * a.sin() * perp.x;
-        let py_v = cy + terminator_bulge * a.cos() * dir.y + radius * a.sin() * perp.y;
+        let px_v = cx + terminator_x * a.cos() * dir.x + radius * a.sin() * perp.x;
+        let py_v = cy + terminator_x * a.cos() * dir.y + radius * a.sin() * perp.y;
         phase.line_to(point(px(px_v as f32), px(py_v as f32)));
     }
     phase.close();
     if let Ok(path) = phase.build() {
-        window.paint_path(path, lit_fill);
-    }
-
-    // 3. 1px 清晰轮廓（悬停时略微加重至 1.5px）
-    let stroke_w = if is_hovered { px(1.5) } else { px(1.0) };
-    stroke_ellipse(center, radius, radius, stroke_w, stroke_color, window);
-}
-
-fn stroke_ellipse(
-    center: Point<Pixels>,
-    rx: f64,
-    ry: f64,
-    width: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
-    if rx <= 0.25 || ry <= 0.25 {
-        return;
-    }
-    let cx = f64::from(center.x);
-    let cy = f64::from(center.y);
-    let kx = rx * ELLIPSE_KAPPA;
-    let ky = ry * ELLIPSE_KAPPA;
-    let pt = |x: f64, y: f64| point(px(x as f32), px(y as f32));
-
-    let mut builder = PathBuilder::stroke(width);
-    builder.move_to(pt(cx + rx, cy));
-    builder.cubic_bezier_to(pt(cx, cy - ry), pt(cx + rx, cy - ky), pt(cx + kx, cy - ry));
-    builder.cubic_bezier_to(pt(cx - rx, cy), pt(cx - kx, cy - ry), pt(cx - rx, cy - ky));
-    builder.cubic_bezier_to(pt(cx, cy + ry), pt(cx - rx, cy + ky), pt(cx - kx, cy + ry));
-    builder.cubic_bezier_to(pt(cx + rx, cy), pt(cx + kx, cy + ry), pt(cx + rx, cy + ky));
-    builder.close();
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
+        window.paint_path(path, col.alpha(lit_alpha.clamp(0.0, 1.0)));
     }
 }
 
-/// Layer 10: 绘制西侧子午弧上的 Agent 方形像素（选中实心、未选中空心）与不漂移标签。
+/// Layer 9: 绘制西侧子午弧上的 Agent 方形像素（选中实心、未选中空心）与带 `textHalo` 的标签。
 #[allow(clippy::too_many_arguments)]
 fn paint_agents(
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     agents: &[ProjectedAgent],
     frame: &OrreryFrame,
     hovered: Option<&HitTarget>,
+    palette: &OrreryPalette,
     tokens: &DesignTokens,
     fonts: &FontFamilies,
+    scale_factor: f64,
+    text_cache: &mut HashMap<TextCacheKey, ShapedLine>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let c = &tokens.colors;
-    let sq_side = 7.0 - 1.0 * frame.morph_m;
+    let origin = bounds.origin;
+    let m = frame.morph_m;
 
     for agent in agents {
         if agent.opacity <= 0.01 {
             continue;
         }
+        let la = (agent.opacity * frame.labels_opacity) as f32;
         let op = agent.opacity as f32;
         let is_hovered = matches!(hovered, Some(HitTarget::Agent(id)) if id == &agent.id);
-        let rect = square_bounds_centered(origin, agent.position, sq_side);
-
-        // 选中时实心 `ink`，未选中时空心 1px 方框（Square Pixel Rule：0px 圆角）
-        if agent.selected {
-            window.paint_quad(fill(rect, c.ink.alpha(op)));
+        let is_err = agent.status == NodeStatus::Err;
+        let is_pend = agent.status == NodeStatus::Warn;
+        let col = if is_err {
+            c.err
+        } else if is_pend && !agent.selected {
+            c.warn
         } else {
-            let border = if is_hovered { c.ink } else { c.ink_2 };
-            window.paint_quad(outline(rect, border.alpha(op), BorderStyle::Solid));
+            c.ink
+        };
+
+        let s_exp = if agent.selected { 6.0 } else { 5.0 };
+        let s_ops = if agent.selected { 4.5 } else { 3.5 };
+        let sq_side = s_exp + (s_ops - s_exp) * m;
+        let snapped = Vec2::new(agent.position.x.round(), agent.position.y.round());
+        let rect = square_bounds_centered(origin, snapped, sq_side);
+
+        if agent.selected {
+            window.paint_quad(fill(rect, col.alpha(op)));
+        } else {
+            let bg = sample_backdrop_color(bounds, palette, snapped);
+            window.paint_quad(fill(rect, bg.alpha(op)));
+            let border_a = if is_err || is_pend { 0.85 } else { 0.50 };
+            window.paint_quad(outline(
+                rect,
+                col.alpha((border_a * op).clamp(0.0, 1.0)),
+                BorderStyle::Solid,
+            ));
         }
 
-        // 悬停外框反馈（1px 锐利方框，无圆角无光晕）
         if is_hovered {
-            let outer = square_bounds_centered(origin, agent.position, sq_side + 4.0);
+            let outer = square_bounds_centered(origin, snapped, sq_side + 4.0);
             window.paint_quad(outline(outer, c.line_strong.alpha(op), BorderStyle::Solid));
         }
 
-        // Agent 名称标签（11px 底线，不压入左侧 176px 实面底板）
+        // Agent 名称标签（右对齐在方点左侧，不压入 176px 实面底板，带 textHalo）
         if frame.labels_opacity > 0.05 {
-            let label_alpha = (op * frame.labels_opacity as f32).clamp(0.0, 1.0);
-            let label_color = if agent.selected || is_hovered {
-                c.ink.alpha(label_alpha)
+            let label_color = if is_err {
+                c.err.alpha(la)
+            } else if agent.selected || is_hovered {
+                c.ink.alpha(la)
             } else {
-                c.ink_2.alpha(label_alpha)
+                c.ink_3.alpha(la)
             };
-            let weight = if agent.selected {
-                FontWeight::MEDIUM
-            } else {
-                tokens.typography.label.weight
-            };
+            let font_px = 12.0 - 1.0 * (m as f32);
+            let lx = snapped.x - (13.0 + (9.0 - 13.0) * m);
+            let min_safe_x = OPERATIONAL_SLAB_WIDTH_PX + 10.0;
+            let max_label_w = (lx - min_safe_x).max(24.0);
+            let text_y = snapped.y - f64::from(font_px) * 0.62;
 
-            // 所有 Agent 标签统一排在方点左侧并按可用宽度截断，既不侵入 176px 仪表实面，
-            // 也绝不翻转到右侧横穿 ZenPie 核心点云（保证短名与长名同侧右对齐）
-            let min_safe_x = OPERATIONAL_SLAB_WIDTH_PX + 12.0;
-            let max_label_w = (agent.position.x - 10.0 - min_safe_x).max(24.0);
-            let shaped = shape_canvas_text_truncated(
+            paint_text_with_halo(
+                bounds,
+                palette,
+                text_cache,
+                Vec2::new(lx, text_y),
                 &agent.label,
                 max_label_w,
                 fonts.sans.clone(),
-                tokens.typography.label.size_px,
-                weight,
+                0,
+                font_px,
+                FontWeight::MEDIUM,
                 label_color,
-                window,
-            );
-            let text_w = f64::from(shaped.width());
-            let text_x = (agent.position.x - 10.0 - text_w).max(min_safe_x);
-            let text_y = agent.position.y - 7.5;
-            let line_h = px((tokens.typography.label.size_px * 1.4).round());
-            let _ = shaped.paint(
-                to_window_pt(origin, Vec2::new(text_x, text_y)),
-                line_h,
-                TextAlign::Left,
-                None,
+                TextAlign::Right,
+                la,
+                scale_factor,
                 window,
                 cx,
             );
@@ -1801,103 +2465,296 @@ fn paint_agents(
     }
 }
 
-/// Layer 11: 绘制左侧仪表区（唯一 Geist Pixel Square TPS 主读数 + VernierSpring 游标刻度尺 + 展开态真实调用记录）。
+/// Layer 11: 绘制左侧仪表区（Geist Pixel Square TPS + `tok/s` + 24 格居中游标 + `首字延迟`/`可用密钥` KPI + 4 列调用日志）。
+#[allow(clippy::too_many_arguments)]
 fn paint_tps_gauge(
     bounds: Bounds<Pixels>,
     gauge: &GaugeSnapshot,
     scale_factor: f64,
     tokens: &DesignTokens,
     fonts: &FontFamilies,
+    text_cache: &mut HashMap<TextCacheKey, ShapedLine>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let c = &tokens.colors;
     let origin = bounds.origin;
     let m = gauge.morph_m.clamp(0.0, 1.0);
+    let hero_h = f64::from(bounds.size.height);
 
-    // 水平统一对齐到页面 24px（xl）边距；展开态 32px，操作态 24px（在 86px 底板内垂直居中）
     let left_x = 24.0_f64;
-    let readout_top_y = 24.0 + (22.0 - 24.0) * m;
     let readout_font_px = tokens.typography.readout_hero.size_px
         + (tokens.typography.readout.size_px - tokens.typography.readout_hero.size_px) * m as f32;
+    // 展开态 top = 22px；操作态在 86px 底板内垂直居中整组读数（24px TPS + 6px + 8px Vernier + 4px + 14px ms = 56px -> top = 15px）
+    let readout_top_y = 22.0 + ((hero_h - 56.0) * 0.5 - 22.0) * m;
 
     let readout_color = if gauge.tip_is_live { c.ink } else { c.ink_2 };
-    let readout_line = shape_canvas_text(
+    let readout_w = paint_cached_text(
+        origin,
+        text_cache,
+        Vec2::new(left_x, readout_top_y),
         &gauge.formatted_tps,
+        0.0,
         fonts.readout.clone(),
+        2,
         readout_font_px,
         FontWeight::NORMAL,
         readout_color,
-        window,
-    );
-    let readout_w = f64::from(readout_line.width());
-    let readout_h = px(readout_font_px);
-    let _ = readout_line.paint(
-        to_window_pt(origin, Vec2::new(left_x, readout_top_y)),
-        readout_h,
         TextAlign::Left,
-        None,
+        scale_factor,
         window,
         cx,
     );
 
-    // `TPS` 单位标签（11px，紧随主读数右侧基线对齐）
+    // `tok/s` 单位标签（11px mono，紧随主读数右侧基线对齐）
     let unit_y = readout_top_y + f64::from(readout_font_px)
         - f64::from(tokens.typography.label.size_px)
         - 2.0;
-    paint_canvas_text(
+    paint_cached_text(
         origin,
+        text_cache,
         Vec2::new(left_x + readout_w + 6.0, unit_y),
-        "TPS",
-        fonts.sans.clone(),
+        "tok/s",
+        0.0,
+        fonts.mono.clone(),
+        1,
         tokens.typography.label.size_px,
-        tokens.typography.label.weight,
+        FontWeight::NORMAL,
         c.ink_3,
         TextAlign::Left,
+        scale_factor,
         window,
         cx,
     );
 
-    // 游标刻度尺（1.5px 宽、2.5px 间距、4px 普通 / 7px 主刻度 / 8px live 尖端，0px 圆角）
-    let vernier_bottom_y = readout_top_y + f64::from(readout_font_px) + 12.0 + 8.0 - 2.0 * m;
+    // 24 格垂直居中游标刻度尺（unlit 0.55 opacity, lit 0.90 ink_2, tip 8px live/warn）
+    let vernier_center_y = readout_top_y + f64::from(readout_font_px) + 6.0 + 4.0;
     paint_vernier_scale(
         origin,
         left_x,
-        vernier_bottom_y,
+        vernier_center_y,
         gauge.vernier_ratio,
         gauge.tip_is_live,
+        gauge.is_degraded,
         scale_factor,
         c,
         window,
     );
 
-    // 展开态左下角：仅在存在真实调用记录时显示最近 3 条摘要（Real Event Rule）
-    if !gauge.recent_calls.is_empty() && m < 0.65 && gauge.labels_opacity > 0.05 {
-        let fade = ((1.0 - m / 0.65) * gauge.labels_opacity).clamp(0.0, 1.0) as f32;
-        let hero_h = f64::from(bounds.size.height);
+    let ttft_text = gauge
+        .ttft_ms
+        .map_or_else(|| "—".to_owned(), |ms| format!("{ms} ms"));
+    let keys_text = gauge
+        .key_counts
+        .map_or_else(|| "—".to_owned(), |(ok, total)| format!("{ok} / {total}"));
+
+    // 展开态 KPI 行：首字延迟 & 可用密钥（随收起平滑淡出）
+    let meta_fade = (1.0 - m / 0.45).clamp(0.0, 1.0) as f32;
+    if meta_fade > 0.02 {
+        let meta_y = vernier_center_y + 14.0;
+        let val_color = if gauge.is_degraded {
+            c.warn.alpha(meta_fade)
+        } else {
+            c.ink_2.alpha(meta_fade)
+        };
+        let key_label_color = c.ink_3.alpha(meta_fade);
+
+        // Col 1: 首字延迟
+        paint_cached_text(
+            origin,
+            text_cache,
+            Vec2::new(left_x, meta_y),
+            "首字延迟",
+            0.0,
+            fonts.sans.clone(),
+            0,
+            tokens.typography.label.size_px,
+            FontWeight::NORMAL,
+            key_label_color,
+            TextAlign::Left,
+            scale_factor,
+            window,
+            cx,
+        );
+        paint_cached_text(
+            origin,
+            text_cache,
+            Vec2::new(left_x, meta_y + 15.0),
+            &ttft_text,
+            0.0,
+            fonts.mono.clone(),
+            1,
+            tokens.typography.mono.size_px,
+            FontWeight::MEDIUM,
+            val_color,
+            TextAlign::Left,
+            scale_factor,
+            window,
+            cx,
+        );
+
+        // Col 2: 可用密钥
+        let col2_x = left_x + 68.0;
+        paint_cached_text(
+            origin,
+            text_cache,
+            Vec2::new(col2_x, meta_y),
+            "可用密钥",
+            0.0,
+            fonts.sans.clone(),
+            0,
+            tokens.typography.label.size_px,
+            FontWeight::NORMAL,
+            key_label_color,
+            TextAlign::Left,
+            scale_factor,
+            window,
+            cx,
+        );
+        paint_cached_text(
+            origin,
+            text_cache,
+            Vec2::new(col2_x, meta_y + 15.0),
+            &keys_text,
+            0.0,
+            fonts.mono.clone(),
+            1,
+            tokens.typography.mono.size_px,
+            FontWeight::MEDIUM,
+            val_color,
+            TextAlign::Left,
+            scale_factor,
+            window,
+            cx,
+        );
+    }
+
+    // 操作态实面底板内：游标刻度尺下方增加紧凑首字延迟读数（`XX ms`）
+    let compact_ms_fade = smoothstep_f64(0.35, 0.85, m) as f32;
+    if compact_ms_fade > 0.02 {
+        let ms_color = if gauge.is_degraded {
+            c.warn.alpha(compact_ms_fade)
+        } else {
+            c.ink_3.alpha(compact_ms_fade)
+        };
+        paint_cached_text(
+            origin,
+            text_cache,
+            Vec2::new(left_x, vernier_center_y + 7.0),
+            &ttft_text,
+            0.0,
+            fonts.mono.clone(),
+            1,
+            tokens.typography.label.size_px,
+            FontWeight::NORMAL,
+            ms_color,
+            TextAlign::Left,
+            scale_factor,
+            window,
+            cx,
+        );
+    }
+
+    // 展开态左下角：4 列等宽调用日志 `HH:MM:SS  Agent  Target  XXms`（自然大气透明度衰减 1.0 → 0.58 → 0.34，无方点无 `->`）
+    if !gauge.recent_calls.is_empty() && m < 0.55 && gauge.labels_opacity > 0.05 {
+        let base_fade = ((1.0 - m / 0.55) * gauge.labels_opacity).clamp(0.0, 1.0) as f32;
         let row_h = 18.0;
-        let count = gauge.recent_calls.len();
-        let start_y = (hero_h - 18.0 - (count as f64) * row_h).max(vernier_bottom_y + 20.0);
+        let count = gauge.recent_calls.len().min(MAX_RECENT_CALLS_DISPLAY);
+        let start_y = (hero_h - 16.0 - (count as f64) * row_h).max(vernier_center_y + 56.0);
+        const ROW_OPACITIES: [f32; 3] = [1.0, 0.58, 0.34];
 
-        for (ix, rec) in gauge.recent_calls.iter().enumerate() {
+        let col_ts_x = left_x;
+        let col_ag_x = left_x + 60.0;
+        let col_tar_x = left_x + 140.0;
+        let col_ms_right_x = left_x + 272.0;
+
+        for (ix, rec) in gauge.recent_calls.iter().take(count).enumerate() {
+            let row_fade = base_fade * ROW_OPACITIES.get(ix).copied().unwrap_or(0.34);
+            if row_fade <= 0.01 {
+                continue;
+            }
             let y = start_y + (ix as f64) * row_h;
-            let dot_color = status_color(rec.status, c, c.ink_3).alpha(fade);
-            let dot_rect = square_bounds_centered(origin, Vec2::new(left_x + 2.0, y + 7.5), 4.0);
-            window.paint_quad(fill(dot_rect, dot_color));
 
-            let line = format!(
-                "{} -> {}  {}ms",
-                rec.agent_label, rec.pool_label, rec.latency_ms
-            );
-            paint_canvas_text(
+            // Col 1: HH:MM:SS
+            let ts_str = rec.timestamp.as_deref().unwrap_or("—");
+            paint_cached_text(
                 origin,
-                Vec2::new(left_x + 10.0, y),
-                &line,
+                text_cache,
+                Vec2::new(col_ts_x, y),
+                ts_str,
+                54.0,
                 fonts.mono.clone(),
+                1,
                 tokens.typography.label.size_px,
                 FontWeight::NORMAL,
-                c.ink_3.alpha(fade),
+                c.ink_3.alpha(row_fade),
                 TextAlign::Left,
+                scale_factor,
+                window,
+                cx,
+            );
+
+            // Col 2: Agent
+            paint_cached_text(
+                origin,
+                text_cache,
+                Vec2::new(col_ag_x, y),
+                rec.agent_label.as_ref(),
+                74.0,
+                fonts.mono.clone(),
+                1,
+                tokens.typography.label.size_px,
+                FontWeight::MEDIUM,
+                c.ink.alpha(row_fade),
+                TextAlign::Left,
+                scale_factor,
+                window,
+                cx,
+            );
+
+            // Col 3: Target model / tool
+            let tar_col = if rec.is_tool {
+                c.live.alpha(row_fade)
+            } else {
+                c.ink_3.alpha(row_fade)
+            };
+            paint_cached_text(
+                origin,
+                text_cache,
+                Vec2::new(col_tar_x, y),
+                rec.pool_label.as_ref(),
+                88.0,
+                fonts.mono.clone(),
+                1,
+                tokens.typography.label.size_px,
+                FontWeight::NORMAL,
+                tar_col,
+                TextAlign::Left,
+                scale_factor,
+                window,
+                cx,
+            );
+
+            // Col 4: Latency (right-aligned)
+            let ms_text = format!("{}ms", rec.latency_ms);
+            let ms_col = match rec.status {
+                NodeStatus::Warn => c.warn.alpha(row_fade),
+                NodeStatus::Err => c.err.alpha(row_fade),
+                _ => c.ink_3.alpha(row_fade),
+            };
+            paint_cached_text(
+                origin,
+                text_cache,
+                Vec2::new(col_ms_right_x, y),
+                &ms_text,
+                44.0,
+                fonts.mono.clone(),
+                1,
+                tokens.typography.label.size_px,
+                FontWeight::NORMAL,
+                ms_col,
+                TextAlign::Right,
+                scale_factor,
                 window,
                 cx,
             );
@@ -1905,13 +2762,15 @@ fn paint_tps_gauge(
     }
 }
 
+/// 绘制 24 格垂直居中游标刻度尺（`align-items: center`，未点亮 `0.55` 透明度）。
 #[allow(clippy::too_many_arguments)]
 fn paint_vernier_scale(
     origin: Point<Pixels>,
     left_x: f64,
-    bottom_y: f64,
+    center_y: f64,
     ratio: f64,
     tip_is_live: bool,
+    is_degraded: bool,
     scale_factor: f64,
     colors: &ColorTokens,
     window: &mut Window,
@@ -1926,7 +2785,9 @@ fn paint_vernier_scale(
     let max_ix = VERNIER_TICK_COUNT.saturating_sub(1);
     let clamped_ratio = ratio.clamp(0.0, 1.0);
     let tip_ix = ((clamped_ratio * (max_ix as f64)).round() as usize).min(max_ix);
-    let tip_color = if tip_is_live {
+    let tip_color = if is_degraded {
+        colors.warn
+    } else if tip_is_live {
         colors.live
     } else {
         colors.ink_3
@@ -1935,7 +2796,7 @@ fn paint_vernier_scale(
     for ix in 0..VERNIER_TICK_COUNT {
         let is_tip = ix == tip_ix;
         let is_major = ix % VERNIER_MAJOR_EVERY == 0;
-        let is_lit = ix <= tip_ix;
+        let is_lit = ix < tip_ix;
 
         let h = if is_tip {
             tip_h
@@ -1947,19 +2808,217 @@ fn paint_vernier_scale(
         let color = if is_tip {
             tip_color
         } else if is_lit {
-            colors.ink_2
+            colors.ink_2.alpha(0.90)
         } else {
-            colors.line_strong
+            colors.line_strong.alpha(0.55)
         };
 
         let x = snap_to_device_pixel(left_x + (ix as f64) * pitch, scale_factor);
-        let y = snap_to_device_pixel(bottom_y - h, scale_factor);
+        let y = snap_to_device_pixel(center_y - h * 0.5, scale_factor);
         let rect = Bounds::new(
             to_window_pt(origin, Vec2::new(x, y)),
             size(px(tick_w as f32), px(h as f32)),
         );
         window.paint_quad(fill(rect, color));
     }
+}
+
+#[inline]
+fn color_cache_bits(c: Hsla) -> u32 {
+    let rgba: Rgba = c.into();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let a = (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 24) | (g << 16) | (b << 8) | a
+}
+
+#[allow(clippy::too_many_arguments)]
+fn get_or_shape_cached<'a>(
+    cache: &'a mut HashMap<TextCacheKey, ShapedLine>,
+    text: &str,
+    max_width: f64,
+    family: SharedString,
+    family_tag: u8,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+    scale_factor: f64,
+    window: &Window,
+) -> &'a ShapedLine {
+    let key = TextCacheKey {
+        text: text.to_owned(),
+        max_width_px: if max_width > 0.0 {
+            max_width.round() as i32
+        } else {
+            0
+        },
+        family_tag,
+        font_size_tenths: (font_size_px * 10.0).round() as i32,
+        weight_num: weight.0 as u16,
+        color_rgba_bits: color_cache_bits(color),
+        scale_hundredths: (scale_factor * 100.0).round() as i32,
+    };
+    if !cache.contains_key(&key) {
+        if cache.len() >= MAX_TEXT_CACHE_ENTRIES {
+            cache.clear();
+        }
+        let shaped = if max_width > 0.0 {
+            shape_canvas_text_truncated(
+                text,
+                max_width,
+                family,
+                font_size_px,
+                weight,
+                color,
+                window,
+            )
+        } else {
+            shape_canvas_text(text, family, font_size_px, weight, color, window)
+        };
+        cache.insert(key.clone(), shaped);
+    }
+    cache.get(&key).expect("just inserted shaped line in cache")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_cached_text_width(
+    cache: &mut HashMap<TextCacheKey, ShapedLine>,
+    text: &str,
+    max_width: f64,
+    family: SharedString,
+    family_tag: u8,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+    scale_factor: f64,
+    window: &Window,
+) -> f64 {
+    let line = get_or_shape_cached(
+        cache,
+        text,
+        max_width,
+        family,
+        family_tag,
+        font_size_px,
+        weight,
+        color,
+        scale_factor,
+        window,
+    );
+    f64::from(line.width())
+}
+
+/// 绘制带局部视场匹配 `textHalo` 擦除背衬的画布文字，确保轨道环与导管永不穿透文字。
+#[allow(clippy::too_many_arguments)]
+fn paint_text_with_halo(
+    bounds: Bounds<Pixels>,
+    palette: &OrreryPalette,
+    cache: &mut HashMap<TextCacheKey, ShapedLine>,
+    pos: Vec2,
+    text: &str,
+    max_width: f64,
+    family: SharedString,
+    family_tag: u8,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+    align: TextAlign,
+    halo_alpha: f32,
+    scale_factor: f64,
+    window: &mut Window,
+    cx: &mut App,
+) -> f64 {
+    let shaped = get_or_shape_cached(
+        cache,
+        text,
+        max_width,
+        family,
+        family_tag,
+        font_size_px,
+        weight,
+        color,
+        scale_factor,
+        window,
+    );
+    let w = f64::from(shaped.width());
+    let h = f64::from(font_size_px) * 1.25;
+    let draw_x = match align {
+        TextAlign::Left => pos.x,
+        TextAlign::Center => pos.x - w * 0.5,
+        TextAlign::Right => pos.x - w,
+    };
+
+    if halo_alpha > 0.02 && w > 0.5 {
+        let pad_x = 3.0;
+        let pad_y = 1.0;
+        let center_sample = Vec2::new(draw_x + w * 0.5, pos.y + h * 0.5);
+        let halo_col = sample_backdrop_color(bounds, palette, center_sample)
+            .alpha((0.92 * halo_alpha).clamp(0.0, 0.96));
+        let halo_bounds = Bounds::new(
+            to_window_pt(bounds.origin, Vec2::new(draw_x - pad_x, pos.y - pad_y)),
+            size(px((w + pad_x * 2.0) as f32), px((h + pad_y * 2.0) as f32)),
+        );
+        window.paint_quad(fill(halo_bounds, halo_col));
+    }
+
+    let line_h = px((font_size_px * 1.4).round());
+    let _ = shaped.paint(
+        to_window_pt(bounds.origin, Vec2::new(draw_x, pos.y)),
+        line_h,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    w
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_cached_text(
+    origin: Point<Pixels>,
+    cache: &mut HashMap<TextCacheKey, ShapedLine>,
+    pos: Vec2,
+    text: &str,
+    max_width: f64,
+    family: SharedString,
+    family_tag: u8,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+    align: TextAlign,
+    scale_factor: f64,
+    window: &mut Window,
+    cx: &mut App,
+) -> f64 {
+    let shaped = get_or_shape_cached(
+        cache,
+        text,
+        max_width,
+        family,
+        family_tag,
+        font_size_px,
+        weight,
+        color,
+        scale_factor,
+        window,
+    );
+    let w = f64::from(shaped.width());
+    let draw_x = match align {
+        TextAlign::Left => pos.x,
+        TextAlign::Center => pos.x - w * 0.5,
+        TextAlign::Right => pos.x - w,
+    };
+    let line_h = px((font_size_px * 1.4).round());
+    let _ = shaped.paint(
+        to_window_pt(origin, Vec2::new(draw_x, pos.y)),
+        line_h,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    w
 }
 
 fn shape_canvas_text(
@@ -1969,7 +3028,7 @@ fn shape_canvas_text(
     weight: FontWeight,
     color: Hsla,
     window: &Window,
-) -> gpui_kit::ShapedLine {
+) -> ShapedLine {
     let mut f: Font = font(family);
     f.weight = weight;
     let run = TextRun {
@@ -1997,7 +3056,7 @@ fn shape_canvas_text_truncated(
     weight: FontWeight,
     color: Hsla,
     window: &Window,
-) -> gpui_kit::ShapedLine {
+) -> ShapedLine {
     let full = shape_canvas_text(text, family.clone(), font_size_px, weight, color, window);
     if max_width <= 0.0 || f64::from(full.width()) <= max_width {
         return full;
@@ -2032,48 +3091,6 @@ fn shape_canvas_text_truncated(
     }
 
     best
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_canvas_text_truncated(
-    origin: Point<Pixels>,
-    pos: Vec2,
-    text: &str,
-    max_width: f64,
-    family: SharedString,
-    font_size_px: f32,
-    weight: FontWeight,
-    color: Hsla,
-    align: TextAlign,
-    window: &mut Window,
-    cx: &mut App,
-) -> f64 {
-    let shaped =
-        shape_canvas_text_truncated(text, max_width, family, font_size_px, weight, color, window);
-    let w = f64::from(shaped.width());
-    let line_h = px((font_size_px * 1.4).round());
-    let _ = shaped.paint(to_window_pt(origin, pos), line_h, align, None, window, cx);
-    w
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_canvas_text(
-    origin: Point<Pixels>,
-    pos: Vec2,
-    text: &str,
-    family: SharedString,
-    font_size_px: f32,
-    weight: FontWeight,
-    color: Hsla,
-    align: TextAlign,
-    window: &mut Window,
-    cx: &mut App,
-) -> f64 {
-    let shaped = shape_canvas_text(text, family, font_size_px, weight, color, window);
-    let w = f64::from(shaped.width());
-    let line_h = px((font_size_px * 1.4).round());
-    let _ = shaped.paint(to_window_pt(origin, pos), line_h, align, None, window, cx);
-    w
 }
 
 // ============================================================================
@@ -2206,6 +3223,18 @@ mod tests {
         // 零值整定为精确整数 "0"
         spring.set_target(0.0, true);
         assert_eq!(format_tps_readout(&spring), "0");
+
+        // 千分位逗号与极值紧凑格式（防止 999,999 撑破 176px 实面底板）
+        spring.set_target(1_234.0, true);
+        assert_eq!(format_tps_readout(&spring), "1,234");
+        spring.set_target(10_000.0, true);
+        assert_eq!(format_tps_readout(&spring), "10.0K");
+        spring.set_target(142_300.0, true);
+        assert_eq!(format_tps_readout(&spring), "142.3K");
+        spring.set_target(999_999.0, true);
+        assert_eq!(format_tps_readout(&spring), "1.0M");
+        spring.set_target(1_500_000.0, true);
+        assert_eq!(format_tps_readout(&spring), "1.5M");
     }
 
     #[test]
@@ -2236,29 +3265,42 @@ mod tests {
             view
         });
 
-        // 1. 空场景（浅色展开态 344px）
+        // 1. 空场景（浅色展开态 344px）：无 Agent/Pool/Tool 命中区，仅保留可切换姿态的核心区
         vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let h = hero.read(cx);
             assert_eq!(h.pose(), CameraPose::Expanded);
             assert!((h.hero_height() - HERO_HEIGHT_EXPANDED_PX).abs() < 1e-6);
             assert_eq!(h.formatted_tps(), "0");
-            assert!(h.last_hit_regions().is_empty());
+            assert!(
+                h.last_hit_regions()
+                    .iter()
+                    .all(|r| matches!(r.target, HitTarget::Core))
+            );
         });
 
-        // 2. 激活场景 + 路由 + 真实调用记录 + 游标弹簧（浅色展开态）
+        // 2. 激活场景 + 路由 + 真实调用记录 + KPI + 游标弹簧（浅色展开态）
         vcx.update(|window, cx| {
             hero.update(cx, |h, cx| {
                 h.sync_scene(&sample_scene(), cx);
                 h.set_tps(142.0, cx);
+                h.set_ttft_ms(Some(38), cx);
+                h.set_key_counts(14, 16, cx);
+                h.set_agent_status("codex", NodeStatus::Err, cx);
                 h.set_recent_calls(
-                    vec![OrreryCallRecord::new(
-                        "req-1",
-                        "Claude Code",
-                        "ZenMux",
-                        312,
-                        NodeStatus::Warn,
-                    )],
+                    vec![
+                        OrreryCallRecord::new("req-1", "Claude", "opus-4-6", 38, NodeStatus::Warn)
+                            .with_timestamp("13:02:15"),
+                        OrreryCallRecord::new(
+                            "req-2",
+                            "Claude",
+                            "context7",
+                            14,
+                            NodeStatus::Neutral,
+                        )
+                        .with_timestamp("13:02:12")
+                        .with_is_tool(true),
+                    ],
                     cx,
                 );
                 assert!(h.launch_route(
@@ -2276,7 +3318,9 @@ mod tests {
             window.draw(cx).clear(cx);
             let h = hero.read(cx);
             assert_eq!(h.active_route_count(), 1);
-            assert!(!h.last_hit_regions().is_empty());
+            assert_eq!(h.ttft_ms(), Some(38));
+            assert_eq!(h.key_counts(), Some((14, 16)));
+            assert!(h.last_hit_regions().len() > 1);
         });
 
         // 3. 切换操作态（收起 360ms -> 86px）并验证深色主题渲染 + TPS 指针不受姿态切换影响
@@ -2461,22 +3505,54 @@ mod tests {
                 Some(&HitTarget::Pool("zenmux".into()))
             );
 
-            // 通过固定位置姿态按钮切换至操作态并确认按钮位置不漂移、Hero 高度同步变化
-            let hero_h_before = f64::from(window.find("orrery-hero").bounds().size.height);
+            // 通过右下角 26×26 纯图标切换按钮切换至操作态并确认锚定右下角、Hero 高度同步变化
+            let hero_bounds_before = window.find("orrery-hero").bounds();
+            let hero_h_before = f64::from(hero_bounds_before.size.height);
             assert!((hero_h_before - HERO_HEIGHT_EXPANDED_PX).abs() < 0.5);
 
-            let toggle_pos_before = window.find("orrery-pose-toggle-slot").bounds().origin;
+            let toggle_bounds_before = window.find("orrery-pose-toggle-slot").bounds();
+            assert!((f64::from(toggle_bounds_before.size.width) - 26.0).abs() < 0.5);
+            assert!((f64::from(toggle_bounds_before.size.height) - 26.0).abs() < 0.5);
             window.click("orrery-pose-toggle-slot", cx);
             assert_eq!(*last_pose.borrow(), Some(CameraPose::Operational));
             assert_eq!(hero.read(cx).pose(), CameraPose::Operational);
 
-            let toggle_pos_after = window.find("orrery-pose-toggle-slot").bounds().origin;
+            let hero_bounds_after = window.find("orrery-hero").bounds();
+            let toggle_bounds_after = window.find("orrery-pose-toggle-slot").bounds();
             assert_eq!(
-                toggle_pos_before, toggle_pos_after,
-                "pose toggle button must stay at a fixed position across poses"
+                toggle_bounds_before.origin.x, toggle_bounds_after.origin.x,
+                "pose toggle button horizontal anchor must stay fixed across poses"
             );
-            let hero_h_after = f64::from(window.find("orrery-hero").bounds().size.height);
+            let bottom_gap = f64::from(
+                (hero_bounds_after.origin.y + hero_bounds_after.size.height)
+                    - (toggle_bounds_after.origin.y + toggle_bounds_after.size.height),
+            );
+            // 10px bottom inset + 1px border_b_1 = 11px from outer hero border box
+            assert!(
+                (bottom_gap - 11.0).abs() < 0.5,
+                "pose toggle must anchor 10px above bottom border (11px from outer edge), got {bottom_gap}"
+            );
+            let hero_h_after = f64::from(hero_bounds_after.size.height);
             assert!((hero_h_after - HERO_HEIGHT_OPERATIONAL_PX).abs() < 0.5);
+
+            // 点击 ZenPie 核心点云区域同样可切换回展开态
+            let (ops_origin, ops_regions) = {
+                let h = hero.read(cx);
+                let origin = h.shared.borrow().last_bounds.origin;
+                (origin, h.last_hit_regions())
+            };
+            let core_region = ops_regions
+                .iter()
+                .find(|r| matches!(r.target, HitTarget::Core))
+                .expect("core hit region exists");
+            let core_pt = point(
+                ops_origin.x + px(core_region.center.x as f32),
+                ops_origin.y + px(core_region.center.y as f32),
+            );
+            window.pointer_down(core_pt, MouseButton::Left, cx);
+            window.pointer_up(core_pt, MouseButton::Left, cx);
+            assert_eq!(*last_pose.borrow(), Some(CameraPose::Expanded));
+            assert_eq!(hero.read(cx).pose(), CameraPose::Expanded);
         })
         .expect("run headless interaction assertions");
     }

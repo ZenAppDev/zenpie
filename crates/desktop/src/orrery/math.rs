@@ -132,8 +132,17 @@ pub const DOT_GRID_SPACING_PX: f64 = 10.0;
 /// 背景噪声最短起伏周期（秒，严格大于 20s）。
 pub const BACKGROUND_NOISE_MIN_PERIOD_SECS: f64 = 23.0;
 
-/// II 环粒子带粒子数量。
-pub const RING_II_PARTICLE_COUNT: usize = 72;
+/// II 环粒子带粒子数量（黄金角排布，360 颗）。
+pub const RING_II_PARTICLE_COUNT: usize = 360;
+
+/// 三环轨道倾角（度）：I 环 0°、II 环 +10°、III 环 -6°。
+pub const RING_I_INCLINATION_DEG: f64 = 0.0;
+pub const RING_II_INCLINATION_DEG: f64 = 10.0;
+pub const RING_III_INCLINATION_DEG: f64 = -6.0;
+
+/// ZenPie 核心展开态基准半径缩放（px）及操作态缩放比例（0.44×）。
+pub const CORE_SCALE_EXPANDED_PX: f64 = 24.5;
+pub const CORE_OPERATIONAL_SCALE_RATIO: f64 = 0.44;
 
 // ============================================================================
 // 组件局部色板（来自 docs/specs/orrery.md §3，不进入全局 token）
@@ -497,6 +506,16 @@ impl RingId {
         }
     }
 
+    /// 环的三维轨道倾角（度）：I 环 0°、II 环 +10°、III 环 -6°。
+    #[must_use]
+    pub const fn inclination_deg(self) -> f64 {
+        match self {
+            RingId::RingI => RING_I_INCLINATION_DEG,
+            RingId::RingII => RING_II_INCLINATION_DEG,
+            RingId::RingIII => RING_III_INCLINATION_DEG,
+        }
+    }
+
     /// 角速度（rad/s）。
     #[must_use]
     pub const fn angular_velocity(self) -> f64 {
@@ -532,6 +551,7 @@ pub struct AlignmentLine {
 pub struct RingTick {
     pub longitude_rad: f64,
     pub is_epoch: bool,
+    pub is_major: bool,
     pub inner_point: Vec2,
     pub outer_point: Vec2,
     /// 深度因子（`[-1, 1]`，负值在核心后方，正值在核心前方）。
@@ -553,6 +573,10 @@ pub struct RingIIParticle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RingSnapshot {
     pub id: RingId,
+    /// 环的三维真实半径（px）。
+    pub radius: f64,
+    /// 环的轨道倾角（度：I 环 0°、II 环 +10°、III 环 -6°）。
+    pub inclination_deg: f64,
     pub radius_x: f64,
     pub radius_y: f64,
     pub epoch_longitude_rad: f64,
@@ -562,6 +586,27 @@ pub struct RingSnapshot {
     pub has_stroke: bool,
     pub ticks: Vec<RingTick>,
     pub particles: Vec<RingIIParticle>,
+}
+
+/// 将三维倾角圆轨道上一点按当前镜头参数 `(ez, tk)` 投影到屏幕坐标。
+///
+/// 返回 `(屏幕坐标, 归一化深度 z/R ∈ [-1, 1], 世界坐标 Vec3)`。
+#[must_use]
+pub fn ring_point_3d(
+    center: Vec2,
+    radius: f64,
+    inc_deg: f64,
+    longitude_rad: f64,
+    ez: f64,
+    tk: f64,
+) -> (Vec2, f64, Vec3) {
+    let (st, ct) = longitude_rad.sin_cos();
+    let (si, ci) = inc_deg.to_radians().sin_cos();
+    let x = radius * ct * ci;
+    let yw = radius * ct * si;
+    let z = radius * st;
+    let screen = Vec2::new(center.x + x, center.y + z * ez - yw * tk);
+    (screen, st, Vec3::new(x, yw, z))
 }
 
 /// 计算指定时刻的所有纪元对齐线（未投影端点，端点由 `project_frame` 填充）。
@@ -621,8 +666,14 @@ pub struct CorePointSample {
     pub local: Vec3,
     /// 开场凝聚起始时刻在点阵上的散落偏移（局部归一化单位）。
     pub scatter_offset: Vec2,
-    /// 逐点错峰延迟（`0.0..=0.45`）。
+    /// 逐点错峰延迟（`0.0..=0.55`）。
     pub condense_delay: f64,
+    /// 是否属于暗折面（2 块暗折面 0.46 alpha / -15 z，2 块实折面 0.96 alpha / +15 z）。
+    pub dim: bool,
+    /// 3×3 超采样覆盖率（`0.2..=1.0`）。
+    pub coverage: f64,
+    /// 确定性种子（用于开场点阵散落位置）。
+    pub seed: f64,
     pub piece: CorePiece,
 }
 
@@ -631,27 +682,36 @@ pub struct CorePointSample {
 pub struct CorePointProjected {
     pub position: Vec2,
     pub depth: f64,
-    /// 基础透明度（含开场凝聚与三维前后深度微调）。
+    /// 基础透明度（含暗/实折面对比、斜向高光带、开场凝聚与三维前后深度微调）。
     pub alpha: f64,
     /// 请求斜穿标志时点亮的光强（`0.0..=1.0`）。
     pub illumination: f64,
+    /// 斜穿请求对应的状态色语义。
+    pub tint: NodeStatus,
+    /// 是否属于暗折面。
+    pub dim: bool,
+    /// 实际绘制方点边长（px，按覆盖率与缩放微调）。
+    pub render_size_px: f64,
     pub size: DotSize,
 }
 
 /// 品牌符号 256×256 画布归一化基准（来自 `zenpie-symbol-mono-ink.svg`）。
 const MARK_CENTER_X: f64 = 128.0;
-const MARK_CENTER_Y: f64 = 128.4;
+const MARK_CENTER_Y: f64 = 128.2;
 const MARK_HALF_EXTENT: f64 = 107.1;
 
-/// 入口导管（标志左下方竖向实心带外沿：`x = 31, y ∈ [147.27, 187.52]`）。
-const ENTRY_EDGE_SVG_X: f64 = 31.0;
-const ENTRY_EDGE_SVG_Y_TOP: f64 = 147.27;
-const ENTRY_EDGE_SVG_Y_BOTTOM: f64 = 187.52;
+/// 实折面相对暗折面的 Z 轴浮起偏移（SVG 单位 ±15，归一化后 ±0.140）。
+const LOGO_LZ_NORMALIZED: f64 = 15.0 / MARK_HALF_EXTENT;
 
-/// 出口导管（标志右上方竖向实心带外沿：`x = 225, y ∈ [78.18, 156.67]`）。
-const EXIT_EDGE_SVG_X: f64 = 225.0;
-const EXIT_EDGE_SVG_Y_TOP: f64 = 78.18;
-const EXIT_EDGE_SVG_Y_BOTTOM: f64 = 156.67;
+/// 入口导管（标志左下方竖向实心带外沿：`x = 29, y ∈ [152, 183]`）。
+const ENTRY_EDGE_SVG_X: f64 = 29.0;
+const ENTRY_EDGE_SVG_Y_TOP: f64 = 152.0;
+const ENTRY_EDGE_SVG_Y_BOTTOM: f64 = 183.0;
+
+/// 出口导管（标志右上方竖向实心带外沿：`x = 227, y ∈ [86, 144]`）。
+const EXIT_EDGE_SVG_X: f64 = 227.0;
+const EXIT_EDGE_SVG_Y_TOP: f64 = 86.0;
+const EXIT_EDGE_SVG_Y_BOTTOM: f64 = 144.0;
 
 /// ZenPie 点云核心模型。
 #[derive(Debug, Clone)]
@@ -666,49 +726,74 @@ impl Default for ZenPiePointCloud {
 }
 
 impl ZenPiePointCloud {
-    /// 由 ZenPie 品牌 SVG 双折面路径一次性采样生成点云。
+    /// 由 ZenPie 品牌 4 条折面 SVG 路径（2 暗面 + 2 实面）按 `step = 6.6` 与 3×3 超采样一次性生成点云。
     #[must_use]
     pub fn generate() -> Self {
-        let upper_poly = sample_upper_mark_polygon();
-        let lower_poly = sample_lower_mark_polygon();
+        let facets: [(Vec<Vec2>, bool, CorePiece); 4] = [
+            (sample_upper_dim_polygon(), true, CorePiece::Upper),
+            (sample_upper_solid_polygon(), false, CorePiece::Upper),
+            (sample_lower_dim_polygon(), true, CorePiece::Lower),
+            (sample_lower_solid_polygon(), false, CorePiece::Lower),
+        ];
 
-        let mut samples = Vec::new();
-        let step = 11.5_f64;
+        let mut samples = Vec::with_capacity(560);
+        let step = 6.6_f64;
+        let sub_offsets = [-0.33_f64, 0.0, 0.33];
         let mut idx = 0usize;
 
-        let mut y = 24.0;
-        while y <= 234.0 {
-            let mut x = 32.0;
-            while x <= 224.0 {
-                let pt = Vec2::new(x, y);
-                let piece = if point_in_polygon(pt, &upper_poly) {
-                    Some(CorePiece::Upper)
-                } else if point_in_polygon(pt, &lower_poly) {
-                    Some(CorePiece::Lower)
-                } else {
-                    None
-                };
+        let mut y = 14.0;
+        while y <= 242.0 {
+            let mut x = 26.0;
+            while x <= 230.0 {
+                let mut hits = 0u32;
+                let mut hit_facet: Option<(bool, CorePiece)> = None;
 
-                if let Some(piece) = piece {
+                for &sy in &sub_offsets {
+                    for &sx in &sub_offsets {
+                        let probe = Vec2::new(x + sx * step, y + sy * step);
+                        for (poly, is_dim, piece) in &facets {
+                            if point_in_polygon(probe, poly) {
+                                hits += 1;
+                                if hit_facet.is_none() {
+                                    hit_facet = Some((*is_dim, *piece));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let coverage = f64::from(hits) / 9.0;
+                if coverage >= 0.2
+                    && let Some((dim, piece)) = hit_facet
+                {
                     let nx = (x - MARK_CENTER_X) / MARK_HALF_EXTENT;
                     let ny = (y - MARK_CENTER_Y) / MARK_HALF_EXTENT;
-                    // 轻微折纸立体厚度，使三维摆动呈现克制的景深。
-                    let nz = match piece {
-                        CorePiece::Upper => 0.14 - 0.10 * nx + 0.06 * ny,
-                        CorePiece::Lower => -0.14 + 0.10 * nx - 0.06 * ny,
+                    let nz = if dim {
+                        -LOGO_LZ_NORMALIZED
+                    } else {
+                        LOGO_LZ_NORMALIZED
                     };
+                    let seed = deterministic_unit(
+                        ((x * 100.0).round() as u64).wrapping_mul(31)
+                            ^ ((y * 100.0).round() as u64).wrapping_mul(77),
+                        19,
+                    );
                     let scatter_angle = golden_angle_longitude_rad(idx);
-                    let scatter_r = 1.6 + 1.8 * deterministic_unit(idx as u64, 17);
+                    let scatter_r = 1.6 + 2.4 * deterministic_unit(idx as u64, 17);
                     let scatter_offset = Vec2::new(
                         scatter_r * scatter_angle.cos(),
                         scatter_r * scatter_angle.sin(),
                     );
-                    let condense_delay = 0.42 * deterministic_unit(idx as u64, 53);
+                    let condense_delay = 0.08 + 0.42 * seed;
 
                     samples.push(CorePointSample {
                         local: Vec3::new(nx, ny, nz),
                         scatter_offset,
                         condense_delay,
+                        dim,
+                        coverage,
+                        seed,
                         piece,
                     });
                     idx += 1;
@@ -745,8 +830,7 @@ impl ZenPiePointCloud {
         let svg_y = ENTRY_EDGE_SVG_Y_TOP + (ENTRY_EDGE_SVG_Y_BOTTOM - ENTRY_EDGE_SVG_Y_TOP) * frac;
         let nx = (ENTRY_EDGE_SVG_X - MARK_CENTER_X) / MARK_HALF_EXTENT;
         let ny = (svg_y - MARK_CENTER_Y) / MARK_HALF_EXTENT;
-        let nz = -0.14 + 0.10 * nx - 0.06 * ny;
-        Vec3::new(nx, ny, nz)
+        Vec3::new(nx, ny, LOGO_LZ_NORMALIZED)
     }
 
     /// 出口边缘（右上方竖向实心带外沿）第 `slot / count` 个等距局部三维锚点。
@@ -756,11 +840,10 @@ impl ZenPiePointCloud {
         let svg_y = EXIT_EDGE_SVG_Y_TOP + (EXIT_EDGE_SVG_Y_BOTTOM - EXIT_EDGE_SVG_Y_TOP) * frac;
         let nx = (EXIT_EDGE_SVG_X - MARK_CENTER_X) / MARK_HALF_EXTENT;
         let ny = (svg_y - MARK_CENTER_Y) / MARK_HALF_EXTENT;
-        let nz = 0.14 - 0.10 * nx + 0.06 * ny;
-        Vec3::new(nx, ny, nz)
+        Vec3::new(nx, ny, LOGO_LZ_NORMALIZED)
     }
 
-    /// 将局部三维点绕 Y（竖轴）与 X（横轴）旋转并透视投影到屏幕坐标。
+    /// 将局部三维点绕 Y（竖轴）与 X（横轴）旋转并投影到屏幕坐标。
     #[must_use]
     pub fn project_local(
         local: Vec3,
@@ -772,17 +855,13 @@ impl ZenPiePointCloud {
         let (sy, cy) = rot_y.sin_cos();
         let (sx, cx) = rot_x.sin_cos();
 
-        // 先绕竖轴 Y 旋转，再绕横轴 X 旋转。
+        // 先绕竖轴 Y 旋转，再绕横轴 X 旋转（正交 3D 投影，保持折面棱角锐利）。
         let x1 = local.x * cy + local.z * sy;
         let z1 = -local.x * sy + local.z * cy;
         let y2 = local.y * cx - z1 * sx;
         let z2 = local.y * sx + z1 * cx;
 
-        let perspective = 1.0 / (1.0 - z2 * 0.16);
-        let screen = Vec2::new(
-            center.x + x1 * scale_px * perspective,
-            center.y + y2 * scale_px * perspective,
-        );
+        let screen = Vec2::new(center.x + x1 * scale_px, center.y + y2 * scale_px);
         (screen, z2)
     }
 }
@@ -803,131 +882,161 @@ fn push_cubic_segment(out: &mut Vec<Vec2>, p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec
     }
 }
 
-/// 采样品牌 SVG 上折面轮廓多边形（256×256 画布）。
-fn sample_upper_mark_polygon() -> Vec<Vec2> {
-    let mut pts = Vec::with_capacity(64);
-    let p0 = Vec2::new(34.18, 63.91);
-    pts.push(p0);
-    let p1 = Vec2::new(114.0, 23.99);
+/// 路径 1（上暗折面，dim = true，z = -15）。
+fn sample_upper_dim_polygon() -> Vec<Vec2> {
+    let mut pts = Vec::with_capacity(48);
+    pts.push(Vec2::new(174.8, 115.58));
+    let p1 = Vec2::new(38.83, 68.23);
     pts.push(p1);
     push_cubic_segment(
         &mut pts,
         p1,
+        Vec2::new(35.91, 67.21),
+        Vec2::new(35.65, 63.18),
+        Vec2::new(38.42, 61.79),
+        6,
+    );
+    let p2 = Vec2::new(114.0, 23.99);
+    pts.push(p2);
+    push_cubic_segment(
+        &mut pts,
+        p2,
         Vec2::new(120.94, 20.52),
         Vec2::new(129.09, 20.47),
         Vec2::new(136.07, 23.85),
         8,
     );
-    let p2 = Vec2::new(214.84, 61.98);
-    pts.push(p2);
-    push_cubic_segment(
-        &mut pts,
-        p2,
-        Vec2::new(221.49, 65.2),
-        Vec2::new(225.0, 70.8),
-        Vec2::new(225.0, 78.18),
-        6,
-    );
-    let p3 = Vec2::new(225.0, 156.67);
+    let p3 = Vec2::new(212.81, 61.0);
     pts.push(p3);
     push_cubic_segment(
         &mut pts,
         p3,
-        Vec2::new(225.0, 166.8),
-        Vec2::new(218.57, 171.65),
-        Vec2::new(211.75, 169.19),
+        Vec2::new(217.28, 63.16),
+        Vec2::new(220.57, 66.23),
+        Vec2::new(222.6, 70.06),
         6,
-    );
-    let p4 = Vec2::new(142.05, 144.1);
-    pts.push(p4);
-    push_cubic_segment(
-        &mut pts,
-        p4,
-        Vec2::new(140.65, 143.59),
-        Vec2::new(140.27, 141.79),
-        Vec2::new(141.35, 140.77),
-        4,
-    );
-    pts.push(Vec2::new(169.67, 113.79));
-    let p5 = Vec2::new(34.36, 66.67);
-    pts.push(p5);
-    push_cubic_segment(
-        &mut pts,
-        p5,
-        Vec2::new(33.1, 66.23),
-        Vec2::new(32.99, 64.5),
-        p0,
-        4,
     );
     pts
 }
 
-/// 采样品牌 SVG 下折面轮廓多边形（256×256 画布）。
-fn sample_lower_mark_polygon() -> Vec<Vec2> {
-    let mut pts = Vec::with_capacity(64);
-    let p0 = Vec2::new(37.95, 136.71);
+/// 路径 2（上实折面，dim = false，z = +15）。
+fn sample_upper_solid_polygon() -> Vec<Vec2> {
+    let mut pts = Vec::with_capacity(48);
+    let p0 = Vec2::new(222.6, 70.06);
     pts.push(p0);
-    let p1 = Vec2::new(97.65, 111.0);
+    push_cubic_segment(
+        &mut pts,
+        p0,
+        Vec2::new(224.19, 73.07),
+        Vec2::new(225.0, 76.55),
+        Vec2::new(225.0, 80.44),
+        6,
+    );
+    let p1 = Vec2::new(225.0, 149.25);
     pts.push(p1);
     push_cubic_segment(
         &mut pts,
         p1,
-        Vec2::new(99.93, 110.01),
-        Vec2::new(101.8, 109.84),
-        Vec2::new(103.5, 110.26),
-        4,
+        Vec2::new(225.0, 161.93),
+        Vec2::new(216.43, 168.36),
+        Vec2::new(207.33, 165.08),
+        8,
     );
-    let p2 = Vec2::new(113.57, 112.77);
+    let p2 = Vec2::new(152.09, 145.19);
     pts.push(p2);
     push_cubic_segment(
         &mut pts,
         p2,
-        Vec2::new(116.94, 113.61),
-        Vec2::new(118.45, 117.54),
-        Vec2::new(116.51, 120.42),
-        5,
+        Vec2::new(149.29, 144.19),
+        Vec2::new(148.54, 140.58),
+        Vec2::new(150.69, 138.53),
+        6,
     );
-    pts.push(Vec2::new(89.75, 160.09));
-    let p3 = Vec2::new(190.37, 197.51);
-    pts.push(p3);
+    pts.push(Vec2::new(174.8, 115.58));
+    pts
+}
+
+/// 路径 3（下暗折面，dim = true，z = -15）。
+fn sample_lower_dim_polygon() -> Vec<Vec2> {
+    let mut pts = Vec::with_capacity(48);
+    pts.push(Vec2::new(85.23, 158.41));
+    let p1 = Vec2::new(186.28, 195.99);
+    pts.push(p1);
     push_cubic_segment(
         &mut pts,
-        p3,
-        Vec2::new(191.97, 198.1),
-        Vec2::new(192.13, 200.31),
-        Vec2::new(190.64, 201.13),
-        4,
+        p1,
+        Vec2::new(189.49, 197.18),
+        Vec2::new(189.81, 201.59),
+        Vec2::new(186.82, 203.24),
+        6,
     );
-    let p4 = Vec2::new(134.87, 231.92);
-    pts.push(p4);
+    let p2 = Vec2::new(134.87, 231.92);
+    pts.push(p2);
     push_cubic_segment(
         &mut pts,
-        p4,
+        p2,
         Vec2::new(127.2, 236.15),
         Vec2::new(118.0, 236.55),
         Vec2::new(109.99, 233.0),
         8,
     );
-    let p5 = Vec2::new(40.58, 202.24);
-    pts.push(p5);
+    let p3 = Vec2::new(40.58, 202.24);
+    pts.push(p3);
     push_cubic_segment(
         &mut pts,
-        p5,
-        Vec2::new(34.44, 199.53),
-        Vec2::new(31.0, 194.23),
+        p3,
+        Vec2::new(37.46, 200.86),
+        Vec2::new(35.03, 198.81),
+        Vec2::new(33.4, 196.25),
+        6,
+    );
+    pts
+}
+
+/// 路径 4（下实折面，dim = false，z = +15）。
+fn sample_lower_solid_polygon() -> Vec<Vec2> {
+    let mut pts = Vec::with_capacity(48);
+    let p0 = Vec2::new(33.4, 196.25);
+    pts.push(p0);
+    push_cubic_segment(
+        &mut pts,
+        p0,
+        Vec2::new(31.83, 193.77),
+        Vec2::new(31.0, 190.82),
         Vec2::new(31.0, 187.52),
         6,
     );
-    let p6 = Vec2::new(31.0, 147.27);
-    pts.push(p6);
+    let p1 = Vec2::new(31.0, 147.27);
+    pts.push(p1);
     push_cubic_segment(
         &mut pts,
-        p6,
+        p1,
         Vec2::new(31.0, 142.43),
         Vec2::new(33.51, 138.62),
-        p0,
-        5,
+        Vec2::new(37.95, 136.71),
+        6,
     );
+    let p2 = Vec2::new(91.74, 113.54);
+    pts.push(p2);
+    push_cubic_segment(
+        &mut pts,
+        p2,
+        Vec2::new(94.3, 112.44),
+        Vec2::new(96.4, 112.24),
+        Vec2::new(98.31, 112.71),
+        4,
+    );
+    let p3 = Vec2::new(105.19, 114.43);
+    pts.push(p3);
+    push_cubic_segment(
+        &mut pts,
+        p3,
+        Vec2::new(109.23, 115.43),
+        Vec2::new(111.04, 120.15),
+        Vec2::new(108.71, 123.6),
+        6,
+    );
+    pts.push(Vec2::new(85.23, 158.41));
     pts
 }
 
@@ -1202,11 +1311,13 @@ impl DotSize {
 /// 点阵空间中的单个方形点（用于 `canvas()` 批量 `paint_quad`）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MatrixDot {
-    /// 已吸附到设备像素的中心坐标。
+    /// 已吸附到设备像素的宇宙点中心坐标（含引力透镜与涟漪位移）。
     pub position: Vec2,
+    /// 未受引力透镜弯曲的 10px 基准网格中心坐标（用于零切缝半色调方格对齐）。
+    pub grid_position: Vec2,
     /// 虚材质宇宙点阵三档标准尺寸。
     pub size: DotSize,
-    /// 实际绘制边长（px）；普通宇宙点等于 `size.as_px()`，半色调过渡带内平滑放大至 10px 相接成实面。
+    /// 半色调过渡带方格边长（px，10px → 0px，按 `PITCH * u^0.85` 平滑收缩）。
     pub render_size_px: f64,
     /// 亮度倍数（`0.0` 为完全淡出，`1.0` 为基准 `grid-dot`，`> 1.0` 为涟漪增亮）。
     pub brightness: f64,
@@ -1222,6 +1333,8 @@ pub struct ProjectedAgent {
     pub id: String,
     pub label: String,
     pub selected: bool,
+    /// 对象级状态色（冲突为 `Err`、待同步为 `Warn`、正常为 `Neutral`）。
+    pub status: NodeStatus,
     pub position: Vec2,
     /// 对应 ZenPie 标志入口边缘的动态锚点。
     pub conduit_entry: Vec2,
@@ -1236,6 +1349,8 @@ pub struct ProjectedKeySatellite {
     pub id: String,
     pub status: NodeStatus,
     pub position: Vec2,
+    /// 轨道深度因子（`sin(phase)`，`>= 0` 在行星前方，`< 0` 在行星后方）。
+    pub depth: f64,
     pub orbit_period_secs: f64,
     pub phase_rad: f64,
 }
@@ -1246,9 +1361,13 @@ pub struct ProjectedPool {
     pub id: String,
     pub label: String,
     pub status: NodeStatus,
+    /// 是否为当前选中 Agent 正在使用的活跃密钥池（决定导管与行星视觉层级）。
+    pub is_active: bool,
     pub base_longitude_rad: f64,
     pub libration_deg: f64,
     pub position: Vec2,
+    /// 行星在三维轨道上的世界坐标（用于真实 3D 视角到核心的 `cosPhase` 晨昏线计算）。
+    pub world_pos: Vec3,
     /// 从球心指向 ZenPie 核心的单位向量（用于绘制受光面朝向核心的明暗相位）。
     pub light_dir_to_core: Vec2,
     /// 对应 ZenPie 标志出口边缘的动态锚点。
@@ -1258,6 +1377,8 @@ pub struct ProjectedPool {
     pub available_keys: usize,
     pub total_keys: usize,
     pub satellites: Vec<ProjectedKeySatellite>,
+    /// 路由抵达时的瞬间微闪强度（`0.0..=1.0`，900ms 指数衰减）。
+    pub glint: f64,
     pub opacity: f64,
 }
 
@@ -1314,12 +1435,22 @@ pub struct ProjectedRoute {
     pub progress: f64,
     /// 当前光点屏幕坐标。
     pub head_position: Vec2,
+    /// 光点当前是否正穿过 ZenPie 核心内部（此时隐藏外露光点，由核心点云依次点亮）。
+    pub head_inside_core: bool,
+    /// 光点当前是否位于三维轨道前半球（用于外环螺线后半球衰减）。
+    pub head_front: bool,
     /// 当前瞬时运动方向单位向量。
     pub velocity_dir: Vec2,
-    /// 光点拖尾采样点（新 → 旧）。
+    /// 光点 22 段 420ms 彗尾采样点（新 → 旧）。
     pub trail: Vec<Vec2>,
+    /// 对应每个彗尾采样点的可见度系数（核心内部为 `0.0`，外环后半球为 `0.5`，其余 `1.0`）。
+    pub trail_vis: Vec<f64>,
     /// 若指向工具，记录发射时锁定的目标星点到达时刻预测位置。
     pub predicted_tool_intercept: Option<Vec2>,
+    /// 飞向工具星点时的三维等角转移螺线折线点 `(pos, is_front)`。
+    pub spiral_path: Vec<(Vec2, bool)>,
+    /// 转移螺线虚线的淡入/淡出透明度（`0.0..=1.0`）。
+    pub spiral_opacity: f64,
 }
 
 /// 命中区域标识（按 `docs/specs/orrery.md` §10.4：每帧记录命中区域，不依赖绘制对象）。
@@ -1328,6 +1459,8 @@ pub enum HitTarget {
     Agent(String),
     Pool(String),
     Tool(String),
+    /// ZenPie 核心点云区域（点击可切换展开态 ↔ 操作态）。
+    Core,
 }
 
 /// 单个圆形命中区域。
@@ -1345,6 +1478,16 @@ pub struct OrreryFrame {
     pub hero_height: f64,
     pub morph_m: f64,
     pub tilt_deg: f64,
+    /// 核心缩放比 `k = lerp(1.0, 0.44, m)`。
+    pub core_k: f64,
+    /// 镜头仰角正弦 `ez = lerp(0.34, 0.05, m)`。
+    pub ez: f64,
+    /// 轨道倾角投影系数 `tk = lerp(0.92, 0.12, m)`。
+    pub tk: f64,
+    /// 操作态左侧实面右边界滑入坐标 `lerp(-132, 176, m)`（零切缝半色调基准）。
+    pub plate_x: f64,
+    /// 核心绕竖轴摆动角（rad，供斜向高光带使用）。
+    pub core_sway_y: f64,
     pub center: Vec2,
     pub ring_base_radius: f64,
     pub core_scale_px: f64,
@@ -1352,6 +1495,8 @@ pub struct OrreryFrame {
     pub startup_complete: bool,
     pub labels_opacity: f64,
     pub operational_slab: OperationalSlabGeometry,
+    /// 锚定西侧 Agent 列表的微弱子午弧折线（展开态呈弧线，操作态收拢为竖线并淡出）。
+    pub west_meridian: Vec<Vec2>,
     pub rings: [RingSnapshot; 3],
     pub alignments: Vec<AlignmentLine>,
     pub core_points: Vec<CorePointProjected>,
@@ -1463,6 +1608,7 @@ struct TrackedAgent {
     id: String,
     label: String,
     selected: bool,
+    pool_ids: Vec<String>,
     opacity: f64,
     fading_out: bool,
     slot_pos: f64,
@@ -1532,6 +1678,7 @@ struct CoreTraversalHighlight {
     entry: Vec2,
     exit: Vec2,
     progress: f64,
+    status: NodeStatus,
 }
 
 // ============================================================================
@@ -1557,7 +1704,11 @@ pub struct OrrerySimulation {
     /// 是否已完成首次场景同步。
     has_synced_scene: bool,
     agents: BTreeMap<String, TrackedAgent>,
+    /// Agent 对象级状态覆盖（供上层同步冲突/待同步状态而不改动 `OrreryAgentInput` 结构体）。
+    agent_statuses: HashMap<String, NodeStatus>,
     pools: BTreeMap<String, TrackedPool>,
+    /// 模型密钥池路由抵达时的瞬间微闪年龄（秒，0.9s 后移除）。
+    pool_glints: HashMap<String, f64>,
     tools: BTreeMap<String, TrackedTool>,
     /// 各环已分配的最大黄金角序号（单调递增，确保新工具不移动旧工具）。
     next_golden_index_ring_ii: usize,
@@ -1593,7 +1744,9 @@ impl OrrerySimulation {
             core_cloud: ZenPiePointCloud::generate(),
             has_synced_scene: false,
             agents: BTreeMap::new(),
+            agent_statuses: HashMap::new(),
             pools: BTreeMap::new(),
+            pool_glints: HashMap::new(),
             tools: BTreeMap::new(),
             next_golden_index_ring_ii: 0,
             next_golden_index_ring_iii: 0,
@@ -1699,18 +1852,24 @@ impl OrrerySimulation {
         &self.ripples
     }
 
-    /// 切换镜头姿态：收起 360ms、展开 440ms，曲线 `ease-drawer`；`reduced_motion` 下直切。
+    /// 切换镜头姿态：收起 360ms、展开 440ms，曲线 `ease-drawer`；途中反向时按剩余距离比例缩放时长；`reduced_motion` 下直切。
     pub fn set_pose(&mut self, target: CameraPose) {
         self.pose = target;
         let target_m = target.target_morph();
-        if self.reduced_motion || (self.morph_m - target_m).abs() < 1e-6 {
+        let remaining_fraction = (target_m - self.morph_m).abs();
+        if self.reduced_motion || remaining_fraction < 1e-6 {
             self.morph_m = target_m;
             self.pose_transition = None;
             return;
         }
-        let duration = match target {
+        let base_duration = match target {
             CameraPose::Operational => COLLAPSE_DURATION_SECS,
             CameraPose::Expanded => EXPAND_DURATION_SECS,
+        };
+        let duration = if remaining_fraction < 0.999 {
+            (base_duration * remaining_fraction).max(0.120)
+        } else {
+            base_duration
         };
         self.pose_transition = Some(PoseTransition {
             from_m: self.morph_m,
@@ -1718,6 +1877,20 @@ impl OrrerySimulation {
             elapsed: 0.0,
             duration,
         });
+    }
+
+    /// 设定指定 Agent 的对象级状态色（如冲突 `Err`、待同步 `Warn`、正常 `Neutral`）。
+    pub fn set_agent_status(&mut self, agent_id: &str, status: NodeStatus) {
+        if status == NodeStatus::Neutral {
+            self.agent_statuses.remove(agent_id);
+        } else {
+            self.agent_statuses.insert(agent_id.to_owned(), status);
+        }
+    }
+
+    /// 批量替换 Agent 对象级状态映射。
+    pub fn set_agent_statuses(&mut self, statuses: HashMap<String, NodeStatus>) {
+        self.agent_statuses = statuses;
     }
 
     /// 同步上游业务状态到天体仪（严格执行“仅激活对象”投影与 ~300ms 淡入淡出重排）。
@@ -1741,6 +1914,7 @@ impl OrrerySimulation {
             if let Some(existing) = self.agents.get_mut(&agent.id) {
                 existing.label.clone_from(&agent.label);
                 existing.selected = agent.selected;
+                existing.pool_ids.clone_from(&agent.pool_ids);
                 existing.fading_out = false;
                 existing.target_slot_pos = slot;
                 existing.order_rank = rank;
@@ -1755,6 +1929,7 @@ impl OrrerySimulation {
                         id: agent.id.clone(),
                         label: agent.label.clone(),
                         selected: agent.selected,
+                        pool_ids: agent.pool_ids.clone(),
                         opacity: if instant { 1.0 } else { 0.0 },
                         fading_out: false,
                         slot_pos: slot,
@@ -2005,7 +2180,11 @@ impl OrrerySimulation {
             }
         }
 
-        // 5. 推进在途路由并生成有向涟漪与弓形波
+        // 5. 推进在途路由、密钥池微闪与有向涟漪/弓形波
+        self.pool_glints.retain(|_, age| {
+            *age += dt;
+            *age < 0.9
+        });
         self.step_routes_and_ripples(dt);
     }
 
@@ -2020,7 +2199,10 @@ impl OrrerySimulation {
         let m = self.morph_m;
         let hero_height = hero_height_for_morph(m);
         let tilt_deg = camera_tilt_deg_for_morph(m);
-        let tilt_sin = tilt_deg.to_radians().sin();
+        let core_k = core_k_for_morph(m);
+        let ez = ez_for_morph(m);
+        let tk = tk_for_morph(m);
+        let plate_x = plate_x_for_morph(m);
         let center = orrery_center(width, hero_height, m);
         let ring_base_radius = ring_base_radius_px(width, m);
         let core_scale_px = core_scale_for_morph(m);
@@ -2035,20 +2217,27 @@ impl OrrerySimulation {
             ease_out(((self.startup_elapsed_secs - 1.35) / 0.45).clamp(0.0, 1.0))
         };
 
-        // 1. 三个同心环、刻度与 II 环黄金角粒子带
-        let rings = self.project_rings(center, ring_base_radius, tilt_sin, scale_factor);
+        // 1. 三个三维倾角同心环、精密刻度与 II 环 360 颗黄金角粒子带
+        let rings = self.project_rings(center, ring_base_radius, ez, tk, scale_factor);
 
-        // 2. 纪元对齐线
+        // 2. 纪元对齐线（沿三维倾角环投影）
         let mut alignments = detect_alignments(self.orbit_time_secs);
         for line in &mut alignments {
-            let outer_rx = ring_base_radius * line.outer.radius_ratio();
-            let outer_ry = outer_rx * tilt_sin;
+            let outer_r = ring_base_radius * line.outer.radius_ratio();
+            let (end_pt, _, _) = ring_point_3d(
+                center,
+                outer_r + 12.0,
+                line.outer.inclination_deg(),
+                line.longitude_rad,
+                ez,
+                tk,
+            );
             line.start = center;
-            line.end = project_ring_point(center, outer_rx, outer_ry, line.longitude_rad);
+            line.end = end_pt;
         }
 
-        // 3. Agents（固定在西侧子午弧 / 操作态左侧列位，永不漂移）
-        let (agents, agent_map) = self.project_agents(
+        // 3. Agents（固定在西侧子午弧 / 操作态左侧列位，永不漂移）与西侧子午弧线
+        let (agents, agent_map, west_meridian) = self.project_agents(
             width,
             hero_height,
             center,
@@ -2059,46 +2248,49 @@ impl OrrerySimulation {
             rot_x,
         );
 
-        // 4. 模型密钥池与 API Key 卫星
+        // 4. 模型密钥池与 API Key 卫星（带 3D 世界坐标与活跃池标记）
         let (pools, pool_map) = self.project_pools(
             width,
             hero_height,
             center,
             ring_base_radius,
-            tilt_sin,
+            ez,
+            tk,
             m,
             core_scale_px,
             rot_y,
             rot_x,
         );
 
-        // 5. 工具星点（II/III 环黄金角排布）
-        let (tools, tool_map) = self.project_tools(center, ring_base_radius, tilt_sin);
+        // 5. 工具星点（II/III 环黄金角排布，三维倾角投影）
+        let (tools, tool_map) = self.project_tools(center, ring_base_radius, ez, tk);
 
-        // 6. 在途连续路由 + 核心斜穿照明段
+        // 6. 在途连续路由（22 段 420ms 拖尾 + 三维转移螺线）+ 核心斜穿照明段
         let mut core_highlights = Vec::new();
         let routes = self.project_routes(
             center,
             ring_base_radius,
-            tilt_sin,
+            ez,
+            tk,
             &agent_map,
             &pool_map,
             &tool_map,
             &mut core_highlights,
         );
 
-        // 7. ZenPie 点云核心（含 1.7s 开场凝聚与 200ms 斜穿依次点亮）
+        // 7. ZenPie 4-Path 折面点云核心（含 1.7s 开场凝聚、斜向高光带与 200ms 斜穿依次点亮）
         let core_points = self.project_core_points(
             center,
             core_scale_px,
+            core_k,
             rot_y,
             rot_x,
             scale_factor,
             &core_highlights,
         );
 
-        // 8. 命中区域（不依赖绘制对象）
-        let mut hit_regions = Vec::with_capacity(agents.len() + pools.len() + tools.len());
+        // 8. 命中区域（不依赖绘制对象，含核心点击切换姿态）
+        let mut hit_regions = Vec::with_capacity(agents.len() + pools.len() + tools.len() + 1);
         for a in &agents {
             if a.opacity > 0.15 {
                 hit_regions.push(HitRegion {
@@ -2126,12 +2318,22 @@ impl OrrerySimulation {
                 });
             }
         }
+        hit_regions.push(HitRegion {
+            target: HitTarget::Core,
+            center,
+            radius_px: (30.0 * core_k).max(14.0),
+        });
 
         OrreryFrame {
             viewport_width: width,
             hero_height,
             morph_m: m,
             tilt_deg,
+            core_k,
+            ez,
+            tk,
+            plate_x,
+            core_sway_y: rot_y,
             center,
             ring_base_radius,
             core_scale_px,
@@ -2143,6 +2345,7 @@ impl OrrerySimulation {
                 halftone_seam_width_px: HALFTONE_SEAM_WIDTH_PX,
                 condensation: m,
             },
+            west_meridian,
             rings,
             alignments,
             core_points,
@@ -2154,7 +2357,7 @@ impl OrrerySimulation {
         }
     }
 
-    /// 采样 10px 测量点阵（含 >20s 背景噪声、核心引力透镜、有向涟漪与操作态半色调过渡带）。
+    /// 采样 10px 测量点阵（含 >20s 背景噪声 + 固定 CMB 颗粒、宽 340px 引力透镜、有向涟漪与零切缝半色调过渡带）。
     #[must_use]
     pub fn sample_dot_matrix(&self, viewport_width: f64, scale_factor: f64) -> Vec<MatrixDot> {
         let mut out = Vec::new();
@@ -2178,48 +2381,81 @@ impl OrrerySimulation {
         let m = self.morph_m;
         let height = hero_height_for_morph(m);
         let center = orrery_center(width, height, m);
-        let core_scale = core_scale_for_morph(m);
+        let k = core_k_for_morph(m);
+        let plate_x = plate_x_for_morph(m);
 
         let cols = (width / DOT_GRID_SPACING_PX).ceil() as usize + 1;
         let rows = (height / DOT_GRID_SPACING_PX).ceil() as usize + 1;
         out.reserve(cols * rows);
 
+        let ox = ((width - ((cols - 1) as f64) * DOT_GRID_SPACING_PX) * 0.5).round();
+        let oy = 5.0;
+
         let noise_t = self.orbit_time_secs;
-        let lens_inner_r = core_scale * 0.92;
-        let lens_fade_r = core_scale * 1.48;
-        let lens_influence_r = core_scale * 3.1;
+        let lens_l2 = (27.0 * k).powi(2);
+        let lens_influence_r = 280.0 * k + 60.0;
+        let clear_in = 30.0 * k;
+        let clear_out = 54.0 * k;
 
         for row in 0..rows {
-            let base_y = (row as f64) * DOT_GRID_SPACING_PX + 0.5 * DOT_GRID_SPACING_PX;
-            if base_y > height {
+            let base_y = oy + (row as f64) * DOT_GRID_SPACING_PX;
+            if base_y > height + DOT_GRID_SPACING_PX * 0.5 {
                 break;
             }
             for col in 0..cols {
-                let base_x = (col as f64) * DOT_GRID_SPACING_PX + 0.5 * DOT_GRID_SPACING_PX;
-                if base_x > width {
+                let base_x = ox + (col as f64) * DOT_GRID_SPACING_PX;
+                if base_x > width + DOT_GRID_SPACING_PX * 0.5 {
                     break;
                 }
                 let base_pos = Vec2::new(base_x, base_y);
 
-                // 1. 缓慢背景噪声（三条周期分别为 23s / 31s / 41s，全部 > 20s）
-                let bg_wave = background_noise_value(base_x, base_y, noise_t);
+                // 0. 零切缝半色调过渡带：plate_x 从 -132 滑入 176，方格边长 PITCH * u^0.85 从 10px -> 0px
+                let halftone_coverage = if plate_x > -HALFTONE_SEAM_WIDTH_PX + 1e-4 {
+                    smoothstep(plate_x + HALFTONE_SEAM_WIDTH_PX, plate_x, base_x)
+                } else {
+                    0.0
+                };
 
-                // 2. ZenPie 核心引力透镜向外弯曲 + 紧贴核心一圈淡出
+                let render_size_px = if halftone_coverage > 0.001 {
+                    ((DOT_GRID_SPACING_PX * halftone_coverage.powf(0.85) * 2.0).round() * 0.5)
+                        .clamp(0.0, DOT_GRID_SPACING_PX)
+                } else {
+                    0.0
+                };
+
+                // 完全位于实面底板左侧的格子无需再计算背景噪声与涟漪
+                if halftone_coverage > 0.999 && base_x + DOT_GRID_SPACING_PX * 0.5 <= plate_x {
+                    out.push(MatrixDot {
+                        position: base_pos,
+                        grid_position: base_pos,
+                        size: DotSize::Px1,
+                        render_size_px: DOT_GRID_SPACING_PX,
+                        brightness: 0.0,
+                        halftone_coverage: 1.0,
+                        tint: NodeStatus::Neutral,
+                    });
+                    continue;
+                }
+
+                // 1. 缓慢背景噪声（周期 > 20s）+ 固定 CMB 颗粒
+                let bg_wave = background_noise_value(base_x, base_y, noise_t);
+                let grain = deterministic_unit(
+                    (col as u64).wrapping_mul(997) ^ (row as u64).wrapping_mul(31),
+                    42,
+                );
+                let cmb = bg_wave * 0.75 + grain * 0.25;
+
+                // 2. ZenPie 核心宽域引力透镜（~340px 展开态）向外弯曲 + 紧贴核心一圈淡出
                 let from_core = base_pos - center;
                 let core_dist = from_core.length();
                 let mut disp = Vec2::default();
                 let mut core_alpha = 1.0;
                 if core_dist > 1e-4 && core_dist < lens_influence_r {
                     let radial = Vec2::new(from_core.x / core_dist, from_core.y / core_dist);
-                    let falloff = (-(core_dist / (core_scale * 1.9)).powi(2)).exp();
-                    let lens_push = (core_scale * 0.42) * falloff / (1.0 + core_dist / core_scale);
-                    disp = disp + radial.scale(lens_push);
-
-                    if core_dist < lens_fade_r {
-                        let fade_t = ((core_dist - lens_inner_r) / (lens_fade_r - lens_inner_r))
-                            .clamp(0.0, 1.0);
-                        core_alpha = fade_t * fade_t;
-                    }
+                    let fall = (1.0 - core_dist / lens_influence_r).powi(2);
+                    let push = (lens_l2 / core_dist.max(16.0)) * fall;
+                    disp = disp + radial.scale(push);
+                    core_alpha = smoothstep(clear_in, clear_out, core_dist);
                 } else if core_dist <= 1e-4 {
                     core_alpha = 0.0;
                 }
@@ -2246,44 +2482,24 @@ impl OrrerySimulation {
                 );
 
                 // 4. 点尺寸严格取三档（1px / 1.5px / 2px）
-                let intensity = (0.72 + 0.28 * bg_wave + ripple_boost * 1.45) * core_alpha;
-                let size = if intensity > 1.38 {
+                let intensity = (0.58 + 0.62 * cmb + ripple_boost * 1.55) * core_alpha;
+                let size = if ripple_boost > 0.40 || intensity > 1.48 {
                     DotSize::Px2
-                } else if intensity > 0.96 {
+                } else if cmb > 0.72 || ripple_boost > 0.16 {
                     DotSize::Px1_5
                 } else {
                     DotSize::Px1
                 };
 
-                // 5. 操作态左侧 176px 实面 + 132px 半色调过渡带（随 m 从点阵中凝结）
-                let halftone_coverage = if m > 1e-4 {
-                    let seam_end = OPERATIONAL_SLAB_WIDTH_PX + HALFTONE_SEAM_WIDTH_PX;
-                    if base_x <= OPERATIONAL_SLAB_WIDTH_PX {
-                        m
-                    } else if base_x < seam_end {
-                        let u = 1.0 - (base_x - OPERATIONAL_SLAB_WIDTH_PX) / HALFTONE_SEAM_WIDTH_PX;
-                        // 逐格放大直到相接成实面（光滑 S 曲线，无分隔线/无模糊）
-                        let shaped = u * u * (3.0 - 2.0 * u);
-                        shaped * m
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-
-                let render_size_px = if halftone_coverage > 0.01 {
-                    let target_px = size.as_px()
-                        + (DOT_GRID_SPACING_PX - size.as_px()) * halftone_coverage.sqrt();
-                    snap_to_device_pixel(target_px, scale_factor).max(size.as_px())
-                } else {
-                    size.as_px()
-                };
-
                 out.push(MatrixDot {
                     position: final_pos,
+                    grid_position: base_pos,
                     size,
-                    render_size_px,
+                    render_size_px: if halftone_coverage > 0.001 {
+                        render_size_px
+                    } else {
+                        size.as_px()
+                    },
                     brightness: intensity.max(0.0),
                     halftone_coverage,
                     tint,
@@ -2367,14 +2583,15 @@ impl OrrerySimulation {
         let width = self.last_viewport_width;
         let m = self.morph_m;
         let height = hero_height_for_morph(m);
-        let tilt_sin = camera_tilt_deg_for_morph(m).to_radians().sin();
+        let ez = ez_for_morph(m);
+        let tk = tk_for_morph(m);
         let center = orrery_center(width, height, m);
         let ring_base_radius = ring_base_radius_px(width, m);
         let core_scale = core_scale_for_morph(m);
         let (rot_y, rot_x) =
             ZenPiePointCloud::sway_angles(self.orbit_time_secs, self.reduced_motion);
 
-        let (_, agent_map) = self.project_agents(
+        let (_, agent_map, _) = self.project_agents(
             width,
             height,
             center,
@@ -2389,18 +2606,21 @@ impl OrrerySimulation {
             height,
             center,
             ring_base_radius,
-            tilt_sin,
+            ez,
+            tk,
             m,
             core_scale,
             rot_y,
             rot_x,
         );
-        let (_, tool_map) = self.project_tools(center, ring_base_radius, tilt_sin);
+        let (_, tool_map) = self.project_tools(center, ring_base_radius, ez, tk);
 
         let mut new_ripples = Vec::new();
         let mut starburst_tools = Vec::new();
+        let mut arrived_pools = Vec::new();
 
         for route in &mut self.active_routes {
+            let prev_elapsed = route.elapsed;
             route.elapsed += dt;
             let Some(agent) = agent_map.get(&route.request.agent_id) else {
                 continue;
@@ -2414,11 +2634,18 @@ impl OrrerySimulation {
                 route.elapsed.min(route.total_duration),
                 center,
                 ring_base_radius,
-                tilt_sin,
+                ez,
+                tk,
                 agent,
                 pool,
                 &tool_map,
             );
+
+            // 触达密钥池瞬间记录行星微闪（900ms 衰减）
+            let t_pool = route.inbound_duration + route.core_duration + route.outbound_duration;
+            if prev_elapsed < t_pool && route.elapsed >= t_pool {
+                arrived_pools.push(route.request.pool_id.clone());
+            }
 
             // 出发弧形波
             if !route.emitted_departure_wave {
@@ -2503,6 +2730,9 @@ impl OrrerySimulation {
         }
 
         self.ripples.extend(new_ripples);
+        for pool_id in arrived_pools {
+            self.pool_glints.insert(pool_id, 0.0);
+        }
         for (tid, age) in starburst_tools {
             if let Some(tool) = self.tools.get_mut(&tid) {
                 tool.starburst_age = Some(age);
@@ -2515,20 +2745,23 @@ impl OrrerySimulation {
         &self,
         center: Vec2,
         ring_base_radius: f64,
-        tilt_sin: f64,
+        ez: f64,
+        tk: f64,
         scale_factor: f64,
     ) -> [RingSnapshot; 3] {
         let mut snapshots = Vec::with_capacity(3);
         for (idx, ring) in RingId::ALL.into_iter().enumerate() {
-            let rx = ring_base_radius * ring.radius_ratio();
-            let ry = rx * tilt_sin;
+            let radius = ring_base_radius * ring.radius_ratio();
+            let inc_deg = ring.inclination_deg();
+            let rx = radius * inc_deg.to_radians().cos();
+            let ry = radius * ez;
             let epoch_lon = ring.epoch_longitude_rad(self.orbit_time_secs);
 
             let draw_progress = if self.reduced_motion {
                 1.0
             } else {
-                let start = 0.12 + (idx as f64) * 0.14;
-                let span = 1.15;
+                let start = 0.05 + (idx as f64) * 0.12;
+                let span = 1.35;
                 ease_out(((self.startup_elapsed_secs - start) / span).clamp(0.0, 1.0))
             };
 
@@ -2537,69 +2770,74 @@ impl OrrerySimulation {
             let mut particles = Vec::new();
 
             if has_stroke {
-                let tick_count = match ring {
-                    RingId::RingI => 24,
-                    RingId::RingIII => 48,
-                    RingId::RingII => 0,
+                // I 环 48 刻度（7.5°，每 45° 一主刻度）；III 环 72 刻度（5°，每 30° 一主刻度）
+                let (tick_count, major_every, scale) = match ring {
+                    RingId::RingI => (48usize, 6usize, 1.0_f64),
+                    RingId::RingIII => (72usize, 6usize, 0.85_f64),
+                    RingId::RingII => (0, 1, 1.0),
                 };
+                ticks.reserve(tick_count);
                 for i in 0..tick_count {
                     let lon = (epoch_lon + TAU * (i as f64) / (tick_count as f64)).rem_euclid(TAU);
                     let is_epoch = i == 0;
-                    let tick_len = if is_epoch { 7.5 } else { 3.5 };
-                    let p_inner = project_ring_point(
-                        center,
-                        (rx - tick_len * 0.5).max(1.0),
-                        (ry - tick_len * 0.5 * tilt_sin).max(0.5),
-                        lon,
-                    );
-                    let p_outer = project_ring_point(
-                        center,
-                        rx + tick_len * 0.5,
-                        ry + tick_len * 0.5 * tilt_sin,
-                        lon,
-                    );
+                    let is_major = is_epoch || (i % major_every == 0);
+                    let half_len = if is_epoch {
+                        6.5 * scale
+                    } else if is_major {
+                        4.2 * scale
+                    } else {
+                        2.4 * scale
+                    };
+                    let (p_inner, depth, _) =
+                        ring_point_3d(center, (radius - half_len).max(1.0), inc_deg, lon, ez, tk);
+                    let (p_outer, _, _) =
+                        ring_point_3d(center, radius + half_len, inc_deg, lon, ez, tk);
                     ticks.push(RingTick {
                         longitude_rad: lon,
                         is_epoch,
+                        is_major,
                         inner_point: p_inner,
                         outer_point: p_outer,
-                        depth: lon.sin(),
+                        depth,
                     });
                 }
             } else {
-                // II 环不画线：72 颗按黄金角排布的粒子带，加上纪元刻度标记。
-                let epoch_p_in =
-                    project_ring_point(center, rx - 4.0, ry - 4.0 * tilt_sin, epoch_lon);
-                let epoch_p_out =
-                    project_ring_point(center, rx + 4.0, ry + 4.0 * tilt_sin, epoch_lon);
+                // II 环不画线：纪元短标 + 360 颗按黄金角排布的粒子带（+10° 倾角）
+                let (epoch_p_in, depth, _) =
+                    ring_point_3d(center, (radius - 6.0).max(1.0), inc_deg, epoch_lon, ez, tk);
+                let (epoch_p_out, _, _) =
+                    ring_point_3d(center, radius + 6.0, inc_deg, epoch_lon, ez, tk);
                 ticks.push(RingTick {
                     longitude_rad: epoch_lon,
                     is_epoch: true,
+                    is_major: true,
                     inner_point: epoch_p_in,
                     outer_point: epoch_p_out,
-                    depth: epoch_lon.sin(),
+                    depth,
                 });
 
+                particles.reserve(RING_II_PARTICLE_COUNT);
                 for i in 0..RING_II_PARTICLE_COUNT {
                     let base_lon = golden_angle_longitude_rad(i);
                     let lon = (base_lon + epoch_lon).rem_euclid(TAU);
-                    let radial_jitter = (deterministic_unit(i as u64, 97) - 0.5) * 14.0;
-                    let prx = rx + radial_jitter;
-                    let pry = prx * tilt_sin;
-                    let raw = project_ring_point(center, prx, pry, lon);
+                    let f = ((i as f64) * PHI).fract();
+                    let radial_jitter = (f - 0.5) * 7.0;
+                    let (raw, p_depth, _) =
+                        ring_point_3d(center, radius + radial_jitter, inc_deg, lon, ez, tk);
                     let pos = Vec2::new(
                         snap_to_device_pixel(raw.x, scale_factor),
                         snap_to_device_pixel(raw.y, scale_factor),
                     );
-                    let size = match i % 3 {
-                        0 => DotSize::Px1_5,
-                        _ => DotSize::Px1,
+                    let size = if i % 11 == 0 {
+                        DotSize::Px1_5
+                    } else {
+                        DotSize::Px1
                     };
                     particles.push(RingIIParticle {
                         index: i,
                         longitude_rad: lon,
                         position: pos,
-                        depth: lon.sin(),
+                        depth: p_depth,
                         size,
                     });
                 }
@@ -2607,6 +2845,8 @@ impl OrrerySimulation {
 
             snapshots.push(RingSnapshot {
                 id: ring,
+                radius,
+                inclination_deg: inc_deg,
                 radius_x: rx,
                 radius_y: ry,
                 epoch_longitude_rad: epoch_lon,
@@ -2635,7 +2875,11 @@ impl OrrerySimulation {
         core_scale_px: f64,
         rot_y: f64,
         rot_x: f64,
-    ) -> (Vec<ProjectedAgent>, HashMap<String, ProjectedAgent>) {
+    ) -> (
+        Vec<ProjectedAgent>,
+        HashMap<String, ProjectedAgent>,
+        Vec<Vec2>,
+    ) {
         let mut ordered: Vec<&TrackedAgent> = self.agents.values().collect();
         ordered.sort_by_key(|a| (a.order_rank, a.id.as_str()));
 
@@ -2643,35 +2887,43 @@ impl OrrerySimulation {
         let mut list = Vec::with_capacity(ordered.len());
         let mut map = HashMap::with_capacity(ordered.len());
 
-        // 展开态西侧子午弧半径；操作态位于半色调过渡带右侧与核心之间的整洁竖列。
-        let west_arc_radius = (ring_base_radius * 1.42).min(center.x - 96.0).max(88.0);
-        let operational_x = (OPERATIONAL_SLAB_WIDTH_PX + HALFTONE_SEAM_WIDTH_PX + 38.0)
-            .min(center.x - 72.0)
-            .min(width * 0.46);
+        // 展开态西侧子午弧几何；操作态紧贴半色调过渡带右侧的整洁竖列（并保证上下 >= 8px 安全边距）。
+        let rx_w = (width * 0.270)
+            .min(346.0)
+            .min(center.x - 108.0)
+            .max(ring_base_radius * 1.35)
+            .max(96.0);
+        let ry_w = 128.0_f64;
+        let operational_x = (OPERATIONAL_SLAB_WIDTH_PX + HALFTONE_SEAM_WIDTH_PX + 32.0)
+            .min(center.x - 76.0)
+            .max(OPERATIONAL_SLAB_WIDTH_PX + 108.0);
+
+        // 操作态行中心 y 严格约束在 [14px, hero_height - 14px] 内，保证 11px 文字距顶/底边框 >= 8px
+        let op_half_span = (hero_height * 0.5 - 14.0).max(10.0);
+        let op_step = if active_count <= 1 {
+            0.0
+        } else {
+            ((op_half_span * 2.0) / ((active_count - 1) as f64)).min(13.5)
+        };
 
         for agent in ordered {
             let centered_slot = agent.slot_pos - 0.5 * ((active_count - 1) as f64);
 
-            // 展开态西侧子午弧（对称展开，最大 ±42°）
+            // 展开态西侧子午弧（对称展开，14°/槽，上限 ±40°）
             let arc_step_deg = if active_count <= 5 {
-                16.0
+                14.0
             } else {
                 80.0 / ((active_count - 1) as f64)
             };
-            let arc_rad = (centered_slot * arc_step_deg).to_radians();
+            let arc_rad = (180.0 - centered_slot * arc_step_deg).to_radians();
             let expanded_pos = Vec2::new(
-                center.x - west_arc_radius * arc_rad.cos(),
-                center.y + west_arc_radius * 0.72 * arc_rad.sin(),
+                center.x + rx_w * arc_rad.cos(),
+                center.y + ry_w * arc_rad.sin(),
             );
 
-            // 操作态左侧列位（垂直均匀排开在 86px 高度内）
-            let op_span = (hero_height - 28.0).max(20.0);
-            let op_step = if active_count <= 1 {
-                0.0
-            } else {
-                (op_span / ((active_count - 1) as f64)).min(16.0)
-            };
-            let operational_pos = Vec2::new(operational_x, center.y + centered_slot * op_step);
+            let op_y =
+                (center.y + centered_slot * op_step).clamp(14.0, (hero_height - 14.0).max(14.0));
+            let operational_pos = Vec2::new(operational_x, op_y);
 
             let position = expanded_pos.lerp(operational_pos, m);
 
@@ -2679,11 +2931,17 @@ impl OrrerySimulation {
             let (conduit_entry, _) =
                 ZenPiePointCloud::project_local(entry_local, center, core_scale_px, rot_y, rot_x);
             let conduit_curve = CubicBezier2D::horizontal_conduit(position, conduit_entry);
+            let status = self
+                .agent_statuses
+                .get(&agent.id)
+                .copied()
+                .unwrap_or(NodeStatus::Neutral);
 
             let projected = ProjectedAgent {
                 id: agent.id.clone(),
                 label: agent.label.clone(),
                 selected: agent.selected,
+                status,
                 position,
                 conduit_entry,
                 conduit_curve,
@@ -2693,7 +2951,18 @@ impl OrrerySimulation {
             list.push(projected);
         }
 
-        (list, map)
+        // 西侧子午弧线（138°..=222°，每 3° 采样，随 m 线性收拢为竖线段）
+        let mut west_meridian = Vec::with_capacity(29);
+        let mut deg = 138.0_f64;
+        while deg <= 222.0 + 1e-6 {
+            let rad = deg.to_radians();
+            let e = Vec2::new(center.x + rx_w * rad.cos(), center.y + ry_w * rad.sin());
+            let c = Vec2::new(operational_x, center.y + ((deg - 180.0) / 42.0) * 30.0);
+            west_meridian.push(e.lerp(c, m));
+            deg += 3.0;
+        }
+
+        (list, map, west_meridian)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2703,7 +2972,8 @@ impl OrrerySimulation {
         hero_height: f64,
         center: Vec2,
         ring_base_radius: f64,
-        tilt_sin: f64,
+        ez: f64,
+        tk: f64,
         m: f64,
         core_scale_px: f64,
         rot_y: f64,
@@ -2716,11 +2986,27 @@ impl OrrerySimulation {
         let mut list = Vec::with_capacity(ordered.len());
         let mut map = HashMap::with_capacity(ordered.len());
 
-        let r1_x = ring_base_radius * RingId::RingI.radius_ratio();
-        let r1_y = r1_x * tilt_sin;
-        let operational_x = (center.x + 124.0).min(width - 96.0);
+        // 找出当前选中 Agent 正在使用的主密钥池（用于强调 Active Agent → Core → Active Pool 脊梁线）
+        let primary_active_pool: Option<&str> = self
+            .agents
+            .values()
+            .find(|a| a.selected && !a.fading_out)
+            .or_else(|| self.agents.values().find(|a| !a.fading_out))
+            .and_then(|a| a.pool_ids.first().map(String::as_str));
 
-        for pool in ordered {
+        let r1 = ring_base_radius * RingId::RingI.radius_ratio();
+        let inc1 = RingId::RingI.inclination_deg();
+        // 操作态密钥池铺展到 W - 186px，使导出导管横跨整条 86px 操作栏
+        let operational_x = (width - 186.0).max(center.x + 110.0).min(width - 96.0);
+
+        let op_half_span = (hero_height * 0.5 - 14.0).max(10.0);
+        let op_step = if active_count <= 1 {
+            0.0
+        } else {
+            ((op_half_span * 2.0) / ((active_count - 1) as f64)).min(17.5)
+        };
+
+        for (pool_idx, pool) in ordered.into_iter().enumerate() {
             let centered_slot = pool.slot_pos - 0.5 * ((active_count - 1) as f64);
             // I 环东侧以 36° 等距排布
             let base_lon_deg = centered_slot * POOL_SPACING_DEG;
@@ -2728,31 +3014,34 @@ impl OrrerySimulation {
             let libration_deg = if self.reduced_motion {
                 0.0
             } else {
+                let lib_period = 37.0 + (pool_idx as f64) * 7.0;
                 POOL_LIBRATION_MAX_DEG
-                    * (TAU * self.orbit_time_secs / 19.0 + pool.libration_phase).sin()
+                    * (TAU * self.orbit_time_secs / lib_period + pool.libration_phase).sin()
             };
             let lon_rad = (base_lon_deg + libration_deg).to_radians();
-            let expanded_pos = project_ring_point(center, r1_x, r1_y, lon_rad);
+            let (expanded_pos, _, world_pos) = ring_point_3d(center, r1, inc1, lon_rad, ez, tk);
 
-            let op_span = (hero_height - 28.0).max(20.0);
-            let op_step = if active_count <= 1 {
-                0.0
-            } else {
-                (op_span / ((active_count - 1) as f64)).min(18.0)
-            };
-            let operational_pos = Vec2::new(operational_x, center.y + centered_slot * op_step);
+            let op_y =
+                (center.y + centered_slot * op_step).clamp(14.0, (hero_height - 14.0).max(14.0));
+            let operational_pos = Vec2::new(operational_x, op_y);
             let position = expanded_pos.lerp(operational_pos, m);
 
             let light_dir_to_core = (center - position).normalized_or(Vec2::new(-1.0, 0.0));
+            let is_active = primary_active_pool == Some(pool.id.as_str());
+            let glint = self
+                .pool_glints
+                .get(&pool.id)
+                .map_or(0.0, |age| (-age * 4.0).exp());
 
             let exit_local = ZenPiePointCloud::exit_anchor_local(pool.slot_pos, active_count);
             let (conduit_exit, _) =
                 ZenPiePointCloud::project_local(exit_local, center, core_scale_px, rot_y, rot_x);
             let conduit_curve = CubicBezier2D::horizontal_conduit(conduit_exit, position);
 
-            // 仅启用中的 API Key 显示为绕池卫星（周期 11..=19s）
+            // 仅启用中的 API Key 显示为绕池卫星（周期 11..=19s，含前后深度用于行星遮挡排序）
             let sat_count = pool.satellite_keys.len();
             let mut satellites = Vec::with_capacity(sat_count);
+            let rm = if is_active { 11.0 } else { 9.5 };
             for (k_idx, key) in pool.satellite_keys.iter().enumerate() {
                 let hash = fnv1a_hash(&key.id);
                 let period = KEY_SATELLITE_MIN_PERIOD_SECS
@@ -2764,15 +3053,16 @@ impl OrrerySimulation {
                     0.0
                 };
                 let phase = (initial_phase + TAU * self.orbit_time_secs / period).rem_euclid(TAU);
-                let sat_orbit_r = 12.5 + 2.5 * ((k_idx % 2) as f64);
+                let (sp, cp) = phase.sin_cos();
                 let sat_pos = Vec2::new(
-                    position.x + sat_orbit_r * phase.cos(),
-                    position.y + sat_orbit_r * 0.58 * phase.sin(),
+                    position.x + rm * cp,
+                    position.y + rm * sp * ez * 0.9 - rm * cp * 0.12,
                 );
                 satellites.push(ProjectedKeySatellite {
                     id: key.id.clone(),
                     status: key.status,
                     position: sat_pos,
+                    depth: sp,
                     orbit_period_secs: period,
                     phase_rad: phase,
                 });
@@ -2782,15 +3072,18 @@ impl OrrerySimulation {
                 id: pool.id.clone(),
                 label: pool.label.clone(),
                 status: pool.status,
+                is_active,
                 base_longitude_rad: base_lon_deg.to_radians(),
                 libration_deg,
                 position,
+                world_pos,
                 light_dir_to_core,
                 conduit_exit,
                 conduit_curve,
                 available_keys: pool.available_keys,
                 total_keys: pool.total_keys,
                 satellites,
+                glint,
                 opacity: pool.opacity,
             };
             map.insert(projected.id.clone(), projected.clone());
@@ -2804,7 +3097,8 @@ impl OrrerySimulation {
         &self,
         center: Vec2,
         ring_base_radius: f64,
-        tilt_sin: f64,
+        ez: f64,
+        tk: f64,
     ) -> (Vec<ProjectedTool>, HashMap<String, ProjectedTool>) {
         let mut ordered: Vec<&TrackedTool> = self.tools.values().collect();
         ordered.sort_by_key(|t| (t.ring, t.golden_index));
@@ -2816,9 +3110,9 @@ impl OrrerySimulation {
             let base_lon = golden_angle_longitude_rad(tool.golden_index);
             let lon =
                 (base_lon + tool.ring.epoch_longitude_rad(self.orbit_time_secs)).rem_euclid(TAU);
-            let rx = ring_base_radius * tool.ring.radius_ratio();
-            let ry = rx * tilt_sin;
-            let position = project_ring_point(center, rx, ry, lon);
+            let r = ring_base_radius * tool.ring.radius_ratio();
+            let (position, depth, _) =
+                ring_point_3d(center, r, tool.ring.inclination_deg(), lon, ez, tk);
             let starburst_intensity = tool.starburst_age.map_or(0.0, starburst_envelope);
 
             let projected = ProjectedTool {
@@ -2829,7 +3123,7 @@ impl OrrerySimulation {
                 golden_index: tool.golden_index,
                 longitude_rad: lon,
                 position,
-                depth: lon.sin(),
+                depth,
                 starburst_intensity,
                 opacity: tool.opacity,
             };
@@ -2845,12 +3139,16 @@ impl OrrerySimulation {
         &self,
         center: Vec2,
         ring_base_radius: f64,
-        tilt_sin: f64,
+        ez: f64,
+        tk: f64,
         agent_map: &HashMap<String, ProjectedAgent>,
         pool_map: &HashMap<String, ProjectedPool>,
         tool_map: &HashMap<String, ProjectedTool>,
         core_highlights: &mut Vec<CoreTraversalHighlight>,
     ) -> Vec<ProjectedRoute> {
+        const TRAIL_SEGMENTS: usize = 22;
+        const TRAIL_STEP_SECS: f64 = 0.019; // 22 * 19ms ≈ 418ms 彗尾
+
         let mut out = Vec::with_capacity(self.active_routes.len());
         for route in &self.active_routes {
             let Some(agent) = agent_map.get(&route.request.agent_id) else {
@@ -2865,46 +3163,99 @@ impl OrrerySimulation {
                 route.elapsed,
                 center,
                 ring_base_radius,
-                tilt_sin,
+                ez,
+                tk,
                 agent,
                 pool,
                 tool_map,
             );
 
-            if eval.phase == RoutePhase::CoreTraversal {
-                let seg_t = ((route.elapsed - route.inbound_duration) / route.core_duration)
-                    .clamp(0.0, 1.0);
+            let t_in = route.inbound_duration;
+            let t_out = t_in + route.core_duration;
+            if route.elapsed >= t_in - 0.02 && route.elapsed <= t_out + 0.14 {
+                let seg_t = ((route.elapsed - t_in) / route.core_duration).clamp(0.0, 1.0);
                 core_highlights.push(CoreTraversalHighlight {
                     entry: agent.conduit_entry,
                     exit: pool.conduit_exit,
                     progress: seg_t,
+                    status: route.request.status,
                 });
             }
 
-            // 8 个历史采样构成柔和光点拖尾
-            let mut trail = Vec::with_capacity(8);
-            for k in 0..8 {
-                let sample_t = (route.elapsed - (k as f64) * 0.025).max(0.0);
+            // 22 段 420ms 彗尾采样（新 → 旧），记录每点可见度（核心内部隐藏，外环后半球衰减 0.5）
+            let mut trail = Vec::with_capacity(TRAIL_SEGMENTS + 1);
+            let mut trail_vis = Vec::with_capacity(TRAIL_SEGMENTS + 1);
+            for k in 0..=TRAIL_SEGMENTS {
+                let sample_t = (route.elapsed - (k as f64) * TRAIL_STEP_SECS).max(0.0);
                 let sample = evaluate_route_kinematics(
                     route,
                     sample_t,
                     center,
                     ring_base_radius,
-                    tilt_sin,
+                    ez,
+                    tk,
                     agent,
                     pool,
                     tool_map,
                 );
+                let vis = if sample.phase == RoutePhase::CoreTraversal {
+                    0.0
+                } else if sample.phase == RoutePhase::SpiralToTool && !sample.front {
+                    0.5
+                } else {
+                    1.0
+                };
                 trail.push(sample.position);
+                trail_vis.push(vis);
             }
 
             let predicted_tool_intercept = route
                 .predicted_tool_longitude_rad
                 .zip(route.predicted_tool_ring)
                 .map(|(lon, ring)| {
-                    let rx = ring_base_radius * ring.radius_ratio();
-                    project_ring_point(center, rx, rx * tilt_sin, lon)
+                    let r = ring_base_radius * ring.radius_ratio();
+                    ring_point_3d(center, r, ring.inclination_deg(), lon, ez, tk).0
                 });
+
+            // 若指向外环工具且临近/处于转移阶段，生成 64 点三维等角转移螺线虚线路径
+            let t_pool = t_out + route.outbound_duration;
+            let (spiral_path, spiral_opacity) =
+                if route.spiral_duration > 1e-6 && route.elapsed > t_pool - 0.30 {
+                    let fade_in = smoothstep(t_pool - 0.30, t_pool + 0.10, route.elapsed);
+                    let fade_out = if route.elapsed > route.total_duration {
+                        (1.0 - (route.elapsed - route.total_duration) / 0.40).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let opacity = fade_in.min(fade_out);
+                    let start_r = ring_base_radius * RingId::RingI.radius_ratio();
+                    let start_theta = pool.base_longitude_rad + pool.libration_deg.to_radians();
+                    let (end_ring, end_theta) = resolve_spiral_target(route, tool_map, start_theta);
+                    let end_r = ring_base_radius * end_ring.radius_ratio();
+                    let end_inc = end_ring.inclination_deg();
+
+                    let samples = 64usize;
+                    let mut path_pts = Vec::with_capacity(samples + 1);
+                    for i in 0..=samples {
+                        let u = (i as f64) / (samples as f64);
+                        let (pt, _, front) = evaluate_logarithmic_spiral_3d(
+                            center,
+                            start_r,
+                            start_theta,
+                            RingId::RingI.inclination_deg(),
+                            end_r,
+                            end_theta,
+                            end_inc,
+                            ez,
+                            tk,
+                            u,
+                        );
+                        path_pts.push((pt, front));
+                    }
+                    (path_pts, opacity)
+                } else {
+                    (Vec::new(), 0.0)
+                };
 
             out.push(ProjectedRoute {
                 id: route.request.id,
@@ -2915,18 +3266,25 @@ impl OrrerySimulation {
                 phase: eval.phase,
                 progress: (route.elapsed / route.total_duration).clamp(0.0, 1.0),
                 head_position: eval.position,
+                head_inside_core: eval.phase == RoutePhase::CoreTraversal,
+                head_front: eval.front,
                 velocity_dir: eval.velocity_dir,
                 trail,
+                trail_vis,
                 predicted_tool_intercept,
+                spiral_path,
+                spiral_opacity,
             });
         }
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_core_points(
         &self,
         center: Vec2,
         core_scale_px: f64,
+        core_k: f64,
         rot_y: f64,
         rot_x: f64,
         scale_factor: f64,
@@ -2938,6 +3296,9 @@ impl OrrerySimulation {
         } else {
             (self.startup_elapsed_secs / STARTUP_CORE_CONDENSE_SECS).clamp(0.0, 1.0)
         };
+        let band0 = rot_y * 1.4;
+        let dot_base = (1.25 * core_k + 0.12).max(0.70);
+        let core_center = Vec2::new(center.x, center.y - 2.0 * core_k);
 
         for sample in self.core_cloud.samples() {
             let local_t = if self.reduced_motion {
@@ -2952,8 +3313,13 @@ impl OrrerySimulation {
                 sample.local.y + sample.scatter_offset.y * (1.0 - local_t),
                 sample.local.z * local_t,
             );
-            let (raw_pos, depth) =
-                ZenPiePointCloud::project_local(scattered, center, core_scale_px, rot_y, rot_x);
+            let (raw_pos, depth) = ZenPiePointCloud::project_local(
+                scattered,
+                core_center,
+                core_scale_px,
+                rot_y,
+                rot_x,
+            );
             let pos = Vec2::new(
                 snap_to_device_pixel(raw_pos.x, scale_factor),
                 snap_to_device_pixel(raw_pos.y, scale_factor),
@@ -2961,26 +3327,42 @@ impl OrrerySimulation {
 
             // 检查是否被正在斜穿标志的请求波前点亮
             let mut illumination = 0.0_f64;
+            let mut tint = NodeStatus::Live;
+            let sigma2 = 2.0 * 25.0 * core_k * core_k;
             for h in highlights {
                 let seg = h.exit - h.entry;
-                let seg_len_sq = seg.dot(seg).max(1.0);
-                let along = (pos - h.entry).dot(seg) / seg_len_sq;
-                if (-0.1..=1.1).contains(&along) {
-                    let closest = h.entry + seg.scale(along.clamp(0.0, 1.0));
-                    let perp_dist = pos.distance(closest);
-                    let front_dist = (along - h.progress).abs();
-                    if perp_dist < 14.0 && front_dist < 0.28 {
-                        let glow = (1.0 - perp_dist / 14.0) * (1.0 - front_dist / 0.28);
-                        illumination = illumination.max(glow);
+                for j in 0..4 {
+                    let p_t = (h.progress - (j as f64) * 0.18).clamp(0.0, 1.0);
+                    let probe = h.entry + seg.scale(p_t);
+                    let dx = pos.x - probe.x;
+                    let dy = pos.y - probe.y;
+                    let w = 1.0 - (j as f64) * 0.22;
+                    let e = (-(dx * dx + dy * dy) / sigma2.max(4.0)).exp() * w;
+                    if e > illumination {
+                        illumination = e;
+                        tint = h.status;
                     }
                 }
             }
 
-            let depth_alpha = (0.72 + 0.28 * depth).clamp(0.35, 1.0);
-            let alpha = (0.18 + 0.82 * local_t) * depth_alpha;
+            // 2 暗折面 @ 0.46 alpha vs 2 实折面 @ 0.96 alpha + 随三维摆动滑动的对角高光带
+            let base_facet = if sample.dim { 0.46 } else { 0.96 };
+            let mut alpha = base_facet * (0.55 + 0.45 * sample.coverage);
+            let band = ((pos.x - core_center.x) + (pos.y - core_center.y) * 0.6)
+                / (40.0 * core_k.max(0.2))
+                - band0;
+            let sheen = 0.28 * (-(band * band) / 0.05).exp() * (if sample.dim { 0.6 } else { 1.0 });
+            alpha += sheen;
+            if illumination > 0.02 {
+                alpha += 0.6 * illumination;
+            }
+            let intro_alpha = smoothstep(0.0, 0.25, local_t);
+            alpha *= (0.88 + 0.12 * depth.clamp(-1.0, 1.0)) * intro_alpha;
+
+            let render_size_px = dot_base * (0.7 + 0.3 * sample.coverage);
             let size = if illumination > 0.35 {
                 DotSize::Px2
-            } else if depth > 0.02 {
+            } else if render_size_px >= 1.25 {
                 DotSize::Px1_5
             } else {
                 DotSize::Px1
@@ -2989,8 +3371,11 @@ impl OrrerySimulation {
             out.push(CorePointProjected {
                 position: pos,
                 depth,
-                alpha,
+                alpha: alpha.clamp(0.0, 1.0),
                 illumination,
+                tint,
+                dim: sample.dim,
+                render_size_px,
                 size,
             });
         }
@@ -3007,6 +3392,32 @@ struct RouteKinematics {
     phase: RoutePhase,
     position: Vec2,
     velocity_dir: Vec2,
+    front: bool,
+}
+
+fn resolve_spiral_target(
+    route: &ActiveRouteState,
+    tool_map: &HashMap<String, ProjectedTool>,
+    start_theta: f64,
+) -> (RingId, f64) {
+    match (
+        route.predicted_tool_ring,
+        route.predicted_tool_longitude_rad,
+    ) {
+        (Some(ring), Some(lon)) => (ring, lon),
+        _ => {
+            if let Some(tool) = route
+                .request
+                .tool_id
+                .as_ref()
+                .and_then(|tid| tool_map.get(tid))
+            {
+                (tool.ring, tool.longitude_rad)
+            } else {
+                (RingId::RingII, start_theta + 1.5)
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3015,7 +3426,8 @@ fn evaluate_route_kinematics(
     t: f64,
     center: Vec2,
     ring_base_radius: f64,
-    tilt_sin: f64,
+    ez: f64,
+    tk: f64,
     agent: &ProjectedAgent,
     pool: &ProjectedPool,
     tool_map: &HashMap<String, ProjectedTool>,
@@ -3038,6 +3450,7 @@ fn evaluate_route_kinematics(
             phase: RoutePhase::InboundGravityWell,
             position: pos,
             velocity_dir: dir,
+            front: true,
         }
     } else if t < t2 {
         // 阶段 2：200ms 斜穿 ZenPie 标志
@@ -3048,6 +3461,7 @@ fn evaluate_route_kinematics(
             phase: RoutePhase::CoreTraversal,
             position: pos,
             velocity_dir: dir,
+            front: true,
         }
     } else if t < t3 || route.spiral_duration <= 1e-6 {
         // 阶段 3：从出口射出并减速入轨至模型行星
@@ -3068,53 +3482,75 @@ fn evaluate_route_kinematics(
             phase: RoutePhase::OutboundToModel,
             position: pos,
             velocity_dir: dir,
+            front: true,
         }
     } else {
-        // 阶段 4：等角螺线转移轨道，瞄准目标星点到达时刻的预测位置
+        // 阶段 4：三维倾角等角螺线转移轨道，瞄准目标星点到达时刻的预测位置
         let u = ((t - t3) / route.spiral_duration).clamp(0.0, 1.0);
         let start_r = ring_base_radius * RingId::RingI.radius_ratio();
         let start_theta = pool.base_longitude_rad + pool.libration_deg.to_radians();
+        let (end_ring, end_theta) = resolve_spiral_target(route, tool_map, start_theta);
+        let end_r = ring_base_radius * end_ring.radius_ratio();
 
-        let (end_r, end_theta) = match (
-            route.predicted_tool_ring,
-            route.predicted_tool_longitude_rad,
-        ) {
-            (Some(ring), Some(lon)) => (ring_base_radius * ring.radius_ratio(), lon),
-            _ => {
-                if let Some(tool) = route
-                    .request
-                    .tool_id
-                    .as_ref()
-                    .and_then(|tid| tool_map.get(tid))
-                {
-                    (
-                        ring_base_radius * tool.ring.radius_ratio(),
-                        tool.longitude_rad,
-                    )
-                } else {
-                    (
-                        ring_base_radius * RingId::RingII.radius_ratio(),
-                        start_theta + 1.5,
-                    )
-                }
-            }
-        };
-
-        let (pos, dir) = evaluate_logarithmic_spiral(
+        let (pos, dir, front) = evaluate_logarithmic_spiral_3d(
             center,
             start_r,
             start_theta,
+            RingId::RingI.inclination_deg(),
             end_r,
             end_theta,
-            tilt_sin,
+            end_ring.inclination_deg(),
+            ez,
+            tk,
             u,
         );
         RouteKinematics {
             phase: RoutePhase::SpiralToTool,
             position: pos,
             velocity_dir: dir,
+            front,
         }
     }
+}
+
+/// 在三维倾角轨道之间计算等角（对数）转移螺线并投影到屏幕。
+#[allow(clippy::too_many_arguments)]
+fn evaluate_logarithmic_spiral_3d(
+    center: Vec2,
+    r0: f64,
+    theta0: f64,
+    inc0_deg: f64,
+    r1: f64,
+    theta1: f64,
+    inc1_deg: f64,
+    ez: f64,
+    tk: f64,
+    u: f64,
+) -> (Vec2, Vec2, bool) {
+    let u = u.clamp(0.0, 1.0);
+    let r0 = r0.max(1.0);
+    let r1 = r1.max(1.0);
+
+    let mut delta_theta = shortest_angle_diff_rad(theta1, theta0);
+    if delta_theta.abs() < 0.35 {
+        delta_theta += if delta_theta >= 0.0 { TAU } else { -TAU };
+    }
+
+    let sample = |t_u: f64| {
+        let r = r0 * (r1 / r0).powf(t_u);
+        let theta = theta0 + delta_theta * t_u;
+        let inc = inc0_deg + (inc1_deg - inc0_deg) * t_u;
+        ring_point_3d(center, r, inc, theta, ez, tk)
+    };
+
+    let (pos, depth, _) = sample(u);
+    let du = 1e-3;
+    let u_a = (u - du).max(0.0);
+    let u_b = (u + du).min(1.0);
+    let (pa, _, _) = sample(u_a);
+    let (pb, _, _) = sample(u_b);
+    let dir = (pb - pa).normalized_or(Vec2::new(1.0, 0.0));
+    (pos, dir, depth >= 0.0)
 }
 
 /// 在轨道平面上计算从 `(r0, theta0)` 到 `(r1, theta1)` 的等角（对数）螺线，并按镜头俯角投影。
@@ -3183,37 +3619,55 @@ pub fn background_noise_value(x: f64, y: f64, orbit_time_secs: f64) -> f64 {
 }
 
 #[inline]
-fn project_ring_point(center: Vec2, rx: f64, ry: f64, longitude_rad: f64) -> Vec2 {
-    Vec2::new(
-        center.x + rx * longitude_rad.cos(),
-        center.y + ry * longitude_rad.sin(),
-    )
+fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let denom = edge1 - edge0;
+    if denom.abs() < 1e-12 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / denom).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[inline]
-fn orrery_center(viewport_width: f64, hero_height: f64, m: f64) -> Vec2 {
-    let expanded_x = viewport_width * 0.54;
-    let operational_left = OPERATIONAL_SLAB_WIDTH_PX + HALFTONE_SEAM_WIDTH_PX;
-    let operational_x = (operational_left + viewport_width) * 0.5;
-    let cx = expanded_x + (operational_x - expanded_x) * m;
-    let cy = hero_height * (0.52 - 0.02 * m);
+fn core_k_for_morph(m: f64) -> f64 {
+    let m = m.clamp(0.0, 1.0);
+    1.0 + (CORE_OPERATIONAL_SCALE_RATIO - 1.0) * m
+}
+
+#[inline]
+fn ez_for_morph(m: f64) -> f64 {
+    let m = m.clamp(0.0, 1.0);
+    0.34 + (0.05 - 0.34) * m
+}
+
+#[inline]
+fn tk_for_morph(m: f64) -> f64 {
+    let m = m.clamp(0.0, 1.0);
+    0.92 + (0.12 - 0.92) * m
+}
+
+#[inline]
+fn plate_x_for_morph(m: f64) -> f64 {
+    let m = m.clamp(0.0, 1.0);
+    -HALFTONE_SEAM_WIDTH_PX + (OPERATIONAL_SLAB_WIDTH_PX + HALFTONE_SEAM_WIDTH_PX) * m
+}
+
+#[inline]
+fn orrery_center(viewport_width: f64, hero_height: f64, _m: f64) -> Vec2 {
+    let cx = (viewport_width * 0.545).round();
+    let cy = hero_height * 0.5;
     Vec2::new(cx, cy)
 }
 
 #[inline]
-fn ring_base_radius_px(viewport_width: f64, m: f64) -> f64 {
-    let expanded_r1 = (viewport_width * 0.145).clamp(95.0, 170.0);
-    let operational_span =
-        (viewport_width - OPERATIONAL_SLAB_WIDTH_PX - HALFTONE_SEAM_WIDTH_PX).max(240.0);
-    let operational_r1 = (operational_span * 0.175).clamp(72.0, 145.0);
-    expanded_r1 + (operational_r1 - expanded_r1) * m
+fn ring_base_radius_px(viewport_width: f64, _m: f64) -> f64 {
+    let a3 = (viewport_width * 0.33).clamp(240.0, 420.0);
+    a3 / RING_III_RADIUS_RATIO
 }
 
 #[inline]
 fn core_scale_for_morph(m: f64) -> f64 {
-    let expanded = 34.0;
-    let operational = 22.0;
-    expanded + (operational - expanded) * m
+    CORE_SCALE_EXPANDED_PX * core_k_for_morph(m)
 }
 
 #[inline]
@@ -3944,5 +4398,168 @@ mod tests {
             speed_near_core > speed_early * 1.5,
             "inbound route must accelerate into gravity well (early={speed_early:.1}, near_core={speed_near_core:.1})"
         );
+    }
+
+    #[test]
+    fn four_path_origami_core_has_dense_facets_and_shrinks_0_44x() {
+        let mut sim = OrrerySimulation::new(true);
+        sim.sync_scene(&sample_scene_input());
+
+        let expanded = sim.project_frame(1280.0, 2.0);
+        let n = expanded.core_points.len();
+        assert!(
+            (400..=620).contains(&n),
+            "expected ~450-550 fine step=6.6 micro-dots, got {n}"
+        );
+        let dim_count = expanded.core_points.iter().filter(|p| p.dim).count();
+        let solid_count = expanded.core_points.iter().filter(|p| !p.dim).count();
+        assert!(dim_count > 100 && solid_count > 100);
+
+        let mean_dim_a: f64 = expanded
+            .core_points
+            .iter()
+            .filter(|p| p.dim)
+            .map(|p| p.alpha)
+            .sum::<f64>()
+            / (dim_count as f64);
+        let mean_solid_a: f64 = expanded
+            .core_points
+            .iter()
+            .filter(|p| !p.dim)
+            .map(|p| p.alpha)
+            .sum::<f64>()
+            / (solid_count as f64);
+        assert!(
+            mean_solid_a > mean_dim_a * 1.4,
+            "solid facets must read brighter than dim facets (dim={mean_dim_a:.3}, solid={mean_solid_a:.3})"
+        );
+
+        sim.set_pose(CameraPose::Operational);
+        let operational = sim.project_frame(1280.0, 2.0);
+        let scale_ratio = operational.core_scale_px / expanded.core_scale_px;
+        assert!(
+            (scale_ratio - CORE_OPERATIONAL_SCALE_RATIO).abs() < 1e-6,
+            "core must shrink cleanly to 0.44x in operational mode, got {scale_ratio}"
+        );
+    }
+
+    #[test]
+    fn inclined_3d_rings_360_belt_ticks_and_west_meridian() {
+        let mut sim = OrrerySimulation::new(true);
+        sim.sync_scene(&sample_scene_input());
+        let frame = sim.project_frame(1280.0, 2.0);
+
+        assert_eq!(frame.rings[0].inclination_deg, 0.0);
+        assert_eq!(frame.rings[1].inclination_deg, 10.0);
+        assert_eq!(frame.rings[2].inclination_deg, -6.0);
+        assert_eq!(frame.rings[0].ticks.len(), 48);
+        assert_eq!(frame.rings[1].particles.len(), 360);
+        assert_eq!(frame.rings[2].ticks.len(), 72);
+        assert!(
+            frame.rings[0]
+                .ticks
+                .iter()
+                .any(|t| t.is_major && !t.is_epoch)
+        );
+        assert!(frame.rings[0].ticks.iter().any(|t| !t.is_major));
+        assert!(frame.west_meridian.len() >= 20);
+    }
+
+    #[test]
+    fn mid_flight_pose_interruption_scales_remaining_duration() {
+        let mut sim = OrrerySimulation::new(false);
+        sim.complete_startup();
+        sim.sync_scene(&sample_scene_input());
+
+        // Start collapsing 0 -> 1 (360ms), pause mid-flight after 70ms (m ~ 0.35..0.55)
+        sim.set_pose(CameraPose::Operational);
+        sim.step(0.07, 1200.0);
+        let mid_m = sim.morph_m();
+        assert!(mid_m > 0.15 && mid_m < 0.85, "mid_m={mid_m}");
+
+        // Reverse back to Expanded: duration scales proportionally to mid_m (< 440ms full expand)
+        sim.set_pose(CameraPose::Expanded);
+        let scaled_expected = (EXPAND_DURATION_SECS * mid_m).max(0.120);
+        sim.step(scaled_expected + 0.02, 1200.0);
+        assert!(
+            sim.morph_m().abs() < 1e-6,
+            "mid-flight reversal should finish within scaled duration {scaled_expected:.3}s, morph_m={}",
+            sim.morph_m()
+        );
+    }
+
+    #[test]
+    fn operational_layout_enforces_vertical_padding_and_full_width_pool_span() {
+        let mut input = sample_scene_input();
+        for idx in 0..3 {
+            input.agents.push(OrreryAgentInput {
+                id: format!("extra-{idx}"),
+                label: format!("Agent {idx}"),
+                takeover: AgentTakeoverMode::Managed,
+                selected: false,
+                pool_ids: vec!["anthropic".into()],
+                enabled_tool_ids: vec![],
+            });
+        }
+
+        let mut sim = OrrerySimulation::new(true);
+        sim.sync_scene(&input);
+        sim.set_pose(CameraPose::Operational);
+
+        for width in [960.0_f64, 1280.0_f64] {
+            let frame = sim.project_frame(width, 2.0);
+            assert_eq!(frame.agents.len(), 5);
+            for a in &frame.agents {
+                assert!(
+                    a.position.y >= 14.0 && a.position.y <= frame.hero_height - 14.0,
+                    "agent {} y={} violates >=8px vertical padding in 86px hero (width={width})",
+                    a.id,
+                    a.position.y
+                );
+            }
+            for p in &frame.pools {
+                assert!(
+                    p.position.y >= 14.0 && p.position.y <= frame.hero_height - 14.0,
+                    "pool {} y={} violates vertical padding",
+                    p.id,
+                    p.position.y
+                );
+                assert!(
+                    (p.position.x - (width - 186.0)).abs() < 1.0,
+                    "operational pool {} should sit near W - 186 ({}), got {}",
+                    p.id,
+                    width - 186.0,
+                    p.position.x
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn route_produces_22_segment_trail_and_3d_transfer_spiral() {
+        let mut sim = OrrerySimulation::new(false);
+        sim.complete_startup();
+        sim.sync_scene(&sample_scene_input());
+        assert!(sim.launch_route(RouteRequest {
+            id: 77,
+            agent_id: "claude".into(),
+            pool_id: "zenmux".into(),
+            tool_id: Some("mcp-search".into()),
+            status: NodeStatus::Live,
+        }));
+
+        // Advance into SpiralToTool phase (after inbound 0.75 + core 0.20 + outbound 0.85 = 1.80s)
+        sim.step(2.2, 1280.0);
+        let frame = sim.project_frame(1280.0, 2.0);
+        let route = frame.routes.first().expect("route active in spiral phase");
+        assert_eq!(route.phase, RoutePhase::SpiralToTool);
+        assert_eq!(
+            route.trail.len(),
+            23,
+            "22 segments require 23 trail samples"
+        );
+        assert_eq!(route.trail_vis.len(), 23);
+        assert!(route.spiral_path.len() >= 60);
+        assert!(route.spiral_opacity > 0.8);
     }
 }
