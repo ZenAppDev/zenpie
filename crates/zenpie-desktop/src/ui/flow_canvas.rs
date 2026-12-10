@@ -19,7 +19,7 @@
 //!   is visible, window is active/hovered, `reduce_motion` is off, and active flights/ripples are
 //!   in motion, stopping completely (`0%` CPU) once idle.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
@@ -91,10 +91,6 @@ const SEEN_ID_CAPACITY: usize = 256;
 
 /// Maximum concurrent flights kept in memory (protects GPU frame budget during bursts).
 const MAX_CONCURRENT_FLIGHTS: usize = 18;
-
-thread_local! {
-    static FLOW_VIEW_CACHE: RefCell<Option<WeakEntity<FlowCanvasView>>> = const { RefCell::new(None) };
-}
 
 // ------------------------------------------------------------------ Pure 2D Math & Curves
 
@@ -1392,7 +1388,12 @@ impl FlowEngine {
     /// occurred within `INITIAL_RECENT_TRACE_WINDOW_MS` of `now_unix_ms` trigger an immediate smooth
     /// round-trip neon pulse so switching to the page right after a request shows it live.
     /// On subsequent calls, every previously unseen `request_id` spawns a full real-time flight.
-    pub(crate) fn ingest_traces(&mut self, traces: &[TraceRow], now_secs: f64, now_unix_ms: u64) {
+    pub(crate) fn ingest_traces(
+        &mut self,
+        traces: &[TraceRow],
+        now_secs: f64,
+        now_unix_ms: u64,
+    ) -> bool {
         if !self.initialized {
             self.initialized = true;
             let recent_cutoff = now_unix_ms.saturating_sub(INITIAL_RECENT_TRACE_WINDOW_MS);
@@ -1408,7 +1409,7 @@ impl FlowEngine {
                     spawned += 1;
                 }
             }
-            return;
+            return spawned > 0;
         }
 
         // Collect brand-new traces (newest first in slice, spawn oldest-first with slight stagger
@@ -1419,11 +1420,13 @@ impl FlowEngine {
                 fresh.push(tr);
             }
         }
+        let spawned_any = !fresh.is_empty();
         for (idx, tr) in fresh.into_iter().rev().enumerate() {
             self.remember_id(&tr.request_id);
             let stagger = (idx as f64) * 0.14;
             self.push_flight(tr, now_secs + stagger);
         }
+        spawned_any
     }
 
     fn remember_id(&mut self, id: &str) {
@@ -2254,9 +2257,8 @@ fn paint_canvas_label(
 
 /// Self-contained interactive GPUI view rendering the real-time orbital flow instrument.
 ///
-/// Lifecycle: cached via `WeakEntity` in `FLOW_VIEW_CACHE` and held strongly only by the
-/// `PageId::Requests` element tree, so leaving the page or closing the window immediately drops
-/// this entity and cancels any scheduled timer.
+/// Lifecycle: held strongly on `ShellView.flow_canvas_view` strictly while `PageId::Requests`
+/// is active; cleared immediately on page exit or window close so idle CPU/GPU stays 0%.
 pub(super) struct FlowCanvasView {
     shell: WeakEntity<ShellView>,
     palette: Palette,
@@ -2279,7 +2281,7 @@ impl FlowCanvasView {
         let now_unix_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
         let snapshot = build_snapshot(live, gateway_online, now_unix_ms);
         let mut engine = FlowEngine::new();
-        engine.ingest_traces(&live.traces, 0.0, now_unix_ms);
+        let _ = engine.ingest_traces(&live.traces, 0.0, now_unix_ms);
         engine.advance(0.0);
         Self {
             shell,
@@ -2299,14 +2301,30 @@ impl FlowCanvasView {
         reduce_motion: bool,
         live: &LiveMatrix,
         gateway_online: bool,
-    ) {
-        self.palette = palette;
-        self.reduce_motion = reduce_motion;
+    ) -> bool {
+        let mut changed = false;
+        if self.palette != palette {
+            self.palette = palette;
+            changed = true;
+        }
+        if self.reduce_motion != reduce_motion {
+            self.reduce_motion = reduce_motion;
+            changed = true;
+        }
         let now_secs = self.epoch.elapsed().as_secs_f64();
         let now_unix_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
-        self.snapshot = build_snapshot(live, gateway_online, now_unix_ms);
-        self.engine
-            .ingest_traces(&live.traces, now_secs, now_unix_ms);
+        let next_snapshot = build_snapshot(live, gateway_online, now_unix_ms);
+        if self.snapshot != next_snapshot {
+            self.snapshot = next_snapshot;
+            changed = true;
+        }
+        if self
+            .engine
+            .ingest_traces(&live.traces, now_secs, now_unix_ms)
+        {
+            changed = true;
+        }
+        changed
     }
 
     fn schedule_animation_if_needed(
@@ -3991,20 +4009,22 @@ impl ShellView {
         let gw_online = !matches!(gw_status, crate::pages::Status::Error);
         let shell_weak = cx.entity().downgrade();
 
-        let view = FLOW_VIEW_CACHE.with(|slot| {
-            if let Some(weak) = slot.borrow().as_ref()
-                && let Some(entity) = weak.upgrade()
-            {
-                return entity;
+        let view = {
+            let mut slot = self.flow_canvas_view.borrow_mut();
+            if let Some(existing) = slot.as_ref() {
+                existing.clone()
+            } else {
+                let created =
+                    cx.new(|_| FlowCanvasView::new(shell_weak, p, reduce_motion, live, gw_online));
+                *slot = Some(created.clone());
+                created
             }
-            let created =
-                cx.new(|_| FlowCanvasView::new(shell_weak, p, reduce_motion, live, gw_online));
-            *slot.borrow_mut() = Some(created.downgrade());
-            created
-        });
+        };
 
-        view.update(cx, |v, _| {
-            v.sync(p, reduce_motion, live, gw_online);
+        view.update(cx, |v, cx| {
+            if v.sync(p, reduce_motion, live, gw_online) {
+                cx.notify();
+            }
         });
 
         view.into_any_element()

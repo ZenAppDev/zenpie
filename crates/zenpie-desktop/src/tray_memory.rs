@@ -185,6 +185,7 @@ pub fn should_process_tray_sse_event(event: &str) -> bool {
             | "keypool.changed"
             | "provider.models_updated"
             | "models.policy_updated"
+            | "web_search.policy_changed"
             | "network.updated"
             | "router.changed"
             | "mcp.changed"
@@ -380,6 +381,7 @@ mod tests {
             "resync",
             "config.changed",
             "router.changed",
+            "web_search.policy_changed",
             "mcp.changed",
             "skills.changed",
             "plugin.state_changed",

@@ -268,16 +268,14 @@ pub(super) struct LiveMatrix {
     pub(super) log_tail_loading: bool,
     pub(super) traces: Vec<TraceRow>,
     /// Currently selected `request_id` for the Request Detail Sheet.
-    #[allow(dead_code)]
     pub(super) selected_trace_id: Option<String>,
     /// Live network/proxy configuration (`~/.zenpie/config/network.toml`).
-    #[allow(dead_code)]
     pub(super) network_config: NetworkConfigDto,
+    /// Monotonic counter incremented each time `Update::NetworkConfig` arrives from the daemon.
+    pub(super) network_config_seq: u64,
     /// Most recent proxy connectivity test outcome.
-    #[allow(dead_code)]
     pub(super) network_test_result: Option<Result<NetworkTestResultDto, String>>,
     /// Whether a proxy connectivity probe is currently in flight.
-    #[allow(dead_code)]
     pub(super) network_testing: bool,
     /// 供应商配额与余额快照（仅按需查询，绝不随 SSE 周期自动轮询）。
     pub(super) provider_quotas: Option<ProviderQuotaResponse>,
@@ -369,7 +367,7 @@ impl LiveMatrix {
     }
 }
 
-const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
+pub(super) const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
 const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
 const APPLIED_UPDATE_HINT_PREFIX: &str = "已更新到 v";
 
@@ -598,6 +596,7 @@ impl ShellView {
             traces: vec![],
             selected_trace_id: None,
             network_config: NetworkConfigDto::default(),
+            network_config_seq: 0,
             network_test_result: None,
             network_testing: false,
             provider_quotas: None,
@@ -709,6 +708,7 @@ impl ShellView {
                             }
                             Update::NetworkConfig(cfg) => {
                                 live.network_config = cfg;
+                                live.network_config_seq = live.network_config_seq.wrapping_add(1);
                             }
                             Update::NetworkTesting(testing) => {
                                 live.network_testing = testing;
@@ -998,6 +998,7 @@ impl ShellView {
         self.ota_hint_dismiss_pending = false;
         self.font_download_task = None;
         self.downloading_fonts.clear();
+        self.drop_window_subviews();
         if let Some(live) = &mut self.live {
             live.prefs.window.maximized = maximized;
             if !maximized {
@@ -1044,6 +1045,89 @@ impl ShellView {
             live.prefs.selections = live.selected.clone();
             let _ = live.tx.send(Command::SaveDesktopPrefs(live.prefs.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+impl LiveMatrix {
+    pub(in crate::ui) fn new_for_test() -> (Self, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let live = Self {
+            tx,
+            rows: vec![],
+            agents: vec![],
+            selected: BTreeMap::new(),
+            drafts: BTreeMap::new(),
+            skills_checked: BTreeSet::new(),
+            overview: None,
+            keypools: vec![],
+            providers: vec![],
+            provider_capabilities: vec![],
+            provider_models: Default::default(),
+            model_policy: Default::default(),
+            web_search_policy: Default::default(),
+            detailed_models: vec![],
+            provider_models_refreshing: false,
+            models_tab: 0,
+            mcp_servers: vec![],
+            mcp_settings: serde_json::Value::Null,
+            mcp_test_results: BTreeMap::new(),
+            pending_delete_mcp: None,
+            router_settings: serde_json::Value::Null,
+            router_config: Default::default(),
+            provider_std_settings: serde_json::Value::Null,
+            peers: vec![],
+            api_keys: vec![],
+            admin_keys: vec![],
+            zone_profiles: vec![],
+            issued_key: None,
+            logs: vec![],
+            log_files: vec![],
+            selected_log_file: None,
+            log_tail_content: String::new(),
+            log_tail_loading: false,
+            traces: vec![],
+            selected_trace_id: None,
+            network_config: Default::default(),
+            network_config_seq: 0,
+            network_test_result: None,
+            network_testing: false,
+            provider_quotas: None,
+            provider_quotas_loading: false,
+            sse_connected: false,
+            usage_last_refreshed: None,
+            pipeline: Default::default(),
+            protocol: Default::default(),
+            log_filter: 0,
+            autostart: false,
+            ota: None,
+            local_plugins: None,
+            remote_catalog: None,
+            catalog_syncing: false,
+            storage: None,
+            sync: None,
+            generated_sync_key: None,
+            prefs: Default::default(),
+            selected_plugin_tab: PluginTab::All,
+            snapshot_loaded: false,
+            pending_focus_agent: None,
+            pending_open_agents_md: false,
+            mcp_enabled: true,
+            skills_enabled: false,
+            plugin_ui_cache: BTreeMap::new(),
+            plugin_status_views: BTreeMap::new(),
+            plugin_ui_loading: BTreeSet::new(),
+            plugin_ui_errors: BTreeMap::new(),
+            install_info: initial_install_info(),
+            approval: None,
+            pending_remove: None,
+            agent_rows: vec![],
+            global_rules: Default::default(),
+            agent_preview: None,
+            status: Status::Ok,
+            message: None,
+        };
+        (live, rx)
     }
 }
 

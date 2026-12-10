@@ -98,27 +98,32 @@ enum RoutingSearchTarget {
 }
 
 #[derive(Default)]
-struct ModelsUiGlobal {
-    provider_search_query: String,
+pub(super) struct ModelsWindowState {
+    pub(in crate::ui) provider_search_query: String,
     provider_search_view: Option<Entity<ProviderSearchBarView>>,
     policy_panel_view: Option<Entity<ModelPolicyPanelView>>,
-    selected_provider_group: Option<String>,
-    selected_region_filter: BTreeMap<String, usize>,
     requested_plugin_uis: BTreeSet<String>,
-    selected_routing_section: RoutingSection,
-    show_auto_routes: bool,
     auto_routes_search_query: String,
     auto_routes_search_view: Option<Entity<RoutingSearchBarView>>,
     auto_routes_page: usize,
-    default_route_picker_open: bool,
     default_route_search_query: String,
     default_route_search_view: Option<Entity<RoutingSearchBarView>>,
     default_route_page: usize,
+    pending_delete_std_instance: Option<String>,
+}
+
+#[derive(Default)]
+struct ModelsUiGlobal {
+    selected_provider_group: Option<String>,
+    selected_region_filter: BTreeMap<String, usize>,
+    selected_routing_section: RoutingSection,
+    show_auto_routes: bool,
+    default_route_picker_open: bool,
 }
 
 impl Global for ModelsUiGlobal {}
 
-struct RoutingSearchBarView {
+pub(super) struct RoutingSearchBarView {
     shell: WeakEntity<ShellView>,
     target: RoutingSearchTarget,
     placeholder: &'static str,
@@ -131,11 +136,17 @@ impl Render for RoutingSearchBarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let target = self.target;
         if self.input.is_none() {
-            let existing = cx
-                .try_global::<ModelsUiGlobal>()
-                .map(|g| match target {
-                    RoutingSearchTarget::DefaultModel => g.default_route_search_query.clone(),
-                    RoutingSearchTarget::AutoRoutes => g.auto_routes_search_query.clone(),
+            let existing = self
+                .shell
+                .upgrade()
+                .map(|shell| {
+                    let state = shell.read(cx).models_ui.borrow();
+                    match target {
+                        RoutingSearchTarget::DefaultModel => {
+                            state.default_route_search_query.clone()
+                        }
+                        RoutingSearchTarget::AutoRoutes => state.auto_routes_search_query.clone(),
+                    }
                 })
                 .unwrap_or_default();
             let placeholder = self.placeholder;
@@ -150,22 +161,21 @@ impl Render for RoutingSearchBarView {
                 move |this, state, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         let val = state.read(cx).value().to_string();
-                        if !cx.has_global::<ModelsUiGlobal>() {
-                            cx.set_global(ModelsUiGlobal::default());
-                        }
-                        let global = cx.global_mut::<ModelsUiGlobal>();
-                        match target {
-                            RoutingSearchTarget::DefaultModel => {
-                                global.default_route_search_query = val;
-                                global.default_route_page = 0;
-                            }
-                            RoutingSearchTarget::AutoRoutes => {
-                                global.auto_routes_search_query = val;
-                                global.auto_routes_page = 0;
-                            }
-                        }
                         if let Some(shell) = this.shell.upgrade() {
-                            shell.update(cx, |_, cx| cx.notify());
+                            shell.update(cx, |shell, cx| {
+                                let mut m = shell.models_ui.borrow_mut();
+                                match target {
+                                    RoutingSearchTarget::DefaultModel => {
+                                        m.default_route_search_query = val;
+                                        m.default_route_page = 0;
+                                    }
+                                    RoutingSearchTarget::AutoRoutes => {
+                                        m.auto_routes_search_query = val;
+                                        m.auto_routes_page = 0;
+                                    }
+                                }
+                                cx.notify();
+                            });
                         }
                     }
                 },
@@ -180,6 +190,10 @@ impl Render for RoutingSearchBarView {
             .is_some_and(|i| !i.read(cx).value().trim().is_empty());
 
         div()
+            .debug_selector(move || match target {
+                RoutingSearchTarget::DefaultModel => "routing-default-search-bar".to_string(),
+                RoutingSearchTarget::AutoRoutes => "routing-auto-search-bar".to_string(),
+            })
             .w_full()
             .flex()
             .items_center()
@@ -199,21 +213,21 @@ impl Render for RoutingSearchBarView {
                                     s.set_value(String::new(), window, cx);
                                 });
                             }
-                            if cx.has_global::<ModelsUiGlobal>() {
-                                let global = cx.global_mut::<ModelsUiGlobal>();
-                                match target {
-                                    RoutingSearchTarget::DefaultModel => {
-                                        global.default_route_search_query.clear();
-                                        global.default_route_page = 0;
-                                    }
-                                    RoutingSearchTarget::AutoRoutes => {
-                                        global.auto_routes_search_query.clear();
-                                        global.auto_routes_page = 0;
-                                    }
-                                }
-                            }
                             if let Some(shell) = this.shell.upgrade() {
-                                shell.update(cx, |_, cx| cx.notify());
+                                shell.update(cx, |shell, cx| {
+                                    let mut m = shell.models_ui.borrow_mut();
+                                    match target {
+                                        RoutingSearchTarget::DefaultModel => {
+                                            m.default_route_search_query.clear();
+                                            m.default_route_page = 0;
+                                        }
+                                        RoutingSearchTarget::AutoRoutes => {
+                                            m.auto_routes_search_query.clear();
+                                            m.auto_routes_page = 0;
+                                        }
+                                    }
+                                    cx.notify();
+                                });
                             }
                             cx.notify();
                         })),
@@ -222,7 +236,7 @@ impl Render for RoutingSearchBarView {
     }
 }
 
-struct ProviderSearchBarView {
+pub(super) struct ProviderSearchBarView {
     shell: WeakEntity<ShellView>,
     input: Option<Entity<InputState>>,
     _sub: Option<Subscription>,
@@ -231,9 +245,17 @@ struct ProviderSearchBarView {
 impl Render for ProviderSearchBarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.input.is_none() {
-            let existing = cx
-                .try_global::<ModelsUiGlobal>()
-                .map(|g| g.provider_search_query.clone())
+            let existing = self
+                .shell
+                .upgrade()
+                .map(|shell| {
+                    shell
+                        .read(cx)
+                        .models_ui
+                        .borrow()
+                        .provider_search_query
+                        .clone()
+                })
                 .unwrap_or_default();
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -243,12 +265,11 @@ impl Render for ProviderSearchBarView {
             let sub = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     let val = state.read(cx).value().to_string();
-                    if !cx.has_global::<ModelsUiGlobal>() {
-                        cx.set_global(ModelsUiGlobal::default());
-                    }
-                    cx.global_mut::<ModelsUiGlobal>().provider_search_query = val;
                     if let Some(shell) = this.shell.upgrade() {
-                        shell.update(cx, |_, cx| cx.notify());
+                        shell.update(cx, |shell, cx| {
+                            shell.models_ui.borrow_mut().provider_search_query = val;
+                            cx.notify();
+                        });
                     }
                 }
             });
@@ -262,6 +283,7 @@ impl Render for ProviderSearchBarView {
             .is_some_and(|i| !i.read(cx).value().trim().is_empty());
 
         div()
+            .debug_selector(|| "provider-search-bar".to_string())
             .w(px(300.))
             .flex()
             .items_center()
@@ -281,13 +303,11 @@ impl Render for ProviderSearchBarView {
                                     s.set_value(String::new(), window, cx);
                                 });
                             }
-                            if cx.has_global::<ModelsUiGlobal>() {
-                                cx.global_mut::<ModelsUiGlobal>()
-                                    .provider_search_query
-                                    .clear();
-                            }
                             if let Some(shell) = this.shell.upgrade() {
-                                shell.update(cx, |_, cx| cx.notify());
+                                shell.update(cx, |shell, cx| {
+                                    shell.models_ui.borrow_mut().provider_search_query.clear();
+                                    cx.notify();
+                                });
                             }
                             cx.notify();
                         })),
@@ -524,7 +544,7 @@ fn collect_policy_tools(live: &LiveMatrix) -> Vec<PolicyToolRow> {
     collect_policy_tools_from_parts(&live.agent_rows, &live.agents, &live.model_policy)
 }
 
-struct ModelPolicyPanelView {
+pub(super) struct ModelPolicyPanelView {
     tx: UnboundedSender<Command>,
     palette: Palette,
     server_policy: ModelPolicyDto,
@@ -539,17 +559,27 @@ struct ModelPolicyPanelView {
 }
 
 impl ModelPolicyPanelView {
-    fn sync_from_live(&mut self, live: &LiveMatrix, palette: Palette) {
+    fn sync_from_live(&mut self, live: &LiveMatrix, palette: Palette) -> bool {
         self.tx = live.tx.clone();
-        self.palette = palette;
-        self.tools = collect_policy_tools(live);
+        let mut changed = false;
+        if self.palette != palette {
+            self.palette = palette;
+            changed = true;
+        }
+        let next_tools = collect_policy_tools(live);
+        if self.tools != next_tools {
+            self.tools = next_tools;
+            changed = true;
+        }
         let normalized_live = normalize_policy_dto(&live.model_policy);
         if normalized_live != self.server_policy {
             self.server_policy = normalized_live.clone();
             self.draft = normalized_live;
             self.sync_global_input_needed = true;
             self.error = None;
+            changed = true;
         }
+        changed
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -2260,12 +2290,9 @@ fn filter_auto_routes<'a>(
 // =========================================================================
 
 impl ShellView {
-    /// Ensure the `ModelsUiGlobal` cache exists and return the persistent search bar view.
+    /// Return the window-scoped persistent search bar view for `PageId::Providers`.
     fn provider_search_bar(&self, cx: &mut Context<Self>) -> Entity<ProviderSearchBarView> {
-        if !cx.has_global::<ModelsUiGlobal>() {
-            cx.set_global(ModelsUiGlobal::default());
-        }
-        if let Some(existing) = cx.global::<ModelsUiGlobal>().provider_search_view.clone() {
+        if let Some(existing) = self.models_ui.borrow().provider_search_view.clone() {
             return existing;
         }
         let shell = cx.entity().downgrade();
@@ -2274,11 +2301,11 @@ impl ShellView {
             input: None,
             _sub: None,
         });
-        cx.global_mut::<ModelsUiGlobal>().provider_search_view = Some(created.clone());
+        self.models_ui.borrow_mut().provider_search_view = Some(created.clone());
         created
     }
 
-    /// Return a persistent live search bar entity for the routing page (default model / auto routes).
+    /// Return a window-scoped persistent live search bar entity for the routing page.
     fn routing_search_bar(
         &self,
         target: RoutingSearchTarget,
@@ -2286,14 +2313,11 @@ impl ShellView {
         clear_id: &'static str,
         cx: &mut Context<Self>,
     ) -> Entity<RoutingSearchBarView> {
-        if !cx.has_global::<ModelsUiGlobal>() {
-            cx.set_global(ModelsUiGlobal::default());
-        }
         let existing = {
-            let g = cx.global::<ModelsUiGlobal>();
+            let m = self.models_ui.borrow();
             match target {
-                RoutingSearchTarget::DefaultModel => g.default_route_search_view.clone(),
-                RoutingSearchTarget::AutoRoutes => g.auto_routes_search_view.clone(),
+                RoutingSearchTarget::DefaultModel => m.default_route_search_view.clone(),
+                RoutingSearchTarget::AutoRoutes => m.auto_routes_search_view.clone(),
             }
         };
         if let Some(view) = existing {
@@ -2308,31 +2332,30 @@ impl ShellView {
             input: None,
             _sub: None,
         });
-        let g = cx.global_mut::<ModelsUiGlobal>();
+        let mut m = self.models_ui.borrow_mut();
         match target {
             RoutingSearchTarget::DefaultModel => {
-                g.default_route_search_view = Some(created.clone());
+                m.default_route_search_view = Some(created.clone());
             }
             RoutingSearchTarget::AutoRoutes => {
-                g.auto_routes_search_view = Some(created.clone());
+                m.auto_routes_search_view = Some(created.clone());
             }
         }
         created
     }
 
-    /// Ensure the `ModelPolicyPanelView` entity exists and sync latest live state without notifying.
+    /// Ensure the window-scoped `ModelPolicyPanelView` entity exists and sync live state with dirty-checked `cx.notify()`.
     fn model_policy_panel(
         &self,
         live: &LiveMatrix,
         cx: &mut Context<Self>,
     ) -> Entity<ModelPolicyPanelView> {
-        if !cx.has_global::<ModelsUiGlobal>() {
-            cx.set_global(ModelsUiGlobal::default());
-        }
         let palette = *self.palette();
-        if let Some(existing) = cx.global::<ModelsUiGlobal>().policy_panel_view.clone() {
-            existing.update(cx, |panel, _| {
-                panel.sync_from_live(live, palette);
+        if let Some(existing) = self.models_ui.borrow().policy_panel_view.clone() {
+            existing.update(cx, |panel, cx| {
+                if panel.sync_from_live(live, palette) {
+                    cx.notify();
+                }
             });
             return existing;
         }
@@ -2352,7 +2375,7 @@ impl ShellView {
             tool_ctx_input: None,
             error: None,
         });
-        cx.global_mut::<ModelsUiGlobal>().policy_panel_view = Some(created.clone());
+        self.models_ui.borrow_mut().policy_panel_view = Some(created.clone());
         created
     }
 
@@ -2376,19 +2399,15 @@ impl ShellView {
         &self,
         live: &LiveMatrix,
         caps: &[ProviderCapabilityInfo],
-        cx: &mut Context<Self>,
     ) {
-        if !cx.has_global::<ModelsUiGlobal>() {
-            cx.set_global(ModelsUiGlobal::default());
-        }
         let mut to_load: Vec<String> = Vec::new();
         {
-            let global = cx.global_mut::<ModelsUiGlobal>();
+            let mut m = self.models_ui.borrow_mut();
             for cap in caps {
                 if !live.plugin_ui_cache.contains_key(&cap.plugin_id)
                     && !live.plugin_ui_loading.contains(&cap.plugin_id)
                     && !live.plugin_ui_errors.contains_key(&cap.plugin_id)
-                    && global.requested_plugin_uis.insert(cap.plugin_id.clone())
+                    && m.requested_plugin_uis.insert(cap.plugin_id.clone())
                 {
                     to_load.push(cap.plugin_id.clone());
                 }
@@ -2403,7 +2422,7 @@ impl ShellView {
         let p = self.palette();
         let installed = live_installed_plugins(live);
         let caps = effective_provider_capabilities(live);
-        self.ensure_provider_plugin_uis_loaded(live, &caps, cx);
+        self.ensure_provider_plugin_uis_loaded(live, &caps);
         let custom_plugin = custom_instances_plugin_id(&caps, &live.providers, installed);
         let refreshing = live.provider_models_refreshing;
         let palette_copy = *p;
@@ -2462,10 +2481,7 @@ impl ShellView {
         );
 
         let search_bar = self.provider_search_bar(cx);
-        let search_query = cx
-            .try_global::<ModelsUiGlobal>()
-            .map(|g| g.provider_search_query.clone())
-            .unwrap_or_default();
+        let search_query = self.models_ui.borrow().provider_search_query.clone();
 
         let zone_tabs = vec![
             "全部".to_string(),
@@ -2872,7 +2888,15 @@ impl ShellView {
                     };
                     let tuple = (id.clone(), label.clone(), proto.clone(), base_url.clone());
                     let id_del = id.clone();
+                    let id_del_confirm = id.clone();
                     let pid_for_edit = custom_pid.to_string();
+                    let pid_for_del = custom_pid.to_string();
+                    let confirming_del = self
+                        .models_ui
+                        .borrow()
+                        .pending_delete_std_instance
+                        .as_deref()
+                        == Some(id.as_str());
                     let meta_line = format!(
                         "{} · {} · {}",
                         format_protocols_line(&[proto]),
@@ -2969,25 +2993,97 @@ impl ShellView {
                                                 );
                                             }),
                                     )
-                                    .child(
-                                        Button::new(SharedString::from(format!("std-del-{idx}")))
+                                    .when(!confirming_del, |d| {
+                                        d.child(
+                                            Button::new(SharedString::from(format!(
+                                                "std-del-{idx}"
+                                            )))
                                             .label("删除")
                                             .danger()
                                             .ghost()
                                             .compact()
-                                            .on_click(move |_, _, _| {
-                                                let (reply, _) =
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.models_ui
+                                                    .borrow_mut()
+                                                    .pending_delete_std_instance =
+                                                    Some(id_del.clone());
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .when(confirming_del, |d| {
+                                        d.child(
+                                            Button::new(SharedString::from(format!(
+                                                "std-del-confirm-{idx}"
+                                            )))
+                                            .label("确认删除")
+                                            .danger()
+                                            .compact()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.models_ui
+                                                    .borrow_mut()
+                                                    .pending_delete_std_instance = None;
+                                                let (reply, mut rx) =
                                                     tokio::sync::mpsc::unbounded_channel();
-                                                let _ = tx_del.send(Command::Hub {
-                                                    request: Box::new(
-                                                        crate::hub::Request::DeleteProviderStdInstance {
-                                                            id: id_del.clone(),
-                                                        },
-                                                    ),
-                                                    reply,
-                                                });
-                                            }),
-                                    ),
+                                                if tx_del
+                                                    .send(Command::Hub {
+                                                        request: Box::new(
+                                                            crate::hub::Request::DeleteProviderStdInstance {
+                                                                plugin_id: pid_for_del.clone(),
+                                                                id: id_del_confirm.clone(),
+                                                            },
+                                                        ),
+                                                        reply,
+                                                    })
+                                                    .is_err()
+                                                {
+                                                    if let Some(live) = &mut this.live {
+                                                        live.status = Status::Error;
+                                                        live.message = Some(
+                                                            "删除自定义接口失败：本地服务连接已关闭"
+                                                                .into(),
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                cx.spawn(async move |this, cx| {
+                                                    while let Some((done, res)) = rx.recv().await {
+                                                        if let Err(err) = res {
+                                                            let _ = this.update(cx, |this, cx| {
+                                                                if let Some(live) = &mut this.live {
+                                                                    live.status = Status::Error;
+                                                                    live.message = Some(format!(
+                                                                        "删除自定义接口失败：{err}"
+                                                                    ));
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                        if done {
+                                                            break;
+                                                        }
+                                                    }
+                                                })
+                                                .detach();
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "std-del-cancel-{idx}"
+                                            )))
+                                            .label("取消")
+                                            .ghost()
+                                            .compact()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.models_ui
+                                                    .borrow_mut()
+                                                    .pending_delete_std_instance = None;
+                                                cx.notify();
+                                            })),
+                                        )
+                                    }),
                             ),
                     );
                 }
@@ -4508,15 +4604,12 @@ impl ShellView {
                             .ghost()
                             .compact()
                             .disabled(cur_page == 0)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                if !cx.has_global::<ModelsUiGlobal>() {
-                                    cx.set_global(ModelsUiGlobal::default());
-                                }
-                                let g = cx.global_mut::<ModelsUiGlobal>();
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut m = this.models_ui.borrow_mut();
                                 if is_auto_routes {
-                                    g.auto_routes_page = prev_page;
+                                    m.auto_routes_page = prev_page;
                                 } else {
-                                    g.default_route_page = prev_page;
+                                    m.default_route_page = prev_page;
                                 }
                                 cx.notify();
                             })),
@@ -4527,15 +4620,12 @@ impl ShellView {
                             .ghost()
                             .compact()
                             .disabled(cur_page + 1 >= total_pages)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                if !cx.has_global::<ModelsUiGlobal>() {
-                                    cx.set_global(ModelsUiGlobal::default());
-                                }
-                                let g = cx.global_mut::<ModelsUiGlobal>();
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut m = this.models_ui.borrow_mut();
                                 if is_auto_routes {
-                                    g.auto_routes_page = next_page;
+                                    m.auto_routes_page = next_page;
                                 } else {
-                                    g.default_route_page = next_page;
+                                    m.default_route_page = next_page;
                                 }
                                 cx.notify();
                             })),
@@ -4555,10 +4645,10 @@ impl ShellView {
         let hover_bg = state_layer_hover(p, false);
         let total_cands = candidates.len();
         let total_pages = total_cands.div_ceil(DEFAULT_PICKER_PAGE_SIZE).max(1);
-        let cur_page = cx
-            .try_global::<ModelsUiGlobal>()
-            .map(|g| g.default_route_page)
-            .unwrap_or(0)
+        let cur_page = self
+            .models_ui
+            .borrow()
+            .default_route_page
             .min(total_pages - 1);
         let page_slice = &candidates[cur_page * DEFAULT_PICKER_PAGE_SIZE
             ..((cur_page + 1) * DEFAULT_PICKER_PAGE_SIZE).min(total_cands)];
@@ -4675,17 +4765,17 @@ impl ShellView {
             .map(|r| r.name.clone())
             .collect();
 
-        let (show_auto_routes, auto_query, default_picker_open, default_query) = cx
+        let (show_auto_routes, default_picker_open) = cx
             .try_global::<ModelsUiGlobal>()
-            .map(|g| {
-                (
-                    g.show_auto_routes,
-                    g.auto_routes_search_query.clone(),
-                    g.default_route_picker_open,
-                    g.default_route_search_query.clone(),
-                )
-            })
+            .map(|g| (g.show_auto_routes, g.default_route_picker_open))
             .unwrap_or_default();
+        let (auto_query, default_query) = {
+            let m = self.models_ui.borrow();
+            (
+                m.auto_routes_search_query.clone(),
+                m.default_route_search_query.clone(),
+            )
+        };
 
         let tx_alias = live.tx.clone();
         let cfg_alias = router_cfg.clone();
@@ -5403,10 +5493,10 @@ impl ShellView {
                     const AUTO_ROUTES_PAGE_SIZE: usize = 8;
                     let total_auto = filtered_auto.len();
                     let total_pages = total_auto.div_ceil(AUTO_ROUTES_PAGE_SIZE).max(1);
-                    let cur_page = cx
-                        .try_global::<ModelsUiGlobal>()
-                        .map(|g| g.auto_routes_page)
-                        .unwrap_or(0)
+                    let cur_page = self
+                        .models_ui
+                        .borrow()
+                        .auto_routes_page
                         .min(total_pages - 1);
                     let page_slice = &filtered_auto[cur_page * AUTO_ROUTES_PAGE_SIZE
                         ..((cur_page + 1) * AUTO_ROUTES_PAGE_SIZE).min(total_auto)];

@@ -200,15 +200,17 @@ pub(crate) enum Request {
         /// Optional `(pool_name, key_label, secret)` to store in the engine's KeyPool right after saving.
         initial_api_key: Option<(String, String, String)>,
     },
-    /// 添加或更新 `provider-std` 自定义 OpenAI/Anthropic/Gemini 实例（并自动授予主机白名单）。
+    /// 添加或更新自定义 OpenAI/Anthropic/Gemini 实例（并自动授予主机白名单）。
     SaveProviderStdInstance {
+        plugin_id: String,
         id: String,
         label: String,
         protocol: String,
         base_url: String,
     },
-    /// 删除 `provider-std` 中的自定义实例。
+    /// 删除自定义供应商实例。
     DeleteProviderStdInstance {
+        plugin_id: String,
         id: String,
     },
     /// 保存 `router-core` 路由表 / `default_route` / `aliases`。
@@ -1514,21 +1516,27 @@ pub(crate) async fn run(
             }
         }
         Request::SaveProviderStdInstance {
+            plugin_id,
             id,
             label,
             protocol,
             base_url,
         } => {
+            let target_pid = if plugin_id.trim().is_empty() {
+                "provider-std"
+            } else {
+                plugin_id.trim()
+            };
             let current = admin
-                .settings("provider-std", "default")
+                .settings(target_pid, "default")
                 .await
                 .unwrap_or_else(|_| json!({}));
             match upsert_provider_std_instance(&current, &id, &label, &protocol, &base_url) {
                 Ok((next, host_grant)) => {
                     let hosts: Vec<String> = host_grant.into_iter().collect();
-                    match ensure_hosts_granted(admin, "provider-std", &hosts).await {
+                    match ensure_hosts_granted(admin, target_pid, &hosts).await {
                         Ok(()) => admin
-                            .put_settings("provider-std", "default", &next)
+                            .put_settings(target_pid, "default", &next)
                             .await
                             .map(|_| {
                                 Response::Added(format!(
@@ -1542,14 +1550,19 @@ pub(crate) async fn run(
                 Err(e) => Err(e),
             }
         }
-        Request::DeleteProviderStdInstance { id } => {
+        Request::DeleteProviderStdInstance { plugin_id, id } => {
+            let target_pid = if plugin_id.trim().is_empty() {
+                "provider-std"
+            } else {
+                plugin_id.trim()
+            };
             let current = admin
-                .settings("provider-std", "default")
+                .settings(target_pid, "default")
                 .await
                 .unwrap_or_else(|_| json!({}));
             let next = remove_provider_std_instance(&current, &id);
             admin
-                .put_settings("provider-std", "default", &next)
+                .put_settings(target_pid, "default", &next)
                 .await
                 .map(|_| Response::Added(format!("已删除自定义供应商实例「{id}」")))
                 .map_err(|e| e.to_string())

@@ -1584,8 +1584,8 @@ impl ShellView {
             }
         };
 
-        inspector.update(cx, |v, _cx| {
-            v.sync(
+        inspector.update(cx, |v, cx| {
+            let mut changed = v.sync(
                 p,
                 hide_accounts,
                 live.tx.clone(),
@@ -1597,7 +1597,13 @@ impl ShellView {
                 ui_error,
                 keypools,
             );
-            v.diagnostic = diagnostic;
+            if v.diagnostic != diagnostic {
+                v.diagnostic = diagnostic;
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
         });
 
         let panel = div()
@@ -2061,8 +2067,17 @@ impl PluginInspectorView {
         ui_loading: bool,
         ui_error: Option<String>,
         keypools: Vec<PoolStatus>,
-    ) {
+    ) -> bool {
         let switched = self.loaded_plugin_id != row.id;
+        let changed = switched
+            || self.palette != palette
+            || self.hide_accounts != hide_accounts
+            || self.row != row
+            || self.describe != describe
+            || self.status_view != status_view
+            || self.ui_loading != ui_loading
+            || self.ui_error != ui_error
+            || self.keypools != keypools;
         self.palette = palette;
         self.hide_accounts = hide_accounts;
         self.tx = tx;
@@ -2102,6 +2117,7 @@ impl PluginInspectorView {
             self.error = None;
             self.notice = None;
         }
+        changed
     }
 
     fn target_module(&self) -> String {

@@ -717,7 +717,6 @@ impl ShellView {
     /// `animate_sheet_enter` diff & rollback drawer.
     pub(super) fn live_agents(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        let remote_scoped = matches!(&self.scope, InstanceScope::Node(id) if id != "local");
 
         let header = page_header_bar(
             p,
@@ -829,29 +828,6 @@ impl ShellView {
         });
 
         let mut list = scroll_column("live-agents-scroll").gap(px(16.));
-
-        if remote_scoped {
-            list = list.child(
-                div()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .rounded(px(12.))
-                    .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(15.))
-                            .text_color(c(p.warn)),
-                    )
-                    .child(text(
-                        type_scale::SUB,
-                        p.warn,
-                        "当前正在查看其他设备，本机 AI 工具配置同步仅在本机视图下生效。",
-                    )),
-            );
-        }
 
         // ------------------------------------------------------------ Detected AI Tools (52px stacked list)
         if detected_rows.is_empty() {

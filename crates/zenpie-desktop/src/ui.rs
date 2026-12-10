@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenpie_decl::{DeclNode, LoadMode};
 
-use crate::federation::{InstanceScope, zone_label};
+use crate::federation::zone_label;
 use crate::pages::{
     Card, Control, DashboardPage, DeclRender, Detail, Drawer, FormSettingsPage, GridCardsPage,
     MasterDetailPage, PageContent, Status, decl_render, demo_capabilities, demo_page,
@@ -373,14 +373,19 @@ pub struct ShellView {
     gateway_copied: bool,
     gateway_copy_task: Option<Task<()>>,
     focus_handle: Option<FocusHandle>,
-    scope: InstanceScope,
-    scope_menu_open: bool,
+    federation_menu_open: bool,
     zone_filter: usize,
     window_bounds_sub: Option<Subscription>,
     window_appearance_sub: Option<Subscription>,
     bounds_save_task: Option<Task<()>>,
     inspected_plugin_id: RefCell<Option<String>>,
     plugin_inspector: RefCell<Option<Entity<plugins::PluginInspectorView>>>,
+    logs_view: RefCell<Option<Entity<usage::LogsWorkspaceView>>>,
+    network_view: RefCell<Option<Entity<settings::NetworkSettingsView>>>,
+    flow_canvas_view: RefCell<Option<Entity<flow_canvas::FlowCanvasView>>>,
+    models_ui: RefCell<models::ModelsWindowState>,
+    matrix_search: RefCell<matrix::MatrixSearchStore>,
+    third_party_action: RefCell<Option<matrix::ThirdPartyPendingAction>>,
 }
 
 impl std::fmt::Debug for ShellView {
@@ -390,7 +395,6 @@ impl std::fmt::Debug for ShellView {
             .field("theme_preset", &self.theme_preset)
             .field("accent", &self.accent)
             .field("page", &self.page)
-            .field("scope", &self.scope)
             .finish_non_exhaustive()
     }
 }
@@ -476,14 +480,19 @@ impl ShellView {
             gateway_copied: false,
             gateway_copy_task: None,
             focus_handle: None,
-            scope: InstanceScope::FederationAll,
-            scope_menu_open: false,
+            federation_menu_open: false,
             zone_filter: 0,
             window_bounds_sub: None,
             window_appearance_sub: None,
             bounds_save_task: None,
             inspected_plugin_id: RefCell::new(None),
             plugin_inspector: RefCell::new(None),
+            logs_view: RefCell::new(None),
+            network_view: RefCell::new(None),
+            flow_canvas_view: RefCell::new(None),
+            models_ui: RefCell::new(models::ModelsWindowState::default()),
+            matrix_search: RefCell::new(matrix::MatrixSearchStore::default()),
+            third_party_action: RefCell::new(None),
         };
         view.goto(page);
         view
@@ -541,31 +550,27 @@ impl ShellView {
     pub fn navigate_to(&mut self, page: PageId, cx: &mut Context<Self>) {
         self.palette_open = false;
         self.appearance_menu_open = false;
-        self.scope_menu_open = false;
+        self.federation_menu_open = false;
         self.goto(page);
         cx.notify();
     }
 
     /// Current privacy mask flag (used by Wave 3B pages to mask account emails / identifiers).
-    #[allow(dead_code)]
     pub fn hide_accounts(&self) -> bool {
         self.hide_accounts
     }
 
     /// Current reduced-motion flag (honored by all motion helpers).
-    #[allow(dead_code)]
     pub fn reduce_motion(&self) -> bool {
         self.reduce_motion
     }
 
     /// Current close-to-tray preference (synced with `DesktopPrefs::close_to_tray`).
-    #[allow(dead_code)]
     pub fn close_to_tray(&self) -> bool {
         self.close_to_tray
     }
 
     /// Current active Plugin Center category tab.
-    #[allow(dead_code)]
     pub fn plugin_filter_tab(&self) -> PluginTab {
         self.live
             .as_ref()
@@ -573,7 +578,6 @@ impl ShellView {
     }
 
     /// Switch active Plugin Center category tab and persist to `config/desktop.json`.
-    #[allow(dead_code)]
     pub(super) fn set_plugin_tab(&mut self, tab: PluginTab, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.selected_plugin_tab = tab;
@@ -583,12 +587,33 @@ impl ShellView {
     }
 
     /// Select or clear the request trace shown in the Request Detail Sheet.
-    #[allow(dead_code)]
     pub(super) fn select_trace(&mut self, trace_id: Option<String>, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.selected_trace_id = trace_id;
         }
         cx.notify();
+    }
+
+    pub(super) fn clear_inactive_page_views(&self) {
+        if self.page != PageId::Plugins {
+            self.clear_plugin_inspector();
+        }
+        if self.page != PageId::Requests {
+            *self.flow_canvas_view.borrow_mut() = None;
+        }
+        if !matches!(self.page, PageId::Capability(_)) {
+            *self.third_party_action.borrow_mut() = None;
+        }
+    }
+
+    pub(super) fn drop_window_subviews(&self) {
+        self.clear_plugin_inspector();
+        *self.logs_view.borrow_mut() = None;
+        *self.network_view.borrow_mut() = None;
+        *self.flow_canvas_view.borrow_mut() = None;
+        *self.models_ui.borrow_mut() = models::ModelsWindowState::default();
+        *self.matrix_search.borrow_mut() = matrix::MatrixSearchStore::default();
+        *self.third_party_action.borrow_mut() = None;
     }
 
     /// Authoritative MCP capability visibility flag (`Status.mcp_enabled`).
@@ -630,6 +655,7 @@ impl ShellView {
         if invalid_page {
             self.page = PageId::Overview;
             self.page_transition_seq = self.page_transition_seq.wrapping_add(1);
+            self.clear_inactive_page_views();
         }
     }
 
@@ -1117,13 +1143,13 @@ impl ShellView {
             let epoch = self.group_anim_epochs.entry(parent).or_insert(0);
             *epoch = epoch.wrapping_add(1);
         }
-        if self.page != page {
+        let page_changed = self.page != page;
+        if page_changed {
             self.page_transition_seq = self.page_transition_seq.wrapping_add(1);
+            *self.third_party_action.borrow_mut() = None;
         }
         self.page = page;
-        if self.page != PageId::Plugins {
-            self.clear_plugin_inspector();
-        }
+        self.clear_inactive_page_views();
         self.on_page_entered();
         self.persist_prefs();
     }
@@ -1183,29 +1209,13 @@ impl ShellView {
         };
         let hover_bg = state_layer_hover(p, false);
 
-        let has_peers = self.live.as_ref().is_some_and(|l| !l.peers.is_empty());
-        let scope_label = if !has_peers {
-            "本地".to_string()
-        } else {
-            match &self.scope {
-                InstanceScope::FederationAll => {
-                    let peers = self.live.as_ref().map(|l| &l.peers[..]).unwrap_or(&[]);
-                    let online = 1 + peers
-                        .iter()
-                        .filter(|pr| pr.health == zenpie_api::PeerHealth::Online)
-                        .count();
-                    let total = 1 + peers.len();
-                    format!("全部节点 · {online}/{total}")
-                }
-                InstanceScope::Node(id) if id == "local" => "本机服务".to_string(),
-                InstanceScope::Node(id) => self
-                    .live
-                    .as_ref()
-                    .and_then(|l| l.peers.iter().find(|pr| &pr.id == id))
-                    .map(|pr| format!("{}（{}）", pr.name, zone_label(pr.zone)))
-                    .unwrap_or_else(|| id.clone()),
-            }
-        };
+        let peers = self.live.as_ref().map(|l| &l.peers[..]).unwrap_or(&[]);
+        let has_peers = !peers.is_empty();
+        let online_peers = peers
+            .iter()
+            .filter(|pr| pr.health == zenpie_api::PeerHealth::Online)
+            .count();
+        let federation_label = format!("本机 · 远程服务器 {online_peers}/{}", peers.len());
         let live_status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
 
         // Every interactive button inside TitleBar MUST keep `.occlude()` for Windows hit-testing!
@@ -1236,7 +1246,7 @@ impl ShellView {
         let left_scope = if has_peers {
             Some(
                 div()
-                    .id("toggle-scope-menu")
+                    .id("topbar-federation-pill")
                     .occlude()
                     .flex_none()
                     .h(px(28.))
@@ -1254,7 +1264,7 @@ impl ShellView {
                     .gap(px(6.))
                     .child(dot(p, live_status))
                     .child(
-                        text(type_scale::SUB, p.text_primary, scope_label)
+                        text(type_scale::SUB, p.text_primary, federation_label)
                             .font_weight(weight(500))
                             .whitespace_nowrap(),
                     )
@@ -1266,7 +1276,7 @@ impl ShellView {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.appearance_menu_open = false;
                         this.palette_open = false;
-                        this.scope_menu_open = !this.scope_menu_open;
+                        this.federation_menu_open = !this.federation_menu_open;
                         this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
                         cx.notify();
                     }))
@@ -1369,7 +1379,7 @@ impl ShellView {
             .child(mono(p.text_tertiary, shortcut, cx).whitespace_nowrap())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.appearance_menu_open = false;
-                this.scope_menu_open = false;
+                this.federation_menu_open = false;
                 this.palette_open = !this.palette_open;
                 this.palette_query.clear();
                 this.palette_selected = 0;
@@ -1503,7 +1513,7 @@ impl ShellView {
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.palette_open = false;
-                        this.scope_menu_open = false;
+                        this.federation_menu_open = false;
                         this.appearance_menu_open = !this.appearance_menu_open;
                         this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
                         cx.notify();
@@ -3638,7 +3648,6 @@ impl Render for ShellView {
                     .when(!p.is_dark(), |d| d.shadow_xs())
                     .flex()
                     .flex_col()
-                    .when_some(self.remote_scope_banner(cx), |d, banner| d.child(banner))
                     .child(page_container),
             );
 
@@ -3652,7 +3661,7 @@ impl Render for ShellView {
                 };
                 if cmd_mod && ks.key.eq_ignore_ascii_case("k") {
                     this.appearance_menu_open = false;
-                    this.scope_menu_open = false;
+                    this.federation_menu_open = false;
                     this.palette_open = !this.palette_open;
                     this.palette_query.clear();
                     this.palette_selected = 0;
@@ -3679,9 +3688,9 @@ impl Render for ShellView {
                     return;
                 }
                 if ks.key == "escape" && !this.palette_open {
-                    if this.appearance_menu_open || this.scope_menu_open {
+                    if this.appearance_menu_open || this.federation_menu_open {
                         this.appearance_menu_open = false;
-                        this.scope_menu_open = false;
+                        this.federation_menu_open = false;
                         cx.notify();
                     }
                     return;
@@ -3741,8 +3750,8 @@ impl Render for ShellView {
                     .child(self.sidebar(effective_collapsed, cx))
                     .child(workspace_sheet),
             )
-            .when(self.scope_menu_open, |d| {
-                d.child(self.scope_dropdown_overlay(cx))
+            .when(self.federation_menu_open, |d| {
+                d.child(self.federation_status_overlay(cx))
             })
             .when(self.appearance_menu_open, |d| {
                 d.child(self.appearance_popover_overlay(cx))

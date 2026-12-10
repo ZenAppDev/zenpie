@@ -5,7 +5,6 @@
 //! 1-click Plugin Center install empty state when no hub plugin is active, per-tool interactive
 //! assignment pills, connected `常驻加载` vs `按需加载` toggle, and Skills origin/path details.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -13,9 +12,10 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, IconName, WindowExt};
 use zenpie_api::McpServerInfo;
-use zenpie_decl::{Assignment, LoadMode, StatusTone, Targets};
+use zenpie_decl::{ActionSpec, ActionStyle, Assignment, FieldKind, LoadMode, StatusTone, Targets};
 
 use super::components::{
     c, dot, empty_state_card, hairline_h, mask_account, mono, scroll_column, section_divider,
@@ -95,127 +95,168 @@ struct SearchInputSlot {
 }
 
 #[derive(Default)]
-struct MatrixSearchStore {
+pub(super) struct MatrixSearchStore {
     mcp_query: String,
     skills_query: String,
     mcp_slot: Option<SearchInputSlot>,
     skills_slot: Option<SearchInputSlot>,
-    quit_hooked: bool,
 }
 
-thread_local! {
-    static MATRIX_SEARCH: RefCell<MatrixSearchStore> = RefCell::new(MatrixSearchStore::default());
+pub(super) struct ThirdPartyPendingAction {
+    plugin_id: String,
+    action: ActionSpec,
+    text_inputs: BTreeMap<String, Entity<InputState>>,
+    bool_inputs: BTreeMap<String, bool>,
+    select_inputs: BTreeMap<String, String>,
 }
 
-fn current_search_query(cap: Capability) -> String {
-    MATRIX_SEARCH.with(|cell| {
-        let store = cell.borrow();
+fn build_third_party_pending_action(
+    plugin_id: String,
+    action: ActionSpec,
+    window: &mut Window,
+    cx: &mut App,
+) -> ThirdPartyPendingAction {
+    let mut text_inputs = BTreeMap::new();
+    let mut bool_inputs = BTreeMap::new();
+    let mut select_inputs = BTreeMap::new();
+    for f in &action.inputs {
+        match &f.kind {
+            FieldKind::Bool => {
+                let def = f
+                    .default
+                    .as_ref()
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                bool_inputs.insert(f.key.clone(), def);
+            }
+            FieldKind::Select { options } => {
+                let def = f
+                    .default
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| options.first().map(|o| o.value.clone()))
+                    .unwrap_or_default();
+                select_inputs.insert(f.key.clone(), def);
+            }
+            _ => {
+                let def = match f.default.as_ref() {
+                    Some(serde_json::Value::String(s)) => s.clone(),
+                    Some(serde_json::Value::Number(n)) => n.to_string(),
+                    _ => String::new(),
+                };
+                let ph = f.placeholder.clone().unwrap_or_default();
+                let ent = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(def)
+                        .placeholder(ph)
+                });
+                text_inputs.insert(f.key.clone(), ent);
+            }
+        }
+    }
+    ThirdPartyPendingAction {
+        plugin_id,
+        action,
+        text_inputs,
+        bool_inputs,
+        select_inputs,
+    }
+}
+
+impl ShellView {
+    pub(in crate::ui) fn matrix_search_query(&self, cap: Capability) -> String {
+        let store = self.matrix_search.borrow();
         match cap {
             Capability::Mcp => store.mcp_query.clone(),
             Capability::Skills => store.skills_query.clone(),
         }
-    })
-}
+    }
 
-fn active_search_input(cap: Capability) -> Option<Entity<InputState>> {
-    MATRIX_SEARCH.with(|cell| {
-        let store = cell.borrow();
+    fn active_matrix_search_input(&self, cap: Capability) -> Option<Entity<InputState>> {
+        let store = self.matrix_search.borrow();
         let slot = match cap {
             Capability::Mcp => store.mcp_slot.as_ref(),
             Capability::Skills => store.skills_slot.as_ref(),
         };
         slot.map(|s| s.input.clone())
-    })
-}
-
-fn ensure_and_focus_search_input(
-    cap: Capability,
-    window: &mut Window,
-    cx: &mut Context<ShellView>,
-) {
-    let existing = active_search_input(cap);
-    if let Some(input) = existing {
-        input.focus_handle(cx).focus(window, cx);
-        cx.notify();
-        return;
     }
 
-    let placeholder = match cap {
-        Capability::Mcp => "搜索 MCP 工具或地址…",
-        Capability::Skills => "搜索技能名称、路径或来源…",
-    };
-    let initial = current_search_query(cap);
-    let input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder(placeholder)
-            .default_value(initial)
-    });
-    input.focus_handle(cx).focus(window, cx);
+    fn ensure_and_focus_matrix_search_input(
+        &mut self,
+        cap: Capability,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.active_matrix_search_input(cap) {
+            input.focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
 
-    let sub = cx.subscribe_in(
-        &input,
-        window,
-        move |_, state, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let val = state.read(cx).value().to_string();
-                MATRIX_SEARCH.with(|cell| {
-                    let mut store = cell.borrow_mut();
+        let placeholder = match cap {
+            Capability::Mcp => "搜索 MCP 工具或地址…",
+            Capability::Skills => "搜索技能名称、路径或来源…",
+        };
+        let initial = self.matrix_search_query(cap);
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(initial)
+        });
+        input.focus_handle(cx).focus(window, cx);
+
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, state, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = state.read(cx).value().to_string();
+                    let mut store = this.matrix_search.borrow_mut();
                     match cap {
                         Capability::Mcp => store.mcp_query = val,
                         Capability::Skills => store.skills_query = val,
                     }
-                });
-                cx.notify();
-            }
-        },
-    );
+                    drop(store);
+                    cx.notify();
+                }
+            },
+        );
 
-    let need_quit_hook = MATRIX_SEARCH.with(|cell| {
-        let mut store = cell.borrow_mut();
         let slot = SearchInputSlot { input, _sub: sub };
+        let mut store = self.matrix_search.borrow_mut();
         match cap {
             Capability::Mcp => store.mcp_slot = Some(slot),
             Capability::Skills => store.skills_slot = Some(slot),
         }
-        if store.quit_hooked {
-            false
-        } else {
-            store.quit_hooked = true;
-            true
-        }
-    });
-
-    if need_quit_hook {
-        cx.on_app_quit(|_, _| async {
-            MATRIX_SEARCH.with(|cell| {
-                let mut store = cell.borrow_mut();
-                store.mcp_slot = None;
-                store.skills_slot = None;
-            });
-        })
-        .detach();
+        drop(store);
+        cx.notify();
     }
-    cx.notify();
-}
 
-fn clear_search_query(cap: Capability, window: &mut Window, cx: &mut Context<ShellView>) {
-    let input = MATRIX_SEARCH.with(|cell| {
-        let mut store = cell.borrow_mut();
-        match cap {
-            Capability::Mcp => {
-                store.mcp_query.clear();
-                store.mcp_slot.as_ref().map(|s| s.input.clone())
+    fn clear_matrix_search_query(
+        &mut self,
+        cap: Capability,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = {
+            let mut store = self.matrix_search.borrow_mut();
+            match cap {
+                Capability::Mcp => {
+                    store.mcp_query.clear();
+                    store.mcp_slot.as_ref().map(|s| s.input.clone())
+                }
+                Capability::Skills => {
+                    store.skills_query.clear();
+                    store.skills_slot.as_ref().map(|s| s.input.clone())
+                }
             }
-            Capability::Skills => {
-                store.skills_query.clear();
-                store.skills_slot.as_ref().map(|s| s.input.clone())
-            }
+        };
+        if let Some(input) = input {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
         }
-    });
-    if let Some(input) = input {
-        input.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
     }
-    cx.notify();
 }
 
 // ------------------------------------------------------------------ Skill Origin & Path Metadata
@@ -706,11 +747,14 @@ impl ShellView {
         };
 
         // ------------------------------------------------------------ Clean Top Header Bar
-        let search_query = capability.map(current_search_query).unwrap_or_default();
+        let search_query = capability
+            .map(|cap| self.matrix_search_query(cap))
+            .unwrap_or_default();
         let search_box = capability.map(|cap| {
             let hover_bg = state_layer_hover(p, false);
-            if let Some(input_entity) = active_search_input(cap) {
+            if let Some(input_entity) = self.active_matrix_search_input(cap) {
                 div()
+                    .debug_selector(|| "matrix-search-active".to_string())
                     .w(px(236.))
                     .flex()
                     .items_center()
@@ -722,8 +766,8 @@ impl ShellView {
                                 .icon(IconName::Close)
                                 .ghost()
                                 .compact()
-                                .on_click(cx.listener(move |_, _, window, cx| {
-                                    clear_search_query(cap, window, cx);
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.clear_matrix_search_query(cap, window, cx);
                                 })),
                         )
                     })
@@ -734,6 +778,7 @@ impl ShellView {
                     Capability::Skills => "搜索技能…",
                 };
                 div()
+                    .debug_selector(|| "matrix-search-trigger".to_string())
                     .id("matrix-search-trigger")
                     .w(px(236.))
                     .h(px(32.))
@@ -756,8 +801,8 @@ impl ShellView {
                             .overflow_hidden()
                             .text_ellipsis(),
                     )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
-                        ensure_and_focus_search_input(cap, window, cx);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.ensure_and_focus_matrix_search_input(cap, window, cx);
                     }))
                     .into_any_element()
             }
@@ -3014,18 +3059,44 @@ impl ShellView {
                     .child(text(type_scale::SUB, p.text_secondary, err_msg.clone())),
             );
         } else if let Some(view) = status_view {
+            let overall = match view.tone {
+                StatusTone::Ok => Status::Ok,
+                StatusTone::Warn => Status::Warn,
+                StatusTone::Error => Status::Error,
+                _ => Status::Idle,
+            };
             let mut card = tonal_section(p).p(px(20.)).gap(px(12.));
-            if let Some(summary) = &view.summary {
-                card = card.child(text(type_scale::BODY, p.text_primary, summary.clone()));
+            if let Some(summary) = view.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                card = card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(dot(p, overall))
+                        .child(
+                            text(type_scale::BODY, p.text_primary, summary.to_string())
+                                .font_weight(weight(600)),
+                        ),
+                );
             }
-            for item in &view.items {
+            for (idx, item) in view.items.iter().enumerate() {
                 let st = match item.tone {
                     StatusTone::Ok => Status::Ok,
                     StatusTone::Warn => Status::Warn,
                     StatusTone::Error => Status::Error,
                     _ => Status::Idle,
                 };
-                card = card.child(hairline_h(p)).child(
+                let show_dot = !matches!(item.tone, StatusTone::Neutral | StatusTone::Unknown);
+                let val_text = mask_account(&item.value, self.hide_accounts);
+                let val_color = if show_dot {
+                    status_color(p, st)
+                } else {
+                    p.text_primary
+                };
+                if idx > 0 || view.summary.is_some() {
+                    card = card.child(hairline_h(p));
+                }
+                card = card.child(
                     div()
                         .flex()
                         .items_center()
@@ -3037,14 +3108,19 @@ impl ShellView {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(dot(p, st))
-                                .child(text(
-                                    type_scale::BODY,
-                                    status_color(p, st),
-                                    item.value.clone(),
-                                )),
+                                .when(show_dot, |d| d.child(dot(p, st)))
+                                .child(if item.mono {
+                                    mono(val_color, val_text, cx)
+                                } else {
+                                    text(type_scale::BODY, val_color, val_text)
+                                }),
                         ),
                 );
+            }
+            for notice in &view.notices {
+                if !notice.trim().is_empty() {
+                    card = card.child(text(type_scale::SUB, p.warn, notice.clone()));
+                }
             }
             body = body.child(card);
         } else {
@@ -3057,37 +3133,244 @@ impl ShellView {
             ));
         }
 
-        if let Some(desc) = describe
-            && !desc.actions.is_empty()
-        {
+        let mut all_actions: Vec<ActionSpec> = Vec::new();
+        if let Some(desc) = describe {
+            all_actions.extend(desc.actions.iter().cloned());
+            if let Some(schema) = &desc.config_schema {
+                for act in &schema.actions {
+                    if !all_actions.iter().any(|a| a.id == act.id) {
+                        all_actions.push(act.clone());
+                    }
+                }
+            }
+        }
+
+        if !all_actions.is_empty() {
             let mut action_row = div().flex().flex_wrap().gap(px(8.));
-            for act in &desc.actions {
+            for act in all_actions {
                 let pid_act = plugin.to_string();
-                let aid = act.id.clone();
-                action_row = action_row.child(
-                    Button::new(SharedString::from(format!("cap-act-{plugin}-{}", act.id)))
-                        .label(act.label.clone())
-                        .outline()
-                        .compact()
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                let act_clone = act.clone();
+                let label = if act.label.trim().is_empty() {
+                    act.id.clone()
+                } else {
+                    act.label.clone()
+                };
+                let btn = Button::new(SharedString::from(format!("cap-act-{plugin}-{}", act.id)))
+                    .label(label)
+                    .compact();
+                let styled = match act.style {
+                    ActionStyle::Primary => btn.primary(),
+                    ActionStyle::Danger => btn.danger().outline(),
+                    ActionStyle::Default | ActionStyle::Unknown | _ => btn.outline(),
+                };
+                action_row =
+                    action_row.child(styled.on_click(cx.listener(move |this, _, window, cx| {
+                        if act_clone.confirm.is_some() || !act_clone.inputs.is_empty() {
+                            let pending = build_third_party_pending_action(
+                                pid_act.clone(),
+                                act_clone.clone(),
+                                window,
+                                cx,
+                            );
+                            *this.third_party_action.borrow_mut() = Some(pending);
+                        } else {
+                            *this.third_party_action.borrow_mut() = None;
                             if let Some(live) = &mut this.live {
                                 let _ = live.tx.send(Command::InvokePluginAction {
                                     plugin_id: pid_act.clone(),
-                                    action_id: aid.clone(),
+                                    action_id: act_clone.id.clone(),
                                     payload: serde_json::json!({}),
                                 });
                             }
-                            cx.notify();
-                        })),
-                );
+                        }
+                        cx.notify();
+                    })));
             }
-            body = body.child(section_divider(p)).child(
-                tonal_section(p)
-                    .p(px(18.))
-                    .gap(px(10.))
-                    .child(text(type_scale::GROUP, p.text_primary, "可用操作"))
-                    .child(action_row),
-            );
+
+            let mut actions_box = tonal_section(p)
+                .p(px(18.))
+                .gap(px(10.))
+                .child(text(type_scale::GROUP, p.text_primary, "可用操作"))
+                .child(action_row);
+
+            if let Some(pending) = self
+                .third_party_action
+                .borrow()
+                .as_ref()
+                .filter(|pa| pa.plugin_id == plugin)
+            {
+                let confirm_msg = pending
+                    .action
+                    .confirm
+                    .clone()
+                    .unwrap_or_else(|| format!("确认执行「{}」？", pending.action.label));
+                let mut confirm_panel = div()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(c(p.surface_container_high()))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(text(type_scale::BODY, p.text_primary, confirm_msg));
+
+                for field in &pending.action.inputs {
+                    let flabel = if field.label.trim().is_empty() {
+                        field.key.clone()
+                    } else {
+                        field.label.clone()
+                    };
+                    if let Some(ent) = pending.text_inputs.get(&field.key) {
+                        confirm_panel = confirm_panel.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(text(type_scale::SUB, p.text_secondary, flabel))
+                                .child(Input::new(ent)),
+                        );
+                    } else if let Some(&checked) = pending.bool_inputs.get(&field.key) {
+                        let k = field.key.clone();
+                        confirm_panel = confirm_panel.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(text(type_scale::SUB, p.text_secondary, flabel))
+                                .child(
+                                    Switch::new(SharedString::from(format!(
+                                        "cap-act-bool-{plugin}-{k}"
+                                    )))
+                                    .checked(checked)
+                                    .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                                        if let Some(pa) =
+                                            this.third_party_action.borrow_mut().as_mut()
+                                        {
+                                            pa.bool_inputs.insert(k.clone(), *v);
+                                        }
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    } else if let (FieldKind::Select { options }, Some(cur_val)) =
+                        (&field.kind, pending.select_inputs.get(&field.key))
+                    {
+                        let hover_bg = state_layer_hover(p, false);
+                        let mut pills = div().flex().flex_wrap().gap(px(6.));
+                        for opt in options {
+                            let active = cur_val == &opt.value;
+                            let k = field.key.clone();
+                            let val = opt.value.clone();
+                            let opt_label = if opt.label.trim().is_empty() {
+                                opt.value.clone()
+                            } else {
+                                opt.label.clone()
+                            };
+                            pills = pills.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "cap-act-sel-{plugin}-{}-{}",
+                                        field.key, opt.value
+                                    )))
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(if active {
+                                        c(p.primary_container())
+                                    } else {
+                                        c(p.surface_container_high())
+                                    })
+                                    .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        text(
+                                            type_scale::SUB,
+                                            if active {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.text_primary
+                                            },
+                                            opt_label,
+                                        )
+                                        .font_weight(weight(if active { 600 } else { 400 })),
+                                    )
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        if let Some(pa) =
+                                            this.third_party_action.borrow_mut().as_mut()
+                                        {
+                                            pa.select_inputs.insert(k.clone(), val.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        confirm_panel = confirm_panel.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(text(type_scale::SUB, p.text_secondary, flabel))
+                                .child(pills),
+                        );
+                    }
+                }
+
+                confirm_panel = confirm_panel.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("cap-act-cancel")
+                                .label("取消")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    *this.third_party_action.borrow_mut() = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("cap-act-confirm")
+                                .label("确认执行")
+                                .primary()
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let Some(pa) = this.third_party_action.borrow_mut().take()
+                                    else {
+                                        return;
+                                    };
+                                    let mut map = serde_json::Map::new();
+                                    for (k, ent) in &pa.text_inputs {
+                                        map.insert(
+                                            k.clone(),
+                                            serde_json::Value::String(
+                                                ent.read(cx).value().trim().to_string(),
+                                            ),
+                                        );
+                                    }
+                                    for (k, &b) in &pa.bool_inputs {
+                                        map.insert(k.clone(), serde_json::Value::Bool(b));
+                                    }
+                                    for (k, s) in &pa.select_inputs {
+                                        map.insert(k.clone(), serde_json::Value::String(s.clone()));
+                                    }
+                                    if let Some(live) = &mut this.live {
+                                        let _ = live.tx.send(Command::InvokePluginAction {
+                                            plugin_id: pa.plugin_id,
+                                            action_id: pa.action.id,
+                                            payload: serde_json::Value::Object(map),
+                                        });
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+                actions_box = actions_box.child(confirm_panel);
+            }
+
+            body = body.child(section_divider(p)).child(actions_box);
         }
 
         self.padded()
@@ -3122,93 +3405,7 @@ mod tests {
     use super::*;
 
     fn test_live_matrix() -> (LiveMatrix, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let live = LiveMatrix {
-            tx,
-            rows: vec![],
-            agents: vec![],
-            selected: BTreeMap::new(),
-            drafts: BTreeMap::new(),
-            skills_checked: BTreeSet::new(),
-            overview: None,
-            keypools: vec![],
-            providers: vec![],
-            provider_capabilities: vec![],
-            provider_models: Default::default(),
-            model_policy: Default::default(),
-            web_search_policy: Default::default(),
-            detailed_models: vec![],
-            provider_models_refreshing: false,
-            models_tab: 0,
-            mcp_servers: vec![],
-            mcp_settings: serde_json::Value::Null,
-            mcp_test_results: BTreeMap::new(),
-            pending_delete_mcp: None,
-            router_settings: serde_json::Value::Null,
-            router_config: Default::default(),
-            provider_std_settings: serde_json::Value::Null,
-            peers: vec![],
-            api_keys: vec![],
-            admin_keys: vec![],
-            zone_profiles: vec![],
-            issued_key: None,
-            logs: vec![],
-            log_files: vec![],
-            selected_log_file: None,
-            log_tail_content: String::new(),
-            log_tail_loading: false,
-            traces: vec![],
-            selected_trace_id: None,
-            network_config: Default::default(),
-            network_test_result: None,
-            network_testing: false,
-            provider_quotas: None,
-            provider_quotas_loading: false,
-            sse_connected: false,
-            usage_last_refreshed: None,
-            pipeline: Default::default(),
-            protocol: Default::default(),
-            log_filter: 0,
-            autostart: false,
-            ota: None,
-            local_plugins: None,
-            remote_catalog: None,
-            catalog_syncing: false,
-            storage: None,
-            sync: None,
-            generated_sync_key: None,
-            prefs: Default::default(),
-            selected_plugin_tab: PluginTab::All,
-            snapshot_loaded: false,
-            pending_focus_agent: None,
-            pending_open_agents_md: false,
-            mcp_enabled: true,
-            skills_enabled: false,
-            plugin_ui_cache: BTreeMap::new(),
-            plugin_status_views: BTreeMap::new(),
-            plugin_ui_loading: BTreeSet::new(),
-            plugin_ui_errors: BTreeMap::new(),
-            install_info: crate::win_install::InstallInfo {
-                bin_dir: std::path::PathBuf::new(),
-                installed_exe: std::path::PathBuf::new(),
-                current_exe: None,
-                running_from_install_dir: false,
-                installed_exe_exists: false,
-                desktop_shortcut: None,
-                desktop_shortcut_exists: false,
-                start_menu_shortcut: None,
-                start_menu_shortcut_exists: false,
-                portable_override: false,
-            },
-            approval: None,
-            pending_remove: None,
-            agent_rows: vec![],
-            global_rules: Default::default(),
-            agent_preview: None,
-            status: Status::Ok,
-            message: None,
-        };
-        (live, rx)
+        LiveMatrix::new_for_test()
     }
 
     #[core::prelude::v1::test]

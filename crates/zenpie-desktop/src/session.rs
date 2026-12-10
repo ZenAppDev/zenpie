@@ -114,11 +114,6 @@ pub(crate) enum Command {
         force: bool,
         mark_seen: bool,
     },
-    /// 纯本地刷新已装插件与缓存目录（零外网请求）。
-    #[allow(dead_code)]
-    RefreshPluginsLocal {
-        mark_seen: bool,
-    },
     /// 批量更新所有未锁定、无权限扩张且未升格 `rust-dylib` 的安全插件补丁（ADR-0013）。
     ApplySafePluginUpdates,
     /// 保存桌面端 UI 持久化配置（`config/desktop.json`）。
@@ -293,23 +288,18 @@ pub(crate) enum Command {
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
     },
     /// Save built-in Router configuration (`PUT /api/v1/router`).
-    #[allow(dead_code)]
     SaveRouterConfig(RouterConfigDto),
     /// Update per-provider enabled/disabled model selection (`PUT /api/v1/providers/models/selection`).
-    #[allow(dead_code)]
     UpdateProviderModelsSelection(UpdateProviderModelsSelectionRequest),
     /// Save global and per-agent context cap & reasoning effort policy (`PUT /api/v1/models/policy`).
-    #[allow(dead_code)]
     SaveModelPolicy(ModelPolicyDto),
     /// Update global gateway WebSearch handling mode (`PUT /api/v1/web-search/policy`).
     SetWebSearchMode(WebSearchMode),
     /// Reload live network/proxy configuration and effective proxy summary (`GET /api/v1/network`).
     LoadNetworkConfig,
     /// Save network/proxy configuration (`PUT /api/v1/network`) and refresh Desktop OTA HTTP client.
-    #[allow(dead_code)]
     SaveNetworkConfig(NetworkConfigDto),
     /// Probe connectivity through the provided or saved proxy config (`POST /api/v1/network/test`).
-    #[allow(dead_code)]
     TestNetworkProxy {
         config: Option<NetworkConfigDto>,
         test_url: Option<String>,
@@ -322,19 +312,17 @@ pub(crate) enum Command {
         lines: usize,
     },
     /// Open `~/.zenpie/logs/` in the OS file explorer.
-    #[allow(dead_code)]
     OpenLogsDir,
     /// Load a third-party plugin's `zenpie-decl 1.1` describe + render-view payloads.
     LoadPluginUi(String),
     /// Invoke a declared `zenpie-decl 1.1` action on a gateway or local plugin.
-    #[allow(dead_code)]
     InvokePluginAction {
         plugin_id: String,
         action_id: String,
         payload: serde_json::Value,
     },
     /// Recreate Windows Desktop & Start Menu shortcuts pointing to `~/.zenpie/bin/zenpie.exe`.
-    #[allow(dead_code)]
+    #[cfg(target_os = "windows")]
     RecreateWindowsShortcuts,
     /// Gracefully tear down the main-window session worker when closing to system tray:
     /// leaves local `zenpied` running untouched and cancels any armed exit-only OTA helper
@@ -905,8 +893,12 @@ async fn load_merged_log_files(admin: &AdminClient, logs_dir: &Path) -> Vec<LogF
     merge_log_files(remote, local)
 }
 
+fn list_local_only_log_files(logs_dir: &Path) -> Vec<LogFileInfo> {
+    merge_log_files(Vec::new(), zenpie_x::logging::list_log_files(logs_dir))
+}
+
 fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
-    let _ = std::fs::create_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = std::process::Command::new("explorer.exe");
@@ -1231,7 +1223,12 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         }));
     }
     let _ = tx.send(Update::KeyPools(pools));
+    let mut custom_instances_pid: Option<String> = None;
     if let Ok(caps) = admin.provider_capabilities().await {
+        custom_instances_pid = caps
+            .iter()
+            .find(|c| c.supports_custom_instances)
+            .map(|c| c.plugin_id.clone());
         let descriptors: Vec<ProviderDescriptorInfo> = caps
             .iter()
             .cloned()
@@ -1288,17 +1285,18 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     if !router_settings.is_null() {
         let _ = tx.send(Update::RouterSettings(router_settings.clone()));
     }
-    if plugins.iter().any(|p| p.id == "provider-std")
-        && let Ok(mut std_settings) = admin.settings("provider-std", "default").await
+    let std_plugin_id = custom_instances_pid.as_deref().unwrap_or("provider-std");
+    if plugins.iter().any(|p| p.id == std_plugin_id)
+        && let Ok(mut std_settings) = admin.settings(std_plugin_id, "default").await
     {
         // 旧版桌面端把自定义中转存成了插件读不到的数组，这里一次性迁移成插件认的对象格式
         if let Some(migrated) = crate::hub::migrate_provider_std_settings(&std_settings) {
             match admin
-                .put_settings("provider-std", "default", &migrated)
+                .put_settings(std_plugin_id, "default", &migrated)
                 .await
             {
                 Ok(_) => std_settings = migrated,
-                Err(e) => tracing::warn!("provider-std 自定义中转迁移失败，下次刷新重试：{e}"),
+                Err(e) => tracing::warn!("{std_plugin_id} 自定义中转迁移失败，下次刷新重试：{e}"),
             }
         }
         let _ = tx.send(Update::ProviderStdSettings(std_settings));
@@ -1641,6 +1639,7 @@ fn classify_sse_event(event: &str) -> SseAction {
         | "keypool.changed"
         | "provider.models_updated"
         | "models.policy_updated"
+        | "web_search.policy_changed"
         | "network.updated"
         | "router.changed"
         | "mcp.changed"
@@ -1682,6 +1681,26 @@ async fn wait_startup_retry_backoff(
     commands: &mut UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
     autostart_cfg: &zenpie_x::autostart::AutostartConfig,
+    logs_dir: Option<&Path>,
+) -> StartupBackoffOutcome {
+    wait_startup_retry_backoff_with_opener(
+        delay,
+        commands,
+        tx,
+        autostart_cfg,
+        logs_dir,
+        open_directory_in_explorer,
+    )
+    .await
+}
+
+async fn wait_startup_retry_backoff_with_opener(
+    delay: Duration,
+    commands: &mut UnboundedReceiver<Command>,
+    tx: &UnboundedSender<Update>,
+    autostart_cfg: &zenpie_x::autostart::AutostartConfig,
+    logs_dir: Option<&Path>,
+    open_dir_fn: impl Fn(&Path) -> Result<(), String>,
 ) -> StartupBackoffOutcome {
     let sleep = tokio::time::sleep(delay);
     tokio::pin!(sleep);
@@ -1710,6 +1729,58 @@ async fn wait_startup_retry_backoff(
                         }
                     }
                 }
+                Some(Command::OpenLogsDir) => match logs_dir {
+                    Some(dir) => match open_dir_fn(dir) {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Notice(format!(
+                                "已打开日志目录：{}",
+                                dir.display()
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e));
+                        }
+                    },
+                    None => {
+                        let _ = tx.send(Update::Error("无法定位本地日志目录".into()));
+                    }
+                },
+                Some(Command::LoadLogFiles) => {
+                    if let Some(dir) = logs_dir {
+                        let d = dir.to_path_buf();
+                        let files = tokio::task::spawn_blocking(move || list_local_only_log_files(&d))
+                            .await
+                            .unwrap_or_default();
+                        let _ = tx.send(Update::LogFiles(files));
+                    }
+                }
+                Some(Command::LoadLogTail { file, lines }) => {
+                    if let Some(dir) = logs_dir {
+                        let _ = tx.send(Update::LogTailLoading(true));
+                        let d = dir.to_path_buf();
+                        let fname = file.clone();
+                        let max_lines = if lines == 0 { 200 } else { lines.min(5000) };
+                        let res = tokio::task::spawn_blocking(move || {
+                            zenpie_x::logging::read_log_tail(&d, Path::new(&fname), max_lines)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()));
+                        match res {
+                            Ok(content) => {
+                                let _ = tx.send(Update::LogTail { file, content });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "读取日志文件「{file}」失败：{e}"
+                                )));
+                            }
+                        }
+                        let _ = tx.send(Update::LogTailLoading(false));
+                    } else {
+                        let _ = tx.send(Update::Error("无法定位本地日志目录".into()));
+                    }
+                }
                 Some(_) => {}
             }
         }
@@ -1725,6 +1796,7 @@ async fn run(
     let _ = tx.send(Update::Autostart(
         autostart::is_enabled(&autostart_cfg).unwrap_or(false),
     ));
+    let fallback_logs_dir = zenpie_x::dirs::Dirs::resolve(None).ok().map(|d| d.logs);
 
     let daemon_path = exe.clone();
     let mut start_attempt: u32 = 0;
@@ -1733,6 +1805,16 @@ async fn run(
             Ok(c) => break c,
             Err(e) => {
                 start_attempt = start_attempt.saturating_add(1);
+                if start_attempt == 1
+                    && let Some(dir) = fallback_logs_dir.as_deref()
+                {
+                    let d = dir.to_path_buf();
+                    if let Ok(files) =
+                        tokio::task::spawn_blocking(move || list_local_only_log_files(&d)).await
+                    {
+                        let _ = tx.send(Update::LogFiles(files));
+                    }
+                }
                 let delay = Duration::from_secs(startup_retry_delay_secs(start_attempt));
                 if tx
                     .send(Update::Error(format!(
@@ -1742,7 +1824,14 @@ async fn run(
                 {
                     return Ok(());
                 }
-                if wait_startup_retry_backoff(delay, &mut commands, tx, &autostart_cfg).await
+                if wait_startup_retry_backoff(
+                    delay,
+                    &mut commands,
+                    tx,
+                    &autostart_cfg,
+                    fallback_logs_dir.as_deref(),
+                )
+                .await
                     == StartupBackoffOutcome::Exit
                 {
                     return Ok(());
@@ -2136,9 +2225,6 @@ async fn run(
                     }
                     Command::SyncPlugins { force, mark_seen } => {
                         spawn_catalog_sync(make_sync_ctx(&plugins, &admin, &matrix), force, mark_seen);
-                    }
-                    Command::RefreshPluginsLocal { mark_seen } => {
-                        push_plugins_local(&plugins, mark_seen, tx).await;
                     }
                     Command::ApplySafePluginUpdates => {
                         spawn_safe_plugin_updates(make_sync_ctx(&plugins, &admin, &matrix), true);
@@ -3530,6 +3616,7 @@ async fn run(
                             }
                         });
                     }
+                    #[cfg(target_os = "windows")]
                     Command::RecreateWindowsShortcuts => {
                         let s_dirs = dirs.clone();
                         let res = tokio::task::spawn_blocking(move || {
@@ -4122,6 +4209,7 @@ mod tests {
             &mut cmd_rx,
             &upd_tx,
             &autostart_cfg,
+            None,
         )
         .await;
         assert_eq!(outcome, StartupBackoffOutcome::RetryNow);
@@ -4137,6 +4225,7 @@ mod tests {
             &mut cmd_rx,
             &upd_tx,
             &autostart_cfg,
+            None,
         )
         .await;
         assert_eq!(outcome, StartupBackoffOutcome::Exit);
@@ -4148,9 +4237,132 @@ mod tests {
             &mut cmd_rx,
             &upd_tx,
             &autostart_cfg,
+            None,
         )
         .await;
         assert_eq!(outcome, StartupBackoffOutcome::Exit);
+    }
+
+    #[test]
+    fn classify_sse_event_maps_web_search_policy_changed_to_full_refresh() {
+        assert_eq!(
+            classify_sse_event("web_search.policy_changed"),
+            SseAction::Full {
+                refresh_traces: false
+            }
+        );
+        assert_eq!(classify_sse_event("monitor.updated"), SseAction::Monitor);
+        assert_eq!(classify_sse_event("heartbeat"), SseAction::Ignore);
+    }
+
+    #[tokio::test]
+    async fn startup_retry_backoff_serves_local_logs_and_surfaces_open_dir_errors() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let logs_dir = tmp.path().join("logs");
+        std::fs::create_dir_all(&logs_dir).expect("mkdir logs");
+        std::fs::write(
+            logs_dir.join("zenpie-boot.log"),
+            "[boot 1700000000] starting gateway\n[boot 1700000002] failed to bind port 3625\n",
+        )
+        .expect("write boot log");
+        std::fs::write(
+            logs_dir.join("zenpie-2026-12-10.jsonl"),
+            "{\"ts\":1700000010,\"plugin\":\"gateway\",\"level\":\"error\",\"target\":\"server\",\"message\":\"bind failed\"}\n",
+        )
+        .expect("write jsonl log");
+
+        // Verify `open_directory_in_explorer` surfaces real `create_dir_all` failures without spawning explorer.
+        let blocker_file = tmp.path().join("not_a_dir");
+        std::fs::write(&blocker_file, "file").expect("write blocker");
+        let impossible_dir = blocker_file.join("logs");
+        let open_err = super::open_directory_in_explorer(&impossible_dir)
+            .expect_err("create_dir_all under regular file must fail");
+        assert!(
+            open_err.contains("无法创建目录"),
+            "expected create_dir_all error message, got: {open_err}"
+        );
+
+        let autostart_cfg = session_autostart_config(Path::new("zenpie.exe"));
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        cmd_tx.send(Command::LoadLogFiles).expect("send load files");
+        cmd_tx
+            .send(Command::LoadLogTail {
+                file: "zenpie-boot.log".into(),
+                lines: 50,
+            })
+            .expect("send load tail");
+        cmd_tx.send(Command::OpenLogsDir).expect("send open dir");
+        cmd_tx.send(Command::CloseForTray).expect("send close");
+
+        let opened = std::sync::Mutex::new(Vec::<PathBuf>::new());
+        let outcome = super::wait_startup_retry_backoff_with_opener(
+            std::time::Duration::from_secs(60),
+            &mut cmd_rx,
+            &upd_tx,
+            &autostart_cfg,
+            Some(&logs_dir),
+            |dir| {
+                opened.lock().expect("lock").push(dir.to_path_buf());
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(outcome, StartupBackoffOutcome::Exit);
+        assert_eq!(
+            opened.lock().expect("lock").as_slice(),
+            std::slice::from_ref(&logs_dir)
+        );
+
+        let mut updates = Vec::new();
+        while let Ok(u) = upd_rx.try_recv() {
+            updates.push(u);
+        }
+        assert!(
+            updates.iter().any(|u| matches!(
+                u,
+                Update::LogFiles(files)
+                    if files.iter().any(|f| f.name == "zenpie-boot.log")
+                        && files.iter().any(|f| f.name == "zenpie-2026-12-10.jsonl")
+            )),
+            "expected Update::LogFiles during startup backoff, got: {updates:?}"
+        );
+        assert!(
+            updates.iter().any(|u| matches!(
+                u,
+                Update::LogTail { file, content }
+                    if file == "zenpie-boot.log" && content.contains("failed to bind port 3625")
+            )),
+            "expected Update::LogTail during startup backoff, got: {updates:?}"
+        );
+        assert!(
+            updates.iter().any(|u| matches!(
+                u,
+                Update::Notice(msg) if msg.contains("已打开日志目录")
+            )),
+            "expected Update::Notice for OpenLogsDir, got: {updates:?}"
+        );
+
+        // Opener failure during startup backoff surfaces Update::Error.
+        let (cmd_tx2, mut cmd_rx2) = tokio::sync::mpsc::unbounded_channel();
+        let (upd_tx2, mut upd_rx2) = tokio::sync::mpsc::unbounded_channel();
+        cmd_tx2.send(Command::OpenLogsDir).expect("send open dir");
+        cmd_tx2.send(Command::CloseForTray).expect("send close");
+        let outcome2 = super::wait_startup_retry_backoff_with_opener(
+            std::time::Duration::from_secs(60),
+            &mut cmd_rx2,
+            &upd_tx2,
+            &autostart_cfg,
+            Some(&impossible_dir),
+            super::open_directory_in_explorer,
+        )
+        .await;
+        assert_eq!(outcome2, StartupBackoffOutcome::Exit);
+        assert!(matches!(
+            upd_rx2.try_recv(),
+            Ok(Update::Error(msg)) if msg.contains("无法创建目录")
+        ));
     }
 
     #[tokio::test]
