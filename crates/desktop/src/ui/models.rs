@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{Presence, Transition, transition};
+use gpui_kit::base::{Presence, Transition};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
@@ -52,7 +52,7 @@ use crate::ui::components::{
     AgentChip, AgentChipState, AgentStrip, DetailDrawer, FilterInput, KeySegmentState, ListRow,
     MeterSegments, OverflowTooltipText, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline,
     StatusTone, VernierScaleView, VernierTone, ZpButton, ZpCheckbox, compact_latency_ms,
-    opacity_leads_motion, strip_model_display_noise,
+    strip_model_display_noise,
 };
 use crate::ui::state::{
     DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS, QUOTA_WARN_REMAINING_PCT,
@@ -1889,9 +1889,7 @@ impl ModelsView {
 
     // ---------------------------------------------------------------- 1. PageHead (86px)
 
-    fn render_page_head(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = zp_tokens(cx);
-        let m = tokens.motion;
+    fn render_page_head(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.store.read(cx).model();
         let (healthy_keys, total_keys) = aggregate_key_counts_excluding(model, &self.removed_pools);
         let any_rate_limited = has_any_rate_limited_key_excluding(model, &self.removed_pools);
@@ -1925,50 +1923,33 @@ impl ModelsView {
 
         let view_handle = cx.entity().clone();
         let search_open = self.is_search_expanded(cx);
-        let reveal_t = transition(
-            "models-search-reveal",
-            if search_open { 1.0_f32 } else { 0.0_f32 },
-            Transition::new(m.popover_enter).easing(m.gpui_ease_out()),
-            window,
-            cx,
-        )
-        .clamp(0.0, 1.0);
-        let search_width_px = 28.0 + (172.0 - 28.0) * reveal_t;
 
-        let search_control = if search_open {
-            h_flex()
-                .w(px_to_rems(search_width_px))
-                .flex_shrink_0()
-                .justify_end()
-                .overflow_hidden()
-                .opacity(0.2 + 0.8 * opacity_leads_motion(reveal_t))
-                .child(
-                    div()
-                        .w(px_to_rems(172.0))
-                        .flex_shrink_0()
-                        .child(FilterInput::filter(
-                            "models-filter-input",
-                            &self.filter_input,
-                        )),
-                )
-                .into_any_element()
-        } else {
-            h_flex()
-                .w(px_to_rems(search_width_px))
-                .flex_shrink_0()
-                .justify_end()
-                .child(
-                    ZpButton::new("models-search-toggle")
-                        .icon_only()
-                        .smooth_hover(true)
-                        .icon(IconName::Search)
-                        .tooltip("筛选供应商或模型（/）")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.expand_search(window, cx);
-                        })),
-                )
-                .into_any_element()
-        };
+        // 固定 172px 右对齐槽位并置于策略分段左侧：展开/失焦时 0ms 切换、零 width 布局动画，
+        // 右侧 `故障转移 | 均衡轮询` 锚定于 24px 右边距，坐标偏移严格为 0.0px（The Fixed Position Rule）。
+        let search_control = h_flex()
+            .w(px_to_rems(172.0))
+            .flex_shrink_0()
+            .justify_end()
+            .child(if search_open {
+                div()
+                    .w(px_to_rems(172.0))
+                    .flex_shrink_0()
+                    .child(FilterInput::filter(
+                        "models-filter-input",
+                        &self.filter_input,
+                    ))
+                    .into_any_element()
+            } else {
+                ZpButton::new("models-search-toggle")
+                    .icon_only()
+                    .smooth_hover(true)
+                    .icon(IconName::Search)
+                    .tooltip("筛选供应商或模型（/）")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.expand_search(window, cx);
+                    }))
+                    .into_any_element()
+            });
 
         PageHead::new(healthy_keys.to_string())
             .readout_denominator(total_keys.to_string())
@@ -1979,6 +1960,7 @@ impl ModelsView {
                 "在用供应商",
                 format!("{active_pools} / {total_pools}"),
             ))
+            .control(search_control)
             .control(register_test_target(
                 div().id("models-global-strategy").child(
                     SegmentedUnderline::new(
@@ -1996,7 +1978,6 @@ impl ModelsView {
                     }),
                 ),
             ))
-            .control(search_control)
     }
 
     // ---------------------------------------------------------------- 2. 44px Borderless Inline Intake Bar
@@ -2652,6 +2633,7 @@ impl ModelsView {
             .icon_path(provider_icon_path(&pool.pool))
             .subtitle(host)
             .content_key(pool.pool.clone())
+            .instant_swap(self.keyboard_nav_active)
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
@@ -3091,122 +3073,141 @@ impl ModelsView {
                                 )
                             }),
                     )
-                    // 4. 状态与今日请求数（悬停或武装时淡出，给固定位置的操作栏让位）
+                    // 4. 固定宽右槽位（透明叠层：状态/请求数与操作按钮原地透明度切换，零异色矩形补丁、零硬切底层文本、零相邻位移）
                     .child(
-                        h_flex()
+                        div()
+                            .relative()
+                            .w(px_to_rems(if is_failover { 156.0 } else { 112.0 }))
+                            .h(tokens.height.small_control)
                             .flex_shrink_0()
-                            .items_center()
-                            .gap(tokens.spacing.md)
-                            .opacity(if is_armed { 0.0 } else { 1.0 })
-                            .group_hover(row_group.clone(), |s| s.opacity(0.0))
                             .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(cue_color)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(cue_text),
+                                h_flex()
+                                    .size_full()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap(tokens.spacing.md)
+                                    .opacity(if is_armed { 0.0 } else { 1.0 })
+                                    .group_hover(row_group.clone(), |s| s.opacity(0.0))
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(cue_color)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(cue_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w(px_to_rems(56.0))
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_right()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(req_text),
+                                    ),
                             )
                             .child(
-                                div()
-                                    .min_w(px_to_rems(56.0))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_right()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(req_text),
-                            ),
-                    )
-                    // 5. 悬停显隐操作栏（武装态常显，按钮全部固定宽，零相邻位移、零常驻红按钮）
-                    .child(
-                        h_flex()
-                            .absolute()
-                            .right(tokens.spacing.xl)
-                            .top_0()
-                            .bottom_0()
-                            .items_center()
-                            .gap(tokens.spacing.xs)
-                            .pl(tokens.spacing.sm)
-                            .bg(if is_armed { c.slab } else { row_hover_bg })
-                            .opacity(if is_armed { 1.0 } else { 0.0 })
-                            .group_hover(row_group, |s| s.opacity(1.0))
-                            .when(is_failover, |this| {
-                                this.child(register_test_target(
-                                    div()
-                                        .id(SharedString::from(format!("models-key-up-{}", key.id)))
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "models-key-up-btn-{key_uid}"
+                                h_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .opacity(if is_armed { 1.0 } else { 0.0 })
+                                    .group_hover(row_group, |s| s.opacity(1.0))
+                                    .when(is_failover, |this| {
+                                        this.child(register_test_target(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "models-key-up-{}",
+                                                    key.id
+                                                )))
+                                                .child(
+                                                    ZpButton::new(SharedString::from(format!(
+                                                        "models-key-up-btn-{key_uid}"
+                                                    )))
+                                                    .small()
+                                                    .ghost()
+                                                    .fixed_width(px(40.0))
+                                                    .disabled(idx == 0)
+                                                    .label("上移")
+                                                    .on_click(move |_, _, cx| {
+                                                        view_for_up.update(cx, |this, cx| {
+                                                            this.move_key_up(
+                                                                &up_pool, up_key_id, cx,
+                                                            );
+                                                        });
+                                                    }),
+                                                ),
+                                        ))
+                                    })
+                                    .child(register_test_target(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "models-key-toggle-{}",
+                                                key.id
                                             )))
-                                            .small()
-                                            .ghost()
-                                            .fixed_width(px(40.0))
-                                            .disabled(idx == 0)
-                                            .label("上移")
-                                            .on_click(move |_, _, cx| {
-                                                view_for_up.update(cx, |this, cx| {
-                                                    this.move_key_up(&up_pool, up_key_id, cx);
-                                                });
-                                            }),
-                                        ),
-                                ))
-                            })
-                            .child(register_test_target(
-                                div()
-                                    .id(SharedString::from(format!("models-key-toggle-{}", key.id)))
-                                    .child(
-                                        ZpButton::new(SharedString::from(format!(
-                                            "models-key-toggle-btn-{key_uid}"
-                                        )))
-                                        .small()
-                                        .ghost()
-                                        .fixed_width(px(40.0))
-                                        .label(if is_disabled { "启用" } else { "停用" })
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                store_for_toggle.update(cx, |s, cx| {
-                                                    s.set_pool_key_disabled(
-                                                        &toggle_plugin,
-                                                        &toggle_pool,
-                                                        toggle_key_id,
-                                                        !is_disabled,
-                                                        cx,
-                                                    );
-                                                });
-                                            },
-                                        ),
-                                    ),
-                            ))
-                            .child(register_test_target(
-                                div()
-                                    .id(SharedString::from(format!("models-key-remove-{}", key.id)))
-                                    .child(
-                                        ZpButton::new(SharedString::from(format!(
-                                            "models-key-remove-btn-{key_uid}"
-                                        )))
-                                        .small()
-                                        .with_variant(if is_armed {
-                                            crate::ui::components::ZpButtonVariant::Danger
-                                        } else {
-                                            crate::ui::components::ZpButtonVariant::Ghost
-                                        })
-                                        .confirm_pending(is_armed)
-                                        .fixed_width(px(64.0))
-                                        .label(if is_armed { "确认移除" } else { "移除" })
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                store_for_remove.update(cx, |s, cx| {
-                                                    s.trigger_danger_action(
-                                                        remove_action.clone(),
-                                                        cx,
-                                                    );
-                                                });
-                                            },
-                                        ),
-                                    ),
-                            )),
+                                            .child(
+                                                ZpButton::new(SharedString::from(format!(
+                                                    "models-key-toggle-btn-{key_uid}"
+                                                )))
+                                                .small()
+                                                .ghost()
+                                                .fixed_width(px(40.0))
+                                                .label(if is_disabled {
+                                                    "启用"
+                                                } else {
+                                                    "停用"
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    store_for_toggle.update(cx, |s, cx| {
+                                                        s.set_pool_key_disabled(
+                                                            &toggle_plugin,
+                                                            &toggle_pool,
+                                                            toggle_key_id,
+                                                            !is_disabled,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                            ),
+                                    ))
+                                    .child(register_test_target(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "models-key-remove-{}",
+                                                key.id
+                                            )))
+                                            .child(
+                                                ZpButton::new(SharedString::from(format!(
+                                                    "models-key-remove-btn-{key_uid}"
+                                                )))
+                                                .small()
+                                                .with_variant(if is_armed {
+                                                    crate::ui::components::ZpButtonVariant::Danger
+                                                } else {
+                                                    crate::ui::components::ZpButtonVariant::Ghost
+                                                })
+                                                .confirm_pending(is_armed)
+                                                .fixed_width(px(64.0))
+                                                .label(if is_armed {
+                                                    "确认移除"
+                                                } else {
+                                                    "移除"
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    store_for_remove.update(cx, |s, cx| {
+                                                        s.trigger_danger_action(
+                                                            remove_action.clone(),
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                            ),
+                                    )),
+                            ),
                     ),
             );
         }
@@ -4733,19 +4734,23 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. 默认静息态：仅显示无边框放大镜图标按钮，不渲染带边框筛选框
+            // 1. 默认静息态：仅显示无边框放大镜图标按钮，不渲染带边框筛选框；记录策略分段坐标
             assert!(!view.read(cx).is_search_expanded(cx));
             assert!(window.try_find("models-search-toggle").is_some());
             assert!(window.try_find("models-filter-input").is_none());
+            let strategy_x_collapsed = window.find("models-global-strategy").bounds().origin.x;
 
-            // 2. 点击放大镜图标 -> 展开并自动聚焦筛选输入框
+            // 2. 点击放大镜图标 -> 0ms 展开并自动聚焦筛选输入框，策略分段坐标偏移严格为 0.0px
             window.click("models-search-toggle", cx);
-            cx.background_executor()
-                .advance_clock(Duration::from_millis(200));
             window.render_frame(cx);
             assert!(view.read(cx).is_search_expanded(cx));
             assert!(window.try_find("models-filter-input").is_some());
             assert!(window.try_find("models-search-toggle").is_none());
+            let strategy_x_expanded = window.find("models-global-strategy").bounds().origin.x;
+            assert!(
+                (f32::from(strategy_x_expanded) - f32::from(strategy_x_collapsed)).abs() < 0.5,
+                "展开搜索框不得推挤右侧策略分段控件: before={strategy_x_collapsed:?}, after={strategy_x_expanded:?}"
+            );
             assert!(
                 view.read(cx)
                     .filter_input
@@ -4755,14 +4760,17 @@ mod tests {
                 "点击搜索图标后应自动聚焦 models-filter-input"
             );
 
-            // 3. 按 Esc -> 收起回静息图标并归还焦点给列表视图
+            // 3. 按 Esc -> 收起回静息图标并归还焦点给列表视图，策略分段仍零位移
             window.press("escape", cx);
-            cx.background_executor()
-                .advance_clock(Duration::from_millis(200));
             window.render_frame(cx);
             assert!(!view.read(cx).is_search_expanded(cx));
             assert!(window.try_find("models-search-toggle").is_some());
             assert!(window.try_find("models-filter-input").is_none());
+            let strategy_x_restored = window.find("models-global-strategy").bounds().origin.x;
+            assert!(
+                (f32::from(strategy_x_restored) - f32::from(strategy_x_collapsed)).abs() < 0.5,
+                "收起搜索框不得引起策略分段回弹位移"
+            );
             assert!(view.read(cx).focus_handle(cx).is_focused(window));
 
             // 4. 按 `/` 快捷键 -> 展开并自动聚焦筛选框

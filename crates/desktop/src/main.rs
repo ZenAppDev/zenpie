@@ -518,6 +518,7 @@ fn main() -> ExitCode {
             TooltipDefaults::new()
                 .with_show_delay(Duration::from_millis(500))
                 .with_grace_period(Duration::from_millis(300))
+                .with_move_transition(false)
                 .install(cx);
             desktop::theme::register_fonts(cx);
             desktop::theme::apply_theme(initial_theme, cx);

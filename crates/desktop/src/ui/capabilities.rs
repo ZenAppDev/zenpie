@@ -200,6 +200,7 @@ pub struct CapabilitiesView {
     load_mode_overrides: HashMap<String, LoadMode>,
     lit_started_at: HashMap<String, Instant>,
     last_drawer_snapshot: Option<DrawerSnapshot>,
+    keyboard_nav_active: bool,
     list_scroll_handle: VirtualListScrollHandle,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -262,6 +263,7 @@ impl CapabilitiesView {
             load_mode_overrides: HashMap::new(),
             lit_started_at: HashMap::new(),
             last_drawer_snapshot: initial_snapshot,
+            keyboard_nav_active: false,
             list_scroll_handle: VirtualListScrollHandle::new(),
             focus_handle,
             _subscriptions: vec![store_sub, search_sub, intake_sub],
@@ -399,6 +401,7 @@ impl CapabilitiesView {
 
     /// 使用方向键按当前显示顺序移动选择（仅移动选择，不主动打开抽屉），并自动滚动目标行入视野。
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) -> Option<String> {
+        self.keyboard_nav_active = true;
         let query = self.search_input.read(cx).value();
         let groups = {
             let model = self.store.read(cx).model();
@@ -622,11 +625,11 @@ impl CapabilitiesView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        let (dot_color, text_color, border_color) = match tone {
-            StatusTone::Err => (Some(c.err), c.err_fg, c.err_line),
-            StatusTone::Warn => (Some(c.warn), c.warn_fg, c.warn_line),
-            StatusTone::Live => (Some(c.live), c.live_fg, c.line_strong),
-            StatusTone::Neutral => (None, c.ink_2, c.line_strong),
+        let dot_color = match tone {
+            StatusTone::Err => Some(c.err),
+            StatusTone::Warn => Some(c.warn),
+            StatusTone::Live => Some(c.live),
+            StatusTone::Neutral => None,
         };
 
         Some(register_test_target(
@@ -639,9 +642,7 @@ impl CapabilitiesView {
                 .h(tokens.height.control)
                 .px(tokens.spacing.md)
                 .rounded(tokens.radius.md)
-                .bg(c.slab)
-                .border_1()
-                .border_color(border_color)
+                .bg(c.ink)
                 .shadow(tokens.shadow.overlay_shadows())
                 .items_center()
                 .gap(tokens.spacing.sm)
@@ -662,14 +663,14 @@ impl CapabilitiesView {
                 .child(
                     OverflowTooltipText::new("capabilities-intake-feedback-text", msg.clone())
                         .role(tokens.typography.control)
-                        .color(text_color)
+                        .color(c.ink_inv)
                         .flex_1(),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .whitespace_nowrap()
-                        .text_color(c.ink_3)
+                        .text_color(c.ink_inv.opacity(0.68))
                         .zp_text(tokens.typography.label, &fonts)
                         .child("关闭"),
                 ),
@@ -909,6 +910,7 @@ impl CapabilitiesView {
         let visible_for_click = visible_order.to_vec();
         let store_for_row = self.store.clone();
         let focus_for_row = self.focus_handle.clone();
+        let weak_for_row = cx.weak_entity();
 
         let list_row = ListRow::new(list_row_id, display_name)
             .subtitle(subtitle)
@@ -919,6 +921,9 @@ impl CapabilitiesView {
             .trailing(trailing)
             .on_click(move |ev, window, cx| {
                 cx.stop_propagation();
+                let _ = weak_for_row.update(cx, |view, _| {
+                    view.keyboard_nav_active = false;
+                });
                 window.focus(&focus_for_row, cx);
                 let mods = ev.modifiers();
                 store_for_row.update(cx, |s, cx| {
@@ -1615,6 +1620,7 @@ impl CapabilitiesView {
             .icon_path(icon_path)
             .subtitle(source_detail)
             .content_key(SharedString::from(format!("single:{tool_id}")))
+            .instant_swap(self.keyboard_nav_active)
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
@@ -1976,11 +1982,12 @@ impl CapabilitiesView {
                     ),
             );
 
-        let content_key = SharedString::from(format!("batch:{}", selected_ids.join(",")));
+        let content_key = SharedString::from("batch");
         let mut drawer =
             DetailDrawer::new("cap-detail-drawer", format!("已选 {selected_count} 项能力"))
                 .subtitle(subtitle)
                 .content_key(content_key)
+                .instant_swap(self.keyboard_nav_active)
                 .closing(closing)
                 .on_close(cx.listener(|this, _, window, cx| {
                     this.close_drawer_direct(window, cx);

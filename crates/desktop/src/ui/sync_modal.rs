@@ -21,20 +21,20 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{
-    FocusTrapElement as _, InteractiveElementExt as _, ScrollableMask, Transition, transition,
+    FocusTrapElement as _, InteractiveElementExt as _, Presence, ScrollableMask, Transition,
+    transition,
 };
 use gpui_kit::component::diff::{
     Diff, DiffChangeIndicator, DiffFile, DiffHunkSeparator, DiffMode, DiffState,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, BoxShadow, ClickEvent, ElementId, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
-    Window, div, linear_color_stop, linear_gradient, point, px, svg,
+    App, BoxShadow, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, linear_color_stop,
+    linear_gradient, point, px, svg,
 };
 
 use crate::agent_sync::AgentOwnershipMode;
@@ -45,7 +45,7 @@ use crate::diff_util::{
 use crate::icons::agent_icon_path;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{StatusTone, ZpButton, opacity_leads_motion};
+use crate::ui::components::{OverflowTooltipText, StatusTone, ZpButton, opacity_leads_motion};
 use crate::ui::state::{DesktopModel, DesktopStore, SyncDiffSession};
 
 type DismissCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -417,8 +417,6 @@ fn render_diff_file_header(
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
     let full_path = file.path().clone();
-    let tooltip_path = full_path.clone();
-
     h_flex()
         .w_full()
         .min_w_0()
@@ -439,20 +437,16 @@ fn render_diff_file_header(
                         .text_color(c.ink_3),
                 )
                 .child(
-                    div()
-                        .id((
+                    OverflowTooltipText::new(
+                        (
                             modal_id.clone(),
                             SharedString::from(format!("diff-path:{}", full_path)),
-                        ))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(c.ink_2)
-                        .zp_text(tokens.typography.mono, &fonts)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(tooltip_path.clone()).build(window, cx)
-                        })
-                        .child(full_path),
+                        ),
+                        full_path,
+                    )
+                    .role(tokens.typography.mono)
+                    .color(c.ink_2)
+                    .flex_1(),
                 ),
         )
         .child(
@@ -553,7 +547,6 @@ impl SyncDiffModal {
                 } else {
                     tokens.typography.control
                 };
-                let detail_tip = SharedString::from(row.detail.clone());
 
                 h_flex()
                     .id((modal_id.clone(), SharedString::from(format!("sem-{ix}"))))
@@ -591,22 +584,18 @@ impl SyncDiffModal {
                             ),
                     )
                     .child(
-                        div()
-                            .id((
+                        OverflowTooltipText::new(
+                            (
                                 modal_id.clone(),
                                 SharedString::from(format!("sem-detail-{ix}")),
-                            ))
-                            .max_w(px_to_rems(220.0))
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .truncate()
-                            .text_color(detail_color)
-                            .zp_text(detail_role, &fonts)
-                            .zp_tabular_nums()
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(detail_tip.clone()).build(window, cx)
-                            })
-                            .child(row.detail.clone()),
+                            ),
+                            row.detail.clone(),
+                        )
+                        .role(detail_role)
+                        .color(detail_color)
+                        .tabular_nums(true)
+                        .max_w(px_to_rems(220.0))
+                        .flex_shrink_0(),
                     )
             }));
 
@@ -745,11 +734,14 @@ impl SyncDiffModal {
                 let state_handle = selected_state.clone();
                 let full_tip = SharedString::from(file.path.clone());
 
+                let tab_group = SharedString::from(format!("sync-tab:{}", file.path));
+
                 div()
                     .id((
                         modal_id.clone(),
                         SharedString::from(format!("tab:{}", file.path)),
                     ))
+                    .group(tab_group.clone())
                     .test_support()
                     .relative()
                     .flex_shrink_0()
@@ -760,17 +752,25 @@ impl SyncDiffModal {
                     .items_center()
                     .gap(tokens.spacing.xs)
                     .whitespace_nowrap()
-                    .text_color(if is_active { c.ink } else { c.ink_3 })
-                    .zp_text(tokens.typography.mono, &fonts)
-                    .hover(move |s| s.text_color(if is_active { c.ink } else { c.ink_2 }))
-                    .tooltip(move |window, cx| Tooltip::new(full_tip.clone()).build(window, cx))
                     .on_click(move |_, _, cx| {
                         state_handle.update(cx, |slot, cx| {
                             *slot = Some(path_key.clone());
                             cx.notify();
                         });
                     })
-                    .child(div().min_w_0().truncate().child(tab_label))
+                    .child(
+                        OverflowTooltipText::new(
+                            (
+                                modal_id.clone(),
+                                SharedString::from(format!("tab-label:{}", file.path)),
+                            ),
+                            tab_label,
+                        )
+                        .full_text(full_tip)
+                        .role(tokens.typography.mono)
+                        .color(if is_active { c.ink } else { c.ink_3 })
+                        .group_hover_color(tab_group, if is_active { c.ink } else { c.ink_2 }),
+                    )
                     .when(is_active, |this| {
                         this.child(
                             div()
@@ -1171,28 +1171,85 @@ impl SyncDiffModal {
 
 impl RenderOnce for SyncDiffModal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (session, semantic_rows, agent_config_path, has_snapshot) = {
-            let store_read = self.store.read(cx);
-            let model = store_read.model();
-            let Some(session) = model.sync_diff_modal.clone() else {
-                return div().into_any_element();
-            };
-            let semantic_rows = build_semantic_changes(model, &session);
-            let agent = model
-                .find_agent(&session.plugin_id)
-                .or_else(|| model.find_agent(&session.agent_id));
-            let agent_config_path = agent.and_then(|a| a.config_path.clone());
-            let has_snapshot = agent.is_some_and(|a| a.last_snapshot.is_some());
-            (session, semantic_rows, agent_config_path, has_snapshot)
-        };
-
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let m = tokens.motion;
         let reduced_motion = cx.reduce_motion();
-
         let modal_id = self.id.clone();
+
+        let open_data = {
+            let store_read = self.store.read(cx);
+            let model = store_read.model();
+            model.sync_diff_modal.clone().map(|session| {
+                let semantic_rows = build_semantic_changes(model, &session);
+                let agent = model
+                    .find_agent(&session.plugin_id)
+                    .or_else(|| model.find_agent(&session.agent_id));
+                let agent_config_path = agent.and_then(|a| a.config_path.clone());
+                let has_snapshot = agent.is_some_and(|a| a.last_snapshot.is_some());
+                (session, semantic_rows, agent_config_path, has_snapshot)
+            })
+        };
+
+        let is_open = open_data.is_some();
+        let presence_dur = if reduced_motion {
+            Duration::ZERO
+        } else if is_open {
+            m.drawer_enter
+        } else {
+            m.drawer_exit
+        };
+        let presence = Presence::new((modal_id.clone(), "presence"), is_open)
+            .transition(Transition::new(presence_dur).easing(m.gpui_ease_drawer()))
+            .sample(window, cx);
+        let p = presence.progress.clamp(0.0, 1.0);
+        let drawer_shadows = tokens.shadow.drawer_shadows();
+        let enter_slide_travel = px(20.0);
+        let exit_slide_travel = px(48.0);
+
+        let last_focused_session =
+            window.use_keyed_state((modal_id.clone(), "focused-session"), cx, |_, _| {
+                SharedString::from("")
+            });
+
+        let Some((session, semantic_rows, agent_config_path, has_snapshot)) = open_data else {
+            if !last_focused_session.read(cx).is_empty() {
+                last_focused_session.update(cx, |slot, _| {
+                    *slot = SharedString::from("");
+                });
+            }
+            if !presence.should_render() {
+                return div().into_any_element();
+            }
+            // 180ms ease-drawer 非交互退场残影（零 test_support / 零焦点陷阱 / 零点击拦截）
+            let mut scrim_bg = c.scrim;
+            scrim_bg.a *= p;
+            return div()
+                .id((modal_id.clone(), "exiting-scrim"))
+                .absolute()
+                .inset_0()
+                .bg(scrim_bg)
+                .flex()
+                .justify_end()
+                .items_stretch()
+                .child(
+                    div()
+                        .id((modal_id, "exiting-sheet"))
+                        .relative()
+                        .left(exit_slide_travel * (1.0 - p))
+                        .w(tokens.layout.drawer_width)
+                        .max_w_full()
+                        .h_full()
+                        .bg(c.slab)
+                        .border_l_1()
+                        .border_color(c.line_strong)
+                        .opacity(p)
+                        .shadow(scale_shadows(&drawer_shadows, p.powi(3))),
+                )
+                .into_any_element();
+        };
+
         let store = self.store.clone();
         let on_dismiss = self.on_dismiss.clone();
 
@@ -1275,10 +1332,6 @@ impl RenderOnce for SyncDiffModal {
             })
             .read(cx)
             .clone();
-        let last_focused_session =
-            window.use_keyed_state((modal_id.clone(), "focused-session"), cx, |_, _| {
-                SharedString::from("")
-            });
         let open_session_id =
             SharedString::from(format!("{}:{}", session.plugin_id, session.is_unsync));
         if *last_focused_session.read(cx) != open_session_id {
@@ -1397,14 +1450,19 @@ impl RenderOnce for SyncDiffModal {
                 .into_any_element()
         };
 
-        let slide_duration = if reduced_motion {
-            Duration::ZERO
+        let (sheet_offset, sheet_opacity) = if reduced_motion {
+            (px(0.0), 1.0)
         } else {
-            m.drawer_enter
+            // 透明先于位移落定，Proof Sheet 保持 ease-drawer 零回弹且首帧不将右侧控件推出视口
+            (
+                enter_slide_travel * (1.0 - p),
+                0.12 + 0.88 * opacity_leads_motion(p),
+            )
         };
-        let easing = m.gpui_ease_drawer();
-        let drawer_shadows = tokens.shadow.drawer_shadows();
-        let slide_travel = px(20.0);
+        let mut scrim_bg = c.scrim;
+        if !reduced_motion {
+            scrim_bg.a *= p;
+        }
 
         let view_handles = SyncModalViewHandles {
             selected_file: selected_file_state,
@@ -1490,24 +1548,19 @@ impl RenderOnce for SyncDiffModal {
                                     ),
                             )
                             .when_some(primary_path, |this, path| {
-                                let path_tip = SharedString::from(path.clone());
                                 this.child(
                                     h_flex()
                                         .min_w_0()
                                         .items_center()
                                         .gap(tokens.spacing.sm)
                                         .child(
-                                            div()
-                                                .id((modal_id.clone(), "header-path"))
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(c.ink_3)
-                                                .zp_text(tokens.typography.mono, &fonts)
-                                                .tooltip(move |window, cx| {
-                                                    Tooltip::new(path_tip.clone()).build(window, cx)
-                                                })
-                                                .child(path),
+                                            OverflowTooltipText::new(
+                                                (modal_id.clone(), "header-path"),
+                                                path,
+                                            )
+                                            .role(tokens.typography.mono)
+                                            .color(c.ink_3)
+                                            .flex_1(),
                                         )
                                         .when(file_count > 1, |row| {
                                             row.child(
@@ -1580,25 +1633,10 @@ impl RenderOnce for SyncDiffModal {
                             .child(apply_btn),
                     ),
             )
-            .focus_trap(modal_id.clone(), &sheet_focus)
-            .with_animation(
-                (modal_id.clone(), open_session_id),
-                Animation::new(slide_duration).with_easing(move |t| easing.sample(t)),
-                move |this, delta| {
-                    let (offset, opacity) = if reduced_motion {
-                        (px(0.0), 1.0)
-                    } else {
-                        // 透明先于位移落定，Proof Sheet 保持 ease-drawer 零回弹
-                        (
-                            slide_travel * (1.0 - delta),
-                            0.12 + 0.88 * opacity_leads_motion(delta),
-                        )
-                    };
-                    this.left(offset)
-                        .opacity(opacity)
-                        .shadow(scale_shadows(&drawer_shadows, opacity.powi(3)))
-                },
-            );
+            .left(sheet_offset)
+            .opacity(sheet_opacity)
+            .shadow(scale_shadows(&drawer_shadows, sheet_opacity.powi(3)))
+            .focus_trap(modal_id.clone(), &sheet_focus);
 
         // scrim 遮罩 + 468px 右侧滑出式 Proof Sheet
         div()
@@ -1606,7 +1644,7 @@ impl RenderOnce for SyncDiffModal {
             .test_support()
             .absolute()
             .inset_0()
-            .bg(c.scrim)
+            .bg(scrim_bg)
             .flex()
             .justify_end()
             .items_stretch()

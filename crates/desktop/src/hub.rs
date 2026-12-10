@@ -549,7 +549,7 @@ pub(crate) fn parse_mcp_servers_json(
     if out.is_empty() {
         if !skipped_stdio.is_empty() {
             return Err(format!(
-                "检测到仅含本机 stdio 命令的服务（{}），当前网关仅支持 Streamable HTTP (`url`) 远程 MCP",
+                "检测到仅含本机 stdio 命令的服务（{}），当前网关仅支持 Streamable HTTP（`url`）远程 MCP",
                 skipped_stdio.join(", ")
             ));
         }

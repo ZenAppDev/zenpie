@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::{
     Button as BaseButton, Checkbox as BaseCheckbox, CheckboxIndicator as BaseCheckboxIndicator,
@@ -23,7 +23,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, BoxShadow, ClickEvent, ElementId,
-    Entity, Focusable as _, Font, FontFeatures, FontStyle, Hsla, InteractiveElement as _,
+    Entity, Focusable as _, Font, FontFeatures, FontStyle, Global, Hsla, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TestSupportExt as _,
     TextRun, Toggled, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px,
@@ -71,10 +71,63 @@ pub(crate) fn opacity_leads_motion(progress: f32) -> f32 {
     (progress / OPACITY_LEADS_MOTION_FRACTION).clamp(0.0, 1.0)
 }
 
-/// 小浮层与提示条退场曲线（短促 `ease-in`，快于进场且零回弹）。
+/// 小浮层与提示条退场曲线（强 `ease-out`，快于进场且零回弹）。
 #[inline]
 pub(crate) fn crisp_exit_easing() -> Easing {
-    Easing::EaseIn
+    Easing::cubic_bezier(0.23, 1.0, 0.32, 1.0).unwrap_or(Easing::EaseOut)
+}
+
+/// 应用级 Tooltip 预热与按压抑制状态（跨 `ZpButton` / `OverflowTooltipText` / `AgentStrip` 共享）。
+///
+/// 遵循 Emil Kowalski Tooltip 交互规范：
+/// - 首次悬停沿用全局 `TooltipDefaults::show_delay`（500ms）；
+/// - 一旦某个提示已展示并在 `grace_period`（300ms）内移至相邻控件，立即以 `0ms` 展示；
+/// - 按下鼠标左键或触发点击后重置预热态，避免点击反馈与提示气泡重叠。
+#[derive(Default)]
+struct ZpTooltipWarmup {
+    active: bool,
+    last_left: Option<Instant>,
+}
+
+impl Global for ZpTooltipWarmup {}
+
+/// 返回当前应使用的 Tooltip 延迟（处于 300ms 预热宽限期内返回 `Duration::ZERO`）。
+#[inline]
+pub(crate) fn zp_tooltip_delay(cx: &App) -> Duration {
+    let defaults = TooltipDefaults::global(cx);
+    let grace = defaults.grace_period();
+    if let Some(warmup) = cx.try_global::<ZpTooltipWarmup>()
+        && (warmup.active || warmup.last_left.is_some_and(|t| t.elapsed() <= grace))
+    {
+        return Duration::ZERO;
+    }
+    defaults.show_delay()
+}
+
+/// 标记某个 Tooltip 已实际构建展示，开启相邻控件的 300ms 预热宽限窗口。
+#[inline]
+pub(crate) fn zp_tooltip_mark_shown(cx: &mut App) {
+    let warmup = cx.default_global::<ZpTooltipWarmup>();
+    warmup.active = true;
+    warmup.last_left = Some(Instant::now());
+}
+
+/// 指针离开带 Tooltip 的控件时刷新 300ms 预热宽限计时。
+#[inline]
+pub(crate) fn zp_tooltip_mark_left(cx: &mut App) {
+    let warmup = cx.default_global::<ZpTooltipWarmup>();
+    if warmup.active {
+        warmup.active = false;
+        warmup.last_left = Some(Instant::now());
+    }
+}
+
+/// 按压或点击控件时立即清除 Tooltip 预热状态，防止后续交互闪出冗余提示。
+#[inline]
+pub(crate) fn zp_tooltip_suppress(cx: &mut App) {
+    let warmup = cx.default_global::<ZpTooltipWarmup>();
+    warmup.active = false;
+    warmup.last_left = None;
 }
 
 /// 微小控件（勾选框对勾）触感微弹曲线（轻微过冲后落稳，不用于抽屉与大表面）。
@@ -176,7 +229,7 @@ impl SmoothHover {
     }
 
     /// 返回可直接传给 `.on_hover(...)` 的状态更新闭包。
-    pub(crate) fn on_hover(&self) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    pub(crate) fn on_hover(&self) -> impl Fn(&bool, &mut Window, &mut App) + 'static + use<> {
         let state = self.state.clone();
         move |hovered: &bool, _window, cx| {
             let next = *hovered;
@@ -639,6 +692,7 @@ pub struct OverflowTooltipText {
     text_color: Option<Hsla>,
     group_hover_color: Option<(SharedString, Hsla)>,
     tabular_nums: bool,
+    tooltip_enabled: bool,
     available_width_hint: Option<Pixels>,
     style: StyleRefinement,
 }
@@ -654,6 +708,7 @@ impl OverflowTooltipText {
             text_color: None,
             group_hover_color: None,
             tabular_nums: false,
+            tooltip_enabled: true,
             available_width_hint: None,
             style: StyleRefinement::default(),
         }
@@ -687,6 +742,12 @@ impl OverflowTooltipText {
     /// 启用 OpenType 等宽数字对齐（`tnum`）。
     pub fn tabular_nums(mut self, enabled: bool) -> Self {
         self.tabular_nums = enabled;
+        self
+    }
+
+    /// 控制是否允许在截断溢出时挂载悬停 Tooltip（例如宿主浮层展开时可临时关闭，避免气泡盖住浮层）。
+    pub fn tooltip_enabled(mut self, enabled: bool) -> Self {
+        self.tooltip_enabled = enabled;
         self
     }
 
@@ -788,9 +849,10 @@ impl RenderOnce for OverflowTooltipText {
             .as_ref()
             .is_some_and(|full| full != &self.text);
         let tip_text = self.full_text.unwrap_or_else(|| self.text.clone());
-        let show_tooltip =
-            !tip_text.is_empty() && (already_shortened || state_rc.borrow().overflows);
-        let show_delay = TooltipDefaults::global(cx).show_delay();
+        let show_tooltip = self.tooltip_enabled
+            && !tip_text.is_empty()
+            && (already_shortened || state_rc.borrow().overflows);
+        let show_delay = zp_tooltip_delay(cx);
         let prepaint_state = state_rc;
 
         div()
@@ -815,8 +877,16 @@ impl RenderOnce for OverflowTooltipText {
                 }
             })
             .when(show_tooltip, |this| {
-                this.tooltip_show_delay(show_delay)
-                    .tooltip(move |window, cx| Tooltip::new(tip_text.clone()).build(window, cx))
+                this.on_hover(|hovered, _, cx| {
+                    if !*hovered {
+                        zp_tooltip_mark_left(cx);
+                    }
+                })
+                .tooltip_show_delay(show_delay)
+                .tooltip(move |window, cx| {
+                    zp_tooltip_mark_shown(cx);
+                    Tooltip::new(tip_text.clone()).build(window, cx)
+                })
             })
             .child(self.text)
     }
@@ -1333,7 +1403,8 @@ impl RenderOnce for ZpButton {
         };
         let tooltip_delay = self
             .tooltip_show_delay
-            .unwrap_or_else(|| TooltipDefaults::global(cx).show_delay());
+            .unwrap_or_else(|| zp_tooltip_delay(cx));
+        let has_tooltip = self.tooltip_text.is_some();
         let a11y_label = self
             .accessibility_label
             .or_else(|| self.label.clone())
@@ -1408,15 +1479,26 @@ impl RenderOnce for ZpButton {
             .when(use_instant_hover, |this| {
                 this.hover(move |s| s.text_color(hover_fg))
             })
-            .when_some(smooth_hover_handle, |this, sh| this.on_hover(sh.on_hover()))
+            .when(smooth_hover_handle.is_some() || has_tooltip, |this| {
+                let sh_handler = smooth_hover_handle.map(|sh| sh.on_hover());
+                this.on_hover(move |hovered, window, cx| {
+                    if let Some(ref cb) = sh_handler {
+                        cb(hovered, window, cx);
+                    }
+                    if has_tooltip && !*hovered {
+                        zp_tooltip_mark_left(cx);
+                    }
+                })
+            })
             .active(move |s| s.text_color(hover_fg))
             .when(!disabled, |this| {
                 this.focus_visible(move |s| {
                     s.shadow(inset_focus_shadow(focus_ring_color, focus_stroke_width))
                 })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    // 防止标题栏内点击按钮触发窗口拖动
+                    // 防止标题栏内点击按钮触发窗口拖动，并清除 Tooltip 预热防止点击闪出气泡
                     window.prevent_default();
+                    zp_tooltip_suppress(cx);
                     press_down.update(cx, |v, cx| {
                         if !*v {
                             *v = true;
@@ -1448,7 +1530,10 @@ impl RenderOnce for ZpButton {
             })
             .when_some(self.tooltip_text, |this, tip| {
                 this.tooltip_show_delay(tooltip_delay)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| {
+                        zp_tooltip_mark_shown(cx);
+                        Tooltip::new(tip.clone()).build(window, cx)
+                    })
             })
             .child(surface_layer)
             .child(content)
@@ -1725,11 +1810,16 @@ impl RenderOnce for SegmentedUnderline {
             .clone();
         bounds_rc.borrow_mut().resize(num_items);
 
+        let dot_slot_pad = px_to_rems(7.0);
+        let dot_slot_pad_px = dot_slot_pad.to_pixels(window.rem_size());
         let measured_active = active_ix.and_then(|ix| {
             let b = bounds_rc.borrow();
             let item_b = b.items.get(ix)?;
             if b.container.size.width > px(0.0) && item_b.size.width > px(0.0) {
-                Some((item_b.origin.x - b.container.origin.x, item_b.size.width))
+                Some((
+                    item_b.origin.x - b.container.origin.x,
+                    (item_b.size.width - dot_slot_pad_px).max(px(0.0)),
+                ))
             } else {
                 None
             }
@@ -1796,7 +1886,8 @@ impl RenderOnce for SegmentedUnderline {
                     .aria_selected(active)
                     .relative()
                     .h(tokens.height.control)
-                    .px_0()
+                    .pl_0()
+                    .pr(dot_slot_pad)
                     .rounded(tokens.radius.sm)
                     .flex()
                     .items_center()
@@ -1827,12 +1918,12 @@ impl RenderOnce for SegmentedUnderline {
                                 .child(n.to_string()),
                         )
                     })
-                    // 绝对定位固定槽位 + 透明度显隐：状态点显隐绝不挤动右侧兄弟页签（The Fixed Position Rule）
+                    // 绝对定位固定槽位 + 透明度显隐：状态点落在右侧预留槽内，既不裁切也不挤动邻居
                     .child(
                         div()
                             .absolute()
                             .top_1()
-                            .right(px_to_rems(-6.0))
+                            .right_0()
                             .size(tokens.layout.status_dot_size)
                             .rounded(tokens.radius.full)
                             .bg(dot_color.unwrap_or(c.warn))
@@ -1844,7 +1935,7 @@ impl RenderOnce for SegmentedUnderline {
                             div()
                                 .absolute()
                                 .left_0()
-                                .right_0()
+                                .right(dot_slot_pad)
                                 .bottom_0()
                                 .h(tokens.layout.underline_height)
                                 .bg(c.ink),
@@ -1858,7 +1949,7 @@ impl RenderOnce for SegmentedUnderline {
             .role(Role::TabList)
             .relative()
             .items_center()
-            .gap(tokens.spacing.lg)
+            .gap(px_to_rems(13.0))
             .on_prepaint(move |bounds, window, cx| {
                 let mut b = container_bounds.borrow_mut();
                 let was_measured = b.measured;
@@ -2335,6 +2426,7 @@ pub struct DetailDrawer {
     subtitle: Option<SharedString>,
     icon_path: Option<SharedString>,
     content_key: Option<SharedString>,
+    instant_swap: bool,
     closing: bool,
     body: Vec<AnyElement>,
     footer: Option<AnyElement>,
@@ -2350,6 +2442,7 @@ impl DetailDrawer {
             subtitle: None,
             icon_path: None,
             content_key: None,
+            instant_swap: false,
             closing: false,
             body: Vec::new(),
             footer: None,
@@ -2372,6 +2465,12 @@ impl DetailDrawer {
     /// 设置内容切换键：抽屉保持打开状态下键变化时触发 160ms `ease-out` 原地淡入，不重新滑入抽屉。
     pub fn content_key(mut self, key: impl Into<SharedString>) -> Self {
         self.content_key = Some(key.into());
+        self
+    }
+
+    /// 键盘连续导航时禁用内容原地淡入动画，保持 `0ms` 即时响应（Emil 高频键盘规则）。
+    pub fn instant_swap(mut self, instant: bool) -> Self {
+        self.instant_swap = instant;
         self
     }
 
@@ -2441,7 +2540,7 @@ impl RenderOnce for DetailDrawer {
                     }
                     swap_state.read(cx).1
                 };
-                if epoch == 0 {
+                if epoch == 0 || self.instant_swap || cx.reduce_motion() {
                     (1.0_f32, px(0.0))
                 } else if let Ok(frames) =
                     Keyframes::try_new([Keyframe::new(0.0, 0.0_f32), Keyframe::new(1.0, 1.0_f32)])
@@ -2550,6 +2649,7 @@ impl RenderOnce for DetailDrawer {
                                         )
                                         .role(tokens.typography.title)
                                         .color(c.ink)
+                                        .tabular_nums(true)
                                         .flex_1(),
                                     ),
                             )
@@ -3439,11 +3539,22 @@ impl RenderOnce for AgentStrip {
                         this.hover(move |s| s.bg(c.hover))
                             .active(move |s| s.bg(c.pressed))
                             .when_some(handler, |this, cb| {
-                                this.on_click(move |_, window, cx| cb(&chip_id, window, cx))
+                                this.on_click(move |_, window, cx| {
+                                    zp_tooltip_suppress(cx);
+                                    cb(&chip_id, window, cx);
+                                })
                             })
                     })
-                    .tooltip_show_delay(TooltipDefaults::global(cx).show_delay())
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_hover(|hovered, _, cx| {
+                        if !*hovered {
+                            zp_tooltip_mark_left(cx);
+                        }
+                    })
+                    .tooltip_show_delay(zp_tooltip_delay(cx))
+                    .tooltip(move |window, cx| {
+                        zp_tooltip_mark_shown(cx);
+                        Tooltip::new(tip.clone()).build(window, cx)
+                    })
                     .child(glyph)
                     .when(has_warn_dot, |this| {
                         // 右上角 4px 方点（The Square Pixel Rule）
@@ -3730,7 +3841,10 @@ impl RenderOnce for Toast {
             self.id.clone(),
             if closing { "toast-exit" } else { "toast-enter" },
         );
-        let (duration, anim_easing) = if closing {
+        let reduced_motion = cx.reduce_motion();
+        let (duration, anim_easing) = if reduced_motion {
+            (Duration::ZERO, m.gpui_ease_out())
+        } else if closing {
             (Duration::from_millis(140), crisp_exit_easing())
         } else {
             (m.toast_enter, m.gpui_ease_out())
@@ -3761,7 +3875,9 @@ impl RenderOnce for Toast {
                 anim_id,
                 Animation::new(duration).with_easing(easing_fn(anim_easing)),
                 move |this, delta| {
-                    let (opacity, y_offset) = if closing {
+                    let (opacity, y_offset) = if reduced_motion {
+                        (if closing { 1.0 - delta } else { 1.0 }, px(0.0))
+                    } else if closing {
                         (1.0 - delta, px(14.0 * delta))
                     } else {
                         (opacity_leads_motion(delta), px(14.0 * (1.0 - delta)))
@@ -4266,7 +4382,7 @@ mod tests {
                         .readout_denominator("/ 16")
                         .readout_unit("可用密钥")
                         .readout_tone(StatusTone::Warn)
-                        .kv(PageHeadKv::new("首字延迟", "51 ms"))
+                        .kv(PageHeadKv::new("首字延迟", "51ms"))
                         .control(
                             ZpButton::new("h-danger")
                                 .danger()

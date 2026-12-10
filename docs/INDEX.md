@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（12 条）
+## ADR（13 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -18,6 +18,7 @@
 - [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0014](adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
 - [ADR-0015](adr/0015-Redact-then-restore-values-in-middleware-redact.md) Redact then restore values in middleware-redact · 重查：the host adds a random-number import or a middleware-private context field, or mem.* storage from #42 is merged
+- [ADR-0016](adr/0016-Keep-desktop-single-workbench-with-tray-close-an.md) Keep desktop single-workbench with tray close and full quit · 重查：desktop needs multi-server fleet ops without local agents, or OS daemon lifecycle rules change
 
 ## 按代码位置
 
@@ -28,11 +29,13 @@
 - ``
   - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0012
   - `deny.toml`：ADR-0012
+  - `DESIGN.md`：ADR-0016
   - `Dockerfile`：ADR-0012
   - `PRODUCT.md`：ADR-0014
 - `crates/**`：ADR-0012
 - `crates/desktop/Cargo.toml`：ADR-0005
 - `crates/desktop/src/`
+  - `**`：ADR-0016
   - `federation.rs`：ADR-0005
   - `win_install.rs`：ADR-0014
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011

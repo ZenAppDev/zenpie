@@ -37,6 +37,7 @@ use crate::ui::state::{DangerAction, DesktopModel, DesktopStore, SystemSection};
 /// 468px 低频系统抽屉视图（观察 `Entity<DesktopStore>`，仅在 `system_drawer` 打开时渲染）。
 pub struct SystemDrawerView {
     store: Entity<DesktopStore>,
+    last_section: Option<SystemSection>,
     network_lit_started: Option<Instant>,
     log_scroll_handle: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -55,8 +56,10 @@ impl SystemDrawerView {
             this.sync_lit_events(&store, cx);
             cx.notify();
         });
+        let initial_section = store.read(cx).model().system_drawer;
         let mut view = Self {
             store: store.clone(),
+            last_section: initial_section,
             network_lit_started: None,
             log_scroll_handle: UniformListScrollHandle::new(),
             _subscriptions: vec![sub],
@@ -1952,12 +1955,21 @@ impl SystemDrawerView {
 
 impl Render for SystemDrawerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(section) = self.active_section(cx) else {
-            return div().id("system-drawer-closed").into_any_element();
+        let active_section = self.active_section(cx);
+        let closing = active_section.is_none();
+        let section = match active_section {
+            Some(sec) => {
+                self.last_section = Some(sec);
+                sec
+            }
+            None => match self.last_section {
+                Some(sec) => sec,
+                None => return div().id("system-drawer-closed").into_any_element(),
+            },
         };
 
         // 仅在网络分区且 1.4s live 褪色尚在进行时通过 request_animation_frame 驱动逐帧褪回（零后台定时任务）
-        if section == SystemSection::Network {
+        if !closing && section == SystemSection::Network {
             let intensity = self.network_lit_intensity(self.store.read(cx).model());
             if intensity > 0.0 {
                 if !cx.reduce_motion() {
@@ -1989,6 +2001,7 @@ impl Render for SystemDrawerView {
         DetailDrawer::new("zenpie-system-drawer", section.label())
             .subtitle(subtitle)
             .content_key(SharedString::from(section.id()))
+            .closing(closing)
             .on_close(move |_, _, cx| {
                 store_close.update(cx, |s, cx| s.close_system_drawer(cx));
             })
@@ -2041,11 +2054,11 @@ fn truncate_sha(sha: &str) -> String {
 
 fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
-        format!("{bytes} B")
+        format!("{bytes}B")
     } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
+        format!("{:.1}KB", bytes as f64 / 1024.0)
     } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+        format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
     }
 }
 
@@ -2192,9 +2205,9 @@ mod tests {
             assert_eq!(section_from_id(section.id()), Some(section));
             assert!(!section_short_label(section).is_empty());
         }
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(2048), "2.0 KB");
-        assert_eq!(format_bytes(2 * 1024 * 1024), "2.0 MB");
+        assert_eq!(format_bytes(512), "512B");
+        assert_eq!(format_bytes(2048), "2.0KB");
+        assert_eq!(format_bytes(2 * 1024 * 1024), "2.0MB");
         assert_eq!(truncate_sha("abcdef1234567890fedcba"), "abcdef12…fedcba");
         assert!(!env!("CARGO_PKG_VERSION").is_empty());
     }

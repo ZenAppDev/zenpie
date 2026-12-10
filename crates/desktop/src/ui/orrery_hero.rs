@@ -89,13 +89,7 @@ pub(crate) const BREATHING_VEIL_HEIGHT: u32 = 24;
 const BREATHING_VEIL_CYCLE_SECS: f64 = 24.0;
 const BREATHING_VEIL_MAX_ALPHA: f64 = 0.46;
 
-/// 3 帧预烘焙 `48×48` 高斯径向柔光贴图参数（`3 × 48 × 48 × 4 = 27,648` B = 27 KB VRAM）。
-pub(crate) const GLOW_SPRITE_SIZE: u32 = 48;
-pub(crate) const GLOW_FRAME_LIVE: usize = 0;
-pub(crate) const GLOW_FRAME_WARN: usize = 1;
-pub(crate) const GLOW_FRAME_ERR: usize = 2;
-
-/// 路由彗尾 12 档渐细合批桶数（描边 `2.40px -> 0.55px` + 平滑二次透明度衰减）。
+/// 路由彗尾 12 档渐细合批桶数（描边 `1.80px -> 0.50px` + 平滑二次透明度衰减）。
 pub(crate) const COMET_TAIL_BUCKETS: usize = 12;
 
 type StringCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -279,29 +273,11 @@ struct CachedBreathingVeil {
     rebuild_count: usize,
 }
 
-/// 3 帧 `48×48` 高斯柔光贴图缓存键（仅随主题与状态色变化重建）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct GlowSpriteCacheKey {
-    is_dark: bool,
-    live_rgb_bits: u32,
-    warn_rgb_bits: u32,
-    err_rgb_bits: u32,
-}
-
-/// 3 帧 `48×48` 高斯径向柔光贴图缓存（27 KB VRAM，按需构建，主题切换经 `window.drop_image` 释放）。
-#[derive(Default)]
-struct CachedGlowSprite {
-    key: Option<GlowSpriteCacheKey>,
-    image: Option<Arc<RenderImage>>,
-    rebuild_count: usize,
-}
-
-/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵布局、离屏底图、呼吸光罩、柔光贴图与排版缓存）。
+/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵布局、离屏底图、呼吸光罩与排版缓存）。
 struct CanvasSharedState {
     dot_grid: CachedBaseDotGrid,
     backdrop: CachedBackdropImage,
     breathing_veil: CachedBreathingVeil,
-    glow_sprite: CachedGlowSprite,
     text_cache: ShapedTextCache,
     ripple_visit_marks: Vec<u32>,
     ripple_visit_gen: u32,
@@ -319,7 +295,6 @@ impl Default for CanvasSharedState {
             dot_grid: CachedBaseDotGrid::default(),
             backdrop: CachedBackdropImage::default(),
             breathing_veil: CachedBreathingVeil::default(),
-            glow_sprite: CachedGlowSprite::default(),
             text_cache: ShapedTextCache::default(),
             ripple_visit_marks: Vec::new(),
             ripple_visit_gen: 0,
@@ -877,16 +852,6 @@ impl OrreryHeroView {
     }
 
     #[cfg(test)]
-    pub(crate) fn glow_sprite_rebuild_count(&self) -> usize {
-        self.shared.borrow().glow_sprite.rebuild_count
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cached_glow_sprite_image(&self) -> Option<Arc<RenderImage>> {
-        self.shared.borrow().glow_sprite.image.clone()
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_ema_frame_dt_for_test(&mut self, dt_secs: f64) {
         self.ema_frame_dt_secs = dt_secs;
     }
@@ -1325,25 +1290,14 @@ impl Render for OrreryHeroView {
                         );
                     }
 
-                    // 主题切换时及时释放旧主题的 3 帧柔光贴图，防止闲置旧纹理滞留 GPU 图集
-                    if state
-                        .glow_sprite
-                        .key
-                        .is_some_and(|k| k.is_dark != mode.is_dark())
-                    {
-                        if let Some(old_img) = state.glow_sprite.image.take() {
-                            let _ = window.drop_image(old_img);
-                        }
-                        state.glow_sprite.key = None;
-                    }
-
-                    // 2. 活跃涟漪局部包围盒叠加层（无涟漪时直接返回，发射 0 个点阵 quad！）
+                    // 2. 活跃涟漪与在途星点邻近尾迹局部包围盒叠加层（无涟漪与路由时直接返回，发射 0 个点阵 quad！）
                     let dot_quads = paint_ripple_dot_overlay(
                         bounds,
                         &state.dot_grid,
                         &mut state.ripple_visit_marks,
                         &mut state.ripple_visit_gen,
                         &prepaint.ripples,
+                        &prepaint.frame.routes,
                         prepaint.frame.morph_m,
                         prepaint.scale_factor,
                         &palette,
@@ -1406,25 +1360,26 @@ impl Render for OrreryHeroView {
                     );
                     paint_alignments(bounds.origin, &prepaint.frame, mode, &tokens.colors, window);
 
-                    // 8. 外环工具星点与渐细衍射星芒（II / III 环黄金角 + 高斯星芒柔光 + 活跃工具 textHalo 标签防碰撞）
+                    // 8. 外环工具星点与渐细衍射星芒（II / III 环黄金角 + 克制微星闪烁 + 字形轮廓标签防碰撞）
                     paint_tools(
                         bounds,
                         &prepaint.frame.tools,
                         &prepaint.frame,
                         gauge.hovered_target.as_ref(),
                         &gauge.recent_calls,
+                        prepaint.orbit_time_secs,
+                        prepaint.reduced_motion,
                         mode,
                         &palette,
                         &tokens,
                         &fonts,
                         prepaint.scale_factor,
-                        &mut state.glow_sprite,
                         &mut state.text_cache,
                         window,
                         cx,
                     );
 
-                    // 9. I 环模型密钥池（无描边 3D 相位宝石球体 + 前后深度排序 1.5px 卫星 + textHalo 标签）
+                    // 9. I 环模型密钥池（无描边 3D 相位宝石球体 + 前后深度排序 1.5px 卫星 + 字形轮廓标签）
                     paint_pools(
                         bounds,
                         &prepaint.frame.pools,
@@ -1439,7 +1394,7 @@ impl Render for OrreryHeroView {
                         cx,
                     );
 
-                    // 10. 西侧子午弧 Agent 方形像素与 textHalo 标签
+                    // 10. 西侧子午弧 Agent 方形像素与字形轮廓标签
                     paint_agents(
                         bounds,
                         &prepaint.frame.agents,
@@ -1454,15 +1409,15 @@ impl Render for OrreryHeroView {
                         cx,
                     );
 
-                    // 11. 在途连续请求路由（虚线转移螺线 + 12 档渐细彗尾 + 高斯光子柔晕 + 双层像素光子）
+                    // 11. 在途连续请求路由（虚线转移螺线 + 12 档纤细彗尾 + 微星闪烁十字核，零径向光斑）
                     paint_routes(
                         bounds.origin,
                         &prepaint.frame.routes,
-                        prepaint.frame.morph_m,
+                        prepaint.orbit_time_secs,
+                        prepaint.reduced_motion,
                         mode.is_dark(),
                         &tokens.colors,
                         prepaint.scale_factor,
-                        &mut state.glow_sprite,
                         window,
                     );
 
@@ -1770,12 +1725,12 @@ pub(crate) fn format_call_latency(latency_ms: u64) -> String {
     }
 }
 
-/// 格式化 KPI 首字延迟读数：`< 10_000ms` 显示 `XX ms`，`>= 10_000ms` 显示紧凑 `XX.Xs`。
+/// 格式化 KPI 首字延迟读数：`< 10_000ms` 显示 `XXms`，`>= 10_000ms` 显示紧凑 `XX.Xs`（遵循 DESIGN.md 数值单位紧贴规范）。
 pub(crate) fn format_ttft_readout(ttft_ms: u64) -> String {
     if ttft_ms >= 10_000 {
-        format!("{:.1} s", (ttft_ms as f64) / 1000.0)
+        format!("{:.1}s", (ttft_ms as f64) / 1000.0)
     } else {
-        format!("{ttft_ms} ms")
+        format!("{ttft_ms}ms")
     }
 }
 
@@ -2348,91 +2303,16 @@ fn paint_breathing_veil(
     );
 }
 
-/// 预烘焙 3 帧 `48×48` 真高斯径向柔光贴图（`frame 0 = Live`, `1 = Warn`, `2 = Err`，共 27 KB VRAM）：
-///
-/// 采用 `exp(-4.5 * r_norm^2) * smoothstep(1.0, 0.72, r_norm)` 径向衰减，边缘平滑归零无方形裁切痕迹。
-pub(crate) fn bake_glow_sprite_render_image(colors: &ColorTokens) -> Arc<RenderImage> {
-    let dim = GLOW_SPRITE_SIZE as usize;
-    let half = (dim as f64) * 0.5;
-    let mut alpha_mask = Vec::with_capacity(dim * dim);
-    for ty in 0..dim {
-        let dy = ((ty as f64 + 0.5) - half) / half;
-        for tx in 0..dim {
-            let dx = ((tx as f64 + 0.5) - half) / half;
-            let r_norm = dx.hypot(dy);
-            let alpha = (-4.5 * r_norm * r_norm).exp() * smoothstep_f64(1.0, 0.72, r_norm);
-            let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-            alpha_mask.push(a_u8);
-        }
-    }
-
-    let tint_rgbs = [
-        hsla_to_rgb_u8(colors.live),
-        hsla_to_rgb_u8(colors.warn),
-        hsla_to_rgb_u8(colors.err),
-    ];
-    let mut frames = Vec::with_capacity(tint_rgbs.len());
-    for rgb in tint_rgbs {
-        let mut raw = vec![0u8; dim * dim * 4];
-        for (idx, &a_u8) in alpha_mask.iter().enumerate() {
-            let px_bytes = pack_rgba_to_gpui_bgra(rgb[0], rgb[1], rgb[2], a_u8);
-            let off = idx * 4;
-            raw[off..off + 4].copy_from_slice(&px_bytes);
-        }
-        let rgba_img = RgbaImage::from_raw(GLOW_SPRITE_SIZE, GLOW_SPRITE_SIZE, raw)
-            .expect("glow sprite BGRA buffer matches 48 * 48 * 4");
-        frames.push(Frame::new(rgba_img));
-    }
-
-    Arc::new(RenderImage::new(frames))
-}
-
-/// 按需获取或构建当前主题的 3 帧 `48×48` 高斯柔光贴图（仅主题变更时重建并经 `window.drop_image` 释放旧图）。
-fn ensure_glow_sprite(
-    cache: &mut CachedGlowSprite,
-    is_dark: bool,
-    colors: &ColorTokens,
-    window: &mut Window,
-) -> Arc<RenderImage> {
-    let key = GlowSpriteCacheKey {
-        is_dark,
-        live_rgb_bits: rgb_u8_bits(hsla_to_rgb_u8(colors.live)),
-        warn_rgb_bits: rgb_u8_bits(hsla_to_rgb_u8(colors.warn)),
-        err_rgb_bits: rgb_u8_bits(hsla_to_rgb_u8(colors.err)),
-    };
-    if cache.key == Some(key)
-        && let Some(existing) = cache.image.as_ref()
-    {
-        return existing.clone();
-    }
-    let baked = bake_glow_sprite_render_image(colors);
-    if let Some(old_img) = cache.image.replace(baked.clone()) {
-        let _ = window.drop_image(old_img);
-    }
-    cache.key = Some(key);
-    cache.rebuild_count += 1;
-    baked
-}
-
-#[inline]
-fn glow_frame_for_status(status: NodeStatus) -> usize {
-    match status {
-        NodeStatus::Warn => GLOW_FRAME_WARN,
-        NodeStatus::Err => GLOW_FRAME_ERR,
-        NodeStatus::Live | NodeStatus::Neutral => GLOW_FRAME_LIVE,
-    }
-}
-
-/// 计算 12 档路由彗尾各桶的渐细描边宽度（尾部 `0.55px` 平滑递增至头部 `2.40px`）。
+/// 计算 12 档路由彗尾各桶的纤细描边宽度（尾部 `0.50px` 平滑递增至头部 `1.80px`，对齐 HTML 原型轻盈质感）。
 #[inline]
 pub(crate) fn comet_tail_bucket_width(bucket_ix: usize) -> f32 {
     let ix = bucket_ix.min(COMET_TAIL_BUCKETS - 1);
     let frac = (ix as f32) / ((COMET_TAIL_BUCKETS - 1) as f32);
-    0.55 + (2.40 - 0.55) * frac.powf(1.15)
+    0.50 + (1.80 - 0.50) * frac.powf(1.15)
 }
 
-/// Layer 1b: 仅在活跃涟漪的紧凑包围盒 `[cx - r_outer, cx + r_outer] × [cy - r_outer, cy + r_outer]` 内叠加局部扰动点阵；
-/// 无活跃涟漪时直接返回 `0`（静默帧发射 **0** 个点阵 quad！）。
+/// Layer 1b: 仅在活跃涟漪与在途星点尾迹的紧凑包围盒内叠加局部扰动点阵；
+/// 无活跃涟漪与路由时直接返回 `0`（静默帧发射 **0** 个点阵 quad！）。
 #[allow(clippy::too_many_arguments)]
 fn paint_ripple_dot_overlay(
     bounds: Bounds<Pixels>,
@@ -2440,13 +2320,15 @@ fn paint_ripple_dot_overlay(
     visit_marks: &mut Vec<u32>,
     visit_gen: &mut u32,
     ripples: &[DirectionalRipple],
+    routes: &[ProjectedRoute],
     morph_m: f64,
     scale_factor: f64,
     palette: &OrreryPalette,
     colors: &ColorTokens,
     window: &mut Window,
 ) -> usize {
-    if ripples.is_empty() || dot_grid.cols == 0 || dot_grid.rows == 0 {
+    let has_active_wake = routes.iter().any(|r| !r.head_inside_core);
+    if (ripples.is_empty() && !has_active_wake) || dot_grid.cols == 0 || dot_grid.rows == 0 {
         return 0;
     }
 
@@ -2473,15 +2355,25 @@ fn paint_ripple_dot_overlay(
     let max_row = dot_grid.rows - 1;
     let mut emitted_quads = 0usize;
 
+    // 汇总需要扫描的局部扰动圆（涟漪 + 在途路由头 20px 尾迹）
+    let mut influence_circles: Vec<(Vec2, f64)> = Vec::with_capacity(ripples.len() + routes.len());
     for active_ripple in ripples {
         let reach = active_ripple.max_influence_radius();
-        if reach <= 0.5 {
-            continue;
+        if reach > 0.5 {
+            influence_circles.push((active_ripple.origin, reach));
         }
-        let min_x = active_ripple.origin.x - reach;
-        let max_x = active_ripple.origin.x + reach;
-        let min_y = active_ripple.origin.y - reach;
-        let max_y = active_ripple.origin.y + reach;
+    }
+    for route in routes {
+        if !route.head_inside_core {
+            influence_circles.push((route.head_position, 20.0));
+        }
+    }
+
+    for (center, reach) in influence_circles {
+        let min_x = center.x - reach;
+        let max_x = center.x + reach;
+        let min_y = center.y - reach;
+        let max_y = center.y + reach;
 
         let col_start = ((min_x - dot_grid.ox) / DOT_GRID_SPACING_PX)
             .floor()
@@ -2534,6 +2426,33 @@ fn paint_ripple_dot_overlay(
                         }
                     }
                 }
+                // 在途星点邻近点阵微亮尾迹（对齐 HTML 原型 `wakes`：d < 20px 时柔和轻推并微亮附近宇宙点阵）
+                for route in routes {
+                    if route.head_inside_core {
+                        continue;
+                    }
+                    let wx = base_pos.x - route.head_position.x;
+                    let wy = base_pos.y - route.head_position.y;
+                    let d2 = wx * wx + wy * wy;
+                    if d2 < 400.0 {
+                        let d = d2.sqrt().max(1.0);
+                        let dim_w = if route.phase == crate::orrery::RoutePhase::SpiralToTool
+                            && !route.head_front
+                        {
+                            0.5
+                        } else {
+                            1.0
+                        };
+                        let e = (1.0 - d / 20.0).powi(2) * dim_w * 0.42;
+                        disp.x += (wx / d) * e * 1.8;
+                        disp.y += (wy / d) * e * 1.8;
+                        ripple_boost += e;
+                        if route.status != NodeStatus::Neutral && e > best_ripple_energy {
+                            best_ripple_energy = e;
+                            tint = route.status;
+                        }
+                    }
+                }
                 if ripple_boost <= 1e-4 {
                     continue;
                 }
@@ -2544,15 +2463,15 @@ fn paint_ripple_dot_overlay(
                     NodeStatus::Neutral => {
                         let boosted = (dot.base_alpha
                             + base_alpha * (ripple_boost as f32) * 1.55 * core_a * fade_out)
-                            .clamp(0.0, 0.78);
+                            .clamp(0.0, 0.72);
                         base_dot.alpha(boosted)
                     }
                     status => {
                         let s_color = status_color(status, colors, base_dot);
-                        let ripple_alpha = ((base_alpha * 1.4
-                            + (ripple_boost as f32 * 1.55 * core_a).max(0.0) * 0.42)
+                        let ripple_alpha = ((base_alpha * 1.25
+                            + (ripple_boost as f32 * 1.40 * core_a).max(0.0) * 0.36)
                             * fade_out)
-                            .clamp(0.0, 0.78);
+                            .clamp(0.0, 0.68);
                         s_color.alpha(ripple_alpha)
                     }
                 };
@@ -3218,25 +3137,21 @@ fn paint_core_point_cloud(
     emitted
 }
 
-/// Layer 10: 绘制在途请求路由（虚线 `[1, 4]` 转移螺线 + 12 档渐细 420ms 彗尾 + 高斯光学柔晕 + 双层 5px/2px 像素光子）。
+/// Layer 10: 绘制在途请求路由（虚线 `[1, 4]` 转移螺线 + 12 档纤细 420ms 彗尾 + 微星闪烁十字核，零径向光斑）。
 #[allow(clippy::too_many_arguments)]
 fn paint_routes(
     origin: Point<Pixels>,
     routes: &[ProjectedRoute],
-    morph_m: f64,
+    orbit_time_secs: f64,
+    reduced_motion: bool,
     is_dark: bool,
     colors: &ColorTokens,
     scale_factor: f64,
-    glow_cache: &mut CachedGlowSprite,
     window: &mut Window,
 ) {
     if routes.is_empty() {
         return;
     }
-
-    let mut glow_image: Option<Arc<RenderImage>> = None;
-    let m = morph_m.clamp(0.0, 1.0);
-    let base_halo_radius = 14.0 + (10.0 - 14.0) * m;
 
     for route in routes {
         let route_color = status_color(route.status, colors, colors.live);
@@ -3309,7 +3224,7 @@ fn paint_routes(
             }
         }
 
-        // 2. 22 段 420ms 彗尾（12 档平滑渐细合批：`2.40px -> 0.55px` 描边 + 平滑二次透明度衰减）
+        // 2. 22 段 420ms 彗尾（12 档纤细平滑渐细合批：`1.80px -> 0.50px` 描边 + 二次衰减）
         if route.trail.len() >= 2 {
             let mut tail_buckets: [(PathBuilder, usize, f32); COMET_TAIL_BUCKETS] =
                 std::array::from_fn(|ix| {
@@ -3330,7 +3245,7 @@ fn paint_routes(
                     continue;
                 }
                 let r = 1.0 - (ix as f32) / (seg_count as f32);
-                let seg_alpha = (r * r * 0.90 * vis).clamp(0.02, 0.92);
+                let seg_alpha = (r * r * 0.76 * vis).clamp(0.02, 0.80);
                 let b_ix = ((r * (COMET_TAIL_BUCKETS as f32)).floor() as usize)
                     .min(COMET_TAIL_BUCKETS - 1);
                 let (builder, count, alpha_sum) = &mut tail_buckets[b_ix];
@@ -3344,44 +3259,54 @@ fn paint_routes(
                 if count == 0 {
                     continue;
                 }
-                let avg_alpha = (alpha_sum / (count as f32)).clamp(0.02, 0.92);
+                let avg_alpha = (alpha_sum / (count as f32)).clamp(0.02, 0.80);
                 if let Ok(path) = builder.build() {
                     window.paint_path(path, route_color.alpha(avg_alpha));
                 }
             }
         }
 
-        // 3. 高斯光学柔晕 + 双层像素光子（5px 着色外框 @ 0.50 + 2px 明亮内核 @ 1.0；穿越核心内部时隐藏）
+        // 3. 微星闪烁核（对齐 HTML 原型无径向光斑原则：纤细十字微芒 + 3.5px 柔芯 + 2px 锐利星核；穿越核心内部时隐藏）
         if !route.head_inside_core {
             let is_back_spiral =
                 route.phase == crate::orrery::RoutePhase::SpiralToTool && !route.head_front;
             let dim = if is_back_spiral { 0.55_f32 } else { 1.0_f32 };
+            let twinkle = if reduced_motion {
+                1.0_f32
+            } else {
+                0.76 + 0.24 * ((orbit_time_secs * 11.0 + (route.id as f64) * 1.7).sin() as f32)
+            };
             let snapped = Vec2::new(
                 snap_to_device_pixel(route.head_position.x, scale_factor),
                 snap_to_device_pixel(route.head_position.y, scale_factor),
             );
-            let sprite = glow_image
-                .get_or_insert_with(|| ensure_glow_sprite(glow_cache, is_dark, colors, window))
-                .clone();
-            let halo_r = if is_back_spiral {
-                base_halo_radius * 0.72
-            } else {
-                base_halo_radius
-            };
-            let halo_bounds = square_bounds_centered(origin, snapped, halo_r * 2.0);
-            let _ = window.paint_image(
-                halo_bounds,
-                halo_bounds,
-                Corners::default(),
-                sprite,
-                glow_frame_for_status(route.status),
-                false,
-            );
 
-            let outer_rect = square_bounds_centered(origin, snapped, 5.0);
-            window.paint_quad(fill(outer_rect, route_color.alpha(0.50 * dim)));
+            // 细锐 4 向十字星芒（随 twinkle 轻微呼吸，像移动中的微星而非大号绿灯）
+            let arm = 3.2 + 1.6 * f64::from(twinkle);
+            let mut sparkle = PathBuilder::stroke(px(0.75));
+            sparkle.move_to(to_window_pt(origin, Vec2::new(snapped.x - arm, snapped.y)));
+            sparkle.line_to(to_window_pt(origin, Vec2::new(snapped.x + arm, snapped.y)));
+            sparkle.move_to(to_window_pt(origin, Vec2::new(snapped.x, snapped.y - arm)));
+            sparkle.line_to(to_window_pt(origin, Vec2::new(snapped.x, snapped.y + arm)));
+            if let Ok(path) = sparkle.build() {
+                window.paint_path(
+                    path,
+                    route_color.alpha((0.48 * twinkle * dim).clamp(0.0, 0.85)),
+                );
+            }
+
+            let outer_rect = square_bounds_centered(origin, snapped, 3.5);
+            window.paint_quad(fill(
+                outer_rect,
+                route_color.alpha((0.34 * twinkle * dim).clamp(0.0, 0.70)),
+            ));
+            let nucleus_col = if is_dark {
+                Hsla::white().alpha((0.95 * dim).clamp(0.0, 1.0))
+            } else {
+                colors.ink.alpha((0.92 * dim).clamp(0.0, 1.0))
+            };
             let nucleus_rect = square_bounds_centered(origin, snapped, 2.0);
-            window.paint_quad(fill(nucleus_rect, colors.ink.alpha(dim)));
+            window.paint_quad(fill(nucleus_rect, nucleus_col));
         }
     }
 }
@@ -3434,7 +3359,7 @@ fn pick_featured_tool_id<'a>(
         .map(|t| (t.id.as_str(), false))
 }
 
-/// Layer 7: 绘制 II / III 环黄金角工具星点、高斯径向星芒柔光、合批渐细衍射星芒与防重叠 `textHalo` 名称标签。
+/// Layer 7: 绘制 II / III 环黄金角工具星点、细锐渐细衍射星芒（零径向光斑）与防重叠字形轮廓名称标签。
 #[allow(clippy::too_many_arguments)]
 fn paint_tools(
     bounds: Bounds<Pixels>,
@@ -3442,12 +3367,13 @@ fn paint_tools(
     frame: &OrreryFrame,
     hovered: Option<&HitTarget>,
     recent_calls: &[OrreryCallRecord],
+    orbit_time_secs: f64,
+    reduced_motion: bool,
     mode: ThemeMode,
     palette: &OrreryPalette,
     tokens: &DesignTokens,
     fonts: &FontFamilies,
     scale_factor: f64,
-    glow_cache: &mut CachedGlowSprite,
     text_cache: &mut ShapedTextCache,
     window: &mut Window,
     cx: &mut App,
@@ -3461,7 +3387,6 @@ fn paint_tools(
     let hero_h = f64::from(bounds.size.height).max(86.0);
     let star_color = rgba_to_hsla(palette.star);
     let light_k = light_weight_boost(mode);
-    let mut glow_image: Option<Arc<RenderImage>> = None;
 
     let featured = if frame.morph_m < 0.5 {
         pick_featured_tool_id(tools, recent_calls)
@@ -3503,7 +3428,7 @@ fn paint_tools(
         }
     }
 
-    for tool in tools {
+    for (tool_ix, tool) in tools.iter().enumerate() {
         if tool.opacity <= 0.01 {
             continue;
         }
@@ -3519,60 +3444,48 @@ fn paint_tools(
         } else {
             0.18
         };
+        // 极克制的夜空微星闪烁（独立相位 ±12%，开启减少动态效果时恒定 1.0）
+        let star_twinkle = if reduced_motion {
+            1.0_f32
+        } else {
+            0.88 + 0.12 * ((orbit_time_secs * 2.6 + (tool_ix as f64) * 2.399_963).sin() as f32)
+        };
         let rest_color = if is_hovered {
             tokens.colors.ink.alpha((op * fade).clamp(0.0, 1.0))
         } else if is_featured && is_recent_call {
-            star_color.alpha((0.88 * fade * op).clamp(0.0, 1.0))
+            star_color.alpha((0.76 * star_twinkle * fade * op).clamp(0.0, 1.0))
         } else {
             tokens
                 .colors
                 .ink
-                .alpha((base_a * fade * op * light_k).clamp(0.04, 0.85))
+                .alpha((base_a * star_twinkle * fade * op * light_k).clamp(0.04, 0.85))
         };
-        let dot_side = if is_featured && is_recent_call {
-            3.0
-        } else {
-            2.0
-        };
+        let dot_side = 2.0;
         let dot_rect = square_bounds_centered(origin, tool.position, dot_side);
         window.paint_quad(fill(dot_rect, rest_color));
 
-        // 若为最近调用的活跃工具且星芒已收束，保留克制的 5px 十字微星点（对齐 hero-light.png 中的 `+ context7`）
+        // 若为最近调用的活跃工具且星芒已收束，保留克制的细十字微星点（对齐 hero-light.png `+ context7`）
         if is_featured && is_recent_call && tool.starburst_intensity <= 0.01 {
             let c = tool.position;
-            let arm = 3.0;
-            let mut cross = PathBuilder::stroke(px(0.8));
+            let arm = 2.5 + 0.4 * f64::from(star_twinkle);
+            let mut cross = PathBuilder::stroke(px(0.75));
             cross.move_to(to_window_pt(origin, Vec2::new(c.x - arm, c.y)));
             cross.line_to(to_window_pt(origin, Vec2::new(c.x + arm, c.y)));
             cross.move_to(to_window_pt(origin, Vec2::new(c.x, c.y - arm)));
             cross.line_to(to_window_pt(origin, Vec2::new(c.x, c.y + arm)));
             if let Ok(path) = cross.build() {
-                window.paint_path(path, star_color.alpha((0.65 * fade * op).clamp(0.0, 0.9)));
+                window.paint_path(
+                    path,
+                    star_color.alpha((0.52 * star_twinkle * fade * op).clamp(0.0, 0.80)),
+                );
             }
         }
 
-        // 调用星芒：高斯径向柔光底衬 + 4 向合批 5 段渐细衍射十字芒线（20 -> 5 次 paint_path）+ 45° 短斜芒 + 3×3 中心方点
+        // 调用星芒：1:1 对齐 HTML 原型 `drawStars`（零径向光斑，仅 4 向渐细衍射十字芒线 + 45° 短斜芒 + 2.5px 中心星核）
         if tool.starburst_intensity > 0.01 {
             let bloom = tool.starburst_intensity as f32;
             let ray_len = 15.0 * f64::from(bloom) + 3.0;
             let c = tool.position;
-            let sprite = glow_image
-                .get_or_insert_with(|| {
-                    ensure_glow_sprite(glow_cache, mode.is_dark(), &tokens.colors, window)
-                })
-                .clone();
-            let bloom_radius = (6.0 + 16.0 * f64::from(bloom)) * f64::from(op);
-            if bloom_radius > 1.0 {
-                let bloom_bounds = square_bounds_centered(origin, c, bloom_radius * 2.0);
-                let _ = window.paint_image(
-                    bloom_bounds,
-                    bloom_bounds,
-                    Corners::default(),
-                    sprite,
-                    GLOW_FRAME_LIVE,
-                    false,
-                );
-            }
             let taper_steps = 5usize;
 
             for seg in 0..taper_steps {
@@ -3580,7 +3493,7 @@ fn paint_tools(
                 let t1 = ((seg + 1) as f64) / (taper_steps as f64);
                 let mid = 0.5 * (t0 + t1);
                 let seg_alpha = (0.95 * bloom * (1.0 - mid as f32).powf(1.5) * op).clamp(0.0, 1.0);
-                let seg_w = (1.1 - 0.6 * mid as f32).max(0.5);
+                let seg_w = (1.0 - 0.65 * mid as f32).max(0.35);
                 if seg_alpha < 0.01 {
                     continue;
                 }
@@ -3615,10 +3528,10 @@ fn paint_tools(
                 ));
             }
             if let Ok(path) = diag.build() {
-                window.paint_path(path, star_color.alpha((0.5 * bloom * op).clamp(0.0, 0.85)));
+                window.paint_path(path, star_color.alpha((0.50 * bloom * op).clamp(0.0, 0.85)));
             }
 
-            let core_rect = square_bounds_centered(origin, c, 3.0);
+            let core_rect = square_bounds_centered(origin, c, 2.5);
             window.paint_quad(fill(
                 core_rect,
                 star_color.alpha((bloom + 0.2).min(1.0) * op),
@@ -4522,7 +4435,7 @@ fn measure_cached_text_width(
     f64::from(line.width())
 }
 
-/// 绘制带局部视场匹配 `textHalo` 擦除背衬的画布文字，确保轨道环与导管永不穿透文字。
+/// 绘制带紧贴字形笔画的 8 向轮廓背衬（等价于 HTML Canvas `strokeText`，零矩形底块遮挡动效与星芒）。
 #[allow(clippy::too_many_arguments)]
 fn paint_text_with_halo(
     bounds: Bounds<Pixels>,
@@ -4542,6 +4455,65 @@ fn paint_text_with_halo(
     window: &mut Window,
     cx: &mut App,
 ) -> f64 {
+    let w = measure_cached_text_width(
+        cache,
+        text,
+        max_width,
+        family.clone(),
+        family_tag,
+        font_size_px,
+        weight,
+        color,
+        scale_factor,
+        window,
+    );
+    let h = f64::from(font_size_px) * 1.25;
+    let draw_x = match align {
+        TextAlign::Left => pos.x,
+        TextAlign::Center => pos.x - w * 0.5,
+        TextAlign::Right => pos.x - w,
+    };
+    let line_h = px((font_size_px * 1.4).round());
+
+    // 先以局部视场采样色在 8 个微偏移点绘制字形轮廓（仅保护字形笔画本身，字周与星芒 100% 透明通透）
+    if halo_alpha > 0.02 && w > 0.5 {
+        let center_sample = Vec2::new(draw_x + w * 0.5, pos.y + h * 0.5);
+        let halo_col = sample_backdrop_color(bounds, palette, center_sample)
+            .alpha((0.62 * halo_alpha).clamp(0.0, 0.72));
+        let halo_shaped = get_or_shape_cached(
+            cache,
+            text,
+            max_width,
+            family.clone(),
+            family_tag,
+            font_size_px,
+            weight,
+            halo_col,
+            scale_factor,
+            window,
+        );
+        const HALO_OFFSETS: [(f64, f64); 8] = [
+            (-1.2, 0.0),
+            (1.2, 0.0),
+            (0.0, -1.2),
+            (0.0, 1.2),
+            (-0.85, -0.85),
+            (0.85, -0.85),
+            (-0.85, 0.85),
+            (0.85, 0.85),
+        ];
+        for (ox, oy) in HALO_OFFSETS {
+            let _ = halo_shaped.paint(
+                to_window_pt(bounds.origin, Vec2::new(draw_x + ox, pos.y + oy)),
+                line_h,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+
     let shaped = get_or_shape_cached(
         cache,
         text,
@@ -4554,28 +4526,6 @@ fn paint_text_with_halo(
         scale_factor,
         window,
     );
-    let w = f64::from(shaped.width());
-    let h = f64::from(font_size_px) * 1.25;
-    let draw_x = match align {
-        TextAlign::Left => pos.x,
-        TextAlign::Center => pos.x - w * 0.5,
-        TextAlign::Right => pos.x - w,
-    };
-
-    if halo_alpha > 0.02 && w > 0.5 {
-        let pad_x = 3.0;
-        let pad_y = 1.0;
-        let center_sample = Vec2::new(draw_x + w * 0.5, pos.y + h * 0.5);
-        let halo_col = sample_backdrop_color(bounds, palette, center_sample)
-            .alpha((0.92 * halo_alpha).clamp(0.0, 0.96));
-        let halo_bounds = Bounds::new(
-            to_window_pt(bounds.origin, Vec2::new(draw_x - pad_x, pos.y - pad_y)),
-            size(px((w + pad_x * 2.0) as f32), px((h + pad_y * 2.0) as f32)),
-        );
-        window.paint_quad(fill(halo_bounds, halo_col));
-    }
-
-    let line_h = px((font_size_px * 1.4).round());
     let _ = shaped.paint(
         to_window_pt(bounds.origin, Vec2::new(draw_x, pos.y)),
         line_h,
@@ -5258,8 +5208,8 @@ mod tests {
         assert_eq!(format_call_latency(10_000), "10.0s");
         assert_eq!(format_call_latency(12_500), "12.5s");
         assert_eq!(format_call_latency(30_000), "30.0s");
-        assert_eq!(format_ttft_readout(38), "38 ms");
-        assert_eq!(format_ttft_readout(12_500), "12.5 s");
+        assert_eq!(format_ttft_readout(38), "38ms");
+        assert_eq!(format_ttft_readout(12_500), "12.5s");
 
         // 模型标识剥离供应商前缀、claude- 前缀与尾部日期后缀
         assert_eq!(
@@ -5858,63 +5808,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn glow_sprite_3_frames_gaussian_falloff_and_12_tier_comet_tail(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn star_twinkle_no_glow_and_12_tier_slim_comet_tail(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_fonts(cx);
             apply_theme(ThemeMode::Dark, cx);
         });
 
-        // 1. 验证 3 帧 48×48 高斯径向柔光贴图：中心 alpha > 0.7，四角 alpha == 0，BGRA 精确
-        let colors = cx.update(|cx| zp_tokens(cx).colors);
-        let sprite = bake_glow_sprite_render_image(&colors);
-        assert_eq!(sprite.frame_count(), 3);
-        let dim = GLOW_SPRITE_SIZE as usize;
-        let expected_rgbs = [
-            hsla_to_rgb_u8(colors.live),
-            hsla_to_rgb_u8(colors.warn),
-            hsla_to_rgb_u8(colors.err),
-        ];
-        for (frame_ix, expected_rgb) in expected_rgbs.iter().enumerate() {
-            assert_eq!(sprite.size(frame_ix).width.0, GLOW_SPRITE_SIZE as i32);
-            assert_eq!(sprite.size(frame_ix).height.0, GLOW_SPRITE_SIZE as i32);
-            let bytes = sprite.as_bytes(frame_ix).expect("glow sprite frame bytes");
-            assert_eq!(bytes.len(), dim * dim * 4);
-
-            // 中心像素 alpha 峰值 > 0.7 且 BGRA 通道严格匹配 ColorTokens
-            let center_off = ((dim / 2) * dim + (dim / 2)) * 4;
-            let center_alpha = f64::from(bytes[center_off + 3]) / 255.0;
-            assert!(
-                center_alpha > 0.7,
-                "glow sprite frame {frame_ix} center alpha must exceed 0.7, got {center_alpha}"
-            );
-            assert_eq!(
-                &bytes[center_off..center_off + 3],
-                &[expected_rgb[2], expected_rgb[1], expected_rgb[0]]
-            );
-
-            // 四个角像素 alpha 必须严格为 0（零方形边界裁切）
-            for (cx_i, cy_i) in [(0, 0), (dim - 1, 0), (0, dim - 1), (dim - 1, dim - 1)] {
-                let corner_off = (cy_i * dim + cx_i) * 4;
-                assert_eq!(
-                    bytes[corner_off + 3],
-                    0,
-                    "glow sprite frame {frame_ix} corner ({cx_i}, {cy_i}) alpha must be 0"
-                );
-            }
-        }
-
-        // 2. 验证 12 档彗尾描边宽度平滑渐细（0.55px -> 2.40px 单调递增）
+        // 1. 验证 12 档纤细彗尾描边宽度平滑渐细（0.50px -> 1.80px 单调递增）
         assert_eq!(COMET_TAIL_BUCKETS, 12);
-        assert!((comet_tail_bucket_width(0) - 0.55).abs() < 1e-4);
-        assert!((comet_tail_bucket_width(COMET_TAIL_BUCKETS - 1) - 2.40).abs() < 1e-4);
+        assert!((comet_tail_bucket_width(0) - 0.50).abs() < 1e-4);
+        assert!((comet_tail_bucket_width(COMET_TAIL_BUCKETS - 1) - 1.80).abs() < 1e-4);
         for ix in 1..COMET_TAIL_BUCKETS {
             assert!(comet_tail_bucket_width(ix) > comet_tail_bucket_width(ix - 1));
         }
 
-        // 3. 无路由静默态零构建（零成本），路由发射与星芒绽放后按需构建 1 次并复用
+        // 2. 验证静默帧 0 点阵 quad，活跃路由时仅局部尾迹与涟漪唤醒少量点阵并零矩形光斑
         let (hero, vcx) = cx.add_window_view(|_window, cx| {
             let mut view = OrreryHeroView::with_reduced_motion(false, cx);
             view.complete_startup(cx);
@@ -5925,8 +5834,7 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert_eq!(hero.read(cx).glow_sprite_rebuild_count(), 0);
-            assert!(hero.read(cx).cached_glow_sprite_image().is_none());
+            assert_eq!(hero.read(cx).last_frame_dot_quads(), 0);
 
             hero.update(cx, |h, cx| {
                 assert!(h.launch_route(
@@ -5942,19 +5850,7 @@ mod tests {
                 h.tick(0.25, 1200.0, cx);
             });
             window.draw(cx).clear(cx);
-            assert_eq!(hero.read(cx).glow_sprite_rebuild_count(), 1);
-            assert_eq!(
-                hero.read(cx)
-                    .cached_glow_sprite_image()
-                    .expect("glow sprite cached on active route")
-                    .frame_count(),
-                3
-            );
-
-            // 同一主题后续帧复用缓存（0 重建）
-            hero.update(cx, |h, cx| h.tick(0.25, 1200.0, cx));
-            window.draw(cx).clear(cx);
-            assert_eq!(hero.read(cx).glow_sprite_rebuild_count(), 1);
+            assert!(hero.read(cx).last_frame_dot_quads() > 0);
         });
     }
 

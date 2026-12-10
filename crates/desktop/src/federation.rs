@@ -1025,7 +1025,7 @@ mod tests {
                 TraceHop {
                     peer_id: Some("corp-gpu".into()),
                     model: Some("corp-code".into()),
-                    detail: Some("节点不可达（0 ms 快速失败）".into()),
+                    detail: Some("节点不可达（0ms 快速失败）".into()),
                     ..th("peer", "skipped")
                 },
                 TraceHop {
@@ -1064,7 +1064,7 @@ mod tests {
         assert!(row.linked);
         assert_eq!(
             row.chain,
-            "claude → corp-gpu/corp-code（跳过：节点不可达（0 ms 快速失败））→ cloud-hk/cloud-code 200·42ms ⟶ [香港云] provider-std/openai:gpt-hk 200·30ms"
+            "claude → corp-gpu/corp-code（跳过：节点不可达（0ms 快速失败））→ cloud-hk/cloud-code 200·42ms ⟶ [香港云] provider-std/openai:gpt-hk 200·30ms"
                 .replace("）→", "） →")
         );
         let unlinked = trace_row(&entry, &[]);

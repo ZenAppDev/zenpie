@@ -319,7 +319,7 @@ impl Render for GalleryView {
                     } else {
                         StatusTone::Neutral
                     })
-                    .kv(PageHeadKv::new("首字延迟", "51 ms"))
+                    .kv(PageHeadKv::new("首字延迟", "51ms"))
                     .kv(PageHeadKv::new("待写入", "2 处").tone(StatusTone::Warn))
                     .control(
                         ZpButton::new("gallery-toggle-429")

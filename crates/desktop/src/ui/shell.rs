@@ -35,7 +35,7 @@ use gpui_kit::{
     Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Subscription, Task, TestSupportExt as _, Window, actions, deferred,
-    div, px, svg,
+    div, point, px, size, svg,
 };
 
 use crate::demo::{DEMO_REFERENCE_NOW_MS, DemoMode};
@@ -48,6 +48,7 @@ use crate::ui::capabilities::CapabilitiesView;
 use crate::ui::components::{
     CommandPaletteItem, KeySegmentState, POPOVER_SLIDE_OFFSET_PX, StatusTone, ZpButton,
     concentric_inner_radius, crisp_exit_easing, opacity_leads_motion, use_smooth_hover_with_motion,
+    zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown, zp_tooltip_suppress,
 };
 use crate::ui::models::ModelsView;
 use crate::ui::orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
@@ -643,6 +644,7 @@ pub struct AppShell {
     toast_remaining: Duration,
     toast_timer_started_at: Option<Instant>,
     toast_auto_dismiss_task: Option<Task<()>>,
+    tab_switch_from_keyboard: bool,
     reduced_motion_override: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
@@ -761,6 +763,7 @@ impl AppShell {
             toast_remaining: TOAST_AUTO_DISMISS_DURATION,
             toast_timer_started_at: None,
             toast_auto_dismiss_task: None,
+            tab_switch_from_keyboard: false,
             reduced_motion_override: None,
             _subscriptions: subscriptions,
         };
@@ -949,7 +952,7 @@ impl AppShell {
                     .recent_orrery_routes()
                     .into_iter()
                     .rev()
-                    .take(MAX_ORRERY_RECENT_CALLS)
+                    .take(1)
                     .collect()
             } else {
                 Vec::new()
@@ -1903,9 +1906,19 @@ impl AppShell {
             window,
             cx,
         );
+        let viewport = window.viewport_size();
+        let topbar_h = tokens.height.topbar.to_pixels(window.rem_size());
+        let safe_bounds = Bounds::new(
+            point(px(16.0), topbar_h + px(8.0)),
+            size(
+                (viewport.width - px(32.0)).max(px(200.0)),
+                (viewport.height - topbar_h - px(24.0)).max(px(160.0)),
+            ),
+        );
         let gateway_popover = BasePopover::new("topbar-gateway-popover")
             .anchor(Anchor::TopRight)
             .offset(px(6.0))
+            .boundary(safe_bounds)
             .open(gateway_popover_open)
             .on_position(move |resolved, trigger_bounds| {
                 gw_last_bounds.set(Some(resolved.bounds));
@@ -1919,6 +1932,8 @@ impl AppShell {
                 let c = tokens.colors;
                 let fonts = zp_fonts(cx);
                 let tip = gw_tip.clone();
+                let gw_tip_delay = zp_tooltip_delay(cx);
+                let gw_hover_cb = gw_hover.on_hover();
                 let trigger_bg = if is_open {
                     c.hover
                 } else {
@@ -1944,12 +1959,24 @@ impl AppShell {
                     .bg(trigger_bg)
                     .text_color(trigger_fg)
                     .zp_text(tokens.typography.control, &fonts)
-                    .on_hover(gw_hover.on_hover())
-                    .active(move |s| s.bg(c.pressed))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.prevent_default();
+                    .on_hover(move |hovered, window, cx| {
+                        gw_hover_cb(hovered, window, cx);
+                        if !is_open && !*hovered {
+                            zp_tooltip_mark_left(cx);
+                        }
                     })
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .active(move |s| s.bg(c.pressed))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        zp_tooltip_suppress(cx);
+                    })
+                    .when(!is_open, |this| {
+                        this.tooltip_show_delay(gw_tip_delay)
+                            .tooltip(move |window, cx| {
+                                zp_tooltip_mark_shown(cx);
+                                Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                    })
                     .child(
                         div()
                             .size(tokens.layout.status_dot_size)
@@ -1993,7 +2020,7 @@ impl AppShell {
                 None
             }
         };
-        let underline_duration = if reduced_motion {
+        let underline_duration = if reduced_motion || self.tab_switch_from_keyboard {
             Duration::ZERO
         } else {
             tokens.motion.nav_underline
@@ -2115,6 +2142,7 @@ impl AppShell {
                                         window.prevent_default();
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.tab_switch_from_keyboard = false;
                                         this.set_active_tab(tab, cx);
                                     }))
                                     .when_some(badge_tip, |this, tip| {
@@ -2224,13 +2252,15 @@ impl AppShell {
                                 let _ = this.toggle_theme(cx);
                             })),
                     )
-                    // 纯图标系统与诊断抽屉入口
+                    // 纯图标系统与诊断抽屉入口（抽屉打开时抑制触发器 Tooltip，避免遮挡抽屉标题栏）
                     .child(
                         ZpButton::new("topbar-system-drawer")
                             .icon_only()
                             .smooth_hover(true)
                             .icon(IconName::Settings)
-                            .tooltip("系统与诊断")
+                            .when(self.store.read(cx).model().system_drawer.is_none(), |btn| {
+                                btn.tooltip("系统与诊断")
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.gateway_popover_open = false;
                                 let is_open = this.store.read(cx).model().system_drawer.is_some();
@@ -2439,8 +2469,6 @@ fn render_gateway_popover_content(
         .w(tokens.layout.popover_width)
         .bg(c.slab)
         .rounded(tokens.radius.lg)
-        .border_1()
-        .border_color(c.line_strong)
         .shadow(shadows)
         .overflow_hidden()
         // 状态头（12px 水平内边距）
@@ -2654,8 +2682,6 @@ fn render_gateway_popover_exit_ghost(
             .h(bounds.size.height)
             .bg(c.slab)
             .rounded(tokens.radius.lg)
-            .border_1()
-            .border_color(c.line_strong)
             .opacity(progress)
             .shadow(shadows),
     )
@@ -2749,6 +2775,19 @@ impl Render for AppShell {
 
         let focus_for_modal = self.focus_handle.clone();
 
+        // SystemDrawer 由 Presence 驱动 240ms 进 / 180ms ease-drawer 退场（退场态脱离 test_support，不拦截 Esc/点击）
+        let sys_presence_dur = if reduced_motion {
+            Duration::ZERO
+        } else if system_drawer_open {
+            m.drawer_enter
+        } else {
+            m.drawer_exit
+        };
+        let sys_presence = Presence::new("shell-system-drawer-presence", system_drawer_open)
+            .transition(Transition::new(sys_presence_dur).easing(m.gpui_ease_drawer()))
+            .sample(window, cx);
+        let sys_drawer_exiting = !system_drawer_open && sys_presence.should_render();
+
         v_flex()
             .id("zenpie-app-shell")
             .test_support()
@@ -2766,12 +2805,15 @@ impl Render for AppShell {
                 let _ = this.handle_escape(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchWorkbench, _, cx| {
+                this.tab_switch_from_keyboard = true;
                 this.set_active_tab(NavTab::Workbench, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchModels, _, cx| {
+                this.tab_switch_from_keyboard = true;
                 this.set_active_tab(NavTab::Models, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchCapabilities, _, cx| {
+                this.tab_switch_from_keyboard = true;
                 this.set_active_tab(NavTab::Capabilities, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
@@ -2804,18 +2846,28 @@ impl Render for AppShell {
                                 .flex()
                                 .child(self.system_drawer.clone()),
                         )
+                    })
+                    .when(sys_drawer_exiting, |this| {
+                        this.child(
+                            div()
+                                .id("shell-system-drawer-exiting")
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .bottom_0()
+                                .flex()
+                                .child(self.system_drawer.clone()),
+                        )
                     }),
             )
             // 3. 顶栏网关状态浮层 110ms 非交互退场残影
             .when_some(gw_exit_ghost, |this, ghost| this.child(ghost))
-            // 4. 全局 SyncDiffModal（Proof Sheet，带 scrim 遮罩，叠于抽屉之上）
-            .when(sync_modal_open, |this| {
-                this.child(
-                    SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
-                        window.focus(&focus_for_modal, cx);
-                    }),
-                )
-            })
+            // 4. 全局 SyncDiffModal（Proof Sheet，带 scrim 遮罩与 180ms Presence 退场，叠于抽屉之上）
+            .child(
+                SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
+                    window.focus(&focus_for_modal, cx);
+                }),
+            )
             // 5. 全局 ⌘K 命令面板（gpui-component Command + scrim + FocusTrapElement，0ms 即时开关）
             .when(palette_open, |this| {
                 this.child(self.render_command_palette(cx))

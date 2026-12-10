@@ -39,7 +39,7 @@ use gpui_kit::{
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window, actions, deferred, div, point, px, svg, uniform_list,
+    UniformListScrollHandle, Window, actions, deferred, div, point, px, size, svg, uniform_list,
 };
 use zenpie_api::{LoadMode, ModelPolicyDto, PoolStatus};
 
@@ -803,7 +803,6 @@ struct SelectedAgentSnapshot {
 
 struct WorkbenchRenderSnapshot {
     is_demo: bool,
-    show_modal: bool,
     sidebar_rows: Vec<SidebarAgentRowData>,
     selected: Option<SelectedAgentSnapshot>,
     global_rules: Option<GlobalRulesDrawerData>,
@@ -848,10 +847,8 @@ impl WorkbenchRenderSnapshot {
         model_picker_query: &str,
         policy_panel_open: bool,
         rules_panel_visible: bool,
-        render_sync_modal: bool,
     ) -> Self {
         let is_demo = model.is_demo();
-        let show_modal = render_sync_modal && model.sync_diff_modal.is_some();
         let selected_id = model.selected_agent_id.as_deref();
         let default_route = model.router_config().default_route.as_deref();
 
@@ -926,7 +923,7 @@ impl WorkbenchRenderSnapshot {
                     (
                         SidebarDotKind::Live,
                         Some(SharedString::from(format!(
-                            "运行中 · {:.0} tok/s{ttft_suffix}",
+                            "运行中 {:.0}tok/s{ttft_suffix}",
                             tps
                         ))),
                     )
@@ -1181,7 +1178,6 @@ impl WorkbenchRenderSnapshot {
 
         Self {
             is_demo,
-            show_modal,
             sidebar_rows,
             selected,
             global_rules,
@@ -1310,6 +1306,7 @@ pub struct WorkbenchView {
     tools_scroll_handle: UniformListScrollHandle,
     priv_foot_scroll_handle: ScrollHandle,
     scroll_collapsed_emitted: bool,
+    popover_scroll_baseline: Option<(Pixels, Pixels, Pixels)>,
     hovered_agent_id: Option<String>,
     model_picker_open: bool,
     model_picker_search: Entity<InputState>,
@@ -1407,6 +1404,7 @@ impl WorkbenchView {
             tools_scroll_handle: UniformListScrollHandle::new(),
             priv_foot_scroll_handle: ScrollHandle::new(),
             scroll_collapsed_emitted: false,
+            popover_scroll_baseline: None,
             hovered_agent_id: None,
             model_picker_open: false,
             model_picker_search,
@@ -1486,7 +1484,27 @@ impl WorkbenchView {
         self.scroll_collapsed_emitted = false;
     }
 
+    fn current_scroll_offsets(&self) -> (Pixels, Pixels, Pixels) {
+        let tools_y = self.tools_scroll_handle.0.borrow().base_handle.offset().y;
+        let sidebar_y = self.sidebar_scroll_handle.offset().y;
+        let priv_x = self.priv_foot_scroll_handle.offset().x;
+        (tools_y, sidebar_y, priv_x)
+    }
+
     fn check_scroll_collapse(&mut self, cx: &mut Context<Self>) {
+        if (self.model_picker_open || self.policy_panel_open)
+            && let Some((base_tools_y, base_sidebar_y, base_priv_x)) = self.popover_scroll_baseline
+        {
+            let (cur_tools_y, cur_sidebar_y, cur_priv_x) = self.current_scroll_offsets();
+            if (cur_tools_y - base_tools_y).abs() > px(2.0)
+                || (cur_sidebar_y - base_sidebar_y).abs() > px(2.0)
+                || (cur_priv_x - base_priv_x).abs() > px(2.0)
+            {
+                self.popover_scroll_baseline = None;
+                self.dismiss_inline_overlays(cx);
+            }
+        }
+
         let scrolled_y = -self.tools_scroll_handle.0.borrow().base_handle.offset().y;
         if scrolled_y > px(HERO_COLLAPSE_SCROLL_THRESHOLD_PX) {
             if !self.scroll_collapsed_emitted {
@@ -1565,7 +1583,10 @@ impl WorkbenchView {
             self.model_picker_scroll_handle
                 .set_offset(point(px(0.0), px(0.0)));
             self.model_picker_highlighted_ix = self.initial_model_picker_highlight_ix(cx);
+            self.popover_scroll_baseline = Some(self.current_scroll_offsets());
             cx.emit(WorkbenchEvent::RequestCollapseHero);
+        } else if !self.policy_panel_open {
+            self.popover_scroll_baseline = None;
         }
         cx.notify();
     }
@@ -1681,6 +1702,10 @@ impl WorkbenchView {
         if open {
             self.model_picker_open = false;
             self.rules_panel_open = false;
+            self.popover_scroll_baseline = Some(self.current_scroll_offsets());
+            cx.emit(WorkbenchEvent::RequestCollapseHero);
+        } else if !self.model_picker_open {
+            self.popover_scroll_baseline = None;
         }
         cx.notify();
     }
@@ -1787,6 +1812,9 @@ impl WorkbenchView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll_handle)
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.check_scroll_collapse(cx);
+            }))
             .when(rows.is_empty(), |this| {
                 this.child(
                     v_flex()
@@ -1806,7 +1834,7 @@ impl WorkbenchView {
             .children(rows.iter().enumerate().map(|(ix, row)| {
                 let is_selected = row.is_selected;
                 let is_managed = row.is_managed;
-                let is_last = ix + 1 == row_count;
+                let _ = row_count;
 
                 let agent_id_for_click = row.agent_id.clone();
                 let agent_id_for_hover = row.agent_id.clone();
@@ -1896,8 +1924,12 @@ impl WorkbenchView {
                     .bg(row_bg)
                     .items_center()
                     .gap(tokens.spacing.md)
-                    // 末行省略 border_b_1，消除与 sidebar_footer border_t_1 的 2px 双线叠压
-                    .when(!is_last, |this| this.border_b_1().border_color(c.line))
+                    // 统一保留底部 1px 发丝线（选中首行同步补齐顶线），消除末行悬空于 bench 留白之上的失衡感
+                    .border_b_1()
+                    .border_color(c.line)
+                    .when(ix == 0 && is_selected, |this| {
+                        this.border_t_1().border_color(c.line)
+                    })
                     .when(!is_managed && !is_selected, |this| this.opacity(0.66))
                     .when(!is_selected, |this| {
                         this.active(move |s| s.bg(c.pressed_on(c.bench)))
@@ -2241,10 +2273,20 @@ impl WorkbenchView {
             .sample(window, cx);
         let picker_progress = picker_presence.progress.clamp(0.0, 1.0);
 
+        let topbar_h = tokens.height.topbar.to_pixels(window.rem_size());
+        let safe_bounds = Bounds::new(
+            point(px(16.0), topbar_h + px(8.0)),
+            size(
+                (viewport.width - px(32.0)).max(px(200.0)),
+                (viewport.height - topbar_h - px(24.0)).max(px(160.0)),
+            ),
+        );
+
         let picker_trigger_bounds = self.model_picker_trigger_bounds.get();
         let picker_flip_above = picker_trigger_bounds.size.height > px(0.0)
             && (viewport.height - picker_trigger_bounds.bottom()) < px(MODEL_PICKER_FLIP_HEIGHT_PX)
-            && picker_trigger_bounds.top() > (viewport.height - picker_trigger_bounds.bottom());
+            && (picker_trigger_bounds.top() - topbar_h)
+                > (viewport.height - picker_trigger_bounds.bottom());
         let picker_anchor = if picker_flip_above {
             Anchor::BottomLeft
         } else {
@@ -2269,6 +2311,7 @@ impl WorkbenchView {
         let model_picker_popover = BasePopover::new("wb-model-picker-popover")
             .anchor(picker_anchor)
             .offset(px(6.0))
+            .boundary(safe_bounds)
             .open(picker_is_open)
             .track_focus(&picker_search_focus)
             .on_position(move |resolved, _| {
@@ -2322,6 +2365,7 @@ impl WorkbenchView {
                                 .full_text(active_model_full)
                                 .role(tokens.typography.mono)
                                 .color(text_color)
+                                .tooltip_enabled(!is_open)
                                 .flex_1(),
                             ),
                     )
@@ -2497,7 +2541,7 @@ impl WorkbenchView {
         let policy_bounds = self.policy_trigger_bounds.get();
         let policy_flip_above = policy_bounds.size.height > px(0.0)
             && (viewport.height - policy_bounds.bottom()) < px(POLICY_POPOVER_FLIP_HEIGHT_PX)
-            && policy_bounds.top() > (viewport.height - policy_bounds.bottom());
+            && (policy_bounds.top() - topbar_h) > (viewport.height - policy_bounds.bottom());
         let policy_anchor = if policy_flip_above {
             Anchor::BottomRight
         } else {
@@ -2518,6 +2562,7 @@ impl WorkbenchView {
         let policy_popover = BasePopover::new("wb-policy-popover")
             .anchor(policy_anchor)
             .offset(px(6.0))
+            .boundary(safe_bounds)
             .open(policy_is_open)
             .on_position(move |resolved, _| {
                 policy_last_bounds.set(Some(resolved.bounds));
@@ -2540,7 +2585,7 @@ impl WorkbenchView {
                             .small()
                             .icon(IconName::Settings2)
                             .label("策略")
-                            .tooltip("上下文与思考强度"),
+                            .when(!is_open, |btn| btn.tooltip("上下文与思考强度")),
                     )
                     .into_any_element()
             })
@@ -2942,6 +2987,9 @@ impl WorkbenchView {
                             .w_full()
                             .overflow_x_scroll()
                             .track_scroll(&self.priv_foot_scroll_handle)
+                            .on_scroll(cx.listener(|this, _, _, cx| {
+                                this.check_scroll_collapse(cx);
+                            }))
                             .items_center()
                             .gap(tokens.spacing.sm)
                             .when(preserved_empty, |this| {
@@ -3519,8 +3567,6 @@ fn render_model_picker_popover_content(
         .w(px_to_rems(392.0))
         .bg(c.slab)
         .rounded(tokens.radius.lg)
-        .border_1()
-        .border_color(c.line_strong)
         .overflow_hidden()
         .shadow(shadows)
         .capture_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -3645,8 +3691,6 @@ fn render_policy_popover_content(
         .w(px_to_rems(380.0))
         .bg(c.slab)
         .rounded(tokens.radius.lg)
-        .border_1()
-        .border_color(c.line_strong)
         .overflow_hidden()
         .shadow(shadows)
         .child(
@@ -3763,8 +3807,6 @@ fn render_popover_exit_ghost(
             .h(bounds.size.height)
             .bg(c.slab)
             .rounded(tokens.radius.lg)
-            .border_1()
-            .border_color(c.line_strong)
             .opacity(progress)
             .shadow(shadows),
     )
@@ -3818,7 +3860,6 @@ impl Render for WorkbenchView {
                 &picker_query,
                 self.policy_panel_open,
                 self.rules_panel_open,
-                self.render_sync_modal,
             )
         };
 
@@ -3873,7 +3914,7 @@ impl Render for WorkbenchView {
                 this.child(self.render_global_rules_drawer(rules_data, cx))
             })
             .when_some(rules_exit_ghost, |this, ghost| this.child(ghost))
-            .when(snapshot.show_modal, |this| {
+            .when(self.render_sync_modal, |this| {
                 this.child(
                     SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
                         window.focus(&focus_for_restore, cx);
