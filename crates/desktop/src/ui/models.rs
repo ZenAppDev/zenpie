@@ -1230,32 +1230,14 @@ fn build_keypool_options(
         }
     }
 
-    if let Some(custom_plugin) = custom_instances_plugin_id(caps, providers, installed)
-        && let Some(instances) = provider_std_settings
-            .get("instances")
-            .and_then(Value::as_array)
-    {
-        for inst in instances {
-            let Some(id) = inst
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if seen.insert((custom_plugin.clone(), id.to_string())) {
-                let label = inst
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(id);
+    if let Some(custom_plugin) = custom_instances_plugin_id(caps, providers, installed) {
+        for inst in crate::hub::provider_std_instances(provider_std_settings) {
+            if seen.insert((custom_plugin.clone(), inst.id.clone())) {
                 out.push(KeyPoolOption {
                     plugin_id: custom_plugin.clone(),
-                    pool: id.to_string(),
-                    label: label.to_string(),
-                    key_count: key_count(&custom_plugin, id),
+                    key_count: key_count(&custom_plugin, &inst.id),
+                    pool: inst.id,
+                    label: inst.label,
                     is_quota_pool: false,
                 });
             }
@@ -2786,59 +2768,34 @@ impl ShellView {
         }
 
         // 2. Custom upstream interfaces (capability-driven via `supports_custom_instances`)
-        if let Some(custom_pid) = custom_plugin
-            && let Some(instances) = live
-                .provider_std_settings
-                .get("instances")
-                .and_then(Value::as_array)
-                .filter(|arr| !arr.is_empty())
-        {
-            let matching_instances: Vec<&Value> = instances
-                .iter()
-                .filter(|inst| {
-                    let q = search_query.trim().to_ascii_lowercase();
-                    if q.is_empty() {
-                        return true;
-                    }
-                    let id = inst.get("id").and_then(Value::as_str).unwrap_or_default();
-                    let label = inst.get("label").and_then(Value::as_str).unwrap_or(id);
-                    let url = inst
-                        .get("base_url")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    id.to_ascii_lowercase().contains(&q)
-                        || label.to_ascii_lowercase().contains(&q)
-                        || url.to_ascii_lowercase().contains(&q)
-                })
-                .collect();
+        if let Some(custom_pid) = custom_plugin {
+            let q = search_query.trim().to_ascii_lowercase();
+            // 桌面端代写的内置实例已在上面的供应商列表里，这里只列用户自己加的中转
+            let matching_instances: Vec<crate::hub::ProviderStdInstance> =
+                crate::hub::provider_std_instances(&live.provider_std_settings)
+                    .into_iter()
+                    .filter(|inst| !inst.is_builtin_default())
+                    .filter(|inst| {
+                        q.is_empty()
+                            || inst.id.to_ascii_lowercase().contains(&q)
+                            || inst.label.to_ascii_lowercase().contains(&q)
+                            || inst.base_url.to_ascii_lowercase().contains(&q)
+                    })
+                    .collect();
 
             if !matching_instances.is_empty() {
                 let mut inst_box = tonal_section(p).overflow_hidden();
                 let hover_bg = state_layer_hover(p, false);
                 let palette_copy = *p;
                 let reduce_motion = self.reduce_motion();
-                for (idx, inst) in matching_instances.iter().enumerate() {
-                    let id = inst
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let label = inst
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(&id)
-                        .to_string();
-                    let proto = inst
-                        .get("protocol")
-                        .and_then(Value::as_str)
-                        .unwrap_or("openai")
-                        .to_string();
-                    let base_url = inst
-                        .get("base_url")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
+                let instance_count = matching_instances.len();
+                for (idx, inst) in matching_instances.into_iter().enumerate() {
+                    let crate::hub::ProviderStdInstance {
+                        id,
+                        label,
+                        protocol: proto,
+                        base_url,
+                    } = inst;
                     owned_pools.insert((custom_pid.to_string(), id.clone()));
                     let key_count = live
                         .keypools
@@ -2990,7 +2947,7 @@ impl ShellView {
                         .child(section_heading(
                             p,
                             IconName::Globe,
-                            format!("自定义接口（{}）", matching_instances.len()),
+                            format!("自定义接口（{}）", instance_count),
                             None,
                         ))
                         .child(inst_box),

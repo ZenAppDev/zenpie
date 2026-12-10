@@ -963,6 +963,138 @@ pub(crate) fn host_from_url(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// `provider-std` 未配置 `instances` 时自带的实例（与插件 `builtin()` 保持一致）。
+///
+/// 插件一旦读到非空的 `instances` 就只认其中的实例，所以桌面端第一次写入时要把它们一并写入，
+/// 否则用户添加一个自定义中转后，原本可用的内置供应商会从插件里消失。
+const PROVIDER_STD_BUILTINS: [(&str, &str, &str); 3] = [
+    ("openai", "openai", "https://api.openai.com"),
+    ("anthropic", "anthropic", "https://api.anthropic.com"),
+    (
+        "gemini",
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    ),
+];
+
+/// `provider-std` `default` 设置里的一个上游实例（桌面端展示与编辑用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderStdInstance {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    /// 插件设置中的 `kind`：`openai` / `anthropic` / `gemini`。
+    pub(crate) protocol: String,
+    pub(crate) base_url: String,
+}
+
+impl ProviderStdInstance {
+    /// 是否是桌面端代为写入的内置实例（同 ID、同协议、同地址），这类实例不算用户自定义的中转。
+    pub(crate) fn is_builtin_default(&self) -> bool {
+        PROVIDER_STD_BUILTINS.iter().any(|(id, kind, base)| {
+            self.id == *id && self.protocol == *kind && self.base_url == *base
+        })
+    }
+}
+
+fn normalize_std_protocol(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "anthropic" => "anthropic",
+        "gemini" => "gemini",
+        _ => "openai",
+    }
+}
+
+fn std_instance_entry(label: &str, protocol: &str, base_url: &str) -> Value {
+    json!({"kind": protocol, "base_url": base_url, "label": label})
+}
+
+/// 读取 `provider-std` 的上游实例。
+///
+/// 插件契约是以实例 ID 为键的对象，每项带 `kind` 与 `base_url`；旧版桌面端曾写成
+/// `[{id, label, protocol, base_url}]` 数组，这里同样读出来，供升级后的界面照常展示。
+pub(crate) fn provider_std_instances(settings: &Value) -> Vec<ProviderStdInstance> {
+    let text = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let build = |id: &str, v: &Value, protocol_key: &str| {
+        let id = id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let label = text(v, "label");
+        Some(ProviderStdInstance {
+            id: id.to_string(),
+            label: if label.is_empty() {
+                id.to_string()
+            } else {
+                label
+            },
+            protocol: normalize_std_protocol(&text(v, protocol_key)).to_string(),
+            base_url: text(v, "base_url"),
+        })
+    };
+    match settings.get("instances") {
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter_map(|(id, v)| build(id, v, "kind"))
+            .collect(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| build(&text(v, "id"), v, "protocol"))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 把旧版桌面端写入的数组格式 `instances` 迁移成插件认的对象格式；无需迁移时返回 `None`。
+///
+/// 数组格式下插件读不到任何自定义实例、只用内置实例，因此迁移时先写入内置实例再写入原有中转，
+/// 迁移后两者都继续可用。
+pub(crate) fn migrate_provider_std_settings(settings: &Value) -> Option<Value> {
+    if !settings.get("instances").is_some_and(Value::is_array) {
+        return None;
+    }
+    let legacy = provider_std_instances(settings);
+    let mut next = settings.clone();
+    let mut map = Map::new();
+    seed_provider_std_builtins(&mut map);
+    for inst in legacy {
+        map.insert(
+            inst.id,
+            std_instance_entry(&inst.label, &inst.protocol, &inst.base_url),
+        );
+    }
+    next["instances"] = Value::Object(map);
+    Some(next)
+}
+
+fn seed_provider_std_builtins(map: &mut Map<String, Value>) {
+    for (id, kind, base) in PROVIDER_STD_BUILTINS {
+        map.insert(id.to_string(), std_instance_entry(id, kind, base));
+    }
+}
+
+/// 取出对象格式的 `instances`（旧数组先迁移）；为空时先写入内置实例，保证新增中转后内置供应商仍在。
+fn provider_std_instance_map(settings: &Value) -> (Value, Map<String, Value>) {
+    let mut next = match migrate_provider_std_settings(settings) {
+        Some(migrated) => migrated,
+        None if settings.is_object() => settings.clone(),
+        None => json!({}),
+    };
+    let mut map = match next.get_mut("instances").map(Value::take) {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    if map.is_empty() {
+        seed_provider_std_builtins(&mut map);
+    }
+    (next, map)
+}
+
 /// 向 `provider-std` `default` 设置新增或更新自定义上游实例，返回 `(新设置, 需授权的主机名)`。
 pub(crate) fn upsert_provider_std_instance(
     settings: &Value,
@@ -987,54 +1119,19 @@ pub(crate) fn upsert_provider_std_instance(
     } else {
         label.trim().to_string()
     };
-    let protocol = match protocol.trim().to_ascii_lowercase().as_str() {
-        "anthropic" => "anthropic",
-        "gemini" => "gemini",
-        _ => "openai",
-    };
+    let protocol = normalize_std_protocol(protocol);
 
-    let mut next = if settings.is_object() {
-        settings.clone()
-    } else {
-        json!({})
-    };
-    let entry = json!({
-        "id": id,
-        "label": label,
-        "protocol": protocol,
-        "base_url": base_url,
-    });
-    let instances = next
-        .as_object_mut()
-        .expect("object")
-        .entry("instances")
-        .or_insert_with(|| json!([]));
-    if !instances.is_array() {
-        *instances = json!([]);
-    }
-    if let Some(arr) = instances.as_array_mut() {
-        if let Some(slot) = arr
-            .iter_mut()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        {
-            *slot = entry;
-        } else {
-            arr.push(entry);
-        }
-    }
+    let (mut next, mut map) = provider_std_instance_map(settings);
+    map.insert(id, std_instance_entry(&label, protocol, base_url));
+    next["instances"] = Value::Object(map);
     Ok((next, Some(host)))
 }
 
 /// 从 `provider-std` `default` 设置移除一个自定义实例。
 pub(crate) fn remove_provider_std_instance(settings: &Value, id: &str) -> Value {
-    let mut next = if settings.is_object() {
-        settings.clone()
-    } else {
-        json!({})
-    };
-    if let Some(arr) = next.get_mut("instances").and_then(Value::as_array_mut) {
-        arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
-    }
+    let (mut next, mut map) = provider_std_instance_map(settings);
+    map.remove(id);
+    next["instances"] = Value::Object(map);
     next
 }
 
@@ -1675,6 +1772,33 @@ mod tests {
         assert_eq!(r1["default_route"], "MiniMax-M4");
     }
 
+    /// provider-std 解析 `instances` 的规则（zenpie-plugins `providers/std/src/lib.rs` 的 `instances()`）：
+    /// 只认非空对象，键是实例 ID，`kind` 缺省为 `openai`；不是对象或为空时只有内置的三个实例。
+    fn plugin_instances(settings: &Value) -> Vec<(String, String, String)> {
+        match settings.get("instances").and_then(Value::as_object) {
+            Some(map) if !map.is_empty() => map
+                .iter()
+                .map(|(id, v)| {
+                    let field = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+                    (
+                        id.clone(),
+                        field("kind").unwrap_or_else(|| "openai".into()),
+                        field("base_url").unwrap_or_default(),
+                    )
+                })
+                .collect(),
+            _ => PROVIDER_STD_BUILTINS
+                .iter()
+                .map(|(id, kind, base)| (id.to_string(), kind.to_string(), base.to_string()))
+                .collect(),
+        }
+    }
+
+    fn has(list: &[(String, String, String)], id: &str, kind: &str, base: &str) -> bool {
+        list.iter()
+            .any(|(i, k, b)| i == id && k == kind && b == base)
+    }
+
     #[test]
     fn upsert_provider_std_instance_validates_and_extracts_host() {
         let (next, host) = upsert_provider_std_instance(
@@ -1682,13 +1806,133 @@ mod tests {
             "deepseek",
             "DeepSeek",
             "openai",
-            "https://api.deepseek.com/v1",
+            "https://api.deepseek.com",
         )
         .expect("upsert");
         assert_eq!(host.as_deref(), Some("api.deepseek.com"));
-        assert_eq!(next["instances"][0]["id"], "deepseek");
+        assert_eq!(next["instances"]["deepseek"]["kind"], "openai");
+        assert_eq!(next["instances"]["deepseek"]["label"], "DeepSeek");
         let after = remove_provider_std_instance(&next, "deepseek");
-        assert!(after["instances"].as_array().expect("arr").is_empty());
+        assert!(after["instances"].get("deepseek").is_none());
+        assert!(upsert_provider_std_instance(&json!({}), "Bad Id", "", "openai", "x").is_err());
+    }
+
+    #[test]
+    fn provider_std_instance_added_from_ui_is_seen_by_plugin_and_keeps_builtins() {
+        let (next, _) = upsert_provider_std_instance(
+            &json!({}),
+            "relay",
+            "Relay",
+            "anthropic",
+            "https://relay.example.com/api",
+        )
+        .expect("upsert");
+        let seen = plugin_instances(&next);
+        assert!(has(
+            &seen,
+            "relay",
+            "anthropic",
+            "https://relay.example.com/api"
+        ));
+        // 第一次写入时内置实例一并写入，插件里原有的内置供应商不会消失
+        assert!(has(&seen, "openai", "openai", "https://api.openai.com"));
+        assert!(has(
+            &seen,
+            "anthropic",
+            "anthropic",
+            "https://api.anthropic.com"
+        ));
+        assert_eq!(seen.len(), 4);
+        // 界面的「自定义接口」只列用户加的中转
+        let custom: Vec<_> = provider_std_instances(&next)
+            .into_iter()
+            .filter(|i| !i.is_builtin_default())
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(custom, ["relay"]);
+    }
+
+    #[test]
+    fn provider_std_upsert_keeps_instances_configured_elsewhere() {
+        let current = json!({"instances": {
+            "relay-openai": {"kind": "openai", "base_url": "https://relay.example.com/api"}
+        }});
+        let (next, _) = upsert_provider_std_instance(
+            &current,
+            "relay-anthropic",
+            "",
+            "anthropic",
+            "https://relay.example.com/api",
+        )
+        .expect("upsert");
+        let seen = plugin_instances(&next);
+        assert!(has(
+            &seen,
+            "relay-openai",
+            "openai",
+            "https://relay.example.com/api"
+        ));
+        assert!(has(
+            &seen,
+            "relay-anthropic",
+            "anthropic",
+            "https://relay.example.com/api"
+        ));
+        // 已有显式配置时不额外写入内置实例
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            next["instances"]["relay-anthropic"]["label"],
+            "relay-anthropic"
+        );
+    }
+
+    #[test]
+    fn provider_std_legacy_array_is_read_and_migrated() {
+        let legacy = json!({
+            "other": 1,
+            "instances": [
+                {"id": "corp-gw", "label": "Corp", "protocol": "anthropic", "base_url": "https://gw.example.com"},
+                {"id": "deepseek", "label": "DeepSeek", "protocol": "openai", "base_url": "https://api.deepseek.com"}
+            ]
+        });
+        // 插件读不到数组里的中转（只剩内置实例），升级前的界面也只认数组
+        assert!(!has(
+            &plugin_instances(&legacy),
+            "corp-gw",
+            "anthropic",
+            "https://gw.example.com"
+        ));
+        let read = provider_std_instances(&legacy);
+        assert_eq!(read.len(), 2);
+        assert_eq!(read[0].id, "corp-gw");
+        assert_eq!(read[0].label, "Corp");
+        assert_eq!(read[0].protocol, "anthropic");
+
+        let migrated = migrate_provider_std_settings(&legacy).expect("array needs migration");
+        assert_eq!(migrated["other"], 1);
+        let seen = plugin_instances(&migrated);
+        assert!(has(&seen, "corp-gw", "anthropic", "https://gw.example.com"));
+        assert!(has(&seen, "deepseek", "openai", "https://api.deepseek.com"));
+        assert!(has(&seen, "gemini", "gemini", PROVIDER_STD_BUILTINS[2].2));
+        assert_eq!(seen.len(), 5);
+        // 迁移后的对象格式不再迁移；没有 instances 时也不动
+        assert!(migrate_provider_std_settings(&migrated).is_none());
+        assert!(migrate_provider_std_settings(&json!({})).is_none());
+
+        // 在旧数组上直接保存或删除也会先迁移，原有中转不会丢
+        let (saved, _) =
+            upsert_provider_std_instance(&legacy, "new", "", "openai", "https://n.example.com")
+                .expect("upsert");
+        assert!(has(
+            &plugin_instances(&saved),
+            "corp-gw",
+            "anthropic",
+            "https://gw.example.com"
+        ));
+        let removed = remove_provider_std_instance(&legacy, "deepseek");
+        let seen = plugin_instances(&removed);
+        assert!(has(&seen, "corp-gw", "anthropic", "https://gw.example.com"));
+        assert!(!seen.iter().any(|(id, _, _)| id == "deepseek"));
     }
 
     #[test]
