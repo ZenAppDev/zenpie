@@ -107,6 +107,8 @@ pub enum OrreryHeroEvent {
     AgentHovered(Option<String>),
     /// 点击 II/III 环上的工具星点。
     ToolClicked(String),
+    /// 点击展开态左下角真实调用记录行（携带 `request_id`，用于打开请求记录抽屉并展开该条）。
+    CallRecordClicked(String),
     /// 镜头姿态切换（展开 ↔ 操作）。
     PoseChanged(CameraPose),
 }
@@ -273,6 +275,16 @@ struct CachedBreathingVeil {
     rebuild_count: usize,
 }
 
+/// 展开态左下角可点击调用日志行的局部命中矩形（画布局部像素坐标系）。
+#[derive(Debug, Clone, PartialEq)]
+struct CallRowHitRegion {
+    request_id: String,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
 /// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵布局、离屏底图、呼吸光罩与排版缓存）。
 struct CanvasSharedState {
     dot_grid: CachedBaseDotGrid,
@@ -286,6 +298,8 @@ struct CanvasSharedState {
     last_bounds: Bounds<Pixels>,
     last_hit_regions: Vec<HitRegion>,
     last_hovered_target: Option<HitTarget>,
+    last_call_hit_regions: Vec<CallRowHitRegion>,
+    last_hovered_call_id: Option<String>,
     last_viewport_width: f64,
 }
 
@@ -303,6 +317,8 @@ impl Default for CanvasSharedState {
             last_bounds: Bounds::default(),
             last_hit_regions: Vec::new(),
             last_hovered_target: None,
+            last_call_hit_regions: Vec::new(),
+            last_hovered_call_id: None,
             last_viewport_width: 1200.0,
         }
     }
@@ -328,6 +344,7 @@ struct GaugeSnapshot {
     labels_opacity: f64,
     recent_calls: Vec<OrreryCallRecord>,
     hovered_target: Option<HitTarget>,
+    hovered_call_id: Option<String>,
 }
 
 /// 天体仪 Hero GPUI 视图实体（`Entity<OrreryHeroView>`）。
@@ -346,6 +363,7 @@ pub struct OrreryHeroView {
     recent_calls: Vec<OrreryCallRecord>,
     last_scene_input: Option<OrrerySceneInput>,
     hovered_target: Option<HitTarget>,
+    hovered_call_id: Option<String>,
     hover_changed_at: Option<Instant>,
     last_interaction_at: Option<Instant>,
     reduced_motion_override: Option<bool>,
@@ -360,6 +378,7 @@ pub struct OrreryHeroView {
     on_agent_click: Option<StringCallback>,
     on_agent_hover: Option<HoverAgentCallback>,
     on_tool_click: Option<StringCallback>,
+    on_call_record_click: Option<StringCallback>,
     on_pose_change: Option<PoseCallback>,
 }
 
@@ -409,6 +428,7 @@ impl OrreryHeroView {
             recent_calls: Vec::new(),
             last_scene_input: None,
             hovered_target: None,
+            hovered_call_id: None,
             hover_changed_at: None,
             last_interaction_at: None,
             reduced_motion_override: override_flag,
@@ -423,6 +443,7 @@ impl OrreryHeroView {
             on_agent_click: None,
             on_agent_hover: None,
             on_tool_click: None,
+            on_call_record_click: None,
             on_pose_change: None,
         }
     }
@@ -467,6 +488,16 @@ impl OrreryHeroView {
         self
     }
 
+    /// 构造阶段绑定点击展开态左下角调用记录行回调（传入 `request_id`）。
+    #[must_use]
+    pub fn on_call_record_click(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_call_record_click = Some(Rc::new(handler));
+        self
+    }
+
     /// 构造阶段绑定镜头姿态切换回调。
     #[must_use]
     pub fn on_pose_change(
@@ -493,6 +524,14 @@ impl OrreryHeroView {
         handler: impl Fn(Option<&str>, &mut Window, &mut App) + 'static,
     ) {
         self.on_agent_hover = Some(Rc::new(handler));
+    }
+
+    /// 运行期替换点击调用记录行回调。
+    pub fn set_on_call_record_click(
+        &mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_call_record_click = Some(Rc::new(handler));
     }
 
     /// 运行期替换姿态切换回调。
@@ -898,6 +937,25 @@ impl OrreryHeroView {
         self.shared.borrow().last_hit_regions.clone()
     }
 
+    /// 最近一帧记录的左下角调用记录行命中区域快照（`(request_id, 画布局部 Bounds)`）。
+    #[must_use]
+    pub fn last_call_hit_regions(&self) -> Vec<(String, Bounds<Pixels>)> {
+        self.shared
+            .borrow()
+            .last_call_hit_regions
+            .iter()
+            .map(|r| {
+                (
+                    r.request_id.clone(),
+                    Bounds::new(
+                        point(px(r.x0 as f32), px(r.y0 as f32)),
+                        size(px((r.x1 - r.x0) as f32), px((r.y1 - r.y0) as f32)),
+                    ),
+                )
+            })
+            .collect()
+    }
+
     /// 只读访问底层数学仿真引擎。
     #[must_use]
     pub fn simulation(&self) -> &OrrerySimulation {
@@ -1095,6 +1153,31 @@ impl OrreryHeroView {
         }
     }
 
+    fn handle_call_record_click(
+        &mut self,
+        request_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.record_interaction();
+        cx.emit(OrreryHeroEvent::CallRecordClicked(request_id.clone()));
+        if let Some(cb) = self.on_call_record_click.clone() {
+            cb(&request_id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_hovered_call_id(&mut self, next: Option<String>, cx: &mut Context<Self>) {
+        if self.hovered_call_id == next {
+            return;
+        }
+        self.hovered_call_id = next.clone();
+        self.shared.borrow_mut().last_hovered_call_id = next;
+        self.hover_changed_at = Some(Instant::now());
+        self.record_interaction();
+        cx.notify();
+    }
+
     fn set_hovered_target(
         &mut self,
         next: Option<HitTarget>,
@@ -1256,6 +1339,7 @@ impl Render for OrreryHeroView {
                             labels_opacity: prepaint.frame.labels_opacity,
                             recent_calls: view.recent_calls.clone(),
                             hovered_target: view.hovered_target.clone(),
+                            hovered_call_id: view.hovered_call_id.clone(),
                         }
                     };
 
@@ -1429,6 +1513,7 @@ impl Render for OrreryHeroView {
                         &tokens,
                         &fonts,
                         &mut state.text_cache,
+                        &mut state.last_call_hit_regions,
                         window,
                         cx,
                     );
@@ -1452,22 +1537,40 @@ impl Render for OrreryHeroView {
                             return;
                         }
                         let mut state = shared_move.borrow_mut();
-                        let hit = if hitbox_move.is_hovered(window) {
+                        let (hit, call_hit) = if hitbox_move.is_hovered(window) {
                             let local = Vec2::new(
                                 f64::from(event.position.x - state.last_bounds.origin.x),
                                 f64::from(event.position.y - state.last_bounds.origin.y),
                             );
-                            hit_test_regions(&state.last_hit_regions, local)
+                            let call_hit = hit_test_call_rows(&state.last_call_hit_regions, local);
+                            let target_hit = if call_hit.is_some() {
+                                None
+                            } else {
+                                hit_test_regions(&state.last_hit_regions, local)
+                            };
+                            (target_hit, call_hit)
                         } else {
-                            None
+                            (None, None)
                         };
-                        if state.last_hovered_target == hit {
+                        let target_changed = state.last_hovered_target != hit;
+                        let call_changed = state.last_hovered_call_id != call_hit;
+                        if !target_changed && !call_changed {
                             return;
                         }
-                        state.last_hovered_target = hit.clone();
+                        if target_changed {
+                            state.last_hovered_target = hit.clone();
+                        }
+                        if call_changed {
+                            state.last_hovered_call_id = call_hit.clone();
+                        }
                         drop(state);
                         let _ = weak_for_move.update(cx, |this, cx| {
-                            this.set_hovered_target(hit, window, cx);
+                            if target_changed {
+                                this.set_hovered_target(hit, window, cx);
+                            }
+                            if call_changed {
+                                this.set_hovered_call_id(call_hit, cx);
+                            }
                         });
                     });
 
@@ -1480,15 +1583,26 @@ impl Render for OrreryHeroView {
                         {
                             return;
                         }
-                        let hit = {
+                        let (call_hit, target_hit) = {
                             let state = shared_click.borrow();
                             let local = Vec2::new(
                                 f64::from(event.position.x - state.last_bounds.origin.x),
                                 f64::from(event.position.y - state.last_bounds.origin.y),
                             );
-                            hit_test_regions(&state.last_hit_regions, local)
+                            let call_hit = hit_test_call_rows(&state.last_call_hit_regions, local);
+                            let target_hit = if call_hit.is_some() {
+                                None
+                            } else {
+                                hit_test_regions(&state.last_hit_regions, local)
+                            };
+                            (call_hit, target_hit)
                         };
-                        if let Some(target) = hit {
+                        if let Some(request_id) = call_hit {
+                            let _ = weak_for_click.update(cx, |this, cx| {
+                                this.handle_call_record_click(request_id, window, cx);
+                            });
+                            cx.stop_propagation();
+                        } else if let Some(target) = target_hit {
                             let _ = weak_for_click.update(cx, |this, cx| {
                                 this.handle_hit_click(target, window, cx);
                             });
@@ -1643,6 +1757,13 @@ fn square_bounds_centered(origin: Point<Pixels>, center: Vec2, side_px: f64) -> 
         ),
         size(px(side), px(side)),
     )
+}
+
+fn hit_test_call_rows(regions: &[CallRowHitRegion], pt: Vec2) -> Option<String> {
+    regions
+        .iter()
+        .find(|r| pt.x >= r.x0 && pt.x <= r.x1 && pt.y >= r.y0 && pt.y <= r.y1)
+        .map(|r| r.request_id.clone())
 }
 
 fn hit_test_regions(regions: &[HitRegion], pt: Vec2) -> Option<HitTarget> {
@@ -3998,9 +4119,11 @@ fn paint_tps_gauge(
     tokens: &DesignTokens,
     fonts: &FontFamilies,
     text_cache: &mut ShapedTextCache,
+    call_hit_regions: &mut Vec<CallRowHitRegion>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    call_hit_regions.clear();
     let c = &tokens.colors;
     let origin = bounds.origin;
     let m = gauge.morph_m.clamp(0.0, 1.0);
@@ -4195,11 +4318,37 @@ fn paint_tps_gauge(
         let col_ms_right_x = left_x + 288.0;
 
         for (ix, rec) in gauge.recent_calls.iter().take(count).enumerate() {
-            let row_fade = base_fade * ROW_OPACITIES.get(ix).copied().unwrap_or(0.34);
+            let is_hovered = gauge.hovered_call_id.as_deref() == Some(rec.id.as_ref());
+            let row_fade = if is_hovered {
+                base_fade
+            } else {
+                base_fade * ROW_OPACITIES.get(ix).copied().unwrap_or(0.34)
+            };
             if row_fade <= 0.01 {
                 continue;
             }
             let y = start_y + (ix as f64) * row_h;
+            let hit_x0 = (left_x - 6.0).max(0.0);
+            let hit_x1 = col_ms_right_x + 6.0;
+            let hit_y0 = y - 2.0;
+            let hit_y1 = y + row_h - 2.0;
+            call_hit_regions.push(CallRowHitRegion {
+                request_id: rec.id.to_string(),
+                x0: hit_x0,
+                y0: hit_y0,
+                x1: hit_x1,
+                y1: hit_y1,
+            });
+            if is_hovered {
+                let hover_rect = Bounds::new(
+                    point(origin.x + px(hit_x0 as f32), origin.y + px(hit_y0 as f32)),
+                    size(px((hit_x1 - hit_x0) as f32), px((hit_y1 - hit_y0) as f32)),
+                );
+                window.paint_quad(
+                    fill(hover_rect, c.hover.alpha(c.hover.a * base_fade))
+                        .corner_radii(Corners::all(tokens.radius.sm)),
+                );
+            }
 
             // Col 1: HH:MM:SS
             let ts_str = rec.timestamp.as_deref().unwrap_or("—");
@@ -6032,5 +6181,92 @@ mod tests {
             assert_eq!(window.simulate_next_frame(cx), 0);
         })
         .expect("verify unfocused 0fps sleep");
+    }
+
+    #[gpui_kit::test]
+    async fn clicking_call_feed_row_emits_call_record_clicked_event_and_callback(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{WindowBounds, WindowOptions};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+        });
+
+        let callback_ids: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let cb_ids_clone = callback_ids.clone();
+        let (handle, hero) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1080.0), px(400.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_window, cx| {
+                        cx.new(|cx| {
+                            OrreryHeroView::with_reduced_motion(true, cx).on_call_record_click(
+                                move |req_id, _, _| {
+                                    cb_ids_clone.borrow_mut().push(req_id.to_string());
+                                },
+                            )
+                        })
+                    },
+                )
+            })
+            .await
+            .expect("open orrery call feed click window");
+
+        let emitted_ids: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let emitted_clone = emitted_ids.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&hero, move |_, ev: &OrreryHeroEvent, _| {
+                if let OrreryHeroEvent::CallRecordClicked(id) = ev {
+                    emitted_clone.borrow_mut().push(id.clone());
+                }
+            })
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            hero.update(cx, |h, cx| {
+                h.complete_startup(cx);
+                h.set_recent_calls(
+                    vec![
+                        OrreryCallRecord::new(
+                            "req_orrery_click_01",
+                            "Claude Code",
+                            "claude-opus-4-6",
+                            142,
+                            NodeStatus::Neutral,
+                        )
+                        .with_timestamp("12:34:56"),
+                    ],
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+
+            let hit_regions = hero.read(cx).last_call_hit_regions();
+            assert_eq!(hit_regions.len(), 1);
+            assert_eq!(hit_regions[0].0, "req_orrery_click_01");
+            window.click_at("orrery-hero", hit_regions[0].1.center(), cx);
+            window.render_frame(cx);
+        })
+        .expect("click call feed row in expanded orrery");
+
+        assert_eq!(
+            emitted_ids.borrow().as_slice(),
+            &["req_orrery_click_01".to_string()]
+        );
+        assert_eq!(
+            callback_ids.borrow().as_slice(),
+            &["req_orrery_click_01".to_string()]
+        );
     }
 }

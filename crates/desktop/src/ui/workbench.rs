@@ -45,6 +45,7 @@ use zenpie_api::{LoadMode, ModelPolicyDto, PoolStatus};
 
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::demo::{AssignmentSyncState, DemoAgent};
+use crate::federation::TraceRow;
 use crate::icons::{ZENPIE_MARK_ICON, agent_icon_path, provider_icon_path, tool_icon_path};
 use crate::matrix::{Capability, MatrixRow, SEARCH_TOOLS};
 use crate::orrery::math::NodeStatus;
@@ -53,12 +54,13 @@ use crate::tokens::px_to_rems;
 use crate::ui::components::{
     CheckboxGridCell, DetailDrawer, FilterInput, KeySegmentState, MeterSegments,
     OverflowTooltipText, POPOVER_SLIDE_OFFSET_PX, ScrollEdgeFade, SegmentItem, SegmentedUnderline,
-    ZpButton, ZpButtonVariant, compact_latency_ms, crisp_exit_easing, opacity_leads_motion,
-    smart_truncate_path, smooth_hover_progress, smooth_lerp_hsla, strip_model_display_noise,
-    use_smooth_hover,
+    StatusTone, ZpButton, ZpButtonVariant, ZpCheckbox, compact_latency_ms, crisp_exit_easing,
+    opacity_leads_motion, smart_truncate_path, smooth_hover_progress, smooth_lerp_hsla,
+    strip_model_display_noise, use_smooth_hover,
 };
+use crate::ui::orrery_hero::{OrreryHeroEvent, OrreryHeroView};
 use crate::ui::shell::NavTab;
-use crate::ui::state::{DesktopModel, DesktopStore};
+use crate::ui::state::{DesktopModel, DesktopStore, TraceFilter};
 use crate::ui::sync_modal::SyncDiffModal;
 
 const WORKBENCH_KEY_CONTEXT: &str = "ZenPieWorkbench";
@@ -72,8 +74,14 @@ const HERO_COLLAPSE_SCROLL_THRESHOLD_PX: f32 = 12.0;
 /// 悬浮模型选择器估算总高度（38px 搜索栏 + 224px 列表体 + 12px 间距余量），用于上下自动翻转。
 const MODEL_PICKER_FLIP_HEIGHT_PX: f32 = 274.0;
 
-/// 悬浮策略面板估算总高度，用于上下自动翻转。
-const POLICY_POPOVER_FLIP_HEIGHT_PX: f32 = 120.0;
+/// 悬浮策略面板估算总高度（含 4 维度同步开关、上下文上限、思考强度与全局规则入口），用于上下自动翻转。
+const POLICY_POPOVER_FLIP_HEIGHT_PX: f32 = 300.0;
+
+/// 远程节点在模型选择器快筛轨中的前缀标识。
+const REMOTE_PROVIDER_PREFIX: &str = "peer:";
+
+/// 备用模型默认自动档位文案（同名模型自动跨供应商故障转移）。
+const AUTO_BACKUP_MODEL_LABEL: &str = "自动（同名跨供应商）";
 
 /// 模型选择器单行高度 + 间距（34px + 2px），用于键盘导航跟随滚动。
 const MODEL_PICKER_ROW_PITCH_PX: f32 = 36.0;
@@ -360,12 +368,15 @@ fn filter_tool_row_indices(
         .collect()
 }
 
-/// 列出可供当前 Agent 选用的全部路由模型（保持路由器顺序，去重）。
+/// 列出可供当前 Agent 选用的全部路由模型（保持路由器顺序，去重，跳过工作台自动维护的主备托管路由组）。
 pub fn available_models_for_agent(model: &DesktopModel) -> Vec<String> {
     let mut models = Vec::new();
     let push_unique = |list: &mut Vec<String>, id: &str| {
         let trimmed = id.trim();
-        if !trimmed.is_empty() && !list.iter().any(|existing| existing == trimmed) {
+        if !trimmed.is_empty()
+            && !DesktopModel::is_managed_agent_route_name(trimmed)
+            && !list.iter().any(|existing| existing == trimmed)
+        {
             list.push(trimmed.to_string());
         }
     };
@@ -378,6 +389,9 @@ pub fn available_models_for_agent(model: &DesktopModel) -> Vec<String> {
     }
     for alias in model.router_config().aliases.keys() {
         push_unique(&mut models, alias);
+    }
+    for item in model.detailed_models() {
+        push_unique(&mut models, &item.id);
     }
     for provider in &model.provider_models().providers {
         for item in &provider.models {
@@ -394,10 +408,12 @@ pub fn available_models_for_agent(model: &DesktopModel) -> Vec<String> {
 pub struct ModelPickerOption {
     /// 原始模型 ID（写回路由策略时的精确值）。
     pub slug: String,
-    /// 归属主供应商 / 密钥池标识（用于左侧快筛轨过滤与单色图标）。
+    /// 归属主供应商 / 密钥池标识（远程节点模型形如 `"peer:<peer_id>"`）。
     pub provider_id: String,
-    /// 供应商可读名称（用于关键词检索与提示）。
+    /// 供应商可读名称或远程节点名（用于关键词检索与提示）。
     pub provider_label: String,
+    /// 若该模型来自远程节点（`<peer_id>/<model>`），记录单色展示用的远程节点名。
+    pub remote_node: Option<String>,
     /// 真实测活 / 追踪首字延迟（毫秒，绝不臆造假延迟）。
     pub latency_ms: Option<u32>,
 }
@@ -405,10 +421,12 @@ pub struct ModelPickerOption {
 /// 模型选择器左侧供应商图标快筛轨条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPickerProviderItem {
-    /// 供应商 / 密钥池标识。
+    /// 供应商 / 密钥池标识（远程节点为 `"peer:<peer_id>"`）。
     pub id: String,
     /// 悬停展示名。
     pub label: String,
+    /// 是否为远程节点（渲染单色服务器图标）。
+    pub is_remote: bool,
 }
 
 fn infer_provider_id_for_model(model: &DesktopModel, slug: &str) -> String {
@@ -541,25 +559,36 @@ pub fn model_picker_latency_ms(model: &DesktopModel, slug: &str, provider_id: &s
     None
 }
 
-/// 构建悬浮模型选择器全部候选模型（含供应商归属与真实延迟）。
+/// 构建悬浮模型选择器全部候选模型（含供应商归属、远程节点标识与真实延迟）。
 pub fn available_model_options(model: &DesktopModel) -> Vec<ModelPickerOption> {
     available_models_for_agent(model)
         .into_iter()
         .map(|slug| {
-            let provider_id = infer_provider_id_for_model(model, &slug);
-            let provider_label = model.pool_label(&provider_id);
+            let remote_node = model.remote_node_for_model(&slug);
+            let (provider_id, provider_label) = match &remote_node {
+                Some(peer_id) => (
+                    format!("{REMOTE_PROVIDER_PREFIX}{peer_id}"),
+                    peer_id.clone(),
+                ),
+                None => {
+                    let pid = infer_provider_id_for_model(model, &slug);
+                    let label = model.pool_label(&pid);
+                    (pid, label)
+                }
+            };
             let latency_ms = model_picker_latency_ms(model, &slug, &provider_id);
             ModelPickerOption {
                 slug,
                 provider_id,
                 provider_label,
+                remote_node,
                 latency_ms,
             }
         })
         .collect()
 }
 
-/// 派生悬浮模型选择器左侧 `42px` 供应商快筛轨列表（按密钥池顺序去重）。
+/// 派生悬浮模型选择器左侧 `42px` 供应商图标快筛轨列表（按密钥池顺序去重，附远程节点项）。
 pub fn model_picker_providers(
     model: &DesktopModel,
     options: &[ModelPickerOption],
@@ -572,9 +601,16 @@ pub fn model_picker_providers(
         if !options.iter().any(|opt| opt.provider_id == id) {
             return;
         }
+        let is_remote = id.starts_with(REMOTE_PROVIDER_PREFIX);
+        let label = if let Some(peer_id) = id.strip_prefix(REMOTE_PROVIDER_PREFIX) {
+            peer_id.to_string()
+        } else {
+            model.pool_label(id)
+        };
         providers.push(ModelPickerProviderItem {
             id: id.to_string(),
-            label: model.pool_label(id),
+            label,
+            is_remote,
         });
     };
 
@@ -743,9 +779,7 @@ struct PrimaryPoolData {
 
 #[derive(Debug, Clone)]
 struct FallbackPoolData {
-    pool_id: String,
     display: String,
-    tooltip: SharedString,
 }
 
 #[derive(Debug, Clone)]
@@ -754,19 +788,33 @@ struct RoutingStripData {
     active_model_display: String,
     active_model_full: String,
     model_icon_source: String,
+    primary_remote_node: Option<String>,
     primary_pool: Option<PrimaryPoolData>,
     fallback_pool: Option<FallbackPoolData>,
+    backup_model: Option<String>,
+    backup_model_display: String,
+    backup_model_full: String,
+    backup_icon_source: Option<String>,
+    backup_remote_node: Option<String>,
     has_policy_override: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PickerEntry {
     InheritDefault { label: String },
+    AutoBackup { label: String },
     Model(ModelPickerOption),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelPickerTarget {
+    Primary,
+    Backup,
 }
 
 #[derive(Debug, Clone)]
 struct ModelPickerData {
+    target: ModelPickerTarget,
     plugin_id: String,
     current_override: Option<String>,
     providers: Vec<ModelPickerProviderItem>,
@@ -777,10 +825,18 @@ struct ModelPickerData {
 #[derive(Debug, Clone)]
 struct PolicyPanelData {
     agent_id: String,
+    plugin_id: String,
+    sync_models: bool,
+    sync_mcp: bool,
+    sync_skills: bool,
+    sync_rules: bool,
+    skills_unsupported_reason: Option<String>,
     cap_items: Vec<SegmentItem>,
     active_cap_id: SharedString,
     effort_items: Vec<SegmentItem>,
     active_effort_id: SharedString,
+    global_rules_exists: bool,
+    global_rules_bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -790,10 +846,21 @@ struct GlobalRulesDrawerData {
     bytes: usize,
 }
 
+#[derive(Debug, Clone)]
+struct TraceDrawerData {
+    filter: TraceFilter,
+    all_count: usize,
+    error_count: usize,
+    fallback_count: usize,
+    rows: Vec<TraceRow>,
+    expanded_id: Option<String>,
+}
+
 struct SelectedAgentSnapshot {
     header: DetailHeaderData,
     routing: RoutingStripData,
     model_picker: Option<ModelPickerData>,
+    backup_picker: Option<ModelPickerData>,
     policy_panel: Option<PolicyPanelData>,
     assigned_count: usize,
     eligible_count: usize,
@@ -803,9 +870,14 @@ struct SelectedAgentSnapshot {
 
 struct WorkbenchRenderSnapshot {
     is_demo: bool,
+    agents_probed: bool,
+    total_key_count: usize,
     sidebar_rows: Vec<SidebarAgentRowData>,
     selected: Option<SelectedAgentSnapshot>,
     global_rules: Option<GlobalRulesDrawerData>,
+    trace_drawer: Option<TraceDrawerData>,
+    trace_drawer_open: bool,
+    trace_error_count: usize,
 }
 
 fn build_picker_entries(
@@ -833,6 +905,45 @@ fn build_picker_entries(
     entries
 }
 
+fn build_backup_picker_entries(
+    active_primary: Option<&str>,
+    filtered_models: Vec<ModelPickerOption>,
+    provider_filter: Option<&str>,
+    query: &str,
+) -> Vec<PickerEntry> {
+    let mut entries = Vec::with_capacity(filtered_models.len() + 1);
+    let needle = query.trim().to_ascii_lowercase();
+    let show_auto = provider_filter.is_none()
+        && (needle.is_empty()
+            || "自动".contains(&needle)
+            || "同名".contains(&needle)
+            || "跨供应商".contains(&needle)
+            || "auto".contains(&needle));
+    if show_auto {
+        entries.push(PickerEntry::AutoBackup {
+            label: AUTO_BACKUP_MODEL_LABEL.to_string(),
+        });
+    }
+    for opt in filtered_models {
+        if active_primary.is_some_and(|p| p == opt.slug) {
+            continue;
+        }
+        entries.push(PickerEntry::Model(opt));
+    }
+    entries
+}
+
+/// 剥离远程节点前缀 `<peer_id>/` 仅保留简洁模型名（节点名由紧邻的单色服务器图标 + mono 节点名呈现）。
+fn strip_remote_node_prefix(slug: &str, remote_node: Option<&str>) -> String {
+    if let Some(peer_id) = remote_node
+        && let Some(rest) = slug.strip_prefix(&format!("{peer_id}/"))
+        && !rest.trim().is_empty()
+    {
+        return rest.to_string();
+    }
+    slug.to_string()
+}
+
 impl WorkbenchRenderSnapshot {
     #[allow(
         clippy::too_many_arguments,
@@ -845,12 +956,20 @@ impl WorkbenchRenderSnapshot {
         model_picker_open: bool,
         model_picker_provider: Option<&str>,
         model_picker_query: &str,
+        backup_picker_open: bool,
+        backup_picker_provider: Option<&str>,
+        backup_picker_query: &str,
         policy_panel_open: bool,
         rules_panel_visible: bool,
+        trace_search_query: &str,
     ) -> Self {
         let is_demo = model.is_demo();
+        let agents_probed = model.is_agents_probed();
+        let total_key_count = model.total_configured_key_count();
         let selected_id = model.selected_agent_id.as_deref();
         let default_route = model.router_config().default_route.as_deref();
+        let (trace_all_count, trace_error_count, trace_fallback_count) = model.trace_counts();
+        let trace_drawer_open = model.is_trace_drawer_open();
 
         let sidebar_rows: Vec<SidebarAgentRowData> = model
             .agents()
@@ -964,6 +1083,8 @@ impl WorkbenchRenderSnapshot {
             };
 
             let active_model = agent.policy.default_model.as_deref().or(default_route);
+            let primary_remote_node =
+                active_model.and_then(|slug| model.remote_node_for_model(slug));
             let pools = active_pools_for_agent(model, agent);
             let primary_pool_ref = pools.first().copied();
             let fallback_pools = if pools.len() > 1 { &pools[1..] } else { &[] };
@@ -974,11 +1095,47 @@ impl WorkbenchRenderSnapshot {
                 .unwrap_or("provider")
                 .to_string();
             let (active_model_display, active_model_full) = match active_model {
-                Some(raw) => (
-                    strip_model_display_noise(raw, primary_pool_ref.map(|p| p.pool.as_str())),
-                    raw.to_string(),
-                ),
+                Some(raw) => {
+                    let display = if primary_remote_node.is_some() {
+                        strip_remote_node_prefix(raw, primary_remote_node.as_deref())
+                    } else {
+                        strip_model_display_noise(raw, primary_pool_ref.map(|p| p.pool.as_str()))
+                    };
+                    (display, raw.to_string())
+                }
                 None => ("未指定路由".to_string(), "未指定路由".to_string()),
+            };
+
+            let backup_model = agent
+                .policy
+                .backup_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let backup_remote_node = backup_model
+                .as_deref()
+                .and_then(|slug| model.remote_node_for_model(slug));
+            let backup_icon_source = backup_model.as_deref().map(|slug| {
+                if backup_remote_node.is_some() {
+                    slug.to_string()
+                } else {
+                    infer_provider_id_for_model(model, slug)
+                }
+            });
+            let (backup_model_display, backup_model_full) = match backup_model.as_deref() {
+                Some(raw) => {
+                    let display = if backup_remote_node.is_some() {
+                        strip_remote_node_prefix(raw, backup_remote_node.as_deref())
+                    } else {
+                        strip_model_display_noise(raw, backup_icon_source.as_deref())
+                    };
+                    (display, raw.to_string())
+                }
+                None => (
+                    AUTO_BACKUP_MODEL_LABEL.to_string(),
+                    AUTO_BACKUP_MODEL_LABEL.to_string(),
+                ),
             };
 
             let primary_pool = primary_pool_ref.map(|pool| {
@@ -1013,19 +1170,25 @@ impl WorkbenchRenderSnapshot {
                 let display = if extra_count > 0 {
                     format!("{fb_label} +{extra_count}")
                 } else {
-                    fb_label.clone()
+                    fb_label
                 };
-                FallbackPoolData {
-                    pool_id: fb.pool.clone(),
-                    display,
-                    tooltip: SharedString::from(format!("在模型页查看备用池 {fb_label}")),
-                }
+                FallbackPoolData { display }
             });
 
             let model_policy = model.model_policy();
-            let has_policy_override = model_policy
-                .per_agent_max_context_tokens
-                .contains_key(&agent.agent_id)
+            let skills_eligibility =
+                model
+                    .eligibility()
+                    .check(&agent.agent_id, Capability::Skills, "default");
+            let skills_unsupported_reason = skills_eligibility.reason().map(str::to_string);
+            let has_sync_dim_override = !agent.policy.sync_models
+                || !agent.policy.sync_mcp
+                || !agent.policy.sync_rules
+                || (skills_eligibility.is_eligible() && !agent.policy.sync_skills);
+            let has_policy_override = has_sync_dim_override
+                || model_policy
+                    .per_agent_max_context_tokens
+                    .contains_key(&agent.agent_id)
                 || model_policy
                     .per_agent_reasoning_effort
                     .contains_key(&agent.agent_id);
@@ -1035,8 +1198,14 @@ impl WorkbenchRenderSnapshot {
                 active_model_display,
                 active_model_full,
                 model_icon_source,
+                primary_remote_node,
                 primary_pool,
                 fallback_pool,
+                backup_model,
+                backup_model_display,
+                backup_model_full,
+                backup_icon_source,
+                backup_remote_node,
                 has_policy_override,
             };
 
@@ -1054,8 +1223,34 @@ impl WorkbenchRenderSnapshot {
                     model_picker_query,
                 );
                 Some(ModelPickerData {
+                    target: ModelPickerTarget::Primary,
                     plugin_id: agent.plugin_id.clone(),
                     current_override: agent.policy.default_model.clone(),
+                    providers,
+                    entries,
+                    provider_filter_active: effective_provider.is_some(),
+                })
+            } else {
+                None
+            };
+
+            let backup_picker = if backup_picker_open {
+                let all_options = available_model_options(model);
+                let providers = model_picker_providers(model, &all_options);
+                let effective_provider =
+                    backup_picker_provider.filter(|pid| providers.iter().any(|p| p.id == *pid));
+                let filtered_models =
+                    filter_model_options(&all_options, effective_provider, backup_picker_query);
+                let entries = build_backup_picker_entries(
+                    active_model,
+                    filtered_models,
+                    effective_provider,
+                    backup_picker_query,
+                );
+                Some(ModelPickerData {
+                    target: ModelPickerTarget::Backup,
+                    plugin_id: agent.plugin_id.clone(),
+                    current_override: agent.policy.backup_model.clone(),
                     providers,
                     entries,
                     provider_filter_active: effective_provider.is_some(),
@@ -1120,12 +1315,21 @@ impl WorkbenchRenderSnapshot {
                     ));
                 }
 
+                let rules_snapshot = model.global_rules();
                 Some(PolicyPanelData {
                     agent_id: agent.agent_id.clone(),
+                    plugin_id: agent.plugin_id.clone(),
+                    sync_models: agent.policy.sync_models,
+                    sync_mcp: agent.policy.sync_mcp,
+                    sync_skills: agent.policy.sync_skills,
+                    sync_rules: agent.policy.sync_rules,
+                    skills_unsupported_reason,
                     cap_items,
                     active_cap_id,
                     effort_items,
                     active_effort_id,
+                    global_rules_exists: rules_snapshot.exists,
+                    global_rules_bytes: rules_snapshot.bytes,
                 })
             } else {
                 None
@@ -1157,6 +1361,7 @@ impl WorkbenchRenderSnapshot {
                 header,
                 routing,
                 model_picker,
+                backup_picker,
                 policy_panel,
                 assigned_count,
                 eligible_count,
@@ -1176,11 +1381,34 @@ impl WorkbenchRenderSnapshot {
             None
         };
 
+        let trace_drawer = if trace_drawer_open {
+            let rows: Vec<TraceRow> = model
+                .filtered_trace_rows(trace_search_query)
+                .into_iter()
+                .cloned()
+                .collect();
+            Some(TraceDrawerData {
+                filter: model.trace_filter(),
+                all_count: trace_all_count,
+                error_count: trace_error_count,
+                fallback_count: trace_fallback_count,
+                rows,
+                expanded_id: model.expanded_trace_id().map(str::to_string),
+            })
+        } else {
+            None
+        };
+
         Self {
             is_demo,
+            agents_probed,
+            total_key_count,
             sidebar_rows,
             selected,
             global_rules,
+            trace_drawer,
+            trace_drawer_open,
+            trace_error_count,
         }
     }
 }
@@ -1315,11 +1543,19 @@ pub struct WorkbenchView {
     model_picker_scroll_handle: ScrollHandle,
     model_picker_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     model_picker_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    backup_picker_open: bool,
+    backup_picker_search: Entity<InputState>,
+    backup_picker_provider: Option<String>,
+    backup_picker_highlighted_ix: usize,
+    backup_picker_scroll_handle: ScrollHandle,
+    backup_picker_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    backup_picker_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     policy_panel_open: bool,
     policy_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     policy_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     rules_panel_open: bool,
     global_rules_editor: Entity<TextareaState>,
+    trace_search_input: Entity<InputState>,
     focus_handle: FocusHandle,
     render_sync_modal: bool,
     _subscriptions: Vec<Subscription>,
@@ -1332,6 +1568,8 @@ impl fmt::Debug for WorkbenchView {
             .field("hovered_agent_id", &self.hovered_agent_id)
             .field("model_picker_open", &self.model_picker_open)
             .field("model_picker_provider", &self.model_picker_provider)
+            .field("backup_picker_open", &self.backup_picker_open)
+            .field("backup_picker_provider", &self.backup_picker_provider)
             .field("policy_panel_open", &self.policy_panel_open)
             .field("rules_panel_open", &self.rules_panel_open)
             .field("render_sync_modal", &self.render_sync_modal)
@@ -1352,6 +1590,10 @@ impl WorkbenchView {
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选能力"));
         let model_picker_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型或供应商"));
+        let backup_picker_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索备用模型或远程节点"));
+        let trace_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型、Agent 或错误"));
         let initial_rules_content = store.read(cx).model().global_rules().content.clone();
         let global_rules_editor = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
@@ -1394,6 +1636,20 @@ impl WorkbenchView {
                 }
             },
         );
+        let backup_search_obs = cx.observe(&backup_picker_search, |this, _, cx| {
+            this.backup_picker_highlighted_ix = 0;
+            cx.notify();
+        });
+        let backup_search_ev = cx.subscribe_in(
+            &backup_picker_search,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) && this.backup_picker_open {
+                    this.confirm_backup_picker_selection(window, cx);
+                }
+            },
+        );
+        let trace_search_obs = cx.observe(&trace_search_input, |_, _, cx| cx.notify());
 
         Self {
             store,
@@ -1413,11 +1669,19 @@ impl WorkbenchView {
             model_picker_scroll_handle: ScrollHandle::new(),
             model_picker_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
             model_picker_last_bounds: Rc::new(Cell::new(None)),
+            backup_picker_open: false,
+            backup_picker_search,
+            backup_picker_provider: None,
+            backup_picker_highlighted_ix: 0,
+            backup_picker_scroll_handle: ScrollHandle::new(),
+            backup_picker_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            backup_picker_last_bounds: Rc::new(Cell::new(None)),
             policy_panel_open: false,
             policy_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
             policy_last_bounds: Rc::new(Cell::new(None)),
             rules_panel_open: false,
             global_rules_editor,
+            trace_search_input,
             focus_handle,
             render_sync_modal: true,
             _subscriptions: vec![
@@ -1426,8 +1690,21 @@ impl WorkbenchView {
                 filter_ev_sub,
                 picker_search_obs,
                 picker_search_ev,
+                backup_search_obs,
+                backup_search_ev,
+                trace_search_obs,
             ],
         }
+    }
+
+    /// 绑定上方天体仪 `OrreryHeroView`：点击天体仪底部真实调用记录行时，直接打开工作台「请求记录」抽屉并展开对应请求。
+    pub fn bind_orrery(&mut self, orrery: &Entity<OrreryHeroView>, cx: &mut Context<Self>) {
+        let sub = cx.subscribe(orrery, |this, _, ev: &OrreryHeroEvent, cx| {
+            if let OrreryHeroEvent::CallRecordClicked(request_id) = ev {
+                this.open_trace_drawer(Some(request_id.clone()), cx);
+            }
+        });
+        self._subscriptions.push(sub);
     }
 
     /// 配置是否在本视图内嵌渲染 [`SyncDiffModal`]（默认 `true`；若外层 `AppShell` 统一挂载模态则可设为 `false`）。
@@ -1492,7 +1769,7 @@ impl WorkbenchView {
     }
 
     fn check_scroll_collapse(&mut self, cx: &mut Context<Self>) {
-        if (self.model_picker_open || self.policy_panel_open)
+        if (self.model_picker_open || self.backup_picker_open || self.policy_panel_open)
             && let Some((base_tools_y, base_sidebar_y, base_priv_x)) = self.popover_scroll_baseline
         {
             let (cur_tools_y, cur_sidebar_y, cur_priv_x) = self.current_scroll_offsets();
@@ -1538,6 +1815,7 @@ impl WorkbenchView {
     ) {
         window.focus(&self.focus_handle, cx);
         self.model_picker_open = false;
+        self.backup_picker_open = false;
         self.policy_panel_open = false;
         self.reset_tools_scroll();
         let is_demo = self.store.update(cx, |s, cx| {
@@ -1575,6 +1853,7 @@ impl WorkbenchView {
         }
         self.model_picker_open = open;
         if open {
+            self.backup_picker_open = false;
             self.policy_panel_open = false;
             self.rules_panel_open = false;
             self.model_picker_provider = None;
@@ -1585,7 +1864,7 @@ impl WorkbenchView {
             self.model_picker_highlighted_ix = self.initial_model_picker_highlight_ix(cx);
             self.popover_scroll_baseline = Some(self.current_scroll_offsets());
             cx.emit(WorkbenchEvent::RequestCollapseHero);
-        } else if !self.policy_panel_open {
+        } else if !self.policy_panel_open && !self.backup_picker_open {
             self.popover_scroll_baseline = None;
         }
         cx.notify();
@@ -1653,7 +1932,7 @@ impl WorkbenchView {
         }
         let ix = self.model_picker_highlighted_ix.min(entries.len() - 1);
         let chosen = match &entries[ix] {
-            PickerEntry::InheritDefault { .. } => None,
+            PickerEntry::InheritDefault { .. } | PickerEntry::AutoBackup { .. } => None,
             PickerEntry::Model(opt) => Some(opt.slug.clone()),
         };
         let plugin_id = self
@@ -1677,9 +1956,12 @@ impl WorkbenchView {
         self.model_picker_open = false;
         self.store.update(cx, |s, cx| {
             if let Some(cur) = s.model().find_agent(plugin_id).cloned() {
-                let mut next = cur.policy.clone();
-                next.default_model = next_model;
-                s.save_agent_sync_policy(plugin_id, next, cx);
+                s.save_agent_primary_and_backup_models(
+                    plugin_id,
+                    next_model,
+                    cur.policy.backup_model,
+                    cx,
+                );
             }
         });
         window.focus(&self.focus_handle, cx);
@@ -1694,6 +1976,144 @@ impl WorkbenchView {
         }
     }
 
+    fn set_backup_picker_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backup_picker_open == open {
+            return;
+        }
+        self.backup_picker_open = open;
+        if open {
+            self.model_picker_open = false;
+            self.policy_panel_open = false;
+            self.rules_panel_open = false;
+            self.backup_picker_provider = None;
+            self.backup_picker_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.backup_picker_scroll_handle
+                .set_offset(point(px(0.0), px(0.0)));
+            self.backup_picker_highlighted_ix = self.initial_backup_picker_highlight_ix(cx);
+            self.popover_scroll_baseline = Some(self.current_scroll_offsets());
+            cx.emit(WorkbenchEvent::RequestCollapseHero);
+        } else if !self.policy_panel_open && !self.model_picker_open {
+            self.popover_scroll_baseline = None;
+        }
+        cx.notify();
+    }
+
+    fn initial_backup_picker_highlight_ix(&self, cx: &App) -> usize {
+        let model = self.store.read(cx).model();
+        let Some(agent) = model.selected_agent() else {
+            return 0;
+        };
+        let Some(backup_slug) = agent.policy.backup_model.as_deref() else {
+            return 0;
+        };
+        let active_primary = agent
+            .policy
+            .default_model
+            .as_deref()
+            .or(model.router_config().default_route.as_deref());
+        let options = available_model_options(model);
+        let entries = build_backup_picker_entries(active_primary, options, None, "");
+        entries
+            .iter()
+            .position(|entry| matches!(entry, PickerEntry::Model(opt) if opt.slug == backup_slug))
+            .unwrap_or(0)
+    }
+
+    fn current_backup_picker_entries(&self, cx: &App) -> Vec<PickerEntry> {
+        let query = self.backup_picker_search.read(cx).value().to_string();
+        let model = self.store.read(cx).model();
+        let active_primary = model.selected_agent().and_then(|a| {
+            a.policy
+                .default_model
+                .as_deref()
+                .or(model.router_config().default_route.as_deref())
+        });
+        let all_options = available_model_options(model);
+        let providers = model_picker_providers(model, &all_options);
+        let effective_provider = self
+            .backup_picker_provider
+            .as_deref()
+            .filter(|pid| providers.iter().any(|p| p.id == *pid));
+        let filtered = filter_model_options(&all_options, effective_provider, &query);
+        build_backup_picker_entries(active_primary, filtered, effective_provider, &query)
+    }
+
+    fn move_backup_picker_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.current_backup_picker_entries(cx).len();
+        if len == 0 {
+            return;
+        }
+        let current = self.backup_picker_highlighted_ix.min(len - 1) as isize;
+        let next = (current + delta).rem_euclid(len as isize) as usize;
+        self.backup_picker_highlighted_ix = next;
+
+        let row_top = (next as f32) * MODEL_PICKER_ROW_PITCH_PX;
+        let row_bottom = row_top + MODEL_PICKER_ROW_PITCH_PX;
+        let current_scroll = -f32::from(self.backup_picker_scroll_handle.offset().y);
+        if row_top < current_scroll {
+            self.backup_picker_scroll_handle
+                .set_offset(point(px(0.0), px(-row_top)));
+        } else if row_bottom > current_scroll + MODEL_PICKER_VIEWPORT_PX {
+            self.backup_picker_scroll_handle.set_offset(point(
+                px(0.0),
+                px(-(row_bottom - MODEL_PICKER_VIEWPORT_PX).max(0.0)),
+            ));
+        }
+        cx.notify();
+    }
+
+    fn confirm_backup_picker_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.current_backup_picker_entries(cx);
+        if entries.is_empty() {
+            return;
+        }
+        let ix = self.backup_picker_highlighted_ix.min(entries.len() - 1);
+        let chosen = match &entries[ix] {
+            PickerEntry::InheritDefault { .. } | PickerEntry::AutoBackup { .. } => None,
+            PickerEntry::Model(opt) => Some(opt.slug.clone()),
+        };
+        let plugin_id = self
+            .store
+            .read(cx)
+            .model()
+            .selected_agent()
+            .map(|a| a.plugin_id.clone());
+        if let Some(plugin_id) = plugin_id {
+            self.apply_selected_backup_model(&plugin_id, chosen, window, cx);
+        }
+    }
+
+    fn apply_selected_backup_model(
+        &mut self,
+        plugin_id: &str,
+        next_backup: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.backup_picker_open = false;
+        self.store.update(cx, |s, cx| {
+            if let Some(cur) = s.model().find_agent(plugin_id).cloned() {
+                s.save_agent_primary_and_backup_models(
+                    plugin_id,
+                    cur.policy.default_model,
+                    next_backup,
+                    cx,
+                );
+            }
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_backup_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backup_picker_open {
+            self.backup_picker_open = false;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
     fn set_policy_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.policy_panel_open == open {
             return;
@@ -1701,12 +2121,25 @@ impl WorkbenchView {
         self.policy_panel_open = open;
         if open {
             self.model_picker_open = false;
+            self.backup_picker_open = false;
             self.rules_panel_open = false;
             self.popover_scroll_baseline = Some(self.current_scroll_offsets());
             cx.emit(WorkbenchEvent::RequestCollapseHero);
-        } else if !self.model_picker_open {
+        } else if !self.model_picker_open && !self.backup_picker_open {
             self.popover_scroll_baseline = None;
         }
+        cx.notify();
+    }
+
+    fn open_global_rules_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_picker_open = false;
+        self.backup_picker_open = false;
+        self.policy_panel_open = false;
+        self.store.update(cx, |s, cx| s.close_trace_drawer(cx));
+        let content = self.store.read(cx).model().global_rules().content.clone();
+        self.global_rules_editor
+            .update(cx, |editor, cx| editor.set_value(content, window, cx));
+        self.rules_panel_open = true;
         cx.notify();
     }
 
@@ -1714,12 +2147,37 @@ impl WorkbenchView {
         if self.rules_panel_open {
             self.close_global_rules_drawer(window, cx);
         } else {
-            self.model_picker_open = false;
-            self.policy_panel_open = false;
-            let content = self.store.read(cx).model().global_rules().content.clone();
-            self.global_rules_editor
-                .update(cx, |editor, cx| editor.set_value(content, window, cx));
-            self.rules_panel_open = true;
+            self.open_global_rules_drawer(window, cx);
+        }
+    }
+
+    /// 打开工作台「请求记录」468px 滑出抽屉（可选聚焦并展开指定 `request_id`）。
+    pub fn open_trace_drawer(&mut self, focus_request_id: Option<String>, cx: &mut Context<Self>) {
+        self.model_picker_open = false;
+        self.backup_picker_open = false;
+        self.policy_panel_open = false;
+        self.rules_panel_open = false;
+        self.store.update(cx, |s, cx| {
+            s.open_trace_drawer(focus_request_id, cx);
+        });
+        cx.emit(WorkbenchEvent::RequestCollapseHero);
+        cx.notify();
+    }
+
+    /// 切换工作台「请求记录」抽屉开关状态。
+    pub fn toggle_trace_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.read(cx).model().is_trace_drawer_open() {
+            self.close_trace_drawer(window, cx);
+        } else {
+            self.open_trace_drawer(None, cx);
+        }
+    }
+
+    /// 关闭工作台「请求记录」抽屉并归还焦点。
+    pub fn close_trace_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.read(cx).model().is_trace_drawer_open() {
+            self.store.update(cx, |s, cx| s.close_trace_drawer(cx));
+            window.focus(&self.focus_handle, cx);
             cx.notify();
         }
     }
@@ -1766,6 +2224,7 @@ impl WorkbenchView {
         };
         let target_id = agent_ids[next_ix].clone();
         self.model_picker_open = false;
+        self.backup_picker_open = false;
         self.policy_panel_open = false;
         self.reset_tools_scroll();
         self.store.update(cx, |s, cx| {
@@ -1781,10 +2240,15 @@ impl WorkbenchView {
         Some(target_id)
     }
 
-    /// 收起工作台内已展开的模型选择器、按 Agent 策略浮层或全局规则抽屉。
+    /// 收起工作台内已展开的模型选择器、备用模型选择器、按 Agent 策略浮层或全局规则抽屉。
     pub fn dismiss_inline_overlays(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.model_picker_open || self.policy_panel_open || self.rules_panel_open {
+        if self.model_picker_open
+            || self.backup_picker_open
+            || self.policy_panel_open
+            || self.rules_panel_open
+        {
             self.model_picker_open = false;
+            self.backup_picker_open = false;
             self.policy_panel_open = false;
             self.rules_panel_open = false;
             cx.notify();
@@ -1799,6 +2263,7 @@ impl WorkbenchView {
     fn render_sidebar(
         &self,
         rows: &[SidebarAgentRowData],
+        agents_probed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1806,6 +2271,7 @@ impl WorkbenchView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let row_count = rows.len();
+        let store_for_probe = self.store.clone();
 
         let list_scroll = v_flex()
             .id("workbench-agent-list")
@@ -1815,7 +2281,59 @@ impl WorkbenchView {
             .on_scroll(cx.listener(|this, _, _, cx| {
                 this.check_scroll_collapse(cx);
             }))
-            .when(rows.is_empty(), |this| {
+            .when(!agents_probed, |this| {
+                let store_probe = store_for_probe.clone();
+                this.child(
+                    v_flex()
+                        .id("wb-probe-gate-card")
+                        .test_support()
+                        .w_full()
+                        .flex_shrink_0()
+                        .p(tokens.spacing.lg)
+                        .gap(tokens.spacing.md)
+                        .border_b_1()
+                        .border_color(c.line)
+                        .bg(c.slab)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    Icon::new(IconName::Search)
+                                        .size(px_to_rems(14.0))
+                                        .text_color(c.ink),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(c.ink)
+                                        .zp_text(tokens.typography.name, &fonts)
+                                        .child("检测本机 Agent"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_2)
+                                .zp_text(tokens.typography.control, &fonts)
+                                .child("仅只读检测本机已安装 CLI / IDE Agent 的公开配置目录，不修改本机文件，也不读取钥匙串。检出的 Agent 默认保持「不接管」。"),
+                        )
+                        .child(
+                            div()
+                                .id("wb-probe-local-agents-slot")
+                                .test_support()
+                                .child(
+                                    ZpButton::new("wb-probe-local-agents")
+                                        .primary()
+                                        .label("检测本机 Agent")
+                                        .on_click(move |_, _, cx| {
+                                            store_probe.update(cx, |s, cx| {
+                                                s.probe_local_agents(cx);
+                                            });
+                                        }),
+                                ),
+                        ),
+                )
+            })
+            .when(agents_probed && rows.is_empty(), |this| {
                 this.child(
                     v_flex()
                         .w_full()
@@ -2020,10 +2538,18 @@ impl WorkbenchView {
                     ZpButton::new("wb-rescan")
                         .icon_only()
                         .icon(IconName::RefreshCw)
-                        .tooltip("重新扫描本机 Agent 与插件")
+                        .tooltip(if agents_probed {
+                            "重新扫描本机 Agent 与插件"
+                        } else {
+                            "检测本机 Agent"
+                        })
                         .on_click(move |_, _, cx| {
                             store_for_rescan.update(cx, |s, cx| {
-                                s.sync_plugins(true, false, cx);
+                                if s.model().is_agents_probed() {
+                                    s.sync_plugins(true, false, cx);
+                                } else {
+                                    s.probe_local_agents(cx);
+                                }
                             });
                         }),
                 ),
@@ -2047,6 +2573,8 @@ impl WorkbenchView {
     fn render_detail_header(
         &self,
         header: &DetailHeaderData,
+        trace_drawer_open: bool,
+        trace_error_count: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -2113,6 +2641,27 @@ impl WorkbenchView {
                 }),
             );
 
+        let traces_slot = div()
+            .id("wb-traces-open-slot")
+            .test_support()
+            .flex_shrink_0()
+            .child(
+                ZpButton::new("wb-traces-open")
+                    .ghost()
+                    .small()
+                    .selected(trace_drawer_open)
+                    .icon(IconName::SquareTerminal)
+                    .label("请求记录")
+                    .tooltip(if trace_error_count > 0 {
+                        format!("查看请求记录（{trace_error_count} 条异常）")
+                    } else {
+                        "查看请求记录与路由跳链".to_string()
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_trace_drawer(window, cx);
+                    })),
+            );
+
         h_flex()
             .id("workbench-detail-header")
             .w_full()
@@ -2124,7 +2673,7 @@ impl WorkbenchView {
             .border_color(c.line)
             .items_center()
             .justify_between()
-            .gap(tokens.spacing.lg)
+            .gap(tokens.spacing.md)
             .child(
                 h_flex()
                     .flex_1()
@@ -2191,7 +2740,7 @@ impl WorkbenchView {
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(tokens.spacing.lg)
+                    .gap(tokens.spacing.md)
                     .child(
                         div()
                             .id("wb-takeover-mode-slot")
@@ -2237,6 +2786,7 @@ impl WorkbenchView {
                                 ),
                             ),
                     )
+                    .child(traces_slot)
                     .child(diff_slot),
             )
     }
@@ -2296,6 +2846,7 @@ impl WorkbenchView {
         let trigger_bounds_cell = self.model_picker_trigger_bounds.clone();
         let picker_last_bounds = self.model_picker_last_bounds.clone();
         let icon_source = routing.model_icon_source.clone();
+        let primary_remote_node = routing.primary_remote_node.clone();
         let has_active_model = routing.has_active_model;
         let active_model_display = routing.active_model_display.clone();
         let active_model_full = routing.active_model_full.clone();
@@ -2323,6 +2874,7 @@ impl WorkbenchView {
             .trigger_with(move |is_open, _window, cx| {
                 let tokens = zp_tokens(cx);
                 let c = tokens.colors;
+                let fonts = zp_fonts(cx);
                 let border_color = if is_open { c.ink } else { c.line_strong };
                 let text_color = if has_active_model { c.ink } else { c.ink_3 };
 
@@ -2349,14 +2901,32 @@ impl WorkbenchView {
                             .flex_1()
                             .min_w_0()
                             .items_center()
-                            .gap(tokens.spacing.sm)
-                            .child(
+                            .gap(tokens.spacing.xs)
+                            .child(if primary_remote_node.is_some() {
+                                Icon::new(IconName::HardDrive)
+                                    .size(px_to_rems(14.0))
+                                    .text_color(text_color)
+                                    .into_any_element()
+                            } else {
                                 svg()
                                     .path(provider_icon_path(&icon_source))
                                     .size(px_to_rems(14.0))
                                     .text_color(text_color)
-                                    .flex_shrink_0(),
-                            )
+                                    .flex_shrink_0()
+                                    .into_any_element()
+                            })
+                            .when_some(primary_remote_node.clone(), |this, peer_id| {
+                                this.child(
+                                    div()
+                                        .id("wb-primary-remote-node")
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .child(peer_id),
+                                )
+                            })
                             .child(
                                 OverflowTooltipText::new(
                                     "wb-model-trigger-label",
@@ -2462,64 +3032,204 @@ impl WorkbenchView {
                 .into_any_element()
         };
 
-        // 3. 固定 164px 备用池槽位（无备用时以静音「无备用」占位，绝不消失或跳动）
-        let fallback_slot = if let Some(fb) = &routing.fallback_pool {
-            let fb_id = fb.pool_id.clone();
-            let tip = fb.tooltip.clone();
-            let store_for_fb = self.store.clone();
-            let click_fb_id = fb_id.clone();
-
-            h_flex()
-                .id(SharedString::from(format!("wb-pool-meter:{fb_id}")))
-                .test_support()
-                .w(px_to_rems(164.0))
-                .h(tokens.height.control)
-                .flex_shrink_0()
-                .px(tokens.spacing.xs)
-                .rounded(tokens.radius.md)
-                .items_center()
-                .gap(tokens.spacing.xs)
-                .hover(move |s| s.bg(c.hover))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(move |_, _, cx| {
-                    store_for_fb.update(cx, |s, cx| {
-                        s.open_pool_in_models(&click_fb_id, cx);
-                    });
+        // 3. 固定 184px 备用模型选择器 Popover（默认「自动（同名跨供应商）」，支持跨供应商与远程节点显式备用模型）
+        let backup_presence = Presence::new("wb-backup-picker-presence", self.backup_picker_open)
+            .transition(
+                Transition::new(if self.backup_picker_open {
+                    m.popover_enter
+                } else {
+                    m.popover_exit
                 })
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .child("备用"),
-                )
-                .child(
-                    OverflowTooltipText::new("wb-fallback-pool-label", fb.display.clone())
-                        .role(tokens.typography.control)
-                        .color(c.ink_2)
-                        .tabular_nums(true)
-                        .flex_1(),
-                )
-                .into_any_element()
+                .easing(if self.backup_picker_open {
+                    m.gpui_ease_out()
+                } else {
+                    crisp_exit_easing()
+                }),
+            )
+            .sample(window, cx);
+        let backup_progress = backup_presence.progress.clamp(0.0, 1.0);
+
+        let backup_trigger_bounds = self.backup_picker_trigger_bounds.get();
+        let backup_flip_above = backup_trigger_bounds.size.height > px(0.0)
+            && (viewport.height - backup_trigger_bounds.bottom()) < px(MODEL_PICKER_FLIP_HEIGHT_PX)
+            && (backup_trigger_bounds.top() - topbar_h)
+                > (viewport.height - backup_trigger_bounds.bottom());
+        let backup_anchor = if backup_flip_above {
+            Anchor::BottomLeft
         } else {
-            h_flex()
-                .id("wb-fallback-empty")
-                .test_support()
-                .w(px_to_rems(164.0))
-                .h(tokens.height.control)
-                .flex_shrink_0()
-                .px(tokens.spacing.xs)
-                .items_center()
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .child("无备用"),
-                )
-                .into_any_element()
+            Anchor::TopLeft
         };
+
+        let backup_trigger_bounds_cell = self.backup_picker_trigger_bounds.clone();
+        let backup_last_bounds = self.backup_picker_last_bounds.clone();
+        let backup_search_focus = self.backup_picker_search.read(cx).focus_handle(cx);
+        let backup_search_entity = self.backup_picker_search.clone();
+        let backup_scroll = self.backup_picker_scroll_handle.clone();
+        let backup_data = selected.backup_picker.clone();
+        let backup_highlighted_ix = self.backup_picker_highlighted_ix;
+        let backup_provider_filter = self.backup_picker_provider.clone();
+        let weak_for_backup = cx.weak_entity();
+        let backup_is_open = self.backup_picker_open;
+
+        let explicit_backup = routing.backup_model.is_some();
+        let backup_remote_node = routing.backup_remote_node.clone();
+        let backup_icon_source = routing.backup_icon_source.clone();
+        let backup_display = routing.backup_model_display.clone();
+        let backup_full = routing.backup_model_full.clone();
+        let fallback_pool_display = routing.fallback_pool.as_ref().map(|fb| fb.display.clone());
+        let has_no_backup_at_all = !explicit_backup && fallback_pool_display.is_none();
+
+        let fallback_slot = BasePopover::new("wb-backup-model-picker-popover")
+            .anchor(backup_anchor)
+            .offset(px(6.0))
+            .boundary(safe_bounds)
+            .open(backup_is_open)
+            .track_focus(&backup_search_focus)
+            .on_position(move |resolved, _| {
+                backup_last_bounds.set(Some(resolved.bounds));
+            })
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
+                this.set_backup_picker_open(*open, window, cx);
+            }))
+            .trigger_with(move |is_open, _window, cx| {
+                let tokens = zp_tokens(cx);
+                let c = tokens.colors;
+                let fonts = zp_fonts(cx);
+                let border_color = if is_open {
+                    c.ink
+                } else if explicit_backup {
+                    c.line_strong
+                } else {
+                    c.line
+                };
+
+                h_flex()
+                    .id("wb-backup-model-picker-trigger")
+                    .test_support()
+                    .w(px_to_rems(184.0))
+                    .h(px_to_rems(32.0))
+                    .flex_shrink_0()
+                    .px(tokens.spacing.sm)
+                    .gap(tokens.spacing.xs)
+                    .bg(if explicit_backup || is_open {
+                        c.slab
+                    } else {
+                        c.bench
+                    })
+                    .rounded(tokens.radius.md)
+                    .border_1()
+                    .border_color(border_color)
+                    .items_center()
+                    .justify_between()
+                    .hover(move |s| s.bg(c.hover_on(c.slab)))
+                    .on_prepaint(move |bounds, _, _| {
+                        backup_trigger_bounds_cell.set(bounds);
+                    })
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child("备用"),
+                            )
+                            .when(explicit_backup, |this| {
+                                let icon_src = backup_icon_source.clone().unwrap_or_default();
+                                this.child(if backup_remote_node.is_some() {
+                                    Icon::new(IconName::HardDrive)
+                                        .size(px_to_rems(12.0))
+                                        .text_color(c.ink_2)
+                                        .into_any_element()
+                                } else {
+                                    svg()
+                                        .path(provider_icon_path(&icon_src))
+                                        .size(px_to_rems(12.0))
+                                        .text_color(c.ink_2)
+                                        .flex_shrink_0()
+                                        .into_any_element()
+                                })
+                                .when_some(backup_remote_node.clone(), |row, peer_id| {
+                                    row.child(
+                                        div()
+                                            .id("wb-backup-remote-node")
+                                            .test_support()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .child(peer_id),
+                                    )
+                                })
+                                .child(
+                                    OverflowTooltipText::new(
+                                        "wb-backup-trigger-label",
+                                        backup_display.clone(),
+                                    )
+                                    .full_text(backup_full.clone())
+                                    .role(tokens.typography.mono)
+                                    .color(c.ink)
+                                    .tooltip_enabled(!is_open)
+                                    .flex_1(),
+                                )
+                            })
+                            .when(!explicit_backup && !has_no_backup_at_all, |this| {
+                                let label = fallback_pool_display
+                                    .clone()
+                                    .unwrap_or_else(|| "自动".to_string());
+                                this.child(
+                                    OverflowTooltipText::new("wb-fallback-pool-label", label)
+                                        .full_text(AUTO_BACKUP_MODEL_LABEL)
+                                        .role(tokens.typography.control)
+                                        .color(c.ink_2)
+                                        .tooltip_enabled(!is_open)
+                                        .flex_1(),
+                                )
+                            })
+                            .when(has_no_backup_at_all, |this| {
+                                this.child(
+                                    div()
+                                        .id("wb-fallback-empty")
+                                        .test_support()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_nowrap()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("无备用"),
+                                )
+                            }),
+                    )
+                    .child(
+                        Icon::new(if is_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px_to_rems(12.0))
+                        .text_color(c.ink_3),
+                    )
+                    .into_any_element()
+            })
+            .content(move |_pop_state, window, pop_cx| {
+                render_model_picker_popover_content(
+                    backup_data.as_ref(),
+                    &backup_search_entity,
+                    &backup_scroll,
+                    backup_provider_filter.as_deref(),
+                    backup_highlighted_ix,
+                    backup_progress,
+                    backup_flip_above,
+                    &weak_for_backup,
+                    window,
+                    pop_cx,
+                )
+            });
 
         // 4. 悬浮「策略」Popover（锚定在右侧策略按钮，160ms ease-out 进 / 110ms ease-in 出，零工具网格纵向推挤）
         let policy_presence = Presence::new("wb-policy-popover-presence", self.policy_panel_open)
@@ -2557,6 +3267,7 @@ impl WorkbenchView {
         let policy_last_bounds = self.policy_last_bounds.clone();
         let policy_data = selected.policy_panel.clone();
         let store_for_policy = self.store.clone();
+        let weak_for_policy = cx.weak_entity();
         let policy_is_open = self.policy_panel_open;
 
         let policy_popover = BasePopover::new("wb-policy-popover")
@@ -2585,7 +3296,7 @@ impl WorkbenchView {
                             .small()
                             .icon(IconName::Settings2)
                             .label("策略")
-                            .when(!is_open, |btn| btn.tooltip("上下文与思考强度")),
+                            .when(!is_open, |btn| btn.tooltip("同步维度、上下文与思考强度")),
                     )
                     .into_any_element()
             })
@@ -2593,6 +3304,7 @@ impl WorkbenchView {
                 render_policy_popover_content(
                     policy_data.as_ref(),
                     &store_for_policy,
+                    &weak_for_policy,
                     policy_progress,
                     policy_flip_above,
                     pop_cx,
@@ -2605,6 +3317,12 @@ impl WorkbenchView {
             .flatten()
             .map(|bounds| {
                 render_popover_exit_ghost(bounds, picker_progress, picker_flip_above, cx)
+            });
+        let backup_exit_ghost = (!self.backup_picker_open && backup_presence.should_render())
+            .then(|| self.backup_picker_last_bounds.get())
+            .flatten()
+            .map(|bounds| {
+                render_popover_exit_ghost(bounds, backup_progress, backup_flip_above, cx)
             });
         let policy_exit_ghost = (!self.policy_panel_open && policy_presence.should_render())
             .then(|| self.policy_last_bounds.get())
@@ -2638,6 +3356,7 @@ impl WorkbenchView {
             )
             .child(policy_popover)
             .when_some(picker_exit_ghost, |this, ghost| this.child(ghost))
+            .when_some(backup_exit_ghost, |this, ghost| this.child(ghost))
             .when_some(policy_exit_ghost, |this, ghost| this.child(ghost))
     }
 
@@ -2646,6 +3365,7 @@ impl WorkbenchView {
     fn render_unmanaged_state(
         &self,
         header: &DetailHeaderData,
+        total_key_count: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -2653,17 +3373,18 @@ impl WorkbenchView {
         let fonts = zp_fonts(cx);
 
         let store = self.store.clone();
+        let store_for_models = self.store.clone();
         let plugin_id = header.plugin_id.clone();
 
         let (headline, detail) = if !header.active {
             (
                 format!("{} 插件未启用", header.name),
-                "ZenPie 不会修改此 Agent 的本地配置。".to_string(),
+                "ZenPie 不会修改此 Agent 的本地配置。切换为合并接管或完全接管后，点击「预览 Diff」确认变更才会写盘。".to_string(),
             )
         } else {
             (
                 format!("{} 未接管", header.name),
-                "ZenPie 不会修改此 Agent 的本地配置。".to_string(),
+                "ZenPie 不会修改此 Agent 的本地配置。切换为合并接管或完全接管后，点击「预览 Diff」确认变更才会写盘。".to_string(),
             )
         };
 
@@ -2689,44 +3410,93 @@ impl WorkbenchView {
                     .zp_text(tokens.typography.body, &fonts)
                     .child(detail),
             )
+            .when(total_key_count == 0, |this| {
+                this.child(
+                    h_flex()
+                        .id("wb-unmanaged-no-keys-hint")
+                        .test_support()
+                        .max_w(px_to_rems(520.0))
+                        .px(tokens.spacing.md)
+                        .py(tokens.spacing.sm)
+                        .rounded(tokens.radius.md)
+                        .bg(c.warn_soft)
+                        .border_1()
+                        .border_color(c.warn_line)
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px_to_rems(13.0))
+                                .text_color(c.warn_fg),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(c.warn_fg)
+                                .zp_text(tokens.typography.control, &fonts)
+                                .child("尚未配置任何模型供应商密钥，建议先前往模型页添加密钥。"),
+                        ),
+                )
+            })
             .child(
-                h_flex().items_center().gap(tokens.spacing.sm).child(
-                    div().id("wb-enable-takeover-slot").test_support().child(
-                        ZpButton::new(SharedString::from(format!(
-                            "wb-enable-takeover:{}",
-                            header.plugin_id
-                        )))
-                        .primary()
-                        .label("切换为合并接管")
-                        .on_click(move |_, _, cx| {
-                            store.update(cx, |s, cx| {
-                                let Some(current) = s.model().find_agent(&plugin_id).cloned()
-                                else {
-                                    return;
-                                };
-                                let next = build_updated_policy(
-                                    s.model(),
-                                    &current,
-                                    AgentOwnershipMode::Merge,
-                                );
-                                s.save_agent_sync_policy(&plugin_id, next, cx);
-                            });
-                        }),
-                    ),
-                ),
+                h_flex()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div().id("wb-enable-takeover-slot").test_support().child(
+                            ZpButton::new(SharedString::from(format!(
+                                "wb-enable-takeover:{}",
+                                header.plugin_id
+                            )))
+                            .primary()
+                            .label("切换为合并接管")
+                            .on_click(move |_, _, cx| {
+                                store.update(cx, |s, cx| {
+                                    let Some(current) = s.model().find_agent(&plugin_id).cloned()
+                                    else {
+                                        return;
+                                    };
+                                    let next = build_updated_policy(
+                                        s.model(),
+                                        &current,
+                                        AgentOwnershipMode::Merge,
+                                    );
+                                    s.save_agent_sync_policy(&plugin_id, next, cx);
+                                });
+                            }),
+                        ),
+                    )
+                    .when(total_key_count == 0, |this| {
+                        this.child(
+                            div()
+                                .id("wb-coldstart-goto-models-slot")
+                                .test_support()
+                                .child(
+                                    ZpButton::new("wb-coldstart-goto-models")
+                                        .label("前往模型页添加密钥")
+                                        .on_click(move |_, _, cx| {
+                                            store_for_models.update(cx, |s, cx| {
+                                                s.set_active_tab(NavTab::Models, cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                    }),
             )
     }
 
     fn render_tools_section(
         &self,
         selected: &SelectedAgentSnapshot,
+        total_key_count: usize,
         is_demo: bool,
         filter_query: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if !selected.header.is_managed {
             return self
-                .render_unmanaged_state(&selected.header, cx)
+                .render_unmanaged_state(&selected.header, total_key_count, cx)
                 .into_any_element();
         }
 
@@ -3044,25 +3814,141 @@ impl WorkbenchView {
         let fonts = zp_fonts(cx);
 
         let Some(selected) = &snapshot.selected else {
+            let store_for_probe = self.store.clone();
+            let store_for_models = self.store.clone();
+            let (headline, detail) = if !snapshot.agents_probed {
+                (
+                    "尚未检测本机 Agent",
+                    "ZenPie 首次启动不会自动扫描本机目录或读取钥匙串。点击「检测本机 Agent」执行只读检测，检出后按需切换接管方式并预览 Diff。",
+                )
+            } else if snapshot.total_key_count == 0 {
+                (
+                    "尚未接入本机 Agent 与模型密钥",
+                    "请先前往模型页添加至少一把模型供应商密钥，并在安装受支持 CLI / IDE Agent 后重新检测。",
+                )
+            } else {
+                (
+                    "未检测到本机 Agent",
+                    "安装受支持的本机 CLI / IDE Agent 后点击重新检测，即可按需切换接管方式并预览 Diff。",
+                )
+            };
+
             return v_flex()
                 .id("workbench-detail")
+                .test_support()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .overflow_hidden()
                 .bg(c.bench)
-                .items_center()
-                .justify_center()
-                .px(tokens.spacing.xl)
                 .child(
-                    div()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.headline, &fonts)
-                        .child("未选择 Agent"),
+                    h_flex()
+                        .id("workbench-coldstart-header")
+                        .w_full()
+                        .h(tokens.height.list_row)
+                        .flex_shrink_0()
+                        .px(tokens.spacing.xl)
+                        .bg(c.slab)
+                        .border_b_1()
+                        .border_color(c.line)
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.title, &fonts)
+                                .child("工作台"),
+                        )
+                        .child(
+                            div().id("wb-traces-open-slot").test_support().child(
+                                ZpButton::new("wb-traces-open")
+                                    .ghost()
+                                    .small()
+                                    .selected(snapshot.trace_drawer_open)
+                                    .icon(IconName::SquareTerminal)
+                                    .label("请求记录")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_trace_drawer(window, cx);
+                                    })),
+                            ),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .id("workbench-cold-start-state")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.xxl)
+                        .gap(tokens.spacing.md)
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .child(headline),
+                        )
+                        .child(
+                            div()
+                                .max_w(px_to_rems(520.0))
+                                .text_color(c.ink_2)
+                                .zp_text(tokens.typography.body, &fonts)
+                                .child(detail),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    div().id("wb-coldstart-probe-slot").test_support().child(
+                                        ZpButton::new("wb-coldstart-probe")
+                                            .with_variant(if !snapshot.agents_probed {
+                                                ZpButtonVariant::Primary
+                                            } else {
+                                                ZpButtonVariant::Default
+                                            })
+                                            .label(if !snapshot.agents_probed {
+                                                "检测本机 Agent"
+                                            } else {
+                                                "重新检测本机 Agent"
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                store_for_probe.update(cx, |s, cx| {
+                                                    s.probe_local_agents(cx);
+                                                });
+                                            }),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .id("wb-coldstart-goto-models-slot")
+                                        .test_support()
+                                        .child(
+                                            ZpButton::new("wb-coldstart-goto-models")
+                                                .with_variant(
+                                                    if snapshot.agents_probed
+                                                        && snapshot.total_key_count == 0
+                                                    {
+                                                        ZpButtonVariant::Primary
+                                                    } else {
+                                                        ZpButtonVariant::Default
+                                                    },
+                                                )
+                                                .label("前往模型页添加密钥")
+                                                .on_click(move |_, _, cx| {
+                                                    store_for_models.update(cx, |s, cx| {
+                                                        s.set_active_tab(NavTab::Models, cx);
+                                                    });
+                                                }),
+                                        ),
+                                ),
+                        ),
                 )
                 .into_any_element();
         };
 
+        let store_for_no_keys = self.store.clone();
         v_flex()
             .id("workbench-detail")
             .test_support()
@@ -3071,14 +3957,82 @@ impl WorkbenchView {
             .h_full()
             .overflow_hidden()
             .bg(c.bench)
-            // 1. 固定 56px 详情标题栏
-            .child(self.render_detail_header(&selected.header, cx))
-            // 2. 固定 48px 单行路由条（仅在受管态展示，含悬浮模型选择器与策略 Popover）
+            // 1. 固定 56px 详情标题栏（含安静「请求记录」入口与固定宽度「预览 Diff」）
+            .child(self.render_detail_header(
+                &selected.header,
+                snapshot.trace_drawer_open,
+                snapshot.trace_error_count,
+                cx,
+            ))
+            // 2. 固定 48px 单行路由条（仅在受管态展示，含主模型 + 备用模型选择器与策略 Popover）
             .when(selected.header.is_managed, |this| {
                 this.child(self.render_routing_strip(selected, window, cx))
             })
+            // 2b. 冷启动零密钥提示条（仅受管态且全库 0 把密钥时显示，引导前往模型页添加密钥）
+            .when(
+                selected.header.is_managed && snapshot.total_key_count == 0,
+                |this| {
+                    this.child(
+                        h_flex()
+                            .id("wb-no-keys-banner")
+                            .test_support()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px(tokens.spacing.xl)
+                            .py(tokens.spacing.sm)
+                            .bg(c.warn_soft)
+                            .border_b_1()
+                            .border_color(c.warn_line)
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.md)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        Icon::new(IconName::TriangleAlert)
+                                            .size(px_to_rems(13.0))
+                                            .text_color(c.warn_fg),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(c.warn_fg)
+                                            .zp_text(tokens.typography.control, &fonts)
+                                            .child("尚未配置模型供应商密钥，Agent 暂时无法经 ZenPie 路由推理。"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("wb-coldstart-goto-models-slot")
+                                    .test_support()
+                                    .flex_shrink_0()
+                                    .child(
+                                        ZpButton::new("wb-coldstart-goto-models")
+                                            .small()
+                                            .label("前往模型页")
+                                            .on_click(move |_, _, cx| {
+                                                store_for_no_keys.update(cx, |s, cx| {
+                                                    s.set_active_tab(NavTab::Models, cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                },
+            )
             // 3. 虚拟化工具网格区 + 底部保留本机栏（或未接管状态）
-            .child(self.render_tools_section(selected, snapshot.is_demo, filter_query, cx))
+            .child(self.render_tools_section(
+                selected,
+                snapshot.total_key_count,
+                snapshot.is_demo,
+                filter_query,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -3222,6 +4176,687 @@ impl WorkbenchView {
             )
             .into_any_element()
     }
+
+    // ---------------------------------------------------------------- 非推挤右侧 468px「请求记录」抽屉
+
+    fn render_trace_drawer(
+        &self,
+        data: &TraceDrawerData,
+        search_query: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let mut errors_seg = SegmentItem::new("errors", "异常").count(data.error_count);
+        if data.error_count > 0 {
+            errors_seg = errors_seg.status_dot(StatusTone::Err);
+        }
+        let mut fallback_seg = SegmentItem::new("fallback", "触发备用").count(data.fallback_count);
+        if data.fallback_count > 0 {
+            fallback_seg = fallback_seg.status_dot(StatusTone::Warn);
+        }
+        let filter_items = vec![
+            SegmentItem::new("all", "全部").count(data.all_count),
+            errors_seg,
+            fallback_seg,
+        ];
+        let active_filter_id = match data.filter {
+            TraceFilter::All => "all",
+            TraceFilter::Errors => "errors",
+            TraceFilter::Fallback => "fallback",
+        };
+        let store_for_filter = self.store.clone();
+        let has_active_filter = data.filter != TraceFilter::All || !search_query.trim().is_empty();
+
+        let filter_bar = v_flex()
+            .id("wb-trace-filter-bar")
+            .w_full()
+            .flex_shrink_0()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.md)
+            .gap(tokens.spacing.sm)
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                div().id("wb-trace-filter-slot").test_support().child(
+                    SegmentedUnderline::new("wb-trace-filter", filter_items, active_filter_id)
+                        .on_select(move |seg_id: &SharedString, _, cx| {
+                            let next = match seg_id.as_ref() {
+                                "errors" => TraceFilter::Errors,
+                                "fallback" => TraceFilter::Fallback,
+                                _ => TraceFilter::All,
+                            };
+                            store_for_filter.update(cx, |s, cx| s.set_trace_filter(next, cx));
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .id("wb-trace-search-slot")
+                    .test_support()
+                    .w_full()
+                    .child(FilterInput::filter(
+                        "wb-trace-search",
+                        &self.trace_search_input,
+                    )),
+            );
+
+        let list_body = if data.rows.is_empty() {
+            let store_for_clear = self.store.clone();
+            v_flex()
+                .id("wb-trace-empty")
+                .test_support()
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.xxl)
+                .gap(tokens.spacing.md)
+                .child(
+                    div()
+                        .text_color(c.ink_2)
+                        .zp_text(tokens.typography.body, &fonts)
+                        .child(if has_active_filter {
+                            "当前筛选条件下没有匹配的请求记录。"
+                        } else {
+                            "尚无网关请求记录。Agent 通过 ZenPie 发起推理或工具调用后，这里会展示真实路由跳链。"
+                        }),
+                )
+                .when(has_active_filter, |this| {
+                    this.child(
+                        div().id("wb-trace-clear-filter-slot").test_support().child(
+                            ZpButton::new("wb-trace-clear-filter")
+                                .label("清除筛选")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    store_for_clear.update(cx, |s, cx| {
+                                        s.set_trace_filter(TraceFilter::All, cx);
+                                    });
+                                    this.trace_search_input.update(cx, |input, cx| {
+                                        input.set_value("", window, cx);
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
+                .into_any_element()
+        } else {
+            v_flex()
+                .id("wb-trace-list")
+                .test_support()
+                .w_full()
+                .children(data.rows.iter().map(|row| {
+                    let req_id = row.request_id.clone();
+                    let req_id_for_toggle = req_id.clone();
+                    let req_id_for_copy = req_id.clone();
+                    let is_expanded = data.expanded_id.as_deref() == Some(req_id.as_str());
+                    let is_error = DesktopModel::trace_is_error(row);
+                    let is_fallback = DesktopModel::trace_triggered_fallback(row);
+                    let store_for_toggle = self.store.clone();
+                    let store_for_copy = self.store.clone();
+                    let summary_for_copy = DesktopModel::format_trace_summary(row);
+
+                    let status_dot_color = if is_error {
+                        c.err
+                    } else if is_fallback || row.status == 429 {
+                        c.warn
+                    } else {
+                        c.live
+                    };
+                    let status_fg = if is_error {
+                        c.err_fg
+                    } else if is_fallback || row.status == 429 {
+                        c.warn_fg
+                    } else {
+                        c.ink_2
+                    };
+
+                    let latency_text =
+                        compact_latency_ms(u32::try_from(row.total_ms).unwrap_or(u32::MAX));
+                    let hms_text = DesktopModel::format_trace_hms(row.started_at_ms);
+                    let ttft_text = row
+                        .ttft_ms
+                        .map(|ms| format!("TTFT {}", compact_latency_ms(u32::try_from(ms).unwrap_or(u32::MAX))))
+                        .unwrap_or_else(|| "TTFT —".to_string());
+                    let tps_text = DesktopModel::trace_tokens_per_sec(row)
+                        .map(|tps| format!("{tps:.1}tok/s"))
+                        .unwrap_or_else(|| "—".to_string());
+                    let remote_peer = row.provider.strip_prefix("peer:").map(str::to_string);
+
+                    let row_header = v_flex()
+                        .id(SharedString::from(format!("wb-trace-row:{req_id}")))
+                        .test_support()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.sm)
+                        .gap(tokens.spacing.xs)
+                        .bg(if is_expanded { c.bench } else { c.slab })
+                        .hover(move |s| s.bg(c.hover_on(c.slab)))
+                        .on_click(move |_, _, cx| {
+                            store_for_toggle.update(cx, |s, cx| {
+                                s.toggle_expanded_trace(&req_id_for_toggle, cx);
+                            });
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            div()
+                                                .size(px(6.0))
+                                                .flex_shrink_0()
+                                                .rounded(tokens.radius.full)
+                                                .bg(status_dot_color),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(status_fg)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(format!("{}", row.status)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(c.ink)
+                                                .zp_text(tokens.typography.control, &fonts)
+                                                .child(row.agent.clone()),
+                                        )
+                                        .child(
+                                            OverflowTooltipText::new(
+                                                SharedString::from(format!(
+                                                    "wb-trace-model:{req_id}"
+                                                )),
+                                                row.target.clone(),
+                                            )
+                                            .role(tokens.typography.mono)
+                                            .color(c.ink_2)
+                                            .flex_1(),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(latency_text.clone()),
+                                        )
+                                        .child(
+                                            Icon::new(if is_expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .size(px_to_rems(12.0))
+                                            .text_color(c.ink_3),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(tokens.spacing.sm)
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(hms_text),
+                                        )
+                                        .child(if let Some(peer_id) = remote_peer.clone() {
+                                            h_flex()
+                                                .flex_shrink_0()
+                                                .items_center()
+                                                .gap(tokens.spacing.xs)
+                                                .child(
+                                                    Icon::new(IconName::HardDrive)
+                                                        .size(px_to_rems(11.0))
+                                                        .text_color(c.ink_3),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .whitespace_nowrap()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.mono, &fonts)
+                                                        .child(peer_id),
+                                                )
+                                                .into_any_element()
+                                        } else {
+                                            OverflowTooltipText::new(
+                                                SharedString::from(format!(
+                                                    "wb-trace-provider:{req_id}"
+                                                )),
+                                                row.provider.clone(),
+                                            )
+                                            .role(tokens.typography.label)
+                                            .color(c.ink_3)
+                                            .flex_1()
+                                            .into_any_element()
+                                        })
+                                        .when(is_fallback, |this| {
+                                            this.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .whitespace_nowrap()
+                                                    .text_color(c.warn_fg)
+                                                    .zp_text(tokens.typography.label, &fonts)
+                                                    .child("触发备用"),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .zp_tabular_nums()
+                                        .child(ttft_text.clone()),
+                                ),
+                        );
+
+                    let expanded_body = is_expanded.then(|| {
+                        let actual_model = row
+                            .actual_model
+                            .as_deref()
+                            .unwrap_or(row.target.as_str())
+                            .to_string();
+                        v_flex()
+                            .id(SharedString::from(format!("wb-trace-detail:{req_id}")))
+                            .test_support()
+                            .w_full()
+                            .px(tokens.spacing.xl)
+                            .py(tokens.spacing.md)
+                            .gap(tokens.spacing.sm)
+                            .bg(c.bench)
+                            .border_t_1()
+                            .border_color(c.line)
+                            // 请求模型 -> 实际模型
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(tokens.spacing.xxs)
+                                    .child(
+                                        div()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child("请求模型 → 实际模型"),
+                                    )
+                                    .child(
+                                        OverflowTooltipText::new(
+                                            SharedString::from(format!(
+                                                "wb-trace-model-flow:{req_id}"
+                                            )),
+                                            format!("{} → {}", row.target, actual_model),
+                                        )
+                                        .role(tokens.typography.mono)
+                                        .color(c.ink)
+                                        .w_full(),
+                                    ),
+                            )
+                            // 核心遥测行（状态码 / TTFT / 速率 / 总耗时）
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(status_fg)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(format!("HTTP {}", row.status)),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_2)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(ttft_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_2)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(tps_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(latency_text),
+                                    ),
+                            )
+                            // 错误摘要块
+                            .when_some(
+                                row.error_summary
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .map(str::to_string),
+                                |this, err_text| {
+                                    this.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "wb-trace-error:{req_id}"
+                                            )))
+                                            .w_full()
+                                            .px(tokens.spacing.sm)
+                                            .py(tokens.spacing.xs)
+                                            .rounded(tokens.radius.sm)
+                                            .bg(c.err_soft)
+                                            .border_1()
+                                            .border_color(c.err_line)
+                                            .text_color(c.err_fg)
+                                            .zp_text(tokens.typography.control, &fonts)
+                                            .child(err_text),
+                                    )
+                                },
+                            )
+                            // 完整跳链（主 / 备用供应商与原因）
+                            .when(!row.hops.is_empty(), |this| {
+                                this.child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child("路由跳链"),
+                                        )
+                                        .children(row.hops.iter().enumerate().map(|(hix, hop)| {
+                                            let hop_role = if hix == 0 { "主跳" } else { "备用" };
+                                            let hop_is_remote = hop.target == "peer"
+                                                || hop.peer_id.is_some();
+                                            let hop_target_label = if hop_is_remote {
+                                                hop.peer_id
+                                                    .clone()
+                                                    .unwrap_or_else(|| "remote".to_string())
+                                            } else {
+                                                hop.provider
+                                                    .clone()
+                                                    .or_else(|| hop.plugin.clone())
+                                                    .unwrap_or_else(|| hop.target.clone())
+                                            };
+                                            let hop_tone = if matches!(
+                                                hop.outcome.as_str(),
+                                                "failed" | "blocked"
+                                            ) || hop.status.is_some_and(|s| s >= 500 || s == 401 || s == 403)
+                                            {
+                                                c.err_fg
+                                            } else if hop.status == Some(429)
+                                                || hop.outcome == "rate_limited"
+                                                || hop.outcome == "skipped"
+                                            {
+                                                c.warn_fg
+                                            } else {
+                                                c.live_fg
+                                            };
+                                            let hop_status = hop
+                                                .status
+                                                .map(|code| format!("{code}"))
+                                                .unwrap_or_else(|| hop.outcome.clone());
+                                            let hop_lat = compact_latency_ms(
+                                                u32::try_from(hop.latency_ms).unwrap_or(u32::MAX),
+                                            );
+                                            let hop_model = hop.model.clone().unwrap_or_default();
+
+                                            v_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .px(tokens.spacing.sm)
+                                                .py(tokens.spacing.xs)
+                                                .rounded(tokens.radius.sm)
+                                                .bg(c.slab)
+                                                .border_1()
+                                                .border_color(c.line)
+                                                .gap(tokens.spacing.xxs)
+                                                .child(
+                                                    h_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(tokens.spacing.xs)
+                                                        .child(
+                                                            h_flex()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .items_center()
+                                                                .gap(tokens.spacing.xs)
+                                                                .child(
+                                                                    div()
+                                                                        .flex_shrink_0()
+                                                                        .whitespace_nowrap()
+                                                                        .text_color(c.ink_3)
+                                                                        .zp_text(
+                                                                            tokens.typography.label,
+                                                                            &fonts,
+                                                                        )
+                                                                        .child(format!(
+                                                                            "#{} {hop_role}",
+                                                                            hix + 1
+                                                                        )),
+                                                                )
+                                                                .when(hop_is_remote, |h| {
+                                                                    h.child(
+                                                                        Icon::new(
+                                                                            IconName::HardDrive,
+                                                                        )
+                                                                        .size(px_to_rems(11.0))
+                                                                        .text_color(c.ink_2),
+                                                                    )
+                                                                })
+                                                                .child(
+                                                                    div()
+                                                                        .flex_shrink_0()
+                                                                        .whitespace_nowrap()
+                                                                        .text_color(c.ink)
+                                                                        .zp_text(
+                                                                            tokens.typography.mono,
+                                                                            &fonts,
+                                                                        )
+                                                                        .child(hop_target_label),
+                                                                )
+                                                                .when(
+                                                                    !hop_model.is_empty(),
+                                                                    |h| {
+                                                                        h.child(
+                                                                            OverflowTooltipText::new(
+                                                                                SharedString::from(
+                                                                                    format!(
+                                                                                        "wb-hop-model:{req_id}:{hix}"
+                                                                                    ),
+                                                                                ),
+                                                                                hop_model,
+                                                                            )
+                                                                            .role(
+                                                                                tokens
+                                                                                    .typography
+                                                                                    .mono,
+                                                                            )
+                                                                            .color(c.ink_3)
+                                                                            .flex_1(),
+                                                                        )
+                                                                    },
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            h_flex()
+                                                                .flex_shrink_0()
+                                                                .items_center()
+                                                                .gap(tokens.spacing.xs)
+                                                                .child(
+                                                                    div()
+                                                                        .whitespace_nowrap()
+                                                                        .text_color(hop_tone)
+                                                                        .zp_text(
+                                                                            tokens.typography.mono,
+                                                                            &fonts,
+                                                                        )
+                                                                        .zp_tabular_nums()
+                                                                        .child(hop_status),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .whitespace_nowrap()
+                                                                        .text_color(c.ink_3)
+                                                                        .zp_text(
+                                                                            tokens.typography.mono,
+                                                                            &fonts,
+                                                                        )
+                                                                        .zp_tabular_nums()
+                                                                        .child(hop_lat),
+                                                                ),
+                                                        ),
+                                                )
+                                                .when_some(
+                                                    hop.detail
+                                                        .as_deref()
+                                                        .filter(|s| !s.trim().is_empty())
+                                                        .map(str::to_string),
+                                                    |h, detail_str| {
+                                                        h.child(
+                                                            div()
+                                                                .text_color(c.ink_2)
+                                                                .zp_text(
+                                                                    tokens.typography.label,
+                                                                    &fonts,
+                                                                )
+                                                                .child(detail_str),
+                                                        )
+                                                    },
+                                                )
+                                                .when(hop.translated, |h| {
+                                                    let proto = hop
+                                                        .upstream_protocol
+                                                        .as_deref()
+                                                        .unwrap_or("已转换");
+                                                    h.child(
+                                                        div()
+                                                            .text_color(c.ink_3)
+                                                            .zp_text(
+                                                                tokens.typography.label,
+                                                                &fonts,
+                                                            )
+                                                            .child(format!("协议转换 → {proto}")),
+                                                    )
+                                                })
+                                        })),
+                                )
+                            })
+                            // 一键复制追踪摘要按钮
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .pt(tokens.spacing.xs)
+                                    .child(
+                                        OverflowTooltipText::new(
+                                            SharedString::from(format!("wb-trace-id:{req_id}")),
+                                            req_id.clone(),
+                                        )
+                                        .role(tokens.typography.mono)
+                                        .color(c.ink_3)
+                                        .flex_1(),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "wb-trace-copy-slot:{req_id}"
+                                            )))
+                                            .test_support()
+                                            .flex_shrink_0()
+                                            .child(
+                                                ZpButton::new(SharedString::from(format!(
+                                                    "wb-trace-copy:{req_id}"
+                                                )))
+                                                .small()
+                                                .icon(IconName::Copy)
+                                                .label("复制摘要")
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(
+                                                            summary_for_copy.clone(),
+                                                        ),
+                                                    );
+                                                    store_for_copy.update(cx, |s, cx| {
+                                                        s.notify_trace_copied(&req_id_for_copy, cx);
+                                                    });
+                                                }),
+                                            ),
+                                    ),
+                            )
+                    });
+
+                    v_flex()
+                        .w_full()
+                        .border_b_1()
+                        .border_color(c.line)
+                        .child(row_header)
+                        .when_some(expanded_body, |this, detail| this.child(detail))
+                }))
+                .into_any_element()
+        };
+
+        let subtitle = format!("共 {} 条记录", data.all_count);
+        let drawer = DetailDrawer::new("wb-trace-drawer", "请求记录")
+            .icon_path("icons/square-terminal.svg")
+            .subtitle(subtitle)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.close_trace_drawer(window, cx);
+            }))
+            .child(v_flex().w_full().child(filter_bar).child(list_body));
+
+        div()
+            .id("workbench-trace-drawer-panel")
+            .test_support()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .h_full()
+            .child(drawer)
+    }
 }
 
 // ============================================================================
@@ -3259,19 +4894,48 @@ fn render_model_picker_popover_content(
         return div().into_any_element();
     };
 
+    let target = data.target;
+    let is_backup = target == ModelPickerTarget::Backup;
+    let panel_id = if is_backup {
+        "wb-backup-model-picker-panel"
+    } else {
+        "wb-model-picker-panel"
+    };
+    let rail_id = if is_backup {
+        "wb-backup-picker-rail"
+    } else {
+        "wb-model-picker-rail"
+    };
+    let search_bar_id = if is_backup {
+        "wb-backup-picker-search-bar"
+    } else {
+        "wb-model-picker-search-bar"
+    };
+    let opt_prefix = if is_backup {
+        "wb-backup-option"
+    } else {
+        "wb-model-option"
+    };
+    let prov_prefix = if is_backup {
+        "wb-backup-provider"
+    } else {
+        "wb-picker-provider"
+    };
+
     let weak_for_keys = weak_view.clone();
     let all_active = active_provider.is_none();
     let weak_for_all = weak_view.clone();
 
-    // 左侧 42px 供应商图标快筛轨（固定短列表，启用 120ms ease-out 平滑悬停）
-    let all_hover = use_smooth_hover("wb-picker-provider:all", !all_active, window, cx);
+    // 左侧 42px 供应商 / 远程节点图标快筛轨（固定短列表，启用 120ms ease-out 平滑悬停）
+    let all_item_id = SharedString::from(format!("{prov_prefix}:all"));
+    let all_hover = use_smooth_hover(all_item_id.clone(), !all_active, window, cx);
     let all_fg = if all_active {
         c.ink
     } else {
         all_hover.lerp_color(c.ink_3, c.ink_2)
     };
     let provider_rail = v_flex()
-        .id("wb-model-picker-rail")
+        .id(rail_id)
         .test_support()
         .w(px_to_rems(42.0))
         .h_full()
@@ -3285,7 +4949,7 @@ fn render_model_picker_popover_content(
         .overflow_y_scroll()
         .child(
             div()
-                .id("wb-picker-provider:all")
+                .id(all_item_id)
                 .test_support()
                 .size(tokens.height.control)
                 .flex_shrink_0()
@@ -3299,13 +4963,20 @@ fn render_model_picker_popover_content(
                 })
                 .when(!all_active, |this| this.bg(all_hover.overlay_bg(c.hover)))
                 .on_hover(all_hover.on_hover())
-                .tooltip(|window, cx| Tooltip::new("全部供应商").build(window, cx))
+                .tooltip(|window, cx| Tooltip::new("全部供应商与远程节点").build(window, cx))
                 .on_click(move |_, _, cx| {
                     let _ = weak_for_all.update(cx, |view, cx| {
-                        view.model_picker_provider = None;
-                        view.model_picker_highlighted_ix = 0;
-                        view.model_picker_scroll_handle
-                            .set_offset(point(px(0.0), px(0.0)));
+                        if is_backup {
+                            view.backup_picker_provider = None;
+                            view.backup_picker_highlighted_ix = 0;
+                            view.backup_picker_scroll_handle
+                                .set_offset(point(px(0.0), px(0.0)));
+                        } else {
+                            view.model_picker_provider = None;
+                            view.model_picker_highlighted_ix = 0;
+                            view.model_picker_scroll_handle
+                                .set_offset(point(px(0.0), px(0.0)));
+                        }
                         cx.notify();
                     });
                 })
@@ -3320,9 +4991,13 @@ fn render_model_picker_popover_content(
         .children(data.providers.iter().map(|provider| {
             let is_on = active_provider == Some(provider.id.as_str());
             let pid = provider.id.clone();
-            let tip = SharedString::from(provider.label.clone());
+            let tip = if provider.is_remote {
+                SharedString::from(format!("远程节点 {}", provider.label))
+            } else {
+                SharedString::from(provider.label.clone())
+            };
             let weak_for_prov = weak_view.clone();
-            let item_id = SharedString::from(format!("wb-picker-provider:{}", provider.id));
+            let item_id = SharedString::from(format!("{prov_prefix}:{}", provider.id));
             let item_hover = use_smooth_hover(item_id.clone(), !is_on, window, cx);
             let item_fg = if is_on {
                 c.ink
@@ -3347,25 +5022,38 @@ fn render_model_picker_popover_content(
                 .on_hover(item_hover.on_hover())
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(move |_, _, cx| {
-                    let target = pid.clone();
+                    let target_pid = pid.clone();
                     let _ = weak_for_prov.update(cx, |view, cx| {
-                        view.model_picker_provider = Some(target);
-                        view.model_picker_highlighted_ix = 0;
-                        view.model_picker_scroll_handle
-                            .set_offset(point(px(0.0), px(0.0)));
+                        if is_backup {
+                            view.backup_picker_provider = Some(target_pid);
+                            view.backup_picker_highlighted_ix = 0;
+                            view.backup_picker_scroll_handle
+                                .set_offset(point(px(0.0), px(0.0)));
+                        } else {
+                            view.model_picker_provider = Some(target_pid);
+                            view.model_picker_highlighted_ix = 0;
+                            view.model_picker_scroll_handle
+                                .set_offset(point(px(0.0), px(0.0)));
+                        }
                         cx.notify();
                     });
                 })
-                .child(
+                .child(if provider.is_remote {
+                    Icon::new(IconName::HardDrive)
+                        .size(px_to_rems(14.0))
+                        .text_color(item_fg)
+                        .into_any_element()
+                } else {
                     svg()
                         .path(provider_icon_path(&provider.id))
                         .size(px_to_rems(14.0))
                         .text_color(item_fg)
-                        .flex_shrink_0(),
-                )
+                        .flex_shrink_0()
+                        .into_any_element()
+                })
         }));
 
-    // 右侧 224px 滚动模型列表（34px 行高，Geist Mono 模型 ID + 右对齐真实延迟 + 勾选标记）
+    // 右侧 224px 滚动模型列表（34px 行高，Geist Mono 模型 ID + 远程节点单色图标/mono 节点名 + 右对齐真实延迟 + 勾选标记）
     let entry_count = data.entries.len();
     let clamped_hi = if entry_count == 0 {
         0
@@ -3376,7 +5064,11 @@ fn render_model_picker_popover_content(
     let provider_filtered = data.provider_filter_active;
 
     let options_list = v_flex()
-        .id("wb-model-picker-options")
+        .id(if is_backup {
+            "wb-backup-picker-options"
+        } else {
+            "wb-model-picker-options"
+        })
         .size_full()
         .p(tokens.spacing.xs)
         .gap(tokens.spacing.xxs)
@@ -3451,13 +5143,71 @@ fn render_model_picker_popover_content(
                         )
                         .into_any_element()
                 }
+                PickerEntry::AutoBackup { label } => {
+                    let is_selected = current_override.is_none();
+                    let row_bg = if is_selected {
+                        c.pressed
+                    } else if is_highlighted {
+                        c.hover
+                    } else {
+                        c.slab.opacity(0.0)
+                    };
+                    let fg = if is_selected || is_highlighted {
+                        c.ink
+                    } else {
+                        c.ink_2
+                    };
+
+                    h_flex()
+                        .id("wb-backup-option:auto")
+                        .test_support()
+                        .w_full()
+                        .h(px_to_rems(34.0))
+                        .flex_shrink_0()
+                        .px(px_to_rems(10.0))
+                        .rounded(tokens.radius.sm)
+                        .bg(row_bg)
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .hover(move |s| s.bg(c.hover).text_color(c.ink))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak_for_opt.update(cx, |view, cx| {
+                                view.apply_selected_backup_model(&plugin_id, None, window, cx);
+                            });
+                        })
+                        .child(
+                            OverflowTooltipText::new("wb-backup-opt-label:auto", label.clone())
+                                .role(tokens.typography.control)
+                                .color(fg)
+                                .flex_1(),
+                        )
+                        .child(
+                            h_flex()
+                                .w(px_to_rems(14.0))
+                                .flex_shrink_0()
+                                .justify_end()
+                                .when(is_selected, |this| {
+                                    this.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px_to_rems(13.0))
+                                            .text_color(c.ink),
+                                    )
+                                }),
+                        )
+                        .into_any_element()
+                }
                 PickerEntry::Model(opt) => {
                     let is_selected = current_override == Some(opt.slug.as_str());
                     let target_slug = opt.slug.clone();
-                    let display_slug = strip_model_display_noise(
-                        &opt.slug,
-                        provider_filtered.then_some(opt.provider_id.as_str()),
-                    );
+                    let display_slug = if opt.remote_node.is_some() {
+                        strip_remote_node_prefix(&opt.slug, opt.remote_node.as_deref())
+                    } else {
+                        strip_model_display_noise(
+                            &opt.slug,
+                            provider_filtered.then_some(opt.provider_id.as_str()),
+                        )
+                    };
                     let row_bg = if is_selected {
                         c.pressed
                     } else if is_highlighted {
@@ -3476,9 +5226,10 @@ fn render_model_picker_popover_content(
                         c.ink_3
                     };
                     let latency_text = opt.latency_ms.map(compact_latency_ms);
+                    let remote_node = opt.remote_node.clone();
 
                     h_flex()
-                        .id(SharedString::from(format!("wb-model-option:{}", opt.slug)))
+                        .id(SharedString::from(format!("{opt_prefix}:{}", opt.slug)))
                         .test_support()
                         .w_full()
                         .h(px_to_rems(34.0))
@@ -3493,7 +5244,16 @@ fn render_model_picker_popover_content(
                         .on_click(move |_, window, cx| {
                             let slug = target_slug.clone();
                             let _ = weak_for_opt.update(cx, |view, cx| {
-                                view.apply_selected_model(&plugin_id, Some(slug), window, cx);
+                                if is_backup {
+                                    view.apply_selected_backup_model(
+                                        &plugin_id,
+                                        Some(slug),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    view.apply_selected_model(&plugin_id, Some(slug), window, cx);
+                                }
                             });
                         })
                         .child(
@@ -3501,18 +5261,34 @@ fn render_model_picker_popover_content(
                                 .flex_1()
                                 .min_w_0()
                                 .items_center()
-                                .gap(tokens.spacing.sm)
-                                .child(
+                                .gap(tokens.spacing.xs)
+                                .child(if remote_node.is_some() {
+                                    Icon::new(IconName::HardDrive)
+                                        .size(px_to_rems(14.0))
+                                        .text_color(icon_fg)
+                                        .into_any_element()
+                                } else {
                                     svg()
                                         .path(provider_icon_path(&opt.provider_id))
                                         .size(px_to_rems(14.0))
                                         .text_color(icon_fg)
-                                        .flex_shrink_0(),
-                                )
+                                        .flex_shrink_0()
+                                        .into_any_element()
+                                })
+                                .when_some(remote_node, |row, peer_id| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .child(peer_id),
+                                    )
+                                })
                                 .child(
                                     OverflowTooltipText::new(
                                         SharedString::from(format!(
-                                            "wb-model-opt-label:{}",
+                                            "{opt_prefix}-label:{}",
                                             opt.slug
                                         )),
                                         display_slug,
@@ -3559,7 +5335,7 @@ fn render_model_picker_popover_content(
         }));
 
     v_flex()
-        .id("wb-model-picker-panel")
+        .id(panel_id)
         .test_support()
         .relative()
         .top(px(slide_px))
@@ -3578,25 +5354,41 @@ fn render_model_picker_popover_content(
                 "up" => {
                     cx.stop_propagation();
                     let _ = weak_for_keys.update(cx, |view, cx| {
-                        view.move_model_picker_selection(-1, cx);
+                        if is_backup {
+                            view.move_backup_picker_selection(-1, cx);
+                        } else {
+                            view.move_model_picker_selection(-1, cx);
+                        }
                     });
                 }
                 "down" => {
                     cx.stop_propagation();
                     let _ = weak_for_keys.update(cx, |view, cx| {
-                        view.move_model_picker_selection(1, cx);
+                        if is_backup {
+                            view.move_backup_picker_selection(1, cx);
+                        } else {
+                            view.move_model_picker_selection(1, cx);
+                        }
                     });
                 }
                 "enter" => {
                     cx.stop_propagation();
                     let _ = weak_for_keys.update(cx, |view, cx| {
-                        view.confirm_model_picker_selection(window, cx);
+                        if is_backup {
+                            view.confirm_backup_picker_selection(window, cx);
+                        } else {
+                            view.confirm_model_picker_selection(window, cx);
+                        }
                     });
                 }
                 "escape" => {
                     cx.stop_propagation();
                     let _ = weak_for_keys.update(cx, |view, cx| {
-                        view.close_model_picker(window, cx);
+                        if is_backup {
+                            view.close_backup_picker(window, cx);
+                        } else {
+                            view.close_model_picker(window, cx);
+                        }
                     });
                 }
                 _ => {}
@@ -3605,7 +5397,7 @@ fn render_model_picker_popover_content(
         // 顶部 38px 自动聚焦搜索输入框
         .child(
             h_flex()
-                .id("wb-model-picker-search-bar")
+                .id(search_bar_id)
                 .test_support()
                 .w_full()
                 .h(px_to_rems(38.0))
@@ -3658,6 +5450,7 @@ fn render_model_picker_popover_content(
 fn render_policy_popover_content(
     data: Option<&PolicyPanelData>,
     store: &Entity<DesktopStore>,
+    weak_view: &gpui_kit::WeakEntity<WorkbenchView>,
     progress: f32,
     flipped_above: bool,
     cx: &mut App,
@@ -3681,6 +5474,92 @@ fn render_policy_popover_content(
     let agent_id_for_cap = data.agent_id.clone();
     let store_for_effort = store.clone();
     let agent_id_for_effort = data.agent_id.clone();
+    let weak_for_rules = weak_view.clone();
+
+    let build_sync_toggle = |id: &'static str,
+                             label: &'static str,
+                             checked: bool,
+                             disabled_reason: Option<String>,
+                             mutate: fn(&mut AgentSyncPolicy, bool)| {
+        let store_t = store.clone();
+        let plugin_id_t = data.plugin_id.clone();
+        let is_disabled = disabled_reason.is_some();
+        let tip = disabled_reason.map(SharedString::from);
+
+        let cb = ZpCheckbox::new(SharedString::from(format!("{id}-cb")), checked)
+            .focusable(false)
+            .disabled(is_disabled);
+
+        h_flex()
+            .id(id)
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h(px_to_rems(28.0))
+            .px(tokens.spacing.sm)
+            .rounded(tokens.radius.sm)
+            .items_center()
+            .gap(tokens.spacing.sm)
+            .when(!is_disabled, |this| {
+                this.hover(move |s| s.bg(c.hover))
+                    .on_click(move |_, _, cx| {
+                        store_t.update(cx, |s, cx| {
+                            if let Some(cur) = s.model().find_agent(&plugin_id_t).cloned() {
+                                let mut next = cur.policy.clone();
+                                mutate(&mut next, !checked);
+                                s.save_agent_sync_policy(&plugin_id_t, next, cx);
+                            }
+                        });
+                    })
+            })
+            .when(is_disabled, |this| this.opacity(0.55))
+            .when_some(tip, |this, reason| {
+                this.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+            })
+            .child(cb)
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(if is_disabled { c.ink_3 } else { c.ink })
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child(label),
+            )
+    };
+
+    let sync_models_row = build_sync_toggle(
+        "wb-policy-sync-models",
+        "同步模型",
+        data.sync_models,
+        None,
+        |p, v| p.sync_models = v,
+    );
+    let sync_mcp_row = build_sync_toggle(
+        "wb-policy-sync-mcp",
+        "同步 MCP",
+        data.sync_mcp,
+        None,
+        |p, v| p.sync_mcp = v,
+    );
+    let sync_skills_row = build_sync_toggle(
+        "wb-policy-sync-skills",
+        "同步 Skills",
+        data.sync_skills,
+        data.skills_unsupported_reason.clone(),
+        |p, v| p.sync_skills = v,
+    );
+    let sync_rules_row = build_sync_toggle(
+        "wb-policy-sync-rules",
+        "同步全局规则",
+        data.sync_rules,
+        None,
+        |p, v| p.sync_rules = v,
+    );
+
+    let rules_meta = if data.global_rules_exists {
+        format!("{} 字节", data.global_rules_bytes)
+    } else {
+        "尚未创建".to_string()
+    };
 
     v_flex()
         .id("workbench-policy-panel")
@@ -3693,6 +5572,38 @@ fn render_policy_popover_content(
         .rounded(tokens.radius.lg)
         .overflow_hidden()
         .shadow(shadows)
+        // 1. 4 维度同步开关（模型 / MCP / Skills / 全局规则）
+        .child(
+            v_flex()
+                .id("wb-policy-sync-dims")
+                .w_full()
+                .px(tokens.spacing.lg)
+                .py(tokens.spacing.sm)
+                .gap(tokens.spacing.xs)
+                .border_b_1()
+                .border_color(c.line)
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("同步维度"),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(tokens.spacing.sm)
+                        .child(sync_models_row)
+                        .child(sync_mcp_row),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(tokens.spacing.sm)
+                        .child(sync_skills_row)
+                        .child(sync_rules_row),
+                ),
+        )
+        // 2. 上下文上限
         .child(
             h_flex()
                 .w_full()
@@ -3737,12 +5648,15 @@ fn render_policy_popover_content(
                     ),
                 ),
         )
+        // 3. 思考强度
         .child(
             h_flex()
                 .w_full()
                 .min_h(tokens.height.dense_row)
                 .px(tokens.spacing.lg)
                 .py(tokens.spacing.xs)
+                .border_b_1()
+                .border_color(c.line)
                 .items_center()
                 .justify_between()
                 .gap(tokens.spacing.md)
@@ -3777,6 +5691,59 @@ fn render_policy_popover_content(
                             });
                         }),
                     ),
+                ),
+        )
+        // 4. 全局规则（AGENTS.md）抽屉入口
+        .child(
+            h_flex()
+                .id("wb-policy-open-global-rules")
+                .test_support()
+                .w_full()
+                .h(tokens.height.dense_row)
+                .px(tokens.spacing.lg)
+                .items_center()
+                .justify_between()
+                .gap(tokens.spacing.sm)
+                .hover(move |s| s.bg(c.hover))
+                .on_click(move |_, window, cx| {
+                    let _ = weak_for_rules.update(cx, |view, cx| {
+                        view.open_global_rules_drawer(window, cx);
+                    });
+                })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            Icon::new(IconName::FileText)
+                                .size(px_to_rems(13.0))
+                                .text_color(c.ink_3),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.control, &fonts)
+                                .child("编辑全局规则（AGENTS.md）"),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
+                                .child(rules_meta),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px_to_rems(12.0))
+                                .text_color(c.ink_3),
+                        ),
                 ),
         )
         .into_any_element()
@@ -3836,9 +5803,30 @@ impl Render for WorkbenchView {
         } else {
             String::new()
         };
+        let backup_picker_query = if self.backup_picker_open {
+            self.backup_picker_search.read(cx).value().to_string()
+        } else {
+            String::new()
+        };
+        let trace_drawer_is_open = self.store.read(cx).model().is_trace_drawer_open();
+        let trace_search_query = if trace_drawer_is_open {
+            self.trace_search_input.read(cx).value().to_string()
+        } else {
+            String::new()
+        };
         let rules_presence = Presence::new("wb-global-rules-presence", self.rules_panel_open)
             .transition(
                 Transition::new(if self.rules_panel_open {
+                    tokens.motion.drawer_enter
+                } else {
+                    tokens.motion.drawer_exit
+                })
+                .easing(tokens.motion.gpui_ease_drawer()),
+            )
+            .sample(window, cx);
+        let trace_presence = Presence::new("wb-trace-drawer-presence", trace_drawer_is_open)
+            .transition(
+                Transition::new(if trace_drawer_is_open {
                     tokens.motion.drawer_enter
                 } else {
                     tokens.motion.drawer_exit
@@ -3858,14 +5846,20 @@ impl Render for WorkbenchView {
                 self.model_picker_open,
                 self.model_picker_provider.as_deref(),
                 &picker_query,
+                self.backup_picker_open,
+                self.backup_picker_provider.as_deref(),
+                &backup_picker_query,
                 self.policy_panel_open,
                 self.rules_panel_open,
+                &trace_search_query,
             )
         };
 
         let focus_for_restore = self.focus_handle.clone();
         let rules_exit_ghost = (!self.rules_panel_open && rules_presence.should_render())
             .then(|| self.render_global_rules_exit_ghost(rules_presence.progress, cx));
+        let trace_exit_ghost = (!trace_drawer_is_open && trace_presence.should_render())
+            .then(|| self.render_global_rules_exit_ghost(trace_presence.progress, cx));
 
         div()
             .id("workbench-page")
@@ -3881,6 +5875,8 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &SelectPrevAgent, _, cx| {
                 if this.model_picker_open {
                     this.move_model_picker_selection(-1, cx);
+                } else if this.backup_picker_open {
+                    this.move_backup_picker_selection(-1, cx);
                 } else {
                     this.move_agent_selection(-1, cx);
                 }
@@ -3888,16 +5884,52 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &SelectNextAgent, _, cx| {
                 if this.model_picker_open {
                     this.move_model_picker_selection(1, cx);
+                } else if this.backup_picker_open {
+                    this.move_backup_picker_selection(1, cx);
                 } else {
                     this.move_agent_selection(1, cx);
                 }
             }))
             .on_action(
                 cx.listener(|this, _: &DismissWorkbenchOverlay, window, cx| {
-                    if this.rules_panel_open {
+                    // 严格遵循 The Topmost First Rule：
+                    // 1. 若更高层级的壳层模态 / 系统抽屉打开，优先交由壳层或 store 关闭最顶层；
+                    // 2. 否则按 工作台浮层（主/备模型选择器、策略浮层）→ 工作台滑出抽屉（全局规则 / 请求记录）逐层关闭。
+                    let (shell_modal_open, sync_modal_open) = {
+                        let m = this.store.read(cx).model();
+                        (
+                            m.command_palette_open
+                                || m.pending_danger_confirm.is_some()
+                                || m.sync_diff_modal.is_some()
+                                || m.pending_approval().is_some()
+                                || m.system_drawer.is_some(),
+                            m.sync_diff_modal.is_some(),
+                        )
+                    };
+                    if shell_modal_open {
+                        if this.render_sync_modal && sync_modal_open {
+                            this.store.update(cx, |s, cx| {
+                                let _ = s.handle_escape(cx);
+                            });
+                            window.focus(&this.focus_handle, cx);
+                        } else {
+                            cx.propagate();
+                        }
+                        return;
+                    }
+                    if this.model_picker_open {
+                        this.close_model_picker(window, cx);
+                    } else if this.backup_picker_open {
+                        this.close_backup_picker(window, cx);
+                    } else if this.policy_panel_open {
+                        this.set_policy_panel_open(false, cx);
+                        window.focus(&this.focus_handle, cx);
+                    } else if this.rules_panel_open {
                         this.close_global_rules_drawer(window, cx);
+                    } else if this.store.read(cx).model().is_trace_drawer_open() {
+                        this.close_trace_drawer(window, cx);
                     } else {
-                        this.dismiss_inline_overlays(cx);
+                        cx.propagate();
                     }
                 }),
             )
@@ -3907,9 +5939,18 @@ impl Render for WorkbenchView {
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .child(self.render_sidebar(&snapshot.sidebar_rows, window, cx))
+                    .child(self.render_sidebar(
+                        &snapshot.sidebar_rows,
+                        snapshot.agents_probed,
+                        window,
+                        cx,
+                    ))
                     .child(self.render_detail(&snapshot, &filter_query, window, cx)),
             )
+            .when_some(snapshot.trace_drawer.as_ref(), |this, trace_data| {
+                this.child(self.render_trace_drawer(trace_data, &trace_search_query, cx))
+            })
+            .when_some(trace_exit_ghost, |this, ghost| this.child(ghost))
             .when_some(snapshot.global_rules.as_ref(), |this, rules_data| {
                 this.child(self.render_global_rules_drawer(rules_data, cx))
             })
@@ -4264,15 +6305,15 @@ mod tests {
                 zed_pending_before
             );
 
-            // 切换到 Claude 并点击路由条上的密钥池计量竖条 -> 跳转模型页并打开对应抽屉
+            // 切换到 Claude 并点击路由条上的主密钥池计量竖条 -> 跳转模型页并打开对应抽屉
             window.click("wb-agent-row:agent-claude", cx);
             window.render_frame(cx);
-            window.click("wb-pool-meter:anthropic", cx);
+            window.click("wb-pool-meter:zenmux-builder", cx);
             window.render_frame(cx);
             assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
             assert_eq!(
                 store.read(cx).model().models_drawer_pool.as_deref(),
-                Some("anthropic")
+                Some("zenmux-builder")
             );
 
             // 验证筛选空态与“清除筛选”出路
@@ -4401,6 +6442,7 @@ mod tests {
                 if let Some(cur) = s.model().find_agent("agent-opencode").cloned() {
                     let mut next = cur.policy.clone();
                     next.default_model = Some("m".to_string());
+                    next.backup_model = None;
                     s.save_agent_sync_policy("agent-opencode", next, cx);
                 }
             });
@@ -4707,7 +6749,398 @@ mod tests {
         cx.update_window(empty_handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("workbench-sidebar").is_some());
+            assert!(window.try_find("workbench-cold-start-state").is_some());
+            assert!(window.try_find("wb-coldstart-goto-models-slot").is_some());
         })
         .expect("verify empty workbench layout");
+    }
+
+    #[gpui_kit::test]
+    async fn workbench_unprobed_privacy_gate_probes_to_private_and_cold_start_navigates_to_models(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_workbench_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo_unprobed(DemoMode::Normal, cx));
+        let (handle, _view) = cx
+            .update(|cx| {
+                let s = store.clone();
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| WorkbenchView::new(s, window, cx)),
+                )
+            })
+            .await
+            .expect("open unprobed workbench window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!store.read(cx).model().is_agents_probed());
+            assert!(
+                window.try_find("wb-probe-gate-card").is_some(),
+                "首次启动未探测前，左栏必须展示原位只读确认卡片"
+            );
+            assert!(window.try_find("wb-probe-local-agents-slot").is_some());
+            assert!(window.try_find("wb-agent-row:agent-claude").is_none());
+            assert!(window.try_find("workbench-cold-start-state").is_some());
+
+            // 点击「检测本机 Agent」执行只读探测 -> 检出全部 Agent 且默认保持「不接管」
+            window.click("wb-probe-local-agents-slot", cx);
+            window.render_frame(cx);
+
+            assert!(store.read(cx).model().is_agents_probed());
+            assert!(window.try_find("wb-probe-gate-card").is_none());
+            assert!(window.try_find("wb-agent-row:agent-claude").is_some());
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .agents()
+                    .iter()
+                    .all(|a| a.policy.mode == AgentOwnershipMode::Private),
+                "新探测的 Agent 必须默认保持不接管"
+            );
+            assert!(window.try_find("workbench-unmanaged-state").is_some());
+        })
+        .expect("verify unprobed privacy gate flow");
+
+        // 0 密钥冷启动引导点击「前往模型页添加密钥」跳转模型页
+        let empty_store = cx
+            .new(|cx| DesktopStore::from_demo_dataset(DemoDataset::empty(), NavTab::Workbench, cx));
+        let (empty_handle, _) = cx
+            .update(|cx| {
+                let s = empty_store.clone();
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| WorkbenchView::new(s, window, cx)),
+                )
+            })
+            .await
+            .expect("open zero-key workbench window");
+
+        cx.update_window(empty_handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(empty_store.read(cx).model().total_configured_key_count(), 0);
+            window.click("wb-coldstart-goto-models-slot", cx);
+            window.render_frame(cx);
+            assert_eq!(empty_store.read(cx).model().active_tab, NavTab::Models);
+        })
+        .expect("verify cold-start models jump");
+    }
+
+    #[gpui_kit::test]
+    async fn workbench_backup_model_remote_node_and_four_dim_policy_popover(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_workbench_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+        let (handle, _view) = cx
+            .update(|cx| {
+                let s = store.clone();
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1080.0), px(700.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| WorkbenchView::new(s, window, cx)),
+                )
+            })
+            .await
+            .expect("open workbench window for backup and policy tests");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. 打开备用模型选择器，选择远程节点模型 hk-gpu/deepseek-r1
+            window.click("wb-backup-model-picker-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("wb-backup-model-picker-panel").is_some());
+            assert!(window.try_find("wb-backup-option:auto").is_some());
+            assert!(
+                window
+                    .try_find("wb-backup-option:hk-gpu/deepseek-r1")
+                    .is_some()
+            );
+
+            window.click("wb-backup-option:hk-gpu/deepseek-r1", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("wb-backup-model-picker-panel").is_none());
+            assert!(
+                window.try_find("wb-backup-remote-node").is_some(),
+                "远程节点备用模型应显示单色服务器图标与 mono 节点名"
+            );
+
+            let managed_route_name = DesktopModel::managed_agent_route_name("opencode");
+            {
+                let model = store.read(cx).model();
+                let opencode = model.find_agent("agent-opencode").expect("opencode exists");
+                assert_eq!(
+                    opencode.policy.backup_model.as_deref(),
+                    Some("hk-gpu/deepseek-r1")
+                );
+                let route = model
+                    .router_config()
+                    .routes
+                    .iter()
+                    .find(|r| r.name == managed_route_name)
+                    .expect("managed backup route compiled into RouterConfigDto");
+                assert!(route.allow_protocol_translation);
+                assert_eq!(route.strategy, "failover");
+                assert_eq!(
+                    route.candidates.last().and_then(|c| c.peer_id.as_deref()),
+                    Some("hk-gpu")
+                );
+            }
+
+            // 2. 切回「自动（同名跨供应商）」清理显式备用模型与托管路由组
+            window.click("wb-backup-model-picker-trigger", cx);
+            window.render_frame(cx);
+            window.click("wb-backup-option:auto", cx);
+            window.render_frame(cx);
+            {
+                let model = store.read(cx).model();
+                let opencode = model.find_agent("agent-opencode").expect("opencode exists");
+                assert_eq!(opencode.policy.backup_model, None);
+                assert!(
+                    !model
+                        .router_config()
+                        .routes
+                        .iter()
+                        .any(|r| r.name == managed_route_name)
+                );
+            }
+
+            // 3. 打开「策略」浮层验证全部 4 维度同步开关持久化与全局规则抽屉入口
+            window.click("wb-policy-toggle-slot", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("workbench-policy-panel").is_some());
+            assert!(window.try_find("wb-policy-sync-models").is_some());
+            assert!(window.try_find("wb-policy-sync-mcp").is_some());
+            assert!(window.try_find("wb-policy-sync-skills").is_some());
+            assert!(window.try_find("wb-policy-sync-rules").is_some());
+            assert!(window.try_find("wb-policy-open-global-rules").is_some());
+
+            window.click("wb-policy-sync-models", cx);
+            window.render_frame(cx);
+            window.click("wb-policy-sync-mcp", cx);
+            window.render_frame(cx);
+            window.click("wb-policy-sync-skills", cx);
+            window.render_frame(cx);
+            window.click("wb-policy-sync-rules", cx);
+            window.render_frame(cx);
+            {
+                let opencode = store
+                    .read(cx)
+                    .model()
+                    .find_agent("agent-opencode")
+                    .expect("opencode exists");
+                assert!(!opencode.policy.sync_models);
+                assert!(!opencode.policy.sync_mcp);
+                assert!(!opencode.policy.sync_skills);
+                assert!(!opencode.policy.sync_rules);
+            }
+
+            // 点击策略浮层内「编辑全局规则（AGENTS.md）」关闭策略浮层并滑出全局规则抽屉
+            window.click("wb-policy-open-global-rules", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("workbench-policy-panel").is_none());
+            assert!(window.try_find("workbench-global-rules-panel").is_some());
+        })
+        .expect("verify backup picker and 4-dim policy popover");
+    }
+
+    #[gpui_kit::test]
+    async fn workbench_trace_drawer_orrery_bind_filter_expand_copy_esc_and_worst_case(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_workbench_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+        let orrery = cx.new(|cx| OrreryHeroView::with_reduced_motion(true, cx));
+        let (handle, view) = cx
+            .update(|cx| {
+                let s = store.clone();
+                let o = orrery.clone();
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        cx.new(|cx| {
+                            let mut wb = WorkbenchView::new(s, window, cx);
+                            wb.bind_orrery(&o, cx);
+                            wb
+                        })
+                    },
+                )
+            })
+            .await
+            .expect("open workbench trace drawer window");
+
+        // 1. 天体仪底部调用记录点击事件联动打开 468px 请求记录抽屉并自动展开对应请求
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("workbench-trace-drawer-panel").is_none());
+
+            orrery.update(cx, |_, cx| {
+                cx.emit(OrreryHeroEvent::CallRecordClicked(
+                    "req_demo_fallback_08".to_string(),
+                ));
+            });
+        })
+        .expect("emit orrery call record click event");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            let drawer_bounds = window.find("workbench-trace-drawer-panel").bounds();
+            assert!((f32::from(drawer_bounds.size.width) - 468.0).abs() < 1.5);
+            assert!(
+                window
+                    .try_find("wb-trace-detail:req_demo_fallback_08")
+                    .is_some()
+            );
+        })
+        .expect("open trace drawer via orrery click event");
+
+        // 推进 260ms 让 240ms DetailDrawer 动画 settle 到位后再测试筛选、复制与 Esc 分层关闭
+        cx.background_executor
+            .advance_clock(Duration::from_millis(260));
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            // 筛选「异常」与「触发备用」
+            store.update(cx, |s, cx| s.set_trace_filter(TraceFilter::Errors, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("wb-trace-row:req_demo_error_09").is_some());
+            assert!(window.try_find("wb-trace-row:req_demo_01").is_none());
+
+            store.update(cx, |s, cx| s.set_trace_filter(TraceFilter::Fallback, cx));
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find("wb-trace-row:req_demo_fallback_08")
+                    .is_some()
+            );
+
+            // 一键复制摘要至剪贴板
+            window.click("wb-trace-copy-slot:req_demo_fallback_08", cx);
+            window.render_frame(cx);
+            let copied = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default();
+            assert!(copied.contains("req_demo_fallback_08"));
+            assert!(copied.contains("Hops:"));
+
+            // Esc Topmost First Rule：先在抽屉上方打开 SyncDiffModal，第 1 次 Esc 只关 SyncDiffModal，第 2 次 Esc 关请求记录抽屉
+            store.update(cx, |s, cx| s.plan_agent_sync("agent-opencode", cx));
+            window.render_frame(cx);
+            assert!(store.read(cx).model().sync_diff_modal.is_some());
+            assert!(store.read(cx).model().is_trace_drawer_open());
+
+            let wb_fh = view.read(cx).focus_handle(cx);
+            window.focus(&wb_fh, cx);
+            window.dispatch_keystroke(Keystroke::parse("escape").expect("esc 1"), cx);
+            window.render_frame(cx);
+            assert!(
+                store.read(cx).model().sync_diff_modal.is_none(),
+                "第 1 次 Esc 应先关闭最上层的同步 Diff 确认面板"
+            );
+            assert!(
+                store.read(cx).model().is_trace_drawer_open(),
+                "第 1 次 Esc 不得越级关闭下方的请求记录抽屉"
+            );
+
+            window.dispatch_keystroke(Keystroke::parse("escape").expect("esc 2"), cx);
+            window.render_frame(cx);
+            assert!(
+                !store.read(cx).model().is_trace_drawer_open(),
+                "第 2 次 Esc 应关闭请求记录抽屉"
+            );
+
+            // 点击工作台标题栏安静「请求记录」入口重新打开
+            window.click("wb-traces-open-slot", cx);
+            window.render_frame(cx);
+            assert!(store.read(cx).model().is_trace_drawer_open());
+        })
+        .expect("verify trace drawer filter, copy, and topmost-first Esc");
+
+        // 2. WorstCase 超长模型 ID 在 960x640 下展开请求记录抽屉零水平溢出
+        let worst_store =
+            cx.new(|cx| DesktopStore::new_demo(DemoMode::WorstCase, NavTab::Workbench, cx));
+        let (worst_handle, _) = cx
+            .update(|cx| {
+                let s = worst_store.clone();
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| WorkbenchView::new(s, window, cx)),
+                )
+            })
+            .await
+            .expect("open worst-case trace drawer window");
+
+        cx.update_window(worst_handle, |_, window, cx| {
+            let first_req_id = worst_store
+                .read(cx)
+                .model()
+                .trace_rows()
+                .first()
+                .map(|r| r.request_id.clone());
+            worst_store.update(cx, |s, cx| s.open_trace_drawer(first_req_id, cx));
+            window.render_frame(cx);
+            let drawer_bounds = window.find("workbench-trace-drawer-panel").bounds();
+            assert!((f32::from(drawer_bounds.size.width) - 468.0).abs() < 1.5);
+            assert!(drawer_bounds.right() <= px(960.5));
+        })
+        .expect("verify worst-case trace drawer bounds");
     }
 }
