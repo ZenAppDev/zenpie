@@ -37,8 +37,18 @@ pub(super) fn plugins_list(
     let ledger = match ledger {
         Some(path) => match std::fs::read_to_string(&path).map(|t| TrustLedger::from_toml(&t)) {
             Ok(Ok(l)) => l,
-            Ok(Err(e)) => return fail(format!("信任账本 {} 不合法：{e}", path.display())),
-            Err(e) => return fail(format!("读取信任账本 {} 失败：{e}", path.display())),
+            Ok(Err(e)) => {
+                return fail(format!(
+                    "已授权权限记录文件 {} 格式无效：{e}",
+                    path.display()
+                ));
+            }
+            Err(e) => {
+                return fail(format!(
+                    "读取已授权权限记录文件 {} 失败：{e}",
+                    path.display()
+                ));
+            }
         },
         None => TrustLedger::new(),
     };
@@ -127,7 +137,10 @@ pub(super) fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCod
                 None => println!("安全模式：未开启"),
             }
             for q in guard.quarantined() {
-                println!("已隔离：{} {} sha256={}", q.plugin_id, q.version, q.sha256);
+                println!(
+                    "异常停用：{} {} sha256={}",
+                    q.plugin_id, q.version, q.sha256
+                );
             }
             ExitCode::SUCCESS
         }
@@ -144,10 +157,10 @@ pub(super) fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCod
         },
         SafeModeCommand::Release { plugin_id } => match guard.release(&plugin_id) {
             Ok(true) => {
-                println!("已解除 {plugin_id} 的隔离");
+                println!("已恢复异常停用的插件 {plugin_id}");
                 ExitCode::SUCCESS
             }
-            Ok(false) => fail(format!("{plugin_id} 不在隔离列表中")),
+            Ok(false) => fail(format!("{plugin_id} 不在异常停用列表中")),
             Err(e) => fail(e),
         },
     }
@@ -168,7 +181,7 @@ pub(super) fn preview_dev_then_apply(
         Err(e) => return fail(e),
     };
     let Some(confirmed) = sha256 else {
-        eprintln!("核对下面的权限 Diff 后，用 --sha256 <new_combined_sha256> 确认：");
+        eprintln!("请核对下方的权限变更，确认后传入 --sha256 <new_combined_sha256> 完成安装：");
         return print_json(&diff);
     };
     let Some(id) = diff.get("id").and_then(serde_json::Value::as_str) else {
@@ -195,7 +208,7 @@ pub(super) fn preview_then_apply(
         Err(e) => return fail(e),
     };
     let Some(confirmed) = sha256 else {
-        eprintln!("核对下面的权限 Diff 后，用 --sha256 <new_combined_sha256> 确认：");
+        eprintln!("请核对下方的权限变更，确认后传入 --sha256 <new_combined_sha256> 完成安装：");
         return print_json(&diff);
     };
     ipc_print(
@@ -243,7 +256,7 @@ pub(super) fn mcp_stdio(
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty())
     else {
-        return fail("运行中的 zenpie 网关未报告 inference_addr");
+        return fail("运行中的本地服务未返回 AI 接口地址（inference_addr）");
     };
     let url = format!("http://{inference_addr}/mcp");
 
@@ -270,10 +283,10 @@ pub(super) fn mcp_stdio(
                         .map(str::to_string);
                     match (id, secret) {
                         (Some(id), Some(secret)) => (secret, Some(id)),
-                        _ => return fail("经 IPC 签发临时 API Key 失败：响应缺少字段"),
+                        _ => return fail("生成临时 AI 调用密钥失败：服务返回字段不完整"),
                     }
                 }
-                Err(e) => return fail(format!("无法签发 MCP stdio 临时 API Key：{e}")),
+                Err(e) => return fail(format!("无法生成 MCP 临时 AI 调用密钥：{e}")),
             }
         }
     };
@@ -362,7 +375,7 @@ pub(super) fn mcp_stdio(
                     let err_line = serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "error": {"code": -32603, "message": format!("连接网关 /mcp 失败：{e}")},
+                        "error": {"code": -32603, "message": format!("连接本地服务 /mcp 接口失败：{e}")},
                     });
                     let _ = writeln!(out, "{err_line}");
                     let _ = out.flush();

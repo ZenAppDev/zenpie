@@ -401,7 +401,7 @@ fn visual_popover_tabs_align_cleanly_with_zero_empty_bottom_void() {
             active_model: "claude-sonnet-4".into(),
             provider_badge: "Anthropic".into(),
             synced: true,
-            mode_label: "合并共管".into(),
+            mode_label: "合并同步".into(),
             context_cap: None,
             global_context_cap: Some(524_288),
         })

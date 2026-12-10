@@ -261,7 +261,7 @@ pub struct TrayAgentItem {
     pub provider_badge: String,
     /// Whether this tool has already been synced with ZenPie.
     pub synced: bool,
-    /// Ownership mode label (`合并共管` / `全权接管` / `私有保留`).
+    /// Ownership mode label (`合并同步` / `完全接管` / `仅保留本地`).
     pub mode_label: String,
     /// Explicit per-agent context cap override (`None` = follow global policy).
     pub context_cap: Option<u64>,
@@ -419,7 +419,7 @@ impl TraySnapshot {
                     active_model: "claude-sonnet-4".into(),
                     provider_badge: "Anthropic".into(),
                     synced: true,
-                    mode_label: "合并共管".into(),
+                    mode_label: "合并同步".into(),
                     context_cap: Some(524_288),
                     global_context_cap: Some(524_288),
                 },
@@ -430,7 +430,7 @@ impl TraySnapshot {
                     active_model: "gpt-5.2-codex".into(),
                     provider_badge: "OpenAI".into(),
                     synced: true,
-                    mode_label: "合并共管".into(),
+                    mode_label: "合并同步".into(),
                     context_cap: None,
                     global_context_cap: Some(524_288),
                 },
@@ -441,7 +441,7 @@ impl TraySnapshot {
                     active_model: "gemini-2.5-pro".into(),
                     provider_badge: "Google".into(),
                     synced: true,
-                    mode_label: "合并共管".into(),
+                    mode_label: "合并同步".into(),
                     context_cap: Some(200_000),
                     global_context_cap: Some(524_288),
                 },
@@ -657,7 +657,7 @@ pub fn format_tray_plugin_update_notice(outcome: &BatchUpdateOutcome) -> String 
     let failed = outcome.failed.len();
     match (applied, review, failed) {
         (0, 0, 0) => "应用与插件均已是最新版本".into(),
-        (a, 0, 0) => format!("应用已是最新；已自动更新 {a} 个安全插件"),
+        (a, 0, 0) => format!("应用已是最新；已自动更新 {a} 个常规插件"),
         (0, r, 0) => format!("应用已是最新；{r} 个插件更新需在主窗口确认权限"),
         (a, r, 0) => format!("应用已是最新；已更新 {a} 个插件，另有 {r} 个需在主窗口确认权限"),
         (0, 0, f) => format!("应用已是最新；{f} 个插件更新检查失败"),

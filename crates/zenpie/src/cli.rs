@@ -3,7 +3,7 @@
 //! - `serve`：AI 接口（3625）+ 管理接口（3626）+ 本机 IPC；首次空库启动自动生成 `0600` 主密钥与初始配对码；
 //! - `key`：管理密钥、AI 调用密钥与桌面端远程服务器连接配对码（运行期走 IPC，未运行自动回退离线配置）；
 //! - `stop`、`status`、`plugins`、`peers`、`sync`：经本机 IPC 委托运行中的 `zenpie serve`；
-//! - `safe-mode status|clear|release`：Stage 7 修复入口，直接读写状态目录。
+//! - `safe-mode status|clear|release`：异常停用插件恢复入口，直接读写状态目录。
 
 pub(crate) mod keys;
 mod plugins_mcp;
@@ -20,13 +20,13 @@ pub(crate) use serve_ota::drain_daemon_for_manifest;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// 打印版本信息；`--json` 输出机器可读结果。
+    /// 查看版本信息；`--json` 输出 JSON 格式。
     Version {
-        /// 以 JSON 输出，便于脚本与桌面端解析。
+        /// 以 JSON 输出，便于脚本与桌面应用解析。
         #[arg(long)]
         json: bool,
     },
-    /// 启动网关：AI 接口 + 管理接口 + 本机 IPC。
+    /// 启动 ZenPie 服务（AI 接口与管理接口）。
     Serve {
         /// AI 接口监听地址。
         #[arg(long, default_value = "127.0.0.1:3625")]
@@ -34,33 +34,33 @@ pub(crate) enum Command {
         /// 管理接口监听地址。
         #[arg(long, default_value = "127.0.0.1:3626")]
         admin_addr: std::net::SocketAddr,
-        /// 远端无头策略：拒绝 `rust-dylib` 原生插件；若未设置 `ZENPIE_MASTER_KEY` 且尚无密钥文件，自动生成 `0600` 主密钥。
+        /// 服务器无界面模式：禁用本地原生插件，首次启动在容器/终端自动生成密钥或使用环境变量主密钥。
         #[arg(long)]
         headless: bool,
-        /// 本节点网络范围（`local` / `intranet` / `external`）。
+        /// 当前网络范围（local=本机 / intranet=局域网 / external=公网）。
         #[arg(long, env = "ZENPIE_ZONE")]
         zone: Option<String>,
-        /// 本节点环境标签（如 `公司` / `家里` / `远端云`）。
+        /// 环境备注（如 家里 / 公司 / 云服务器）。
         #[arg(long, env = "ZENPIE_ENV")]
         env: Option<String>,
         /// 允许插件访问本机回环 / 私有地址与明文 HTTP（仅开发调试）。
         #[arg(long, hide = true)]
         dev_allow_private_network: bool,
     },
-    /// 让运行中的网关等待当前请求完成后退出。
+    /// 等待当前请求完成后停止服务。
     Stop,
-    /// 查看运行中网关的状态。
+    /// 查看当前服务运行状态。
     Status,
-    /// 将本机 stdio JSON-RPC 2.0 桥接到运行中网关的 `/mcp` 端点（供不支持远程 HTTP 的 MCP 客户端使用）。
+    /// 将本机标准输入输出（stdio）连接到 ZenPie 的 /mcp 工具接口。
     Mcp {
-        /// 绑定的 Agent profile 名称（用于按 Agent 过滤可见工具目录）。
+        /// 关联的 AI 工具标识（用于按工具过滤可用 MCP 工具列表）。
         #[arg(long)]
         profile: Option<String>,
-        /// 指定 AI 调用密钥（缺省时经本机 IPC 签发临时密钥并在退出时自动吊销）。
+        /// 指定 AI 调用密钥（省略时自动生成临时密钥并在退出后销毁）。
         #[arg(long, env = "ZENPIE_API_KEY")]
         api_key: Option<String>,
     },
-    /// 管理密钥、AI 调用密钥与桌面端远程服务器连接配对码。
+    /// 管理「管理密钥」与「AI 调用密钥」，或输出远程服务器一键连接配对串（zenpie://connect）。
     Key {
         #[command(subcommand)]
         command: keys::KeyCommand,
@@ -76,22 +76,22 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: PluginsCommand,
     },
-    /// 远程服务器连接管理。
+    /// 连接与管理远程服务器。
     Peers {
         #[command(subcommand)]
         command: PeersCommand,
     },
-    /// 基于私有 Git 仓库的多设备配置安全同步（13-cross-device-sync.md）。
+    /// 通过私有 Git 仓库在多台电脑间同步配置。
     Sync {
         #[command(subcommand)]
         command: SyncCommand,
     },
-    /// `zenpie` 单二进制 OTA 自更新（04-cicd-ota.md §5.6）。
+    /// 检查并安装版本更新。
     Update {
         #[command(subcommand)]
         command: UpdateCommand,
     },
-    /// 安全模式与异常停用插件恢复（Stage 7）。
+    /// 安全模式与异常停用插件恢复。
     SafeMode {
         /// 状态目录。
         #[arg(long, env = "ZENPIE_STATE_DIR")]
@@ -103,51 +103,51 @@ pub(crate) enum Command {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum SyncCommand {
-    /// 绑定用户自有私有 Git 仓库并初始化同步配置。
+    /// 绑定私有 Git 仓库并初始化多设备同步。
     Init {
-        /// 私有 Git 仓库地址（SSH 或 HTTPS，严禁内联明文凭据）。
+        /// 私有 Git 仓库地址（SSH 或 HTTPS，请勿在地址中内联明文密码）。
         remote_url: String,
         /// 同步分支（默认 `main`）。
         #[arg(long, default_value = "main")]
         branch: String,
-        /// 开启可选加密凭据同步（`enc:sync:v1:`）。
+        /// 端到端加密同步已保存的密钥。
         #[arg(long)]
         enable_secrets: bool,
-        /// 录入已有设备生成的同步口令（缺省且开启 `--enable-secrets` 时自动生成新口令）。
+        /// 输入已有电脑生成的同步恢复口令（省略且开启 `--enable-secrets` 时自动生成新口令）。
         #[arg(long)]
         sync_key: Option<String>,
-        /// 本机可读设备名。
+        /// 当前电脑显示名称。
         #[arg(long)]
         device_name: Option<String>,
     },
-    /// 查看当前同步状态、差异与冲突列表。
+    /// 查看同步状态、配置差异与配置冲突。
     Status {
-        /// 以机器可读 JSON 输出（默认即 JSON，保留开关兼容脚本）。
+        /// 以 JSON 输出（默认即 JSON，保留开关兼容脚本）。
         #[arg(long)]
         json: bool,
     },
-    /// 仅只读 `git fetch` 拉取远端元数据并计算差异，不改写本机配置。
+    /// 拉取远程仓库信息并计算配置差异，不修改本机配置。
     Fetch,
-    /// 预览或应用无冲突的远端配置变更（有冲突时拒绝盲目覆写）。
+    /// 预览或应用无冲突的远程配置变更（存在配置冲突时不会直接覆盖）。
     Pull {
-        /// 显式应用无冲突远端变更；省略时仅预览。
+        /// 立即应用无冲突的远程配置变更；省略时仅预览变更。
         #[arg(long)]
         apply: bool,
     },
-    /// 导出并提交推送本地变更。
+    /// 导出本地配置并推送到远程 Git 仓库。
     Push {
-        /// 自定义 Git 提交信息。
+        /// 自定义 Git 提交说明。
         #[arg(short = 'm', long)]
         message: Option<String>,
     },
-    /// 逐项解决配置冲突。
+    /// 选择保留哪一版以解决配置冲突。
     Resolve {
         /// 冲突文件相对路径（如 `gateway/router.json`）。
         path: String,
         /// 保留本机版本。
         #[arg(long, conflicts_with = "accept_remote")]
         keep_local: bool,
-        /// 采纳远端版本。
+        /// 采用远程版本。
         #[arg(long, conflicts_with = "keep_local")]
         accept_remote: bool,
     },
@@ -177,29 +177,29 @@ pub(crate) enum AdminHeaderCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum PluginsCommand {
-    /// 列出插件：服务运行时经 IPC 查询；给了 `--plugins-dir` 时离线跑 Stage 0–2（不执行任何插件代码）。
+    /// 列出已安装插件；传入 `--plugins-dir` 时校验本地插件清单与 Wasm 模块（不运行插件代码）。
     List {
         /// 插件根目录（离线模式）。
         #[arg(long, env = "ZENPIE_PLUGINS_DIR")]
         plugins_dir: Option<PathBuf>,
-        /// 已授权权限账本（`trust-ledger.toml`）；缺省时视为空账本。
+        /// 已授权权限记录文件（`trust-ledger.toml`）；省略时视为空记录。
         #[arg(long)]
         ledger: Option<PathBuf>,
-        /// 启用的插件 id（逗号分隔）；缺省时全部视为启用。
+        /// 启用的插件 id（逗号分隔）；省略时全部视为启用。
         #[arg(long, value_delimiter = ',')]
         active: Option<Vec<String>>,
-        /// 以远端无头策略校验（拒绝 rust-dylib）。
+        /// 按服务器无界面模式校验（禁用本地原生插件）。
         #[arg(long)]
         headless: bool,
         /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
     },
-    /// 确认插件当前的权限与摘要。
+    /// 确认插件所需权限与校验摘要。
     Confirm {
         /// 插件 id。
         id: String,
-        /// 用户核对过的联合 SHA-256。
+        /// 已核对的 SHA-256 校验摘要。
         #[arg(long)]
         sha256: String,
     },
@@ -223,49 +223,49 @@ pub(crate) enum PluginsCommand {
         #[command(subcommand)]
         command: SourcesCommand,
     },
-    /// 浏览插件来源中的插件（只展示，绝不自动安装）。
+    /// 浏览插件来源中的可用插件（仅展示，不自动安装）。
     Discover {
-        /// 只看某个来源。
+        /// 只看某个插件来源。
         #[arg(long)]
         source: Option<String>,
         /// 只列出新上架的插件，并在浏览后标记为已读。
         #[arg(long)]
         new: bool,
     },
-    /// 检查已安装插件的更新（只比对最初安装来源）。
+    /// 检查已安装插件的更新（仅对比最初安装的插件来源）。
     CheckUpdates,
-    /// 从来源或本地开发目录安装插件：先展示权限变更，需 `--sha256` 确认后落盘。
+    /// 从插件来源或本地开发目录安装插件：先展示所需权限，传入 `--sha256` 确认后完成安装。
     Install {
         /// 插件 id（与 `--dev` 二选一）。
         #[arg(required_unless_present = "dev", conflicts_with = "dev")]
         id: Option<String>,
-        /// 从本地开发目录安装（不参与远端索引更新，走全部 Stage 0 校验）。
+        /// 从本地开发目录安装（不参与在线更新，同样执行安装前权限确认）。
         #[arg(long, conflicts_with = "source")]
         dev: Option<PathBuf>,
-        /// 插件来源（缺省官方源）。
+        /// 插件来源（默认官方来源）。
         #[arg(long)]
         source: Option<String>,
-        /// 确认的联合 SHA-256（来自预览的 `new_combined_sha256`）。
+        /// 确认的 SHA-256 校验摘要（来自预览输出的 `new_combined_sha256`）。
         #[arg(long)]
         sha256: Option<String>,
     },
-    /// 彻底卸载插件（停用、清除已授权权限并清理目录与回滚快照）。
+    /// 卸载插件（停用插件、清除已授权权限并清理目录与旧版本备份）。
     Remove {
         /// 插件 id。
         id: String,
     },
-    /// 更新插件：不带 `--sha256` 时只展示权限变更；`--yes-unchanged-perms` 批量放行无需新增权限的更新。
+    /// 更新插件：省略 `--sha256` 时先展示权限变更；`--yes-unchanged-perms` 一键更新无需新增权限的插件。
     Update {
         /// 插件 id（与 `--yes-unchanged-perms` 二选一）。
         id: Option<String>,
-        /// 确认的联合 SHA-256。
+        /// 确认的 SHA-256 校验摘要。
         #[arg(long)]
         sha256: Option<String>,
-        /// 无头批量：只放行无需新增权限且未切换为本地原生插件的更新。
+        /// 一键更新无需新增权限且未切换为本地原生插件的常规插件。
         #[arg(long, conflicts_with = "id")]
         yes_unchanged_perms: bool,
     },
-    /// 回退到上一版本（保留 `data/`）。
+    /// 回退到上一版本（保留插件 `data/` 数据）。
     Rollback {
         /// 插件 id。
         id: String,
@@ -280,16 +280,16 @@ pub(crate) enum PluginsCommand {
         /// 插件 id。
         id: String,
     },
-    /// 原子切换核心组件槽位到指定插件（停用同槽位旧插件并激活该插件）。
+    /// 切换启用指定核心组件（自动停用同类型旧组件）。
     Switch {
         /// 插件 id。
         id: String,
     },
-    /// 把插件目录打成确定性 `.zenpie-plugin`（纯 Rust tar + gzip），输出 SHA-256。
+    /// 将插件目录打包为 `.zenpie-plugin` 安装包并输出 SHA-256 校验摘要。
     Pack {
         /// 插件目录。
         dir: PathBuf,
-        /// 输出文件；缺省为 `<id>-<version>.zenpie-plugin`。
+        /// 输出文件路径；省略时为 `<id>-<version>.zenpie-plugin`。
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -318,51 +318,51 @@ pub(crate) enum SourcesCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum PeersCommand {
-    /// 列出已连接的远程服务器及其实时状态。
+    /// 列出已连接的远程服务器及在线状态。
     List,
-    /// 添加一台远程服务器（AI 调用密钥立即以 `enc:v1:` 加密保存）。
+    /// 连接并添加一台远程服务器（AI 调用密钥自动加密保存）。
     Add {
-        /// 本地别名 id（如 `cloud-hk`、`corp-gpu`）。
+        /// 服务器标识（如 `cloud-hk`、`corp-gpu`）。
         id: String,
-        /// 远端 AI 接口 URL。
+        /// 远程服务器 AI 接口地址。
         inference_url: String,
-        /// 远端 AI 调用密钥。
+        /// 远程服务器 AI 调用密钥。
         #[arg(long)]
         api_key: String,
-        /// 展示名（缺省同 id）。
+        /// 显示名称（默认与服务器标识相同）。
         #[arg(long)]
         name: Option<String>,
-        /// 网络范围（`local` / `intranet` / `external`；缺省按 URL 自动推断）。
+        /// 网络范围（`local`=本机 / `intranet`=局域网 / `external`=公网；默认按地址自动识别）。
         #[arg(long)]
         zone: Option<String>,
-        /// 环境标签（如 `公司` / `家里` / `远端云`）。
+        /// 环境备注（如 `家里` / `公司` / `云服务器`）。
         #[arg(long)]
         env: Option<String>,
-        /// 可选管理接口 URL 提示。
+        /// 远程服务器管理接口地址（选填）。
         #[arg(long)]
         admin_url: Option<String>,
-        /// 独立代理（`direct` / `inherit` / 代理 URL）。
+        /// 独立代理设置（`direct` / `inherit` / 代理地址）。
         #[arg(long)]
         proxy: Option<String>,
-        /// 允许局域网明文 HTTP（公网 `external` 强制拒绝）。
+        /// 允许在受信任的局域网使用 HTTP 明文连接（公网 `external` 始终要求 HTTPS）。
         #[arg(long)]
         allow_insecure_http: bool,
     },
     /// 移除一台远程服务器。
     Remove {
-        /// 服务器 id。
+        /// 服务器标识。
         id: String,
     },
-    /// 立即探测远程服务器并刷新模型与工具目录。
+    /// 测试远程服务器连接并刷新可用模型与工具列表。
     Probe {
-        /// 服务器 id。
+        /// 服务器标识。
         id: String,
     },
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum UpdateCommand {
-    /// 检查是否有新的 `zenpie` 发布版本（只读 HTTPS，零遥测）。
+    /// 检查是否有新版本可用。
     Check {
         /// 以 JSON 输出。
         #[arg(long)]
@@ -374,12 +374,12 @@ pub(crate) enum UpdateCommand {
         #[arg(long, hide = true)]
         download_base: Option<String>,
     },
-    /// 下载、四重校验并应用 `zenpie` 单二进制更新。
+    /// 下载、校验并安装新版本。
     Apply {
-        /// 显式确认执行原子替换（缺省时只校验并展示待更新信息）。
+        /// 确认下载并替换安装新版本（省略时仅校验并展示待更新版本信息）。
         #[arg(long)]
         yes: bool,
-        /// 替换后不自动拉起新进程（适合 systemd / LaunchAgent 托管）。
+        /// 更新完成后不自动重启服务（适合容器或系统服务管理器托管）。
         #[arg(long)]
         no_relaunch: bool,
         /// 覆盖 Releases API 地址（仅调试/测试）。
@@ -393,15 +393,15 @@ pub(crate) enum UpdateCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum SafeModeCommand {
-    /// 查看安全模式与隔离状态。
+    /// 查看安全模式与异常停用插件状态。
     Status {
         /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
     },
-    /// 退出安全模式并清空崩溃历史。
+    /// 退出安全模式并清空崩溃记录。
     Clear,
-    /// 解除某个插件的初始化崩溃隔离。
+    /// 恢复某个异常停用的插件。
     Release {
         /// 插件 id。
         plugin_id: String,
@@ -472,7 +472,7 @@ pub(super) fn try_ipc(
         ))
         .map_err(|e| {
             IpcError::Unavailable(format!(
-                "无法连接运行中的 zenpie 网关（{}）：{e}",
+                "无法连接运行中的本地服务（{}）：{e}",
                 endpoint.display()
             ))
         })?;
@@ -646,7 +646,7 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
             ..
         } => ipc_print(home, serde_json::json!({"cmd": "plugins.update-unchanged"})),
         PluginsCommand::Update { id: None, .. } => {
-            fail("需要插件 id，或使用 --yes-unchanged-perms 批量更新")
+            fail("请提供插件 id，或传入 --yes-unchanged-perms 一键更新常规插件")
         }
         PluginsCommand::Update {
             id: Some(id),

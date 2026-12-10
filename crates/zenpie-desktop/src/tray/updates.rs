@@ -84,13 +84,13 @@ impl SyncWorker {
         );
         if let Err(err) = center.sync_catalog(None, true, false).await {
             tracing::warn!("tray plugin catalog sync failed: {err}");
-            return "应用已是最新（插件仓库同步失败，请检查网络或代理）".into();
+            return "应用已是最新（插件来源刷新失败，请检查网络或代理）".into();
         }
         match center.batch_update_unchanged_local().await {
             Ok(outcome) => format_tray_plugin_update_notice(&outcome),
             Err(err) => {
                 tracing::warn!("tray safe plugin update failed: {err}");
-                "应用已是最新（安全插件更新检查失败）".into()
+                "应用已是最新（常规插件更新检查失败）".into()
             }
         }
     }

@@ -746,7 +746,7 @@ fn tray_update_phase_labels_busy_guard_and_plugin_notices() {
     };
     assert_eq!(
         format_tray_plugin_update_notice(&one_applied),
-        "应用已是最新；已自动更新 1 个安全插件"
+        "应用已是最新；已自动更新 1 个常规插件"
     );
 }
 
