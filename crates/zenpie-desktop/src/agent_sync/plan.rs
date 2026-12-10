@@ -1,0 +1,681 @@
+//! `agent.plan-sync` / `agent.plan-unsync` payload builders, Zed OS keyring credential sync,
+//! and end-to-end preview orchestration.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+use zenpie_agent::{LocalHost, Preview};
+use zenpie_api::{InferenceModelItem, PluginState};
+use zenpie_client::AdminClient;
+
+use super::inspect::{
+    collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,
+    inspect_agent_private_state_in_dirs, strip_jsonc_comments,
+};
+use super::keys::{AgentKeyStore, ensure_agent_api_key};
+use super::models::{
+    apply_agent_default_model, build_agent_model_details, merge_live_or_fallback_models,
+    reconcile_effort_for_model, resolve_sync_reasoning_effort,
+};
+use super::protocols::{
+    collect_known_pure_passthrough_ids, filter_chat_live_models,
+    is_inference_model_pure_passthrough,
+};
+use super::{
+    AgentModelDetail, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy, extract_static_skills,
+    read_global_rules,
+};
+
+/// Structured input specification for building an official `agent-*` `plan-sync` JSON payload.
+#[derive(Debug, Clone, Copy)]
+pub struct AgentSyncInputSpec<'a> {
+    /// Local gateway inference base URL (e.g. `"http://127.0.0.1:3625"`).
+    pub base_url: &'a str,
+    /// Optional agent-scoped inference API key.
+    pub api_key: Option<&'a str>,
+    /// Ordered chat-capable model IDs (`gateway.models`).
+    pub models: &'a [String],
+    /// Enriched model metadata (`gateway.model_details`).
+    pub model_details: &'a [AgentModelDetail],
+    /// Desired active-model reasoning effort (`gateway.reasoning_effort`).
+    pub reasoning_effort: Option<&'a str>,
+    /// Optional global `AGENTS.md` managed rules body.
+    pub rules: Option<&'a str>,
+    /// Static skill bundles (`{"name": ..., "files": {...}}`).
+    pub skills: &'a [Value],
+    /// Stale previously-managed skill directory names to remove.
+    pub remove_skills: &'a [String],
+    /// Non-ZenPie skill file virtual paths to prune in `FullTakeover` mode.
+    pub prune_files: &'a [String],
+    /// Per-agent ownership & dimension sync policy.
+    pub policy: &'a AgentSyncPolicy,
+}
+
+/// Build an official `agent-*` `plan-sync` JSON payload from an [`AgentSyncInputSpec`].
+pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
+    let mut gateway = Map::new();
+    gateway.insert(
+        "base_url".into(),
+        Value::String(spec.base_url.trim().trim_end_matches('/').to_string()),
+    );
+    if let Some(key) = spec.api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        gateway.insert("api_key".into(), Value::String(key.to_string()));
+    }
+    gateway.insert(
+        "models".into(),
+        Value::Array(spec.models.iter().cloned().map(Value::String).collect()),
+    );
+    if !spec.model_details.is_empty()
+        && let Ok(details_val) = serde_json::to_value(spec.model_details)
+    {
+        gateway.insert("model_details".into(), details_val);
+    }
+    let effective_effort = if let Some(active) = spec.model_details.first() {
+        reconcile_effort_for_model(spec.reasoning_effort, &active.reasoning_efforts)
+    } else {
+        spec.reasoning_effort
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("default"))
+            .map(str::to_string)
+    };
+    if let Some(effort) = effective_effort {
+        gateway.insert(
+            "reasoning_effort".into(),
+            Value::String(effort.to_ascii_lowercase()),
+        );
+    }
+
+    let mut root = Map::new();
+    root.insert("scope".into(), Value::String("global".into()));
+    if spec.policy.mode == AgentOwnershipMode::FullTakeover {
+        root.insert("mode".into(), Value::String("full_takeover".into()));
+    }
+    if !spec.policy.sync_models {
+        root.insert("sync_models".into(), Value::Bool(false));
+    }
+    if !spec.policy.sync_mcp {
+        root.insert("sync_mcp".into(), Value::Bool(false));
+    }
+    root.insert("gateway".into(), Value::Object(gateway));
+    if spec.policy.sync_rules
+        && let Some(body) = spec.rules.filter(|r| !r.trim().is_empty())
+    {
+        root.insert("rules".into(), Value::String(body.to_string()));
+    }
+    if spec.policy.sync_skills {
+        if !spec.skills.is_empty() {
+            root.insert("skills".into(), Value::Array(spec.skills.to_vec()));
+        }
+        if !spec.remove_skills.is_empty() {
+            root.insert(
+                "remove_skills".into(),
+                Value::Array(
+                    spec.remove_skills
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
+        }
+        if spec.policy.mode == AgentOwnershipMode::FullTakeover && !spec.prune_files.is_empty() {
+            root.insert(
+                "prune_files".into(),
+                Value::Array(
+                    spec.prune_files
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
+        }
+    }
+    Value::Object(root)
+}
+
+/// 构造符合全部官方 `agent-*` 插件（`zenpie_plugins_kit::agent::plan`）的 `plan-sync` 输入 JSON（合并共管全维度默认）。
+pub fn build_agent_sync_input(
+    base_url: &str,
+    api_key: Option<&str>,
+    models: &[String],
+    rules: Option<&str>,
+    skills: &[Value],
+) -> Value {
+    let policy = AgentSyncPolicy::default();
+    build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url,
+        api_key,
+        models,
+        model_details: &[],
+        reasoning_effort: None,
+        rules,
+        skills,
+        remove_skills: &[],
+        prune_files: &[],
+        policy: &policy,
+    })
+}
+
+/// 按单个 Agent 的 [`AgentSyncPolicy`] 构造 `plan-sync` 输入 JSON（含接管模式、维度开关与待清理技能列表）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserves existing public entry-point signature; delegates to AgentSyncInputSpec"
+)]
+pub fn build_agent_sync_input_with_policy(
+    base_url: &str,
+    api_key: Option<&str>,
+    models: &[String],
+    rules: Option<&str>,
+    skills: &[Value],
+    remove_skills: &[String],
+    prune_files: &[String],
+    policy: &AgentSyncPolicy,
+) -> Value {
+    build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url,
+        api_key,
+        models,
+        model_details: &[],
+        reasoning_effort: policy.reasoning_effort.as_deref(),
+        rules,
+        skills,
+        remove_skills,
+        prune_files,
+        policy,
+    })
+}
+
+/// 按单个 Agent 的 [`AgentSyncPolicy`] 与富模型元数据构造 `plan-sync` 输入 JSON：
+/// 同时写入兼容旧版 1.0 插件的 `gateway.models` 与新版 `gateway.model_details` + `gateway.reasoning_effort`。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserves existing public entry-point signature; delegates to AgentSyncInputSpec"
+)]
+pub fn build_agent_sync_input_with_details(
+    base_url: &str,
+    api_key: Option<&str>,
+    models: &[String],
+    model_details: &[AgentModelDetail],
+    reasoning_effort: Option<&str>,
+    rules: Option<&str>,
+    skills: &[Value],
+    remove_skills: &[String],
+    prune_files: &[String],
+    policy: &AgentSyncPolicy,
+) -> Value {
+    build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url,
+        api_key,
+        models,
+        model_details,
+        reasoning_effort,
+        rules,
+        skills,
+        remove_skills,
+        prune_files,
+        policy,
+    })
+}
+
+/// 构造符合 `zenpie_plugins_kit::agent::plan(..., unsync=true)` 的 `plan-unsync` 输入 JSON。
+pub fn build_agent_unsync_input(scope: &str, skill_names: &[String]) -> Value {
+    let mut root = Map::new();
+    root.insert("scope".into(), Value::String(scope.to_string()));
+    if !skill_names.is_empty() {
+        root.insert(
+            "skills".into(),
+            Value::Array(skill_names.iter().cloned().map(Value::String).collect()),
+        );
+    }
+    Value::Object(root)
+}
+
+async fn resolve_agent_id(host: &LocalHost, plugin_id: &str) -> String {
+    if let Ok(list) = host.call_agent(plugin_id, "list-agents", json!({})).await
+        && let Some(id) = list
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|item| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return id.to_string();
+    }
+    plugin_id
+        .strip_prefix("agent-")
+        .unwrap_or(plugin_id)
+        .to_string()
+}
+
+async fn load_router_settings(admin: &AdminClient) -> Option<Value> {
+    if let Ok(plugins) = admin.plugins().await
+        && let Some(router_id) = plugins
+            .into_iter()
+            .find(|p| {
+                matches!(p.state, PluginState::Active { .. })
+                    && p.slots.iter().any(|s| s.slot == "router")
+            })
+            .map(|p| p.id)
+        && let Ok(val) = admin.settings(&router_id, "default").await
+    {
+        return Some(val);
+    }
+    admin
+        .router_config()
+        .await
+        .ok()
+        .and_then(|cfg| serde_json::to_value(cfg).ok())
+}
+
+/// Zed 同步落盘后需同步到平台系统钥匙串的凭据动作。
+///
+/// Zed 要求 `language_models.openai_compatible.ZenPie` 必须在 OS 钥匙串中存在以 `api_url` 为键、
+/// `Bearer` 为用户名的凭据条目（Windows `zed:url=<api_url>`、macOS Internet Password、Linux `zed-github-account`），
+/// 否则 `OpenAiCompatibleLanguageModelProvider::is_authenticated` 返回 `false`，Agent 模型下拉列表会隐藏全部 ZenPie 模型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZedCredentialSync {
+    /// 写入或更新 Zed 钥匙串条目。
+    Write { api_url: String },
+    /// 解绑时删除对应 `api_url` 的 Zed 钥匙串条目。
+    Delete { api_url: String },
+}
+
+fn extract_zed_zenpie_api_url(raw: &str) -> Option<String> {
+    let cleaned = strip_jsonc_comments(raw);
+    let val: Value = serde_json::from_str(&cleaned).ok()?;
+    val.pointer("/language_models/openai_compatible/ZenPie/api_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// 根据 `agent-zed` 已审阅的 `Preview` 判断应用落盘后需要写入还是清理 Zed 系统钥匙串凭据。
+pub fn zed_credential_sync_for_preview(
+    plugin_id: &str,
+    preview: &Preview,
+    inference_url: &str,
+) -> Option<ZedCredentialSync> {
+    if plugin_id != "agent-zed" {
+        return None;
+    }
+    let default_api_url = format!("{}/v1", inference_url.trim_end_matches('/'));
+    if let Some(ch) = preview
+        .changes
+        .iter()
+        .find(|c| c.path == "$CONFIG_DIR/zed/settings.json")
+    {
+        let before_url = ch.before.as_deref().and_then(extract_zed_zenpie_api_url);
+        let after_url = ch.after.as_deref().and_then(extract_zed_zenpie_api_url);
+        return match (before_url, after_url) {
+            (_, Some(api_url)) => Some(ZedCredentialSync::Write { api_url }),
+            (Some(api_url), None) => Some(ZedCredentialSync::Delete { api_url }),
+            (None, None) => None,
+        };
+    }
+    Some(ZedCredentialSync::Write {
+        api_url: default_api_url,
+    })
+}
+
+fn format_host_plan_error(err: zenpie_agent::HostError) -> String {
+    match err {
+        zenpie_agent::HostError::NotReady { id, state } => {
+            if state == "Inactive" {
+                format!("插件 {id} 尚未启用，请在卡片右上角点击「启用插件」后再预览 Diff")
+            } else if state.starts_with("PendingConfirmation") {
+                format!("插件 {id} 待确认信任，请前往「插件中心」点击「确认信任」后再预览 Diff")
+            } else {
+                format!("插件 {id} 未就绪（{state}），请前往「插件中心」检查状态或重新安装")
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// 生成「解绑 ZenPie」预览（用于私有保留模式下干净撤回 ZenPie 写入的键、受管区块与受管技能，保留所有用户私有配置）。
+pub async fn plan_agent_unsync(
+    host: &LocalHost,
+    plugin_id: &str,
+    user_home: Option<&Path>,
+    os_config_dir: Option<&Path>,
+) -> Result<Preview, String> {
+    let agent_id = resolve_agent_id(host, plugin_id).await;
+    let plugins_dir = host.dirs().plugins();
+    let managed_skills = match (user_home, os_config_dir) {
+        (Some(h), Some(c)) => {
+            inspect_agent_private_state_in_dirs(&plugins_dir, plugin_id, h, c).managed_skill_names
+        }
+        _ => inspect_agent_private_state(&plugins_dir, plugin_id).managed_skill_names,
+    };
+    let input = build_agent_unsync_input("global", &managed_skills);
+    host.plan_unsync(plugin_id, &agent_id, input)
+        .await
+        .map_err(format_host_plan_error)
+}
+
+/// Structured orchestration parameters for [`plan_agent_sync_for`].
+#[derive(Debug, Clone, Copy)]
+pub struct AgentSyncPlanSpec<'a> {
+    /// Gateway admin API client.
+    pub admin: &'a AdminClient,
+    /// Embedded local agent host.
+    pub host: &'a LocalHost,
+    /// ZenPie config directory (`<home>/config`).
+    pub config_dir: &'a Path,
+    /// Per-agent inference API key cache/secret store.
+    pub store: &'a AgentKeyStore,
+    /// Local gateway inference base URL.
+    pub inference_url: &'a str,
+    /// Target agent plugin ID (e.g. `"agent-codex"`).
+    pub plugin_id: &'a str,
+    /// Per-agent ownership & dimension sync policy.
+    pub policy: &'a AgentSyncPolicy,
+    /// Optional sandboxed user home directory for private/managed skill inspection.
+    pub user_home: Option<&'a Path>,
+    /// Optional sandboxed OS config directory for private/managed skill inspection.
+    pub os_config_dir: Option<&'a Path>,
+}
+
+/// Execute `agent.plan-sync` orchestration from a structured [`AgentSyncPlanSpec`].
+pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview, String> {
+    let AgentSyncPlanSpec {
+        admin,
+        host,
+        config_dir,
+        store,
+        inference_url,
+        plugin_id,
+        policy,
+        user_home,
+        os_config_dir,
+    } = spec;
+
+    if policy.mode == AgentOwnershipMode::Private {
+        return Err(format!(
+            "{plugin_id} 当前设为「私有保留」模式：ZenPie 不会写入其配置（可切为「合并共管 / 全权接管」，或点击「预览解绑」撤回旧条目）"
+        ));
+    }
+
+    let agent_id = resolve_agent_id(host, plugin_id).await;
+    let api_key = if policy.sync_models || policy.sync_mcp {
+        Some(ensure_agent_api_key(admin, store, &agent_id).await?)
+    } else {
+        None
+    };
+
+    let (models, model_details, effective_effort) = if policy.sync_models {
+        let router_settings = load_router_settings(admin).await;
+        let provider_models = admin.provider_models().await.ok();
+        let model_policy = admin.model_policy().await.ok();
+        let live_detailed_res = match api_key.as_deref() {
+            Some(key) => admin
+                .inference_models_detailed(inference_url, key)
+                .await
+                .ok(),
+            None => None,
+        };
+        let passthrough_ids =
+            collect_known_pure_passthrough_ids(router_settings.as_ref(), provider_models.as_ref());
+        let mut live_passthrough_ids = BTreeSet::new();
+        if let Some(items) = live_detailed_res.as_ref() {
+            for item in items {
+                if is_inference_model_pure_passthrough(item, &passthrough_ids) {
+                    live_passthrough_ids.insert(item.id.trim().to_string());
+                }
+            }
+        }
+        let filtered_live_detailed: Option<Vec<InferenceModelItem>> =
+            live_detailed_res.as_deref().map(|items| {
+                filter_chat_live_models(items, router_settings.as_ref(), provider_models.as_ref())
+            });
+        let live_ids: Option<Vec<String>> = filtered_live_detailed
+            .as_ref()
+            .map(|items| items.iter().map(|m| m.id.clone()).collect());
+        let merged = merge_live_or_fallback_models(
+            live_ids.as_deref(),
+            router_settings.as_ref(),
+            provider_models.as_ref(),
+        );
+        let preferred_default = policy.default_model.as_deref().filter(|def| {
+            let trimmed = def.trim();
+            !trimmed.is_empty()
+                && !passthrough_ids.contains(trimmed)
+                && !live_passthrough_ids.contains(trimmed)
+        });
+        let ordered = apply_agent_default_model(merged, preferred_default);
+        let live_detailed = filtered_live_detailed.unwrap_or_default();
+        let details = build_agent_model_details(
+            &ordered,
+            &live_detailed,
+            provider_models.as_ref(),
+            router_settings.as_ref(),
+            model_policy.as_ref(),
+            Some(&agent_id),
+        );
+        let effort =
+            resolve_sync_reasoning_effort(&details, policy, model_policy.as_ref(), &agent_id);
+        (ordered, details, effort)
+    } else {
+        (Vec::new(), Vec::new(), None)
+    };
+
+    let rules = if policy.sync_rules {
+        read_global_rules(config_dir)?
+    } else {
+        None
+    };
+
+    let (skills, remove_skills, prune_files) = if policy.sync_skills {
+        let skills = if host.skills_hub().is_some() {
+            let index = host
+                .call_skills("list-index", json!({"scope": {"agent": agent_id}}))
+                .await
+                .map_err(|e| e.to_string())?;
+            extract_static_skills(&index)
+        } else {
+            Vec::new()
+        };
+        let keep_names: BTreeSet<String> = skills
+            .iter()
+            .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let plugins_dir = host.dirs().plugins();
+        let (remove_skills, prune_files) =
+            if let (Some(home), Some(os_cfg)) = (user_home, os_config_dir) {
+                let inspected =
+                    inspect_agent_private_state_in_dirs(&plugins_dir, plugin_id, home, os_cfg);
+                let stale: Vec<String> = inspected
+                    .managed_skill_names
+                    .into_iter()
+                    .filter(|name| !keep_names.contains(name))
+                    .collect();
+                let prune = if policy.mode == AgentOwnershipMode::FullTakeover {
+                    collect_private_skill_prune_files(
+                        &plugins_dir,
+                        plugin_id,
+                        home,
+                        os_cfg,
+                        &keep_names,
+                    )
+                } else {
+                    Vec::new()
+                };
+                (stale, prune)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        (skills, remove_skills, prune_files)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+
+    let input = build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url: inference_url,
+        api_key: api_key.as_deref(),
+        models: &models,
+        model_details: &model_details,
+        reasoning_effort: effective_effort.as_deref(),
+        rules: rules.as_deref(),
+        skills: &skills,
+        remove_skills: &remove_skills,
+        prune_files: &prune_files,
+        policy,
+    });
+    host.plan_sync(plugin_id, &agent_id, input)
+        .await
+        .map_err(format_host_plan_error)
+}
+
+/// 端到端构造参数并调用本机 Agent 插件生成 `Preview`（使用默认系统安全存储/0600 文件回退）。
+pub async fn plan_agent_sync(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+) -> Result<Preview, String> {
+    plan_agent_sync_with_options(
+        admin,
+        host,
+        config_dir,
+        data_dir,
+        inference_url,
+        plugin_id,
+        AgentSyncOptions::default(),
+    )
+    .await
+}
+
+/// 带同步选项的端到端 `plan-sync`（支持按 Agent 开关是否同步全局 `AGENTS.md`）。
+pub async fn plan_agent_sync_with_options(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    options: AgentSyncOptions,
+) -> Result<Preview, String> {
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    plan_agent_sync_with_store_options(
+        admin,
+        host,
+        config_dir,
+        &store,
+        inference_url,
+        plugin_id,
+        options,
+    )
+    .await
+}
+
+/// 指定 [`AgentKeyStore`] 执行 `plan-sync`（供无头测试注入内存或文件安全后端）。
+pub async fn plan_agent_sync_with_store(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    store: &AgentKeyStore,
+    inference_url: &str,
+    plugin_id: &str,
+) -> Result<Preview, String> {
+    plan_agent_sync_with_store_options(
+        admin,
+        host,
+        config_dir,
+        store,
+        inference_url,
+        plugin_id,
+        AgentSyncOptions::default(),
+    )
+    .await
+}
+
+/// 带完整 [`AgentSyncPolicy`] 的端到端 `plan-sync`（生产路径：自动解析当前用户主目录用于检测受管/私有技能）。
+pub async fn plan_agent_sync_with_policy(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+) -> Result<Preview, String> {
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    let home = zenpie_x::dirs::home_dir();
+    let os_config = home.as_deref().map(default_os_config_dir);
+    plan_agent_sync_for(AgentSyncPlanSpec {
+        admin,
+        host,
+        config_dir,
+        store: &store,
+        inference_url,
+        plugin_id,
+        policy,
+        user_home: home.as_deref(),
+        os_config_dir: os_config.as_deref(),
+    })
+    .await
+}
+
+/// 指定 [`AgentKeyStore`] 与 [`AgentSyncOptions`] 执行 `plan-sync`。
+pub async fn plan_agent_sync_with_store_options(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    store: &AgentKeyStore,
+    inference_url: &str,
+    plugin_id: &str,
+    options: AgentSyncOptions,
+) -> Result<Preview, String> {
+    let policy = AgentSyncPolicy {
+        sync_rules: options.include_rules,
+        ..AgentSyncPolicy::default()
+    };
+    plan_agent_sync_for(AgentSyncPlanSpec {
+        admin,
+        host,
+        config_dir,
+        store,
+        inference_url,
+        plugin_id,
+        policy: &policy,
+        user_home: None,
+        os_config_dir: None,
+    })
+    .await
+}
+
+/// 指定 [`AgentKeyStore`]、[`AgentSyncPolicy`] 与可选沙箱主目录执行 `plan-sync`（供无头 E2E 完整验证私有/合并/全权接管）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserves E2E sandbox entry-point signature; delegates to AgentSyncPlanSpec"
+)]
+pub async fn plan_agent_sync_with_store_policy(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    store: &AgentKeyStore,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+    user_home: Option<&Path>,
+    os_config_dir: Option<&Path>,
+) -> Result<Preview, String> {
+    plan_agent_sync_for(AgentSyncPlanSpec {
+        admin,
+        host,
+        config_dir,
+        store,
+        inference_url,
+        plugin_id,
+        policy,
+        user_home,
+        os_config_dir,
+    })
+    .await
+}

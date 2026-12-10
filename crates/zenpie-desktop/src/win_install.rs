@@ -5,7 +5,11 @@
 //! (Settings & Tray) can inspect install status, recreate shortcuts, and control the main
 //! window without introducing `unsafe` into the library crate. Platform FFI backends (Win32
 //! COM `IShellLinkW` + `IPersistFile`, `SHGetKnownFolderPath`, and `HWND` show/restore/focus)
-//! are registered from `crates/desktop/src/main.rs` at startup.
+//! are registered from `crates/zenpie/src/gui.rs` at startup.
+
+mod shortcuts;
+#[cfg(test)]
+mod tests;
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -16,6 +20,14 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use zenpie_x::dirs::Dirs;
+
+pub use self::shortcuts::{
+    InstallBackends, InstallInfo, KnownDirResolver, ShortcutReport, ShortcutSpec, ShortcutWriter,
+    autostart_desktop_config, desktop_shortcut_path, ensure_windows_shortcuts,
+    ensure_windows_shortcuts_with, register_install_backends, resolve_desktop_dir,
+    resolve_start_menu_programs_dir, shortcut_specs_for, start_menu_shortcut_path,
+    sync_autostart_if_enabled, windows_install_info, windows_install_info_for,
+};
 
 /// Canonical unified executable file name on Windows.
 pub const WINDOWS_EXE: &str = "zenpie.exe";
@@ -43,90 +55,6 @@ pub fn set_started_minimized(minimized: bool) {
 /// Return whether the current process was launched with `--minimized` (for Wave 2 tray lifecycle).
 pub fn started_minimized() -> bool {
     STARTED_MINIMIZED.load(Ordering::SeqCst)
-}
-
-/// Specification for a single Windows `.lnk` shell shortcut.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShortcutSpec {
-    /// Destination `.lnk` file path (e.g. `<Desktop>\ZenPie.lnk`).
-    pub link_path: PathBuf,
-    /// Target executable path (`~/.zenpie/bin\zenpie.exe`).
-    pub target_path: PathBuf,
-    /// Working directory (`~/.zenpie/bin`).
-    pub working_dir: PathBuf,
-    /// Icon resource container path (`~/.zenpie/bin\zenpie.exe`).
-    pub icon_path: PathBuf,
-    /// Icon resource index within `icon_path` (`0` = first embedded PE icon).
-    pub icon_index: i32,
-    /// Shortcut description / tooltip.
-    pub description: String,
-    /// Optional command-line arguments.
-    pub arguments: String,
-}
-
-/// Result of creating/updating Windows Desktop and Start Menu shortcuts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShortcutReport {
-    /// Path of the created/updated Desktop shortcut, if resolved.
-    pub desktop_shortcut: Option<PathBuf>,
-    /// Path of the created/updated Start Menu Programs shortcut, if resolved.
-    pub start_menu_shortcut: Option<PathBuf>,
-    /// Target executable path written into the shortcuts.
-    pub target_exe: PathBuf,
-}
-
-/// Snapshot of Windows self-install and shortcut state for Settings UI inspection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstallInfo {
-    /// Canonical Windows install directory (`~/.zenpie/bin`, honoring `ZENPIE_HOME`).
-    pub bin_dir: PathBuf,
-    /// Canonical unified executable path (`~/.zenpie/bin/zenpie.exe`).
-    pub installed_exe: PathBuf,
-    /// Path of the currently running executable, if available.
-    pub current_exe: Option<PathBuf>,
-    /// Whether the current executable is running from `bin_dir`.
-    pub running_from_install_dir: bool,
-    /// Whether `installed_exe` currently exists on disk.
-    pub installed_exe_exists: bool,
-    /// Expected Desktop shortcut path (`<Desktop>\ZenPie.lnk`), if resolvable.
-    pub desktop_shortcut: Option<PathBuf>,
-    /// Whether the Desktop shortcut currently exists on disk.
-    pub desktop_shortcut_exists: bool,
-    /// Expected Start Menu shortcut path (`<Programs>\ZenPie.lnk`), if resolvable.
-    pub start_menu_shortcut: Option<PathBuf>,
-    /// Whether the Start Menu shortcut currently exists on disk.
-    pub start_menu_shortcut_exists: bool,
-    /// Whether `ZENPIE_NO_INSTALL` portable override is currently active.
-    pub portable_override: bool,
-}
-
-/// Function pointer for creating a `.lnk` file on Windows via pure-Rust Win32 COM.
-pub type ShortcutWriter = fn(&ShortcutSpec) -> Result<(), String>;
-/// Function pointer for resolving a Windows Known Folder directory (e.g. Desktop / Programs).
-pub type KnownDirResolver = fn() -> Option<PathBuf>;
-
-/// Platform shell backends registered by `main.rs` on Windows.
-#[derive(Debug, Clone, Copy)]
-pub struct InstallBackends {
-    /// Pure-Rust Win32 COM `IShellLinkW` + `IPersistFile` shortcut writer.
-    pub write_shortcut: ShortcutWriter,
-    /// Known Folder resolver for the user's Desktop (`FOLDERID_Desktop`).
-    pub desktop_dir: KnownDirResolver,
-    /// Known Folder resolver for the user's Start Menu Programs (`FOLDERID_Programs`).
-    pub programs_dir: KnownDirResolver,
-}
-
-static INSTALL_BACKENDS: RwLock<Option<InstallBackends>> = RwLock::new(None);
-
-/// Register Windows shell backends (called once at startup from `main.rs`).
-pub fn register_install_backends(backends: InstallBackends) {
-    if let Ok(mut guard) = INSTALL_BACKENDS.write() {
-        *guard = Some(backends);
-    }
-}
-
-fn current_install_backends() -> Option<InstallBackends> {
-    INSTALL_BACKENDS.read().ok().and_then(|g| *g)
 }
 
 // ---------------------------------------------------------------- Window control hooks
@@ -157,6 +85,10 @@ pub struct WindowHooks {
 
 static WINDOW_HOOKS: RwLock<Option<WindowHooks>> = RwLock::new(None);
 
+fn current_window_hooks() -> Option<WindowHooks> {
+    WINDOW_HOOKS.read().ok().and_then(|g| *g)
+}
+
 /// Register main-window show/hide/focus hooks (called by `main.rs` during startup).
 pub fn register_window_hooks(hooks: WindowHooks) {
     if let Ok(mut guard) = WINDOW_HOOKS.write() {
@@ -166,11 +98,7 @@ pub fn register_window_hooks(hooks: WindowHooks) {
 
 /// Dispatch a [`WindowCommand`] to the registered main-window controller.
 pub fn dispatch_window_command(cmd: WindowCommand) -> bool {
-    WINDOW_HOOKS
-        .read()
-        .ok()
-        .and_then(|g| *g)
-        .is_some_and(|hooks| (hooks.dispatch)(cmd))
+    current_window_hooks().is_some_and(|hooks| (hooks.dispatch)(cmd))
 }
 
 /// Restore and foreground the main desktop window.
@@ -195,11 +123,7 @@ pub fn toggle_main_window() -> bool {
 
 /// Return whether the main desktop window is currently visible.
 pub fn is_main_window_visible() -> bool {
-    WINDOW_HOOKS
-        .read()
-        .ok()
-        .and_then(|g| *g)
-        .is_some_and(|hooks| (hooks.is_visible)())
+    current_window_hooks().is_some_and(|hooks| (hooks.is_visible)())
 }
 
 // ---------------------------------------------------------------- Canonical paths & normalization
@@ -468,6 +392,43 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn replace_staged_binary(tmp_path: &Path, dst: &Path) -> io::Result<CopyOutcome> {
+    match fs::rename(tmp_path, dst) {
+        Ok(()) => Ok(CopyOutcome::Copied),
+        Err(e) if is_windows_lock_error(&e) => {
+            // Windows denies overwriting a mapped image, but often permits renaming it aside.
+            let backup = suffixed(dst, &format!(".zenpie-previous.{}", unique_stamp()));
+            if let Err(backup_err) = fs::rename(dst, &backup) {
+                let _ = fs::remove_file(tmp_path);
+                return if is_windows_lock_error(&backup_err) {
+                    Ok(CopyOutcome::Locked)
+                } else {
+                    Err(backup_err)
+                };
+            }
+            match fs::rename(tmp_path, dst) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&backup);
+                    Ok(CopyOutcome::Copied)
+                }
+                Err(rename_err) => {
+                    let _ = fs::rename(&backup, dst);
+                    let _ = fs::remove_file(tmp_path);
+                    if is_windows_lock_error(&rename_err) {
+                        Ok(CopyOutcome::Locked)
+                    } else {
+                        Err(rename_err)
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            let _ = fs::remove_file(tmp_path);
+            Err(e)
+        }
+    }
+}
+
 /// Copy `src` to `dst` safely via a same-directory temporary file and atomic rename.
 ///
 /// - If `dst` already has identical size and SHA-256, skips overwrite and returns
@@ -487,7 +448,7 @@ pub fn install_binary_atomic(src: &Path, dst: &Path) -> io::Result<CopyOutcome> 
     fs::create_dir_all(parent)?;
 
     let tmp_path = parent.join(format!(".zenpie-install-{}.tmp", unique_stamp()));
-    let copy_res = (|| -> io::Result<()> {
+    let stage_res = (|| -> io::Result<()> {
         let mut reader = File::open(src)?;
         let mut writer = OpenOptions::new()
             .write(true)
@@ -497,47 +458,12 @@ pub fn install_binary_atomic(src: &Path, dst: &Path) -> io::Result<CopyOutcome> 
         writer.sync_all()?;
         Ok(())
     })();
-    if let Err(e) = copy_res {
+    if let Err(e) = stage_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
 
-    match fs::rename(&tmp_path, dst) {
-        Ok(()) => Ok(CopyOutcome::Copied),
-        Err(e) if is_windows_lock_error(&e) => {
-            // Windows denies overwriting a mapped image, but often permits renaming it aside.
-            let backup = suffixed(dst, &format!(".zenpie-previous.{}", unique_stamp()));
-            match fs::rename(dst, &backup) {
-                Ok(()) => match fs::rename(&tmp_path, dst) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&backup);
-                        Ok(CopyOutcome::Copied)
-                    }
-                    Err(rename_err) => {
-                        let _ = fs::rename(&backup, dst);
-                        let _ = fs::remove_file(&tmp_path);
-                        if is_windows_lock_error(&rename_err) {
-                            Ok(CopyOutcome::Locked)
-                        } else {
-                            Err(rename_err)
-                        }
-                    }
-                },
-                Err(backup_err) if is_windows_lock_error(&backup_err) => {
-                    let _ = fs::remove_file(&tmp_path);
-                    Ok(CopyOutcome::Locked)
-                }
-                Err(backup_err) => {
-                    let _ = fs::remove_file(&tmp_path);
-                    Err(backup_err)
-                }
-            }
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(e)
-        }
-    }
+    replace_staged_binary(&tmp_path, dst)
 }
 
 /// Install `current_exe` as `zenpie.exe` into `bin_dir`.
@@ -576,244 +502,6 @@ pub fn cleanup_stale_install_artifacts(bin_dir: &Path) {
             let _ = fs::remove_file(entry.path());
         }
     }
-}
-
-// ---------------------------------------------------------------- Shortcuts & Settings UI API
-
-/// Resolve the user's Windows Desktop directory (Known Folder API first, fallback `%USERPROFILE%\Desktop`).
-pub fn resolve_desktop_dir() -> Option<PathBuf> {
-    if let Some(dir) = current_install_backends().and_then(|b| (b.desktop_dir)()) {
-        return Some(strip_windows_verbatim(&dir));
-    }
-    std::env::var_os("USERPROFILE")
-        .filter(|v| !v.is_empty())
-        .map(|home| strip_windows_verbatim(&PathBuf::from(home).join("Desktop")))
-}
-
-/// Resolve the user's Windows Start Menu Programs directory
-/// (Known Folder API first, fallback `%APPDATA%\Microsoft\Windows\Start Menu\Programs`).
-pub fn resolve_start_menu_programs_dir() -> Option<PathBuf> {
-    if let Some(dir) = current_install_backends().and_then(|b| (b.programs_dir)()) {
-        return Some(strip_windows_verbatim(&dir));
-    }
-    std::env::var_os("APPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|appdata| {
-            strip_windows_verbatim(
-                &PathBuf::from(appdata)
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Start Menu")
-                    .join("Programs"),
-            )
-        })
-}
-
-/// Expected Desktop shortcut path (`<Desktop>\ZenPie.lnk`).
-pub fn desktop_shortcut_path() -> Option<PathBuf> {
-    resolve_desktop_dir().map(|d| d.join(SHORTCUT_NAME))
-}
-
-/// Expected Start Menu Programs shortcut path (`<Programs>\ZenPie.lnk`).
-pub fn start_menu_shortcut_path() -> Option<PathBuf> {
-    resolve_start_menu_programs_dir().map(|d| d.join(SHORTCUT_NAME))
-}
-
-/// Build the [`ShortcutSpec`] entries for Desktop and Start Menu pointing to `target_exe`.
-pub fn shortcut_specs_for(
-    target_exe: &Path,
-    desktop_dir: Option<&Path>,
-    programs_dir: Option<&Path>,
-) -> Vec<ShortcutSpec> {
-    let target = strip_windows_verbatim(target_exe);
-    let working_dir = target
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let make = |dir: &Path| ShortcutSpec {
-        link_path: strip_windows_verbatim(&dir.join(SHORTCUT_NAME)),
-        target_path: target.clone(),
-        working_dir: working_dir.clone(),
-        icon_path: target.clone(),
-        icon_index: 0,
-        description: SHORTCUT_DESCRIPTION.to_string(),
-        arguments: GUI_ARG.to_string(),
-    };
-    let mut specs = Vec::with_capacity(2);
-    if let Some(d) = desktop_dir {
-        specs.push(make(d));
-    }
-    if let Some(p) = programs_dir {
-        specs.push(make(p));
-    }
-    specs
-}
-
-fn shortcut_target_exe(dirs: &Dirs) -> PathBuf {
-    let canonical = canonical_exe(dirs);
-    if canonical.is_file() {
-        return canonical;
-    }
-    // Fallback to the running executable in dev/portable sessions when `~/.zenpie/bin` is not populated.
-    if let Ok(cur) = std::env::current_exe()
-        && cur.is_file()
-    {
-        return strip_windows_verbatim(&cur);
-    }
-    canonical
-}
-
-/// Create or refresh Desktop and Start Menu shortcuts using a caller-supplied writer.
-///
-/// Exposed for deterministic unit testing and custom shortcut targets.
-pub fn ensure_windows_shortcuts_with<F>(
-    target_exe: &Path,
-    desktop_dir: Option<&Path>,
-    programs_dir: Option<&Path>,
-    mut writer: F,
-) -> Result<ShortcutReport, String>
-where
-    F: FnMut(&ShortcutSpec) -> Result<(), String>,
-{
-    let specs = shortcut_specs_for(target_exe, desktop_dir, programs_dir);
-    if specs.is_empty() {
-        return Err("unable to resolve Windows Desktop or Start Menu directory".to_string());
-    }
-
-    let desktop_expected = desktop_dir.map(|d| strip_windows_verbatim(&d.join(SHORTCUT_NAME)));
-    let programs_expected = programs_dir.map(|d| strip_windows_verbatim(&d.join(SHORTCUT_NAME)));
-
-    let mut desktop_shortcut = None;
-    let mut start_menu_shortcut = None;
-    let mut errors = Vec::new();
-
-    for spec in &specs {
-        match writer(spec) {
-            Ok(()) => {
-                if desktop_expected.as_ref() == Some(&spec.link_path) {
-                    desktop_shortcut = Some(spec.link_path.clone());
-                } else if programs_expected.as_ref() == Some(&spec.link_path) {
-                    start_menu_shortcut = Some(spec.link_path.clone());
-                }
-            }
-            Err(e) => {
-                errors.push(format!("{}: {e}", spec.link_path.display()));
-            }
-        }
-    }
-
-    if !errors.is_empty() {
-        return Err(format!(
-            "failed to create Windows shortcuts ({})",
-            errors.join("; ")
-        ));
-    }
-
-    Ok(ShortcutReport {
-        desktop_shortcut,
-        start_menu_shortcut,
-        target_exe: strip_windows_verbatim(target_exe),
-    })
-}
-
-/// Create or recreate Windows Desktop and Start Menu shortcuts pointing to `~/.zenpie/bin\zenpie.exe`.
-///
-/// Callable from Wave 2 Settings UI ("Recreate Desktop & Start Menu shortcuts").
-pub fn ensure_windows_shortcuts(dirs: &Dirs) -> Result<ShortcutReport, String> {
-    if !cfg!(windows) {
-        return Err("Windows shortcuts are only supported on Windows".to_string());
-    }
-    let backends = current_install_backends()
-        .ok_or_else(|| "Windows shortcut backend is not initialized".to_string())?;
-    let target_exe = shortcut_target_exe(dirs);
-    let desktop_dir = resolve_desktop_dir();
-    let programs_dir = resolve_start_menu_programs_dir();
-    ensure_windows_shortcuts_with(
-        &target_exe,
-        desktop_dir.as_deref(),
-        programs_dir.as_deref(),
-        backends.write_shortcut,
-    )
-}
-
-/// Deterministic helper backing [`windows_install_info`] for unit tests.
-pub fn windows_install_info_for(
-    dirs: &Dirs,
-    current_exe: Option<&Path>,
-    desktop_shortcut: Option<PathBuf>,
-    start_menu_shortcut: Option<PathBuf>,
-    portable_override: bool,
-) -> InstallInfo {
-    let bin_dir = canonical_bin_dir(dirs);
-    let installed_exe = canonical_exe(dirs);
-    let current_exe_clean = current_exe.map(strip_windows_verbatim);
-    let running_from_install_dir = current_exe_clean
-        .as_deref()
-        .is_some_and(|exe| is_exe_in_bin_dir(exe, &bin_dir));
-    let desktop_shortcut_exists = desktop_shortcut.as_deref().is_some_and(Path::is_file);
-    let start_menu_shortcut_exists = start_menu_shortcut.as_deref().is_some_and(Path::is_file);
-
-    InstallInfo {
-        bin_dir,
-        installed_exe_exists: installed_exe.is_file(),
-        installed_exe,
-        current_exe: current_exe_clean,
-        running_from_install_dir,
-        desktop_shortcut,
-        desktop_shortcut_exists,
-        start_menu_shortcut,
-        start_menu_shortcut_exists,
-        portable_override,
-    }
-}
-
-/// Inspect current Windows install status and shortcut presence for Wave 2 Settings UI.
-pub fn windows_install_info(dirs: &Dirs) -> InstallInfo {
-    let current_exe = std::env::current_exe().ok();
-    let desktop_shortcut = if cfg!(windows) {
-        desktop_shortcut_path()
-    } else {
-        None
-    };
-    let start_menu_shortcut = if cfg!(windows) {
-        start_menu_shortcut_path()
-    } else {
-        None
-    };
-    windows_install_info_for(
-        dirs,
-        current_exe.as_deref(),
-        desktop_shortcut,
-        start_menu_shortcut,
-        is_no_install_env_active(),
-    )
-}
-
-// ---------------------------------------------------------------- Autostart & relaunch
-
-/// Build the canonical desktop autostart configuration pointing to `installed_exe` with `--gui --minimized`.
-///
-/// OS login autostart launches `zenpie.exe --gui --minimized` so the local gateway starts
-/// automatically while keeping the main window hidden/minimized to the system tray. Manual
-/// launches from Desktop and Start Menu `.lnk` shortcuts pass `--gui` without `--minimized`.
-pub fn autostart_desktop_config(installed_exe: &Path) -> zenpie_x::autostart::AutostartConfig {
-    let mut cfg =
-        zenpie_x::autostart::AutostartConfig::desktop(strip_windows_verbatim(installed_exe));
-    cfg.args = vec![GUI_ARG.to_string(), MINIMIZED_ARG.to_string()];
-    cfg
-}
-
-/// If desktop autostart is currently enabled, update its target to `installed_exe --minimized`.
-pub fn sync_autostart_if_enabled(installed_exe: &Path) -> Result<bool, String> {
-    let cfg = autostart_desktop_config(installed_exe);
-    let enabled = zenpie_x::autostart::is_enabled(&cfg)
-        .map_err(|e| format!("failed to query autostart state: {e}"))?;
-    if !enabled {
-        return Ok(false);
-    }
-    zenpie_x::autostart::enable(&cfg)
-        .map_err(|e| format!("failed to update autostart path: {e}"))?;
-    Ok(true)
 }
 
 fn spawn_installed_process(
@@ -932,317 +620,5 @@ where
             "failed to relaunch {}: {e}",
             report.exe_path.display()
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn base_ctx() -> InstallContext {
-        InstallContext {
-            is_windows: true,
-            is_debug_build: false,
-            demo_mode: false,
-            has_exit_after: false,
-            no_install_env: false,
-            relaunched_env: false,
-            current_exe: PathBuf::from(r"C:\Users\Alice\Downloads\zenpie.exe"),
-            canonical_bin_dir: PathBuf::from(r"C:\Users\Alice\.zenpie\bin"),
-        }
-    }
-
-    #[test]
-    fn decision_installs_for_windows_release_outside_bin_dir() {
-        assert_eq!(decide_self_install(&base_ctx()), InstallDecision::Install);
-    }
-
-    #[test]
-    fn decision_honors_every_skip_condition() {
-        let mut c = base_ctx();
-        c.is_windows = false;
-        assert_eq!(
-            decide_self_install(&c),
-            InstallDecision::Skip(SkipReason::NotWindows)
-        );
-
-        let mut c = base_ctx();
-        c.is_debug_build = true;
-        assert_eq!(
-            decide_self_install(&c),
-            InstallDecision::Skip(SkipReason::DebugBuild)
-        );
-
-        let mut c = base_ctx();
-        c.demo_mode = true;
-        assert_eq!(
-            decide_self_install(&c),
-            InstallDecision::Skip(SkipReason::DemoMode)
-        );
-
-        let mut c = base_ctx();
-        c.has_exit_after = true;
-        assert_eq!(
-            decide_self_install(&c),
-            InstallDecision::Skip(SkipReason::ExitAfterSmoke)
-        );
-
-        let mut c = base_ctx();
-        c.no_install_env = true;
-        assert_eq!(
-            decide_self_install(&c),
-            InstallDecision::Skip(SkipReason::DisabledByEnv)
-        );
-
-        let mut c = base_ctx();
-        c.relaunched_env = true;
-        assert_eq!(
-            decide_self_install(&c),
-            InstallDecision::Skip(SkipReason::AlreadyRelaunched)
-        );
-
-        let mut c = base_ctx();
-        c.current_exe = PathBuf::from(r"c:/users/ALICE/.zenpie/BIN/zenpie.exe");
-        assert_eq!(
-            decide_self_install(&c),
-            InstallDecision::Skip(SkipReason::AlreadyInstalled)
-        );
-    }
-
-    #[test]
-    fn normalizes_windows_paths_case_insensitively_and_strips_verbatim_prefixes() {
-        assert_eq!(
-            normalize_windows_path(Path::new(r"\\?\C:\Users\Alice\.zenpie\bin\")),
-            r"c:\users\alice\.zenpie\bin"
-        );
-        assert_eq!(
-            normalize_windows_path(Path::new(r"c:/Users/ALICE/.zenpie/foo/../bin/")),
-            r"c:\users\alice\.zenpie\bin"
-        );
-        assert_eq!(
-            normalize_windows_path(Path::new(r"\\?\UNC\Server\Share\ZenPie\bin")),
-            r"\\server\share\zenpie\bin"
-        );
-        assert_eq!(normalize_windows_path(Path::new(r"C:\")), r"c:\");
-
-        let bin = Path::new(r"C:\Users\Alice\.zenpie\bin");
-        assert!(is_exe_in_bin_dir(
-            Path::new(r"\\?\c:\users\ALICE\.zenpie\bin\zenpie.exe"),
-            bin
-        ));
-        assert!(is_exe_in_bin_dir(
-            Path::new(r"C:/Users/Alice/.zenpie/bin/zenpie.exe"),
-            bin
-        ));
-        // Prefix boundary: `bin-old` must NOT match `bin`.
-        assert!(!is_exe_in_bin_dir(
-            Path::new(r"C:\Users\Alice\.zenpie\bin-old\zenpie.exe"),
-            bin
-        ));
-        assert!(!is_exe_in_bin_dir(
-            Path::new(r"C:\Users\Alice\Downloads\zenpie.exe"),
-            bin
-        ));
-    }
-
-    #[test]
-    fn truthy_env_parsing() {
-        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
-            assert!(
-                is_truthy_env_value(Some(truthy)),
-                "{truthy} should be truthy"
-            );
-        }
-        for falsy in ["", "0", "false", "no", "off"] {
-            assert!(!is_truthy_env_value(Some(falsy)), "{falsy} should be falsy");
-        }
-        assert!(!is_truthy_env_value(None));
-    }
-
-    #[test]
-    fn installs_unified_binary_atomically_and_skips_identical_sha256() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let download_dir = tmp.path().join("downloads");
-        let bin_dir = tmp.path().join("home").join("bin");
-        fs::create_dir_all(&download_dir).expect("mkdir downloads");
-
-        let src = download_dir.join(WINDOWS_EXE);
-        fs::write(&src, b"zenpie-binary-v1").expect("write zenpie");
-
-        let r1 = install_binary_into(&src, &bin_dir).expect("first install");
-        assert_eq!(r1.outcome, CopyOutcome::Copied);
-        assert_eq!(
-            fs::read(bin_dir.join(WINDOWS_EXE)).expect("read installed"),
-            b"zenpie-binary-v1"
-        );
-
-        let r2 = install_binary_into(&src, &bin_dir).expect("second install");
-        assert_eq!(r2.outcome, CopyOutcome::Unchanged);
-
-        fs::write(&src, b"zenpie-binary-v2-updated").expect("write v2");
-        let r3 = install_binary_into(&src, &bin_dir).expect("third install");
-        assert_eq!(r3.outcome, CopyOutcome::Copied);
-        assert_eq!(
-            fs::read(bin_dir.join(WINDOWS_EXE)).expect("read v2"),
-            b"zenpie-binary-v2-updated"
-        );
-
-        let leftovers: Vec<_> = fs::read_dir(&bin_dir)
-            .expect("read_dir")
-            .filter_map(Result::ok)
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with(".zenpie-install-")
-            })
-            .collect();
-        assert!(leftovers.is_empty());
-    }
-
-    #[test]
-    fn cleans_up_stale_install_artifacts_only() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let bin = tmp.path();
-        let keep = bin.join(WINDOWS_EXE);
-        let stale_tmp = bin.join(".zenpie-install-123-0.tmp");
-        let stale_prev = bin.join("zenpie.exe.zenpie-previous.123-0");
-        fs::write(&keep, b"ok").expect("keep");
-        fs::write(&stale_tmp, b"tmp").expect("tmp");
-        fs::write(&stale_prev, b"prev").expect("prev");
-
-        cleanup_stale_install_artifacts(bin);
-        assert!(keep.is_file());
-        assert!(!stale_tmp.exists());
-        assert!(!stale_prev.exists());
-    }
-
-    #[test]
-    fn builds_shortcut_specs_and_reports_install_info() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let dirs = Dirs::under(&tmp.path().join(".zenpie"));
-        let desktop_dir = tmp.path().join("Desktop");
-        let programs_dir = tmp.path().join("StartMenuPrograms");
-        let bin_dir = canonical_bin_dir(&dirs);
-        let target_exe = canonical_exe(&dirs);
-        fs::create_dir_all(&bin_dir).expect("mkdir bin");
-        fs::write(&target_exe, b"exe").expect("write exe");
-
-        let mut recorded = Vec::new();
-        let report = ensure_windows_shortcuts_with(
-            &target_exe,
-            Some(&desktop_dir),
-            Some(&programs_dir),
-            |spec| {
-                recorded.push(spec.clone());
-                if let Some(parent) = spec.link_path.parent() {
-                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                fs::write(&spec.link_path, b"lnk").map_err(|e| e.to_string())?;
-                Ok(())
-            },
-        )
-        .expect("ensure shortcuts");
-
-        assert_eq!(recorded.len(), 2);
-        for spec in &recorded {
-            assert_eq!(spec.target_path, target_exe);
-            assert_eq!(spec.working_dir, bin_dir);
-            assert_eq!(spec.icon_path, target_exe);
-            assert_eq!(spec.icon_index, 0);
-            assert_eq!(spec.description, SHORTCUT_DESCRIPTION);
-            assert_eq!(spec.arguments, GUI_ARG);
-        }
-        assert_eq!(
-            report.desktop_shortcut,
-            Some(desktop_dir.join(SHORTCUT_NAME))
-        );
-        assert_eq!(
-            report.start_menu_shortcut,
-            Some(programs_dir.join(SHORTCUT_NAME))
-        );
-
-        let info = windows_install_info_for(
-            &dirs,
-            Some(&target_exe),
-            report.desktop_shortcut.clone(),
-            report.start_menu_shortcut.clone(),
-            false,
-        );
-        assert!(info.running_from_install_dir);
-        assert!(info.installed_exe_exists);
-        assert!(info.desktop_shortcut_exists);
-        assert!(info.start_menu_shortcut_exists);
-        assert!(!info.portable_override);
-    }
-
-    #[test]
-    fn window_hooks_dispatch_and_report_visibility() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
-
-        static DISPATCHED: AtomicUsize = AtomicUsize::new(0);
-        static VISIBLE: AtomicBool = AtomicBool::new(true);
-
-        fn mock_dispatch(cmd: WindowCommand) -> bool {
-            DISPATCHED.fetch_add(1, Ordering::SeqCst);
-            match cmd {
-                WindowCommand::Hide => VISIBLE.store(false, Ordering::SeqCst),
-                WindowCommand::Show | WindowCommand::Focus => {
-                    VISIBLE.store(true, Ordering::SeqCst);
-                }
-                WindowCommand::ToggleVisible => {
-                    let cur = VISIBLE.load(Ordering::SeqCst);
-                    VISIBLE.store(!cur, Ordering::SeqCst);
-                }
-            }
-            true
-        }
-
-        fn mock_visible() -> bool {
-            VISIBLE.load(Ordering::SeqCst)
-        }
-
-        register_window_hooks(WindowHooks {
-            dispatch: mock_dispatch,
-            is_visible: mock_visible,
-        });
-
-        assert!(is_main_window_visible());
-        assert!(hide_main_window());
-        assert!(!is_main_window_visible());
-        assert!(focus_main_window());
-        assert!(is_main_window_visible());
-        assert!(toggle_main_window());
-        assert!(!is_main_window_visible());
-        assert!(show_main_window());
-        assert!(is_main_window_visible());
-        assert_eq!(DISPATCHED.load(Ordering::SeqCst), 4);
-    }
-
-    #[test]
-    fn autostart_config_passes_gui_and_minimized_while_shortcuts_pass_gui_only() {
-        let exe = Path::new(r"C:\Users\Alice\.zenpie\bin\zenpie.exe");
-        let cfg = autostart_desktop_config(exe);
-        assert_eq!(cfg.program, exe);
-        assert_eq!(
-            cfg.args,
-            vec![GUI_ARG.to_string(), MINIMIZED_ARG.to_string()]
-        );
-        let win_cmd = zenpie_x::autostart::render_windows_command(&cfg);
-        assert!(win_cmd.ends_with(" --gui --minimized"), "{win_cmd}");
-
-        let specs = shortcut_specs_for(
-            exe,
-            Some(Path::new(r"C:\Users\Alice\Desktop")),
-            Some(Path::new(
-                r"C:\Users\Alice\AppData\Roaming\Microsoft\Windows\Start Menu\Programs",
-            )),
-        );
-        assert_eq!(specs.len(), 2);
-        for spec in specs {
-            assert_eq!(
-                spec.arguments, GUI_ARG,
-                "manual shortcuts must pass --gui without --minimized: {spec:?}"
-            );
-        }
     }
 }
