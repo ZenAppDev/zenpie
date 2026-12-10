@@ -7,9 +7,10 @@
 //!   lifecycle (`FlowEngine`) live cleanly separated from GPUI painting so every curve, node
 //!   coordinate, metric, and decay phase is exhaustively unit-tested.
 //! - Zero fake traffic: every agent node, provider node, key ratio (`healthy/total`), gateway port,
-//!   throughput (`tok/s`), latency (`首字延迟`), and live request pulse comes directly from live
-//!   gateway traces, keypools, and detected agents. When idle, renders a calm precision resting
-//!   instrument ready to ignite the instant a real request arrives.
+//!   throughput (`tok/s`), latency (`首字延迟`), and live request pulse comes directly from real
+//!   gateway traces (enriched with live keypool health). When no requests have arrived yet, renders
+//!   a calm standby orbital instrument with zero side nodes or hairlines, igniting the instant a
+//!   real request arrives.
 //! - Official ZenPie geometric symbol is painted as crisp resolution-independent vectors derived
 //!   from `assets/brand/svg/symbol/zenpie-symbol-graphite-*.svg` (ADR-0008).
 //! - Zero background CPU/GPU waste: the cached `FlowCanvasView` entity is dropped when leaving
@@ -495,7 +496,40 @@ pub(crate) struct FlowSnapshot {
     pub(crate) recent_edges: Vec<(String, String)>,
 }
 
-/// Canonicalize a raw agent string (`"agent-claude"`, `"Claude Code"`, `""`) into a stable key.
+impl FlowSnapshot {
+    /// True when no real traffic has been observed yet (empty left and right orbital arcs).
+    pub(crate) fn is_standby(&self) -> bool {
+        self.agents.is_empty() && self.providers.is_empty()
+    }
+}
+
+fn strip_agent_adapter_suffix(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        if s.eq_ignore_ascii_case("adapter") {
+            return "";
+        }
+        let mut next_val = None;
+        for suffix in [" adapter", "-adapter", "_adapter"] {
+            let n = suffix.len();
+            if s.len() >= n
+                && s.is_char_boundary(s.len() - n)
+                && s[s.len() - n..].eq_ignore_ascii_case(suffix)
+            {
+                next_val = Some(s[..s.len() - n].trim_end());
+                break;
+            }
+        }
+        if let Some(next) = next_val {
+            s = next;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// Canonicalize a raw agent string (`"agent-claude"`, `"OpenCode Adapter"`, `""`) into a stable key.
 pub(crate) fn canonical_agent_key(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -505,7 +539,11 @@ pub(crate) fn canonical_agent_key(raw: &str) -> String {
         .strip_prefix("agent-")
         .or_else(|| trimmed.strip_prefix("agent_"))
         .unwrap_or(trimmed);
-    let lower = stripped.to_ascii_lowercase();
+    let cleaned = strip_agent_adapter_suffix(stripped);
+    if cleaned.is_empty() {
+        return "direct".into();
+    }
+    let lower = cleaned.to_ascii_lowercase();
     match lower.as_str() {
         "claude" | "claude-code" | "claude code" | "claudecode" => "claude".into(),
         "opencode" | "open-code" | "open code" => "opencode".into(),
@@ -527,7 +565,7 @@ pub(crate) fn friendly_agent_label(raw: &str) -> String {
         "codex" => "Codex".into(),
         "zed" => "Zed".into(),
         "pi" => "Pi".into(),
-        "dsh" => "Dsh".into(),
+        "dsh" => "DSH".into(),
         "cursor" => "Cursor".into(),
         "windsurf" => "Windsurf".into(),
         "direct" => "Local Client".into(),
@@ -537,10 +575,11 @@ pub(crate) fn friendly_agent_label(raw: &str) -> String {
                 .strip_prefix("agent-")
                 .or_else(|| trimmed.strip_prefix("agent_"))
                 .unwrap_or(trimmed);
-            if stripped.is_empty() {
+            let cleaned = strip_agent_adapter_suffix(stripped);
+            if cleaned.is_empty() {
                 "Local Client".into()
             } else {
-                stripped.to_string()
+                cleaned.to_string()
             }
         }
     }
@@ -771,8 +810,10 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         gateway_online,
         now_ms,
     } = input;
-    // 1. Agents: merge detected agents + agents observed in live traces.
-    let mut agent_map: BTreeMap<String, AgentNode> = BTreeMap::new();
+    // 1. Agents: ONLY include agents actually observed in real traces (`recent_requests > 0`).
+    // Installed `agent_rows` are consulted purely to improve display names of observed custom
+    // plugins (never to synthesize idle/unused left-arc nodes).
+    let mut installed_agent_labels: BTreeMap<String, String> = BTreeMap::new();
     for row in agent_rows {
         let key = canonical_agent_key(&row.plugin_id);
         let label = if row.name.trim().is_empty() {
@@ -780,24 +821,24 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         } else {
             friendly_agent_label(&row.name)
         };
-        let entry = agent_map.entry(key.clone()).or_insert_with(|| AgentNode {
-            key,
-            label,
-            detected: row.active,
-            recent_requests: 0,
-        });
-        entry.detected |= row.active;
+        installed_agent_labels.entry(key).or_insert(label);
     }
 
+    let mut agent_map: BTreeMap<String, AgentNode> = BTreeMap::new();
     let mut agent_recency: BTreeMap<String, u64> = BTreeMap::new();
     for tr in traces.iter().take(60) {
         let key = canonical_agent_key(&tr.agent);
-        let label = friendly_agent_label(&tr.agent);
-        let entry = agent_map.entry(key.clone()).or_insert_with(|| AgentNode {
-            key: key.clone(),
-            label,
-            detected: true,
-            recent_requests: 0,
+        let entry = agent_map.entry(key.clone()).or_insert_with(|| {
+            let label = installed_agent_labels
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| friendly_agent_label(&tr.agent));
+            AgentNode {
+                key: key.clone(),
+                label,
+                detected: true,
+                recent_requests: 0,
+            }
         });
         entry.recent_requests += 1;
         let ts = agent_recency.entry(key).or_insert(0);
@@ -805,45 +846,31 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     }
 
     let mut agents: Vec<AgentNode> = agent_map.into_values().collect();
-    // Prioritize nodes with recent traffic, then detected agents, then stable alphabetical order.
     agents.sort_by(|a, b| {
         let ra = agent_recency.get(&a.key).copied().unwrap_or(0);
         let rb = agent_recency.get(&b.key).copied().unwrap_or(0);
-        rb.cmp(&ra)
-            .then_with(|| b.detected.cmp(&a.detected))
-            .then_with(|| a.label.cmp(&b.label))
+        rb.cmp(&ra).then_with(|| a.label.cmp(&b.label))
     });
     agents.truncate(MAX_AGENT_NODES);
     // Keep visual order crisp and predictable on the left arc (alphabetical once selected).
     agents.sort_by(|a, b| a.label.cmp(&b.label));
-    if agents.is_empty() {
-        agents.push(AgentNode {
-            key: "direct".into(),
-            label: "Local Client".into(),
-            detected: false,
-            recent_requests: 0,
-        });
-    }
 
-    // 2. Providers: aggregate key health per canonical provider family + trace upstreams.
-    let mut provider_map: BTreeMap<String, ProviderNode> = BTreeMap::new();
-
+    // 2. Providers: ONLY include providers actually observed in real traces (`recent_requests > 0`),
+    // enriched with live `healthy_keys`/`total_keys` from `keypools` and clean names from `providers`.
+    let mut descriptor_labels: BTreeMap<String, String> = BTreeMap::new();
     for desc in providers {
         let key = canonical_provider_key(if desc.provider_id.trim().is_empty() {
             &desc.plugin_id
         } else {
             &desc.provider_id
         });
-        let label = friendly_provider_label(&key, Some(&desc.name));
-        provider_map.entry(key.clone()).or_insert(ProviderNode {
-            key,
-            label,
-            healthy_keys: 0,
-            total_keys: 0,
-            recent_requests: 0,
-        });
+        descriptor_labels
+            .entry(key.clone())
+            .or_insert_with(|| friendly_provider_label(&key, Some(&desc.name)));
     }
 
+    let mut pool_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut aux_pool_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for pool in keypools {
         // Ignore auxiliary management/quota pools when counting inference keys unless it's the only pool.
         let is_aux_pool = pool.pool.eq_ignore_ascii_case("mgr")
@@ -855,22 +882,19 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             &pool.pool
         };
         let key = canonical_provider_key(raw_id);
-        let label = friendly_provider_label(&key, None);
-        let entry = provider_map
-            .entry(key.clone())
-            .or_insert_with(|| ProviderNode {
-                key,
-                label,
-                healthy_keys: 0,
-                total_keys: 0,
-                recent_requests: 0,
-            });
-        if !is_aux_pool || entry.total_keys == 0 {
-            entry.healthy_keys += pool.keys.iter().filter(|k| k.health == "healthy").count();
-            entry.total_keys += pool.keys.len();
-        }
+        let healthy = pool.keys.iter().filter(|k| k.health == "healthy").count();
+        let total = pool.keys.len();
+        let target = if is_aux_pool {
+            &mut aux_pool_counts
+        } else {
+            &mut pool_counts
+        };
+        let slot = target.entry(key).or_insert((0, 0));
+        slot.0 += healthy;
+        slot.1 += total;
     }
 
+    let mut provider_map: BTreeMap<String, ProviderNode> = BTreeMap::new();
     let mut provider_recency: BTreeMap<String, u64> = BTreeMap::new();
     let mut recent_edges: Vec<(String, String)> = Vec::new();
     let mut seen_edges: HashSet<(String, String)> = HashSet::new();
@@ -881,16 +905,24 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         } else {
             canonical_provider_key(&tr.provider)
         };
-        let label = friendly_provider_label(&pkey, Some(&tr.provider));
-        let entry = provider_map
-            .entry(pkey.clone())
-            .or_insert_with(|| ProviderNode {
+        let entry = provider_map.entry(pkey.clone()).or_insert_with(|| {
+            let label = descriptor_labels
+                .get(&pkey)
+                .cloned()
+                .unwrap_or_else(|| friendly_provider_label(&pkey, Some(&tr.provider)));
+            let (healthy_keys, total_keys) = pool_counts
+                .get(&pkey)
+                .or_else(|| aux_pool_counts.get(&pkey))
+                .copied()
+                .unwrap_or((0, 0));
+            ProviderNode {
                 key: pkey.clone(),
                 label,
-                healthy_keys: 0,
-                total_keys: 0,
+                healthy_keys,
+                total_keys,
                 recent_requests: 0,
-            });
+            }
+        });
         entry.recent_requests += 1;
         let ts = provider_recency.entry(pkey.clone()).or_insert(0);
         *ts = (*ts).max(tr.started_at_ms);
@@ -902,14 +934,6 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     }
 
     let mut provider_nodes: Vec<ProviderNode> = provider_map.into_values().collect();
-    // When real providers are configured or have observed traffic, keep the right orbital arc
-    // crisp and focused on active/configured providers instead of unconfigured 0/0 catalog rows.
-    let has_active_or_configured = provider_nodes
-        .iter()
-        .any(|pr| pr.total_keys > 0 || pr.recent_requests > 0);
-    if has_active_or_configured {
-        provider_nodes.retain(|pr| pr.total_keys > 0 || pr.recent_requests > 0);
-    }
     provider_nodes.sort_by(|a, b| {
         let ra = provider_recency.get(&a.key).copied().unwrap_or(0);
         let rb = provider_recency.get(&b.key).copied().unwrap_or(0);
@@ -918,21 +942,8 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             .then_with(|| b.healthy_keys.cmp(&a.healthy_keys))
             .then_with(|| a.label.cmp(&b.label))
     });
-    provider_nodes.truncate(if has_active_or_configured {
-        MAX_PROVIDER_NODES
-    } else {
-        4
-    });
+    provider_nodes.truncate(MAX_PROVIDER_NODES);
     provider_nodes.sort_by(|a, b| a.label.cmp(&b.label));
-    if provider_nodes.is_empty() {
-        provider_nodes.push(ProviderNode {
-            key: "upstream".into(),
-            label: "Upstream".into(),
-            healthy_keys: 0,
-            total_keys: 0,
-            recent_requests: 0,
-        });
-    }
 
     // 3. Telemetry HUD.
     let telemetry = compute_telemetry(traces, overview, keypools, now_ms);
@@ -1980,7 +1991,10 @@ impl FlowCanvasView {
             }
         }
 
-        // Compass micro-labels: `0°` at top of meridian, `I` / `II` / `III` below the hub.
+        let is_standby = snapshot.is_standby();
+
+        // Compass micro-labels: `0°` at top of meridian, plus either `I` / `II` / `III` (active
+        // topology) or a calm centered standby subtitle when no requests have arrived yet.
         let compass_col = muted_ink.alpha(if dark { 0.42 } else { 0.36 });
         paint_canvas_label(
             window,
@@ -1995,22 +2009,39 @@ impl FlowCanvasView {
             TextAlign::Center,
             true,
         );
-        for (idx, roman) in ["I", "II", "III"].into_iter().enumerate() {
-            let y_pos = layout.hub_center.y + layout.bezel_radius + 14.0 + (idx as f32) * 26.0;
-            if y_pos < h - 10.0 {
-                paint_canvas_label(
-                    window,
-                    cx,
-                    origin,
-                    Vec2::new(layout.hub_center.x, y_pos),
-                    roman,
-                    mono_font.clone(),
-                    9.0,
-                    weight(400),
-                    compass_col.alpha(compass_col.a * (1.0 - idx as f32 * 0.20)),
-                    TextAlign::Center,
-                    false,
-                );
+        if is_standby {
+            let subtitle_y = (layout.hub_center.y + layout.bezel_radius + 24.0).min(h - 22.0);
+            paint_canvas_label(
+                window,
+                cx,
+                origin,
+                Vec2::new(layout.hub_center.x, subtitle_y),
+                "等待请求流入 · 产生真实调用后自动展示路径",
+                ui_font.clone(),
+                12.0,
+                weight(400),
+                muted_ink.alpha(if dark { 0.86 } else { 0.80 }),
+                TextAlign::Center,
+                false,
+            );
+        } else {
+            for (idx, roman) in ["I", "II", "III"].into_iter().enumerate() {
+                let y_pos = layout.hub_center.y + layout.bezel_radius + 14.0 + (idx as f32) * 26.0;
+                if y_pos < h - 10.0 {
+                    paint_canvas_label(
+                        window,
+                        cx,
+                        origin,
+                        Vec2::new(layout.hub_center.x, y_pos),
+                        roman,
+                        mono_font.clone(),
+                        9.0,
+                        weight(400),
+                        compass_col.alpha(compass_col.a * (1.0 - idx as f32 * 0.20)),
+                        TextAlign::Center,
+                        false,
+                    );
+                }
             }
         }
 
@@ -2376,42 +2407,45 @@ impl FlowCanvasView {
         );
 
         // 4d. Ingress & Egress port sockets perched on left & right of the medallion
-        let (in_flash, out_flash) = socket_flashes_from_flights(flights, now_secs);
+        // (shown only once real topology nodes are present so standby stays spotless).
+        if !is_standby {
+            let (in_flash, out_flash) = socket_flashes_from_flights(flights, now_secs);
 
-        for (socket_pt, flash) in [(layout.ingress, in_flash), (layout.egress, out_flash)] {
-            if flash > 0.05 {
+            for (socket_pt, flash) in [(layout.ingress, in_flash), (layout.egress, out_flash)] {
+                if flash > 0.05 {
+                    paint_disc(
+                        window,
+                        origin,
+                        socket_pt,
+                        7.5 + 3.0 * flash,
+                        packet_halo_col.alpha(0.24 * flash),
+                        0.0,
+                        transparent_black(),
+                    );
+                }
                 paint_disc(
                     window,
                     origin,
                     socket_pt,
-                    7.5 + 3.0 * flash,
-                    packet_halo_col.alpha(0.24 * flash),
+                    5.0,
+                    medallion_fill,
+                    1.0,
+                    ink.alpha(if dark { 0.26 } else { 0.18 }),
+                );
+                paint_disc(
+                    window,
+                    origin,
+                    socket_pt,
+                    2.2,
+                    if flash > 0.4 {
+                        active_route_col
+                    } else {
+                        ink.alpha(0.82)
+                    },
                     0.0,
                     transparent_black(),
                 );
             }
-            paint_disc(
-                window,
-                origin,
-                socket_pt,
-                5.0,
-                medallion_fill,
-                1.0,
-                ink.alpha(if dark { 0.26 } else { 0.18 }),
-            );
-            paint_disc(
-                window,
-                origin,
-                socket_pt,
-                2.2,
-                if flash > 0.4 {
-                    active_route_col
-                } else {
-                    ink.alpha(0.82)
-                },
-                0.0,
-                transparent_black(),
-            );
         }
 
         // -------------------------------------------------- Layer 5: Left Agent & Right Provider Nodes
@@ -2808,15 +2842,7 @@ impl FlowCanvasView {
                     .agents
                     .iter()
                     .find(|a| &a.key == key)
-                    .map(|a| {
-                        if a.recent_requests > 0 {
-                            format!("{} · 近 {} 次请求", a.label, a.recent_requests)
-                        } else if a.detected {
-                            format!("{} · 已接入待命", a.label)
-                        } else {
-                            format!("{} · 未检测到流量", a.label)
-                        }
-                    })
+                    .map(|a| format!("{} · 近 {} 次请求", a.label, a.recent_requests))
                     .unwrap_or_else(|| key.clone());
                 (c(p.accent), info)
             }
@@ -2902,12 +2928,15 @@ impl FlowCanvasView {
             .gap(px(3.));
 
         if self.snapshot.ticker.is_empty() {
+            if self.snapshot.is_standby() {
+                return stack;
+            }
             return stack.child(
                 div()
                     .font_family(mono_family)
                     .text_size(scaled_rem(11.))
                     .text_color(c(p.text_tertiary()).alpha(0.68))
-                    .child("等待实时请求流入 Agent → ZenPie → Provider …"),
+                    .child("等待实时请求流入…"),
             );
         }
 
@@ -3400,9 +3429,106 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn snapshot_derives_real_topology_and_clean_empty_fallbacks() {
+    fn snapshot_shows_only_observed_trace_nodes_and_clean_standby_when_idle() {
         let now_ms = 1_760_000_100_000u64;
-        let empty = build_snapshot_from_parts(FlowSnapshotInput {
+
+        // Adapter suffix stripping & canonicalization.
+        assert_eq!(canonical_agent_key("OpenCode Adapter"), "opencode");
+        assert_eq!(friendly_agent_label("OpenCode Adapter"), "OpenCode");
+        assert_eq!(canonical_agent_key("Claude Code adapter"), "claude");
+        assert_eq!(friendly_agent_label("Claude Code adapter"), "Claude Code");
+        assert_eq!(canonical_agent_key("My Custom Adapter"), "my custom");
+        assert_eq!(friendly_agent_label("My Custom Adapter"), "My Custom");
+
+        // Standby layout with zero nodes keeps hub hit-testing intact.
+        let standby_layout = FlowLayout::compute(920.0, 312.0, &[], &[]);
+        assert!(standby_layout.agents.is_empty());
+        assert!(standby_layout.providers.is_empty());
+        assert_eq!(
+            standby_layout.hit_test(standby_layout.hub_center),
+            Some(HoverTarget::Hub)
+        );
+
+        let agent_rows = vec![
+            LiveAgentRow {
+                plugin_id: "agent-opencode".into(),
+                name: "OpenCode Adapter".into(),
+                version: "0.9".into(),
+                active: true,
+                last_snapshot: None,
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy::default(),
+            },
+            LiveAgentRow {
+                plugin_id: "agent-zed".into(),
+                name: "Zed Adapter".into(),
+                version: "1.0".into(),
+                active: true,
+                last_snapshot: None,
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy::default(),
+            },
+            LiveAgentRow {
+                plugin_id: "agent-claude".into(),
+                name: "Claude Code Adapter".into(),
+                version: "1.0".into(),
+                active: true,
+                last_snapshot: None,
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy::default(),
+            },
+        ];
+        let pools = vec![
+            PoolStatus {
+                plugin: "provider-zenmux".into(),
+                pool: "zenmux-builder".into(),
+                strategy: "round_robin".into(),
+                keys: vec![
+                    PoolKeyStatus {
+                        health: "healthy".into(),
+                        ..Default::default()
+                    },
+                    PoolKeyStatus {
+                        health: "healthy".into(),
+                        ..Default::default()
+                    },
+                    PoolKeyStatus {
+                        health: "invalid".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            PoolStatus {
+                plugin: "provider-std".into(),
+                pool: "openai".into(),
+                strategy: "round_robin".into(),
+                keys: vec![PoolKeyStatus {
+                    health: "healthy".into(),
+                    ..Default::default()
+                }],
+            },
+        ];
+        let provider_descs = vec![
+            ProviderDescriptorInfo {
+                plugin_id: "provider-std".into(),
+                provider_id: "deepseek".into(),
+                name: "DeepSeek".into(),
+                ..Default::default()
+            },
+            ProviderDescriptorInfo {
+                plugin_id: "provider-std".into(),
+                provider_id: "openai".into(),
+                name: "OpenAI".into(),
+                ..Default::default()
+            },
+        ];
+
+        // 1. Empty traces -> ZERO agents & ZERO providers (standby), even when agents, providers,
+        // and keypools are all populated!
+        let empty_bare = build_snapshot_from_parts(FlowSnapshotInput {
             traces: &[],
             agent_rows: &[],
             providers: &[],
@@ -3412,37 +3538,40 @@ mod tests {
             gateway_online: true,
             now_ms,
         });
-        assert_eq!(empty.agents.len(), 1);
-        assert_eq!(empty.providers.len(), 1);
-        assert_eq!(empty.telemetry.tok_per_sec, 0.0);
-        assert!(empty.ticker.is_empty());
+        assert!(empty_bare.is_standby());
+        assert!(empty_bare.agents.is_empty());
+        assert!(empty_bare.providers.is_empty());
+        assert_eq!(empty_bare.telemetry.tok_per_sec, 0.0);
+        assert!(empty_bare.ticker.is_empty());
 
-        let agent_rows = vec![
-            LiveAgentRow {
-                plugin_id: "agent-opencode".into(),
-                name: "OpenCode".into(),
-                version: "0.9".into(),
-                active: true,
-                last_snapshot: None,
-                rules_support: AgentRulesSupport::default(),
-                private_state: AgentPrivateState::default(),
-                policy: AgentSyncPolicy::default(),
-            },
-            LiveAgentRow {
-                plugin_id: "agent-claude".into(),
-                name: "Claude Code".into(),
-                version: "1.0".into(),
-                active: true,
-                last_snapshot: None,
-                rules_support: AgentRulesSupport::default(),
-                private_state: AgentPrivateState::default(),
-                policy: AgentSyncPolicy::default(),
-            },
-        ];
+        let idle_populated = build_snapshot_from_parts(FlowSnapshotInput {
+            traces: &[],
+            agent_rows: &agent_rows,
+            providers: &provider_descs,
+            keypools: &pools,
+            overview: None,
+            gateway_port: ":3625".into(),
+            gateway_online: true,
+            now_ms,
+        });
+        assert!(idle_populated.is_standby());
+        assert!(
+            idle_populated.agents.is_empty(),
+            "idle installed agents like OpenCode Adapter must not appear before real traces"
+        );
+        assert!(
+            idle_populated.providers.is_empty(),
+            "idle configured/unconfigured providers must not appear before real traces"
+        );
+        // Keypool totals still surface in top-left Telemetry HUD.
+        assert_eq!(idle_populated.telemetry.healthy_keys, 3);
+        assert_eq!(idle_populated.telemetry.total_keys, 4);
+
+        // 2. Real traces arrive -> ONLY observed agents and providers appear, with clean labels & key counts.
         let mut mcp_trace = sample_trace(
             "mcp_1",
             now_ms - 1_000,
-            "opencode",
+            "OpenCode Adapter",
             "MCP",
             200,
             18,
@@ -3465,44 +3594,36 @@ mod tests {
                 Some(88),
             ),
         ];
-        let pools = vec![PoolStatus {
-            plugin: "provider-zenmux".into(),
-            pool: "zenmux-builder".into(),
-            strategy: "round_robin".into(),
-            keys: vec![
-                PoolKeyStatus {
-                    health: "healthy".into(),
-                    ..Default::default()
-                },
-                PoolKeyStatus {
-                    health: "healthy".into(),
-                    ..Default::default()
-                },
-                PoolKeyStatus {
-                    health: "invalid".into(),
-                    ..Default::default()
-                },
-            ],
-        }];
 
-        let unconfigured_desc = ProviderDescriptorInfo {
-            plugin_id: "provider-std".into(),
-            provider_id: "deepseek".into(),
-            name: "DeepSeek".into(),
-            ..Default::default()
-        };
         let snap = build_snapshot_from_parts(FlowSnapshotInput {
             traces: &traces,
             agent_rows: &agent_rows,
-            providers: &[unconfigured_desc],
+            providers: &provider_descs,
             keypools: &pools,
             overview: None,
             gateway_port: ":3625".into(),
             gateway_online: true,
             now_ms,
         });
-        assert!(snap.agents.iter().any(|a| a.key == "opencode"));
-        assert!(snap.agents.iter().any(|a| a.key == "claude"));
+        assert!(!snap.is_standby());
+        let agent_labels: Vec<(&str, &str)> = snap
+            .agents
+            .iter()
+            .map(|a| (a.key.as_str(), a.label.as_str()))
+            .collect();
+        assert_eq!(
+            agent_labels,
+            vec![("claude", "Claude Code"), ("opencode", "OpenCode")],
+            "only observed agents appear, Zed stays hidden, and Adapter suffix is stripped"
+        );
+        assert!(snap.agents.iter().all(|a| a.recent_requests > 0));
+
+        let prov_keys: Vec<&str> = snap.providers.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(
+            prov_keys,
+            vec!["mcp", "zenmux"],
+            "only observed providers appear; idle openai & deepseek stay hidden"
+        );
         let zenmux = snap
             .providers
             .iter()
@@ -3510,10 +3631,10 @@ mod tests {
             .expect("zenmux provider");
         assert_eq!(zenmux.healthy_keys, 2);
         assert_eq!(zenmux.total_keys, 3);
-        assert!(snap.providers.iter().any(|p| p.key == "mcp"));
-        // Unconfigured 0-key provider without traffic is hidden once configured providers exist.
-        assert!(!snap.providers.iter().any(|p| p.key == "deepseek"));
+        assert_eq!(zenmux.recent_requests, 1);
+
         assert_eq!(snap.ticker.len(), 2);
+        assert_eq!(snap.ticker[0].agent_label, "OpenCode");
         assert_eq!(snap.ticker[0].target_label, "context7");
         assert_eq!(format_duration_ms_compact(29), "29ms");
         assert_eq!(format_duration_ms_hud(29), "29 ms");

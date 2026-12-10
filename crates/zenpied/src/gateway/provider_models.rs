@@ -119,6 +119,14 @@ pub(crate) fn capabilities_has_reasoning(capabilities: &Option<Value>) -> bool {
         == Some(true)
 }
 
+pub(crate) fn capabilities_disables_reasoning(capabilities: &Option<Value>) -> bool {
+    capabilities
+        .as_ref()
+        .and_then(|c| c.get("reasoning"))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
 fn bare_model_id(model_id: &str) -> String {
     model_id
         .trim()
@@ -333,7 +341,10 @@ fn ensure_item_reasoning_efforts(item: &mut ProviderModelItem, fallback_protocol
         }
         ensure_responses_protocol(&mut item.protocols, &item.supported_apis);
     }
-    if item.reasoning_efforts.is_empty() {
+    if capabilities_disables_reasoning(&item.capabilities) {
+        item.reasoning_efforts.clear();
+        item.default_reasoning_effort = None;
+    } else if item.reasoning_efforts.is_empty() {
         let protos = if item.protocols.is_empty() {
             fallback_protocols
         } else {
@@ -1001,39 +1012,45 @@ pub(crate) fn normalize_provider_models(
             })
             .unwrap_or_default();
         ensure_responses_protocol(&mut protocols, &supported_apis);
-        // Tier 1: plugin-reported reasoning_efforts (obj["reasoning_efforts"] / obj["efforts"] / capabilities.reasoning_efforts)
-        let raw_efforts: Vec<String> = obj
-            .get("reasoning_efforts")
-            .or_else(|| obj.get("efforts"))
-            .or_else(|| {
-                obj.get("capabilities")
-                    .and_then(|c| c.get("reasoning_efforts"))
-            })
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut reasoning_efforts = normalize_effort_list(&raw_efforts);
-        // Tier 2: ONLY when capabilities.reasoning == true AND plugin returned empty reasoning_efforts
-        if reasoning_efforts.is_empty() {
-            reasoning_efforts = fallback_reasoning_efforts(
-                id,
-                &protocols,
-                preferred_api.as_deref(),
-                &supported_apis,
-                &capabilities,
-            );
-        }
-        let default_reasoning_effort = obj
-            .get("default_reasoning_effort")
-            .or_else(|| obj.get("default_effort"))
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty() && s != "default" && is_canonical_effort(s));
+        let (reasoning_efforts, default_reasoning_effort) =
+            if capabilities_disables_reasoning(&capabilities) {
+                (Vec::new(), None)
+            } else {
+                // Tier 1: plugin-reported reasoning_efforts (obj["reasoning_efforts"] / obj["efforts"] / capabilities.reasoning_efforts)
+                let raw_efforts: Vec<String> = obj
+                    .get("reasoning_efforts")
+                    .or_else(|| obj.get("efforts"))
+                    .or_else(|| {
+                        obj.get("capabilities")
+                            .and_then(|c| c.get("reasoning_efforts"))
+                    })
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut reasoning_efforts = normalize_effort_list(&raw_efforts);
+                // Tier 2: ONLY when capabilities.reasoning == true AND plugin returned empty reasoning_efforts
+                if reasoning_efforts.is_empty() {
+                    reasoning_efforts = fallback_reasoning_efforts(
+                        id,
+                        &protocols,
+                        preferred_api.as_deref(),
+                        &supported_apis,
+                        &capabilities,
+                    );
+                }
+                let default_reasoning_effort = obj
+                    .get("default_reasoning_effort")
+                    .or_else(|| obj.get("default_effort"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "default" && is_canonical_effort(s));
+                (reasoning_efforts, default_reasoning_effort)
+            };
         out.push(ProviderModelItem {
             id: id.to_string(),
             name,
@@ -1942,6 +1959,13 @@ mod tests {
             {"id": "deepseek-r1", "capabilities": {"reasoning": true}},
             // Non-reasoning model ALWAYS stays []
             {"id": "gpt-4o", "capabilities": {"reasoning": false}},
+            {
+                "id": "gpt-4o-contradictory",
+                "capabilities": {"reasoning": false},
+                "reasoning_efforts": ["low", "high"],
+                "default_reasoning_effort": "high"
+            },
+            {"id": "claude-3-5-sonnet"},
             {"id": "plain-chat"}
         ]);
 
@@ -1998,7 +2022,22 @@ mod tests {
             vec!["low", "medium", "high"]
         );
         assert!(by_id["gpt-4o"].reasoning_efforts.is_empty());
+        assert!(by_id["gpt-4o-contradictory"].reasoning_efforts.is_empty());
+        assert_eq!(by_id["gpt-4o-contradictory"].default_reasoning_effort, None);
+        assert!(by_id["claude-3-5-sonnet"].reasoning_efforts.is_empty());
         assert!(by_id["plain-chat"].reasoning_efforts.is_empty());
+
+        // Cached legacy item with explicit `capabilities.reasoning = false` is also sanitized on read.
+        let mut stale_item = ProviderModelItem {
+            id: "stale-chat".into(),
+            capabilities: Some(json!({"reasoning": false})),
+            reasoning_efforts: vec!["high".into()],
+            default_reasoning_effort: Some("high".into()),
+            ..ProviderModelItem::default()
+        };
+        ensure_item_reasoning_efforts(&mut stale_item, &["openai".into()]);
+        assert!(stale_item.reasoning_efforts.is_empty());
+        assert_eq!(stale_item.default_reasoning_effort, None);
 
         // Clamping checks
         let glm = &by_id["glm-5.4"].reasoning_efforts;

@@ -1493,6 +1493,100 @@ pub fn build_agent_model_details(
         .collect()
 }
 
+/// Return the highest active thinking effort level supported by a model.
+///
+/// Ranking: `max` > `xhigh` > `high` > `medium` > `low` > `minimal`, ignoring `off` / `none`.
+/// Falls back to the last non-off custom token when no standard tier is present.
+pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
+    const RANKED: [&str; 6] = ["max", "xhigh", "high", "medium", "low", "minimal"];
+    for target in RANKED {
+        if let Some(found) = efforts
+            .iter()
+            .find(|e| e.trim().eq_ignore_ascii_case(target))
+        {
+            return Some(found.trim());
+        }
+    }
+    efforts.iter().rev().map(|e| e.trim()).find(|e| {
+        !e.is_empty()
+            && !e.eq_ignore_ascii_case("off")
+            && !e.eq_ignore_ascii_case("none")
+            && !e.eq_ignore_ascii_case("default")
+    })
+}
+
+/// Reconcile a saved thinking effort against a target model's supported `efforts`.
+///
+/// - Non-reasoning model (`efforts.is_empty()`): returns `None`.
+/// - Supported existing choice (case-insensitive match in `efforts`): preserves the matched level.
+/// - Missing (`None`, blank, or `"default"`) or unsupported choice: adapts automatically to
+///   [`highest_supported_effort(efforts)`].
+pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> Option<String> {
+    if efforts.is_empty() {
+        return None;
+    }
+    if let Some(cur) = current
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        && let Some(matched) = efforts.iter().find(|e| e.trim().eq_ignore_ascii_case(cur))
+    {
+        return Some(matched.trim().to_string());
+    }
+    highest_supported_effort(efforts).map(ToString::to_string)
+}
+
+/// Resolve the effective thinking effort for an agent against a model's real supported `efforts`.
+///
+/// Precedence:
+/// 1. Explicit per-agent `policy_effort` (if supported by `efforts`)
+/// 2. Gateway `gateway_effort` (`model_policy.reasoning_effort_for_agent`, if supported)
+/// 3. Highest supported effort for the model ([`highest_supported_effort`])
+///
+/// Always returns `None` when `efforts` is empty (non-reasoning model).
+pub fn resolve_effective_agent_effort(
+    policy_effort: Option<&str>,
+    gateway_effort: Option<&str>,
+    efforts: &[String],
+) -> Option<String> {
+    if efforts.is_empty() {
+        return None;
+    }
+    for candidate in [policy_effort, gateway_effort] {
+        if let Some(cur) = candidate
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+            && let Some(matched) = efforts.iter().find(|e| e.trim().eq_ignore_ascii_case(cur))
+        {
+            return Some(matched.trim().to_string());
+        }
+    }
+    highest_supported_effort(efforts).map(ToString::to_string)
+}
+
+/// Resolve the active model's effective thinking effort to emit in `plan-sync`.
+///
+/// Inspects the active (index 0) model's real `reasoning_efforts` from `model_details`:
+/// - Non-reasoning or unknown active model (`reasoning_efforts.is_empty()`): returns `None`.
+/// - Reasoning active model: follows explicit `policy.reasoning_effort` -> gateway `model_policy`
+///   -> [`highest_supported_effort`] by default.
+pub fn resolve_sync_reasoning_effort(
+    model_details: &[AgentModelDetail],
+    policy: &AgentSyncPolicy,
+    model_policy: Option<&ModelPolicyDto>,
+    agent_id: &str,
+) -> Option<String> {
+    let active_efforts = model_details
+        .first()
+        .map(|d| d.reasoning_efforts.as_slice())
+        .unwrap_or(&[]);
+    let gateway_effort = model_policy.and_then(|p| p.reasoning_effort_for_agent(Some(agent_id)));
+    resolve_effective_agent_effort(
+        policy.reasoning_effort.as_deref(),
+        gateway_effort,
+        active_efforts,
+    )
+}
+
 /// 构造符合全部官方 `agent-*` 插件（`zenpie_plugins_kit::agent::plan`）的 `plan-sync` 输入 JSON（合并共管全维度默认）。
 pub fn build_agent_sync_input(
     base_url: &str,
@@ -1571,10 +1665,15 @@ pub fn build_agent_sync_input_with_details(
     {
         gateway.insert("model_details".into(), details_val);
     }
-    if let Some(effort) = reasoning_effort
-        .map(str::trim)
-        .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("default"))
-    {
+    let effective_effort = if let Some(active) = model_details.first() {
+        reconcile_effort_for_model(reasoning_effort, &active.reasoning_efforts)
+    } else {
+        reasoning_effort
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("default"))
+            .map(str::to_string)
+    };
+    if let Some(effort) = effective_effort {
         gateway.insert(
             "reasoning_effort".into(),
             Value::String(effort.to_ascii_lowercase()),
@@ -1974,18 +2073,8 @@ pub async fn plan_agent_sync_with_store_policy(
             model_policy.as_ref(),
             Some(&agent_id),
         );
-        let effort = policy
-            .reasoning_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                model_policy
-                    .as_ref()
-                    .and_then(|p| p.reasoning_effort_for_agent(Some(&agent_id)))
-                    .map(str::to_string)
-            });
+        let effort =
+            resolve_sync_reasoning_effort(&details, policy, model_policy.as_ref(), &agent_id);
         (ordered, details, effort)
     } else {
         (Vec::new(), Vec::new(), None)
@@ -2747,5 +2836,172 @@ mod tests {
         let fallback = merge_live_or_fallback_models(None, Some(&router), Some(&pm));
         assert!(!fallback.contains(&"baidu/ernie-x1".to_string()));
         assert!(!fallback.contains(&"deepseek/deepseek-r1".to_string()));
+    }
+
+    #[test]
+    fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoning() {
+        let to_vec =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
+
+        // 1. `highest_supported_effort` follows canonical ranking and ignores off/none.
+        assert_eq!(highest_supported_effort(&[]), None);
+        assert_eq!(highest_supported_effort(&to_vec(&["off", "none"])), None);
+        assert_eq!(
+            highest_supported_effort(&to_vec(&["off", "minimal"])),
+            Some("minimal")
+        );
+        assert_eq!(
+            highest_supported_effort(&to_vec(&["low", "medium", "high"])),
+            Some("high")
+        );
+        assert_eq!(
+            highest_supported_effort(&to_vec(&["low", "medium", "high", "xhigh"])),
+            Some("xhigh")
+        );
+        assert_eq!(
+            highest_supported_effort(&to_vec(&["low", "medium", "high", "xhigh", "max"])),
+            Some("max")
+        );
+        assert_eq!(
+            highest_supported_effort(&to_vec(&["off", "turbo", "ultra"])),
+            Some("ultra")
+        );
+
+        // 2. `reconcile_effort_for_model` clears non-reasoning, keeps supported, adapts missing/unsupported.
+        let gpt5 = to_vec(&["low", "medium", "high", "xhigh"]);
+        let claude46 = to_vec(&["low", "medium", "high", "max"]);
+        let with_off = to_vec(&["off", "low", "medium", "high"]);
+
+        assert_eq!(reconcile_effort_for_model(Some("high"), &[]), None);
+        assert_eq!(reconcile_effort_for_model(None, &[]), None);
+        assert_eq!(
+            reconcile_effort_for_model(None, &claude46).as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            reconcile_effort_for_model(Some("default"), &gpt5).as_deref(),
+            Some("xhigh")
+        );
+        // Switching from Claude 4.6 (`max`) to GPT-5 (`low..xhigh`) adapts automatically to `xhigh`.
+        assert_eq!(
+            reconcile_effort_for_model(Some("max"), &gpt5).as_deref(),
+            Some("xhigh")
+        );
+        // Supported choice is preserved (case-insensitive).
+        assert_eq!(
+            reconcile_effort_for_model(Some("MEDIUM"), &gpt5).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            reconcile_effort_for_model(Some("off"), &with_off).as_deref(),
+            Some("off")
+        );
+
+        // 3. `resolve_sync_reasoning_effort` & `build_agent_sync_input_with_details` enforce real model efforts.
+        let non_reasoning_details = vec![AgentModelDetail {
+            id: "gpt-4o".into(),
+            reasoning_efforts: vec![],
+            ..AgentModelDetail::default()
+        }];
+        let reasoning_details = vec![AgentModelDetail {
+            id: "claude-sonnet-4-6".into(),
+            reasoning_efforts: claude46.clone(),
+            ..AgentModelDetail::default()
+        }];
+        let mut gw_policy = ModelPolicyDto::default();
+        gw_policy
+            .per_agent_reasoning_effort
+            .insert("opencode".into(), "medium".into());
+
+        // Non-reasoning model MUST NOT receive any `reasoning_effort`, even if policy/gateway set one.
+        let policy_with_high = AgentSyncPolicy {
+            reasoning_effort: Some("high".into()),
+            ..AgentSyncPolicy::default()
+        };
+        assert_eq!(
+            resolve_sync_reasoning_effort(
+                &non_reasoning_details,
+                &policy_with_high,
+                Some(&gw_policy),
+                "opencode"
+            ),
+            None
+        );
+        let non_reasoning_input = build_agent_sync_input_with_details(
+            "http://127.0.0.1:3625",
+            Some("zpk_test"),
+            &["gpt-4o".into()],
+            &non_reasoning_details,
+            Some("high"),
+            None,
+            &[],
+            &[],
+            &[],
+            &policy_with_high,
+        );
+        assert!(
+            non_reasoning_input["gateway"]
+                .get("reasoning_effort")
+                .is_none()
+        );
+
+        // Reasoning model with unset policy & unset gateway defaults to highest supported (`max`).
+        let unset_policy = AgentSyncPolicy::default();
+        let default_eff =
+            resolve_sync_reasoning_effort(&reasoning_details, &unset_policy, None, "opencode");
+        assert_eq!(default_eff.as_deref(), Some("max"));
+        let default_sync_input = build_agent_sync_input_with_details(
+            "http://127.0.0.1:3625",
+            Some("zpk_test"),
+            &["claude-sonnet-4-6".into()],
+            &reasoning_details,
+            None,
+            None,
+            &[],
+            &[],
+            &[],
+            &unset_policy,
+        );
+        assert_eq!(default_sync_input["gateway"]["reasoning_effort"], "max");
+
+        // Precedence: supported explicit agent policy > supported gateway policy > highest supported.
+        assert_eq!(
+            resolve_sync_reasoning_effort(
+                &reasoning_details,
+                &policy_with_high,
+                Some(&gw_policy),
+                "opencode"
+            )
+            .as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_sync_reasoning_effort(
+                &reasoning_details,
+                &unset_policy,
+                Some(&gw_policy),
+                "opencode"
+            )
+            .as_deref(),
+            Some("medium")
+        );
+        let unsupported_both_policy = AgentSyncPolicy {
+            reasoning_effort: Some("xhigh".into()),
+            ..AgentSyncPolicy::default()
+        };
+        let mut unsupported_gw = ModelPolicyDto::default();
+        unsupported_gw
+            .per_agent_reasoning_effort
+            .insert("opencode".into(), "minimal".into());
+        assert_eq!(
+            resolve_sync_reasoning_effort(
+                &reasoning_details,
+                &unsupported_both_policy,
+                Some(&unsupported_gw),
+                "opencode"
+            )
+            .as_deref(),
+            Some("max")
+        );
     }
 }
