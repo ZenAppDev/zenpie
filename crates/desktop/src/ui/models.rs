@@ -32,15 +32,16 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable, Hsla,
+    App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, MouseButton,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled, Subscription, Task, UniformListScrollHandle, Window, actions, deferred, div, px, svg,
     uniform_list,
 };
 use zenpie_api::{
-    PoolKeyStatus, PoolStatus, ProtocolStatus, ProviderModelFetchStatus, ProviderModelsEntry,
-    ProviderQuotaEntry, ProviderQuotaStatus, ProviderQuotaWindow,
+    ModelPolicyDto, PoolKeyStatus, PoolStatus, ProtocolStatus, ProviderModelFetchStatus,
+    ProviderModelsEntry, ProviderQuotaEntry, ProviderQuotaStatus, ProviderQuotaWindow,
+    RouterConfigDto,
 };
 
 use crate::icons::{agent_icon_path, provider_icon_path};
@@ -51,13 +52,14 @@ use crate::tokens::{MotionTokens, px_to_rems};
 use crate::ui::components::{
     AgentChip, AgentChipState, AgentStrip, DetailDrawer, FilterInput, KeySegmentState, ListRow,
     MeterSegments, OverflowTooltipText, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline,
-    StatusTone, VernierScaleView, VernierTone, ZpButton, ZpCheckbox, compact_latency_ms,
+    StatusTone, VernierScaleView, VernierTone, ZpButton, ZpCheckbox, ZpInput, compact_latency_ms,
     strip_model_display_noise,
 };
 use crate::ui::state::{
-    DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS, QUOTA_WARN_REMAINING_PCT,
-    agent_short_label,
+    CustomProviderDraft, DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS,
+    OAuthFlowStage, QUOTA_WARN_REMAINING_PCT, agent_short_label,
 };
+use crate::ui::state_models::{normalize_std_protocol, split_remote_node_model};
 
 const MODELS_KEY_CONTEXT: &str = "ZenPieModels";
 
@@ -412,16 +414,25 @@ pub fn pool_host(model: &DesktopModel, pool: &PoolStatus) -> String {
                 .find(|p| p.provider_id == pool.pool)
         });
 
-    if let Some(url) = cap.and_then(|c| c.default_base_url.as_deref()) {
-        let stripped = url
+    let strip_url = |raw: &str| -> Option<String> {
+        let stripped = raw
             .trim()
             .strip_prefix("https://")
-            .or_else(|| url.trim().strip_prefix("http://"))
-            .unwrap_or(url.trim())
+            .or_else(|| raw.trim().strip_prefix("http://"))
+            .unwrap_or(raw.trim())
             .trim_end_matches('/');
-        if !stripped.is_empty() {
-            return stripped.to_string();
-        }
+        (!stripped.is_empty()).then(|| stripped.to_string())
+    };
+
+    if let Some(url) = cap.and_then(|c| c.default_base_url.as_deref())
+        && let Some(host) = strip_url(url)
+    {
+        return host;
+    }
+    if let Some(inst) = model.find_provider_std_instance(&pool.pool)
+        && let Some(host) = strip_url(&inst.base_url)
+    {
+        return host;
     }
     pool.pool.clone()
 }
@@ -451,6 +462,13 @@ pub fn pool_protocol_label(model: &DesktopModel, pool: &PoolStatus) -> String {
         });
 
     let Some(protos) = cap_protocols.or(model_protocols) else {
+        if let Some(inst) = model.find_provider_std_instance(&pool.pool) {
+            return match inst.protocol.as_str() {
+                "anthropic" => "Anthropic Messages".to_string(),
+                "gemini" => "Gemini API".to_string(),
+                _ => "OpenAI 兼容".to_string(),
+            };
+        }
         return "OpenAI 兼容".to_string();
     };
 
@@ -1112,6 +1130,92 @@ pub fn filter_pools<'a>(model: &'a DesktopModel, raw_query: &str) -> Vec<&'a Poo
         .collect()
 }
 
+/// 按筛选关键词过滤完整可见供应商列表（含真实密钥池、自定义 `provider-std` 实例与 OAuth 供应商）。
+fn filter_visible_pools(model: &DesktopModel, raw_query: &str) -> Vec<PoolStatus> {
+    let all = model.visible_model_pools();
+    let query = raw_query.trim().to_lowercase();
+    if query.is_empty() {
+        return all;
+    }
+
+    all.into_iter()
+        .filter(|pool| {
+            let label = model.resolve_pool_display_name(&pool.pool).to_lowercase();
+            let host = pool_host(model, pool).to_lowercase();
+            let strategy_zh = strategy_label(&pool.strategy).to_lowercase();
+            if pool.pool.to_lowercase().contains(&query)
+                || label.contains(&query)
+                || host.contains(&query)
+                || pool.plugin.to_lowercase().contains(&query)
+                || pool.strategy.to_lowercase().contains(&query)
+                || strategy_zh.contains(&query)
+            {
+                return true;
+            }
+            if pool.keys.iter().any(|k| {
+                k.label.to_lowercase().contains(&query) || k.masked.to_lowercase().contains(&query)
+            }) {
+                return true;
+            }
+            if let Some(entry) = find_pool_models_entry(model, pool)
+                && entry.models.iter().any(|m| {
+                    m.id.to_lowercase().contains(&query) || m.name.to_lowercase().contains(&query)
+                })
+            {
+                return true;
+            }
+            false
+        })
+        .collect()
+}
+
+/// 解析「全局最大上下文 Token 上限」输入（留空表示不限，支持 `128K` / `256k` / `1M` 或纯正整数）。
+pub fn parse_context_cap_input(raw: &str) -> Result<Option<u64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let clean = trimmed.replace([',', '_', ' '], "");
+    let lower = clean.to_ascii_lowercase();
+    let parsed = if let Some(num) = lower.strip_suffix('k') {
+        num.parse::<u64>().ok().and_then(|v| v.checked_mul(1_000))
+    } else if let Some(num) = lower.strip_suffix('m') {
+        num.parse::<u64>()
+            .ok()
+            .and_then(|v| v.checked_mul(1_000_000))
+    } else {
+        lower.parse::<u64>().ok()
+    };
+    match parsed {
+        Some(v) if v > 0 => Ok(Some(v)),
+        _ => Err("全局上下文上限必须为正整数（如 524288、200K），或留空表示不限".to_string()),
+    }
+}
+
+/// 渲染远程节点来源标识：严格遵守单色服务器图标 + 等宽节点名（不着色、不加彩底）。
+fn render_remote_node_marker(peer_id: &str, cx: &App) -> impl IntoElement + use<> {
+    let tokens = zp_tokens(cx);
+    let c = tokens.colors;
+    let fonts = zp_fonts(cx);
+
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(tokens.spacing.xs)
+        .child(
+            Icon::new(IconName::HardDrive)
+                .size(px_to_rems(12.0))
+                .text_color(c.ink_3),
+        )
+        .child(
+            div()
+                .whitespace_nowrap()
+                .text_color(c.ink_3)
+                .zp_text(tokens.typography.mono, &fonts)
+                .child(peer_id.to_string()),
+        )
+}
+
 /// 将上下文 / 输出 token 上限格式化为紧凑对齐文本（如 `200K`、`1M`）。
 pub fn format_token_limit(tokens: u64) -> String {
     if tokens >= 1_000_000 {
@@ -1135,6 +1239,23 @@ pub fn format_token_limit(tokens: u64) -> String {
 // ModelsView：GPUI 响应式页面视图
 // ============================================================================
 
+/// 抽屉内单把密钥的行内编辑模式（编辑备注或轮换密钥明文）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyInlineEditorMode {
+    Label,
+    RotateSecret,
+}
+
+/// 当前正在行内编辑的密钥目标状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeyInlineEditorState {
+    plugin: String,
+    pool: String,
+    key_id: u64,
+    mode: KeyInlineEditorMode,
+    error: Option<String>,
+}
+
 /// ZenPie 桌面端模型与供应商页面视图。
 ///
 /// 观察 [`DesktopStore`]，持有筛选框与页面内输入条 [`InputState`]、虚拟列表滚动句柄 [`UniformListScrollHandle`]、
@@ -1157,6 +1278,8 @@ pub struct ModelsView {
     keyboard_nav_active: bool,
     /// 记录最近一次打开的抽屉池，供 `base::Presence` 在 180ms 滑出退场期间渲染退场内容。
     last_open_drawer_pool: Option<String>,
+    /// 记录最近一次打开的自定义 `provider-std` 草稿，供退场动画渲染。
+    last_custom_provider_draft: Option<CustomProviderDraft>,
     /// 各供应商配额游标刻度尺的二阶阻尼振子指针（范围 `0.0..=100.0`）。
     quota_springs: BTreeMap<String, VernierSpring>,
     /// 连通测试覆盖延迟（毫秒）。
@@ -1166,6 +1289,8 @@ pub struct ModelsView {
     /// 抽屉底部「移除供应商」二次确认武装态（按 `Esc` 优先解除）。
     armed_remove_provider: Option<String>,
     remove_provider_arm_task: Option<Task<()>>,
+    /// 编辑自定义 `provider-std` 抽屉底部的二次确认删除武装态。
+    armed_delete_custom_provider: Option<String>,
     /// 离线演示模式下确认移除的供应商集合。
     removed_pools: BTreeSet<String>,
     /// 演示模式下的真实壁钟起点映射（驱动 `model.event_lit_intensity` 在 `--demo` 下同样 1.4s 平滑褪色）。
@@ -1175,6 +1300,24 @@ pub struct ModelsView {
     last_observed_toast_id: Option<u64>,
     /// 上一动画帧时间戳（仅在弹簧运动或 1.4s 褪色期间通过 `window.request_animation_frame()` 帧同步推进，空闲态零定时器）。
     last_animation_tick: Option<Instant>,
+    // ---- Batch 3: OAuth / 自定义供应商 / 密钥行内编辑 / 高级路由抽屉控件状态 ----
+    oauth_callback_input: Entity<InputState>,
+    oauth_copied_feedback: bool,
+    custom_label_input: Entity<InputState>,
+    custom_id_input: Entity<InputState>,
+    custom_url_input: Entity<InputState>,
+    custom_key_input: Entity<InputState>,
+    custom_protocol_draft: String,
+    key_inline_editor: Option<KeyInlineEditorState>,
+    key_editor_input: Entity<InputState>,
+    adv_default_route_input: Entity<InputState>,
+    adv_alias_key_input: Entity<InputState>,
+    adv_alias_target_input: Entity<InputState>,
+    adv_max_context_input: Entity<InputState>,
+    adv_router_draft: RouterConfigDto,
+    adv_policy_draft: ModelPolicyDto,
+    adv_error: Option<String>,
+    adv_initialized: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1196,8 +1339,38 @@ impl ModelsView {
         let intake_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("粘贴 API Key、curl 命令或 .env 配置")
         });
+        let oauth_callback_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("可选：粘贴浏览器回调授权码"));
+        let custom_label_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如 DeepSeek 或公司内网网关"));
+        let custom_id_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("小写字母、数字、- 或 _，例如 deepseek")
+        });
+        let custom_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.deepseek.com/v1"));
+        let custom_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("可选，保存后加密写入密钥池"));
+        let key_editor_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入新备注或粘贴新 API Key"));
+        let adv_default_route_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("留空表示不设全局默认路由"));
+        let adv_alias_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("别名，例如 fast"));
+        let adv_alias_target_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("目标模型，例如 gpt-5.4 或 hk-gpu/deepseek-r1")
+        });
+        let adv_max_context_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("留空表示不限制，例如 524288 或 200K")
+        });
 
-        let (initial_drawer, initial_springs, initial_toast_id) = {
+        let (
+            initial_drawer,
+            initial_springs,
+            initial_toast_id,
+            initial_router,
+            initial_policy,
+            initial_custom_draft,
+        ) = {
             let model = store.read(cx).model();
             let mut springs = BTreeMap::new();
             for pool in model.keypools() {
@@ -1209,6 +1382,9 @@ impl ModelsView {
                 model.models_drawer_pool.clone(),
                 springs,
                 model.toast.as_ref().map(|t| t.id),
+                model.router_config().clone(),
+                model.model_policy().clone(),
+                model.custom_provider_drawer().cloned(),
             )
         };
 
@@ -1249,6 +1425,33 @@ impl ModelsView {
                 _ => {}
             },
         );
+        let key_editor_sub = cx.subscribe_in(
+            &key_editor_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_key_inline_editor(window, cx);
+                }
+                InputEvent::Change => {
+                    if let Some(editor) = this.key_inline_editor.as_mut()
+                        && editor.error.is_some()
+                    {
+                        editor.error = None;
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        );
+        let oauth_input_sub = cx.subscribe_in(
+            &oauth_callback_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_oauth_finish(window, cx);
+                }
+            },
+        );
 
         Self {
             store,
@@ -1262,17 +1465,43 @@ impl ModelsView {
             selected_pool: initial_drawer.clone(),
             keyboard_nav_active: false,
             last_open_drawer_pool: initial_drawer,
+            last_custom_provider_draft: initial_custom_draft,
             quota_springs: initial_springs,
             probed_latencies: BTreeMap::new(),
             key_order_overrides: BTreeMap::new(),
             armed_remove_provider: None,
             remove_provider_arm_task: None,
+            armed_delete_custom_provider: None,
             removed_pools: BTreeSet::new(),
             demo_lit_wall_starts: BTreeMap::new(),
             local_lit_starts: BTreeMap::new(),
             last_observed_toast_id: initial_toast_id,
             last_animation_tick: None,
-            _subscriptions: vec![store_sub, filter_sub, filter_event_sub, intake_sub],
+            oauth_callback_input,
+            oauth_copied_feedback: false,
+            custom_label_input,
+            custom_id_input,
+            custom_url_input,
+            custom_key_input,
+            custom_protocol_draft: "openai".to_string(),
+            key_inline_editor: None,
+            key_editor_input,
+            adv_default_route_input,
+            adv_alias_key_input,
+            adv_alias_target_input,
+            adv_max_context_input,
+            adv_router_draft: initial_router,
+            adv_policy_draft: initial_policy,
+            adv_error: None,
+            adv_initialized: false,
+            _subscriptions: vec![
+                store_sub,
+                filter_sub,
+                filter_event_sub,
+                intake_sub,
+                key_editor_sub,
+                oauth_input_sub,
+            ],
         }
     }
 
@@ -1379,6 +1608,9 @@ impl ModelsView {
         let already_open =
             self.store.read(cx).model().models_drawer_pool.as_deref() == Some(pool_id);
         self.clear_remove_provider_arm();
+        self.key_inline_editor = None;
+        self.armed_delete_custom_provider = None;
+        self.oauth_copied_feedback = false;
         if already_open {
             self.keyboard_nav_active = false;
             self.store.update(cx, |s, cx| s.close_models_drawer(cx));
@@ -1386,8 +1618,11 @@ impl ModelsView {
             self.selected_pool = Some(pool_id.to_string());
             self.last_open_drawer_pool = Some(pool_id.to_string());
             self.keyboard_nav_active = false;
-            self.store
-                .update(cx, |s, cx| s.open_pool_in_models(pool_id, cx));
+            self.store.update(cx, |s, cx| {
+                s.close_custom_provider_drawer(cx);
+                s.close_advanced_routing_drawer(cx);
+                s.open_pool_in_models(pool_id, cx);
+            });
         }
         cx.notify();
     }
@@ -1397,10 +1632,10 @@ impl ModelsView {
         let visible_ids: Vec<String> = {
             let query = self.filter_input.read(cx).value();
             let model = self.store.read(cx).model();
-            filter_pools(model, query.as_ref())
+            filter_visible_pools(model, query.as_ref())
                 .into_iter()
                 .filter(|p| !self.removed_pools.contains(&p.pool))
-                .map(|p| p.pool.clone())
+                .map(|p| p.pool)
                 .collect()
         };
         if visible_ids.is_empty() {
@@ -1429,6 +1664,7 @@ impl ModelsView {
         self.pool_list_scroll_handle
             .scroll_to_item(next_ix, ScrollStrategy::Nearest);
         self.clear_remove_provider_arm();
+        self.key_inline_editor = None;
         let drawer_open = self.store.read(cx).model().models_drawer_pool.is_some();
         if drawer_open {
             self.last_open_drawer_pool = Some(next_pool.clone());
@@ -1444,7 +1680,7 @@ impl ModelsView {
         let target = {
             let query = self.filter_input.read(cx).value();
             let model = self.store.read(cx).model();
-            let visible: Vec<&PoolStatus> = filter_pools(model, query.as_ref())
+            let visible: Vec<PoolStatus> = filter_visible_pools(model, query.as_ref())
                 .into_iter()
                 .filter(|p| !self.removed_pools.contains(&p.pool))
                 .collect();
@@ -1465,15 +1701,27 @@ impl ModelsView {
         }
     }
 
-    /// 响应 `Esc`：遵循 `The Topmost First Rule` 先解除二次确认，再处理聚焦搜索框或关闭抽屉并归还焦点。
+    /// 响应 `Esc`：遵循 `The Topmost First Rule` 先关闭行内编辑与二次确认，再逐层关闭 OAuth / 自定义供应商 / 高级路由 / 详情抽屉并归还焦点。
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 1. 优先解除抽屉底部「移除供应商」二次确认武装态，不关闭抽屉
+        // 1. 优先关闭抽屉内的单把密钥行内编辑面板
+        if self.key_inline_editor.is_some() {
+            self.key_inline_editor = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
+        // 2. 优先解除「移除供应商」或「删除自定义供应商」二次确认武装态，不关闭抽屉
         if self.armed_remove_provider.is_some() {
             self.clear_remove_provider_arm();
             cx.notify();
             return;
         }
-        // 2. 若折叠式搜索框当前聚焦，优先清空并折叠回安静放大镜图标
+        if self.armed_delete_custom_provider.is_some() {
+            self.armed_delete_custom_provider = None;
+            cx.notify();
+            return;
+        }
+        // 3. 若折叠式搜索框当前聚焦，优先清空并折叠回安静放大镜图标
         if self
             .filter_input
             .read(cx)
@@ -1483,31 +1731,348 @@ impl ModelsView {
             self.clear_filter(window, cx);
             return;
         }
-        let was_open = self.is_drawer_open(cx);
+        let any_drawer_before = self.is_any_models_drawer_open(cx);
         let handled = self.store.update(cx, |s, cx| s.handle_escape(cx));
-        if handled && was_open && !self.is_drawer_open(cx) {
+        if handled && any_drawer_before && !self.is_any_models_drawer_open(cx) {
             self.keyboard_nav_active = false;
+            self.adv_initialized = false;
             window.focus(&self.focus_handle, cx);
         }
         if handled {
             cx.notify();
             return;
         }
-        // 3. 无上层抽屉或危险确认时，按 Esc 收起展开态搜索框
+        // 4. 无上层抽屉或危险确认时，按 Esc 收起展开态搜索框
         if self.is_search_expanded(cx) {
             self.clear_filter(window, cx);
         }
     }
 
-    /// 直接关闭详情抽屉（点击关闭按钮或列表空白处）并将焦点归还列表。
+    fn is_any_models_drawer_open(&self, cx: &App) -> bool {
+        let model = self.store.read(cx).model();
+        model.models_drawer_pool.is_some()
+            || model.custom_provider_drawer().is_some()
+            || model.is_advanced_routing_drawer_open()
+    }
+
+    /// 直接关闭当前打开的模型页右侧抽屉（点击关闭按钮或列表空白处）并将焦点归还列表。
     pub fn close_drawer_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_remove_provider_arm();
-        if self.is_drawer_open(cx) {
+        self.key_inline_editor = None;
+        self.armed_delete_custom_provider = None;
+        self.adv_initialized = false;
+        if self.is_any_models_drawer_open(cx) {
             self.keyboard_nav_active = false;
-            self.store.update(cx, |s, cx| s.close_models_drawer(cx));
+            self.store.update(cx, |s, cx| {
+                s.cancel_provider_oauth(cx);
+                s.close_custom_provider_drawer(cx);
+                s.close_advanced_routing_drawer(cx);
+                s.close_models_drawer(cx);
+            });
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
+    }
+
+    // ---------------------------------------------------------------- Batch 3 交互动作：自定义供应商 / OAuth / 密钥行内编辑 / 高级路由
+
+    /// 打开 468px「添加自定义供应商」抽屉并重置输入框。
+    pub fn open_add_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_remove_provider_arm();
+        self.key_inline_editor = None;
+        self.armed_delete_custom_provider = None;
+        self.custom_protocol_draft = "openai".to_string();
+        self.custom_label_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.custom_id_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.custom_url_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.custom_key_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.store
+            .update(cx, |s, cx| s.open_custom_provider_drawer_new(cx));
+        let label_fh = self.custom_label_input.read(cx).focus_handle(cx);
+        window.focus(&label_fh, cx);
+        cx.notify();
+    }
+
+    /// 打开 468px「编辑自定义供应商」抽屉并回填已有实例字段。
+    pub fn open_edit_custom_provider(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(inst) = self.store.read(cx).model().find_provider_std_instance(id) else {
+            return;
+        };
+        self.clear_remove_provider_arm();
+        self.key_inline_editor = None;
+        self.armed_delete_custom_provider = None;
+        self.custom_protocol_draft = inst.protocol.clone();
+        self.custom_label_input.update(cx, |input, cx| {
+            input.set_value(inst.label.clone(), window, cx)
+        });
+        self.custom_id_input
+            .update(cx, |input, cx| input.set_value(inst.id.clone(), window, cx));
+        self.custom_url_input.update(cx, |input, cx| {
+            input.set_value(inst.base_url.clone(), window, cx)
+        });
+        self.custom_key_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.store
+            .update(cx, |s, cx| s.open_custom_provider_drawer_edit(&inst.id, cx));
+        let label_fh = self.custom_label_input.read(cx).focus_handle(cx);
+        window.focus(&label_fh, cx);
+        cx.notify();
+    }
+
+    /// 提交自定义 `provider-std` 供应商表单（新增或编辑）。
+    pub fn submit_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing_id = self
+            .store
+            .read(cx)
+            .model()
+            .custom_provider_drawer()
+            .and_then(|d| d.editing_id.clone());
+        let id = editing_id.unwrap_or_else(|| self.custom_id_input.read(cx).value().to_string());
+        let label = self.custom_label_input.read(cx).value().to_string();
+        let base_url = self.custom_url_input.read(cx).value().to_string();
+        let protocol = normalize_std_protocol(&self.custom_protocol_draft).to_string();
+        let raw_key = self.custom_key_input.read(cx).value().to_string();
+        let initial_key = (!raw_key.trim().is_empty()).then_some(raw_key.as_str());
+
+        let result = self.store.update(cx, |s, cx| {
+            s.save_custom_provider(&id, &label, &protocol, &base_url, initial_key, cx)
+        });
+        if result.is_ok() {
+            self.custom_key_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.armed_delete_custom_provider = None;
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// 编辑抽屉内的两段确认删除自定义 `provider-std` 实例。
+    fn click_delete_custom_provider_in_drawer(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.armed_delete_custom_provider.as_deref() == Some(id) {
+            self.armed_delete_custom_provider = None;
+            self.store
+                .update(cx, |s, cx| s.delete_provider_std_instance(id, cx));
+            if self.selected_pool.as_deref() == Some(id) {
+                self.selected_pool = None;
+            }
+            window.focus(&self.focus_handle, cx);
+        } else {
+            self.armed_delete_custom_provider = Some(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// 复制 OAuth 设备码到系统剪贴板并给出明确提示。
+    fn copy_oauth_code(&mut self, code: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+        self.oauth_copied_feedback = true;
+        self.trigger_local_lit("oauth:copy", cx);
+        cx.notify();
+    }
+
+    /// 提交 OAuth 第二步「完成授权入池」。
+    pub fn submit_oauth_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let callback = self.oauth_callback_input.read(cx).value().to_string();
+        let res = self
+            .store
+            .update(cx, |s, cx| s.finish_provider_oauth(&callback, None, cx));
+        if res.is_ok() {
+            self.oauth_callback_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.oauth_copied_feedback = false;
+        }
+        cx.notify();
+    }
+
+    /// 打开指定密钥的行内编辑器（编辑备注或轮换密钥）。
+    fn open_key_inline_editor(
+        &mut self,
+        target: KeyInlineEditorState,
+        current_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = target.mode;
+        self.key_inline_editor = Some(target);
+        let initial_val = match mode {
+            KeyInlineEditorMode::Label => current_label,
+            KeyInlineEditorMode::RotateSecret => String::new(),
+        };
+        let placeholder = match mode {
+            KeyInlineEditorMode::Label => "输入新备注名称",
+            KeyInlineEditorMode::RotateSecret => "粘贴新的 API Key（保存后重置健康状态）",
+        };
+        self.key_editor_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+            input.set_value(initial_val, window, cx);
+        });
+        let fh = self.key_editor_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    /// 取消单把密钥行内编辑。
+    fn cancel_key_inline_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.key_inline_editor = None;
+        self.key_editor_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// 提交单把密钥备注修改或密钥轮换（`UpdatePoolKey`）。
+    fn submit_key_inline_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.key_inline_editor.clone() else {
+            return;
+        };
+        let raw = self.key_editor_input.read(cx).value().to_string();
+        let (label_arg, secret_arg) = match editor.mode {
+            KeyInlineEditorMode::Label => (Some(raw.as_str()), None),
+            KeyInlineEditorMode::RotateSecret => (None, Some(raw.as_str())),
+        };
+        let res = self.store.update(cx, |s, cx| {
+            s.update_pool_key(
+                &editor.plugin,
+                &editor.pool,
+                editor.key_id,
+                label_arg,
+                secret_arg,
+                cx,
+            )
+        });
+        match res {
+            Ok(()) => {
+                self.key_inline_editor = None;
+                self.key_editor_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                window.focus(&self.focus_handle, cx);
+            }
+            Err(err) => {
+                if let Some(active) = self.key_inline_editor.as_mut() {
+                    active.error = Some(err);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 打开 468px「高级路由」抽屉并从仓库同步最新草稿。
+    pub fn open_advanced_routing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_remove_provider_arm();
+        self.key_inline_editor = None;
+        self.armed_delete_custom_provider = None;
+        self.store
+            .update(cx, |s, cx| s.open_advanced_routing_drawer(cx));
+        self.sync_advanced_routing_draft(window, cx);
+        cx.notify();
+    }
+
+    fn sync_advanced_routing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (router, policy) = {
+            let model = self.store.read(cx).model();
+            (model.router_config().clone(), model.model_policy().clone())
+        };
+        let default_route_val = router.default_route.clone().unwrap_or_default();
+        let max_ctx_val = policy
+            .global_max_context_tokens
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        self.adv_router_draft = router;
+        self.adv_policy_draft = policy;
+        self.adv_error = None;
+        self.adv_initialized = true;
+        self.adv_default_route_input.update(cx, |input, cx| {
+            input.set_value(default_route_val, window, cx)
+        });
+        self.adv_alias_key_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.adv_alias_target_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.adv_max_context_input
+            .update(cx, |input, cx| input.set_value(max_ctx_val, window, cx));
+    }
+
+    /// 向高级路由草稿添加一条虚拟别名映射（`alias -> target`）。
+    fn add_adv_alias(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let alias = self.adv_alias_key_input.read(cx).value().trim().to_string();
+        let target = self
+            .adv_alias_target_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if alias.is_empty() || target.is_empty() {
+            self.adv_error = Some("请同时填写虚拟别名与目标模型".to_string());
+            cx.notify();
+            return;
+        }
+        if alias == target {
+            self.adv_error = Some("别名与目标模型不能相同".to_string());
+            cx.notify();
+            return;
+        }
+        self.adv_router_draft.aliases.insert(alias, target);
+        self.adv_error = None;
+        self.adv_alias_key_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.adv_alias_target_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// 从高级路由草稿移除一条虚拟别名映射。
+    fn remove_adv_alias(&mut self, alias: &str, cx: &mut Context<Self>) {
+        self.adv_router_draft.aliases.remove(alias);
+        self.adv_error = None;
+        cx.notify();
+    }
+
+    /// 保存「高级路由」抽屉修改（同步下发 `SaveRouterConfig` 与 `SaveModelPolicy`）。
+    pub fn submit_advanced_routing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_ctx = self.adv_max_context_input.read(cx).value().to_string();
+        let parsed_cap = match parse_context_cap_input(&raw_ctx) {
+            Ok(cap) => cap,
+            Err(err) => {
+                self.adv_error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+
+        let mut router = self.adv_router_draft.clone();
+        let raw_default = self
+            .adv_default_route_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        router.default_route = (!raw_default.is_empty()).then_some(raw_default);
+
+        let mut policy = self.adv_policy_draft.clone();
+        policy.global_max_context_tokens = parsed_cap;
+
+        self.adv_error = None;
+        self.adv_initialized = false;
+        self.store.update(cx, |s, cx| {
+            s.save_advanced_routing(router, policy, cx);
+            s.close_advanced_routing_drawer(cx);
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
     }
 
     /// 抽屉内「上移」单把密钥优先级（立即同步抽屉与列表行计量竖条顺序）。
@@ -1574,9 +2139,23 @@ impl ModelsView {
     fn click_remove_provider(&mut self, pool_id: &str, cx: &mut Context<Self>) {
         if self.armed_remove_provider.as_deref() == Some(pool_id) {
             self.clear_remove_provider_arm();
+            let is_custom_std = self
+                .store
+                .read(cx)
+                .model()
+                .is_custom_provider_std_pool(pool_id);
+            if is_custom_std {
+                self.store
+                    .update(cx, |s, cx| s.delete_provider_std_instance(pool_id, cx));
+                if self.selected_pool.as_deref() == Some(pool_id) {
+                    self.selected_pool = None;
+                }
+                cx.notify();
+                return;
+            }
             let (is_demo, plugin, key_ids) = {
                 let model = self.store.read(cx).model();
-                match model.find_pool(pool_id) {
+                match model.find_pool_or_virtual(pool_id) {
                     Some(pool) => (
                         model.is_demo(),
                         pool.plugin.clone(),
@@ -1877,7 +2456,7 @@ impl ModelsView {
         };
         let query = self.filter_input.read(cx).value();
         let model = self.store.read(cx).model();
-        let still_valid = filter_pools(model, query.as_ref())
+        let still_valid = filter_visible_pools(model, query.as_ref())
             .into_iter()
             .filter(|p| !self.removed_pools.contains(&p.pool))
             .any(|p| p.pool == sel);
@@ -1899,8 +2478,8 @@ impl ModelsView {
             .filter(|p| !self.removed_pools.contains(&p.pool))
             .count();
         let total_pools = model
-            .keypools()
-            .iter()
+            .visible_model_pools()
+            .into_iter()
             .filter(|p| !self.removed_pools.contains(&p.pool))
             .count();
         let latency_text = match aggregate_first_token_latency_ms(
@@ -1912,6 +2491,8 @@ impl ModelsView {
             None => "—".to_string(),
         };
         let active_strategy = derive_global_strategy(model, &self.removed_pools);
+        let adv_open = model.is_advanced_routing_drawer_open();
+        let custom_open = model.custom_provider_drawer().is_some();
 
         let readout_tone = if total_keys > 0 && healthy_keys == 0 {
             StatusTone::Err
@@ -1924,15 +2505,15 @@ impl ModelsView {
         let view_handle = cx.entity().clone();
         let search_open = self.is_search_expanded(cx);
 
-        // 固定 172px 右对齐槽位并置于策略分段左侧：展开/失焦时 0ms 切换、零 width 布局动画，
-        // 右侧 `故障转移 | 均衡轮询` 锚定于 24px 右边距，坐标偏移严格为 0.0px（The Fixed Position Rule）。
+        // 固定 140px 右对齐槽位并置于策略分段左侧：展开/失焦时 0ms 切换、零 width 布局动画，
+        // 右侧 `故障转移 | 均衡轮询` 坐标偏移严格为 0.0px（The Fixed Position Rule）。
         let search_control = h_flex()
-            .w(px_to_rems(172.0))
+            .w(px_to_rems(140.0))
             .flex_shrink_0()
             .justify_end()
             .child(if search_open {
                 div()
-                    .w(px_to_rems(172.0))
+                    .w(px_to_rems(140.0))
                     .flex_shrink_0()
                     .child(FilterInput::filter(
                         "models-filter-input",
@@ -1976,6 +2557,52 @@ impl ModelsView {
                             this.apply_global_strategy(selected.as_ref(), cx);
                         });
                     }),
+                ),
+            ))
+            .control(register_test_target(
+                div().id("models-open-advanced-routing-wrap").child(
+                    ZpButton::new("models-open-advanced-routing")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Settings2)
+                        .selected(adv_open)
+                        .label("高级路由")
+                        .tooltip("配置虚拟路由别名、全局默认路由与上下文上限")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this
+                                .store
+                                .read(cx)
+                                .model()
+                                .is_advanced_routing_drawer_open()
+                            {
+                                this.close_drawer_direct(window, cx);
+                            } else {
+                                this.open_advanced_routing(window, cx);
+                            }
+                        })),
+                ),
+            ))
+            .control(register_test_target(
+                div().id("models-add-custom-provider-wrap").child(
+                    ZpButton::new("models-add-custom-provider")
+                        .small()
+                        .icon(IconName::Plus)
+                        .selected(custom_open)
+                        .label("添加自定义供应商")
+                        .tooltip("添加 OpenAI / Anthropic / Gemini 兼容上游")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this
+                                .store
+                                .read(cx)
+                                .model()
+                                .custom_provider_drawer()
+                                .is_some()
+                            {
+                                this.close_drawer_direct(window, cx);
+                            } else {
+                                this.open_add_custom_provider(window, cx);
+                            }
+                        })),
                 ),
             ))
     }
@@ -2092,14 +2719,13 @@ impl ModelsView {
         let query = self.filter_input.read(cx).value();
         let model = self.store.read(cx).model();
         let total_pools = model
-            .keypools()
-            .iter()
-            .filter(|p| !self.removed_pools.contains(&p.pool))
-            .count();
-        let filtered: Vec<PoolStatus> = filter_pools(model, query.as_ref())
+            .visible_model_pools()
             .into_iter()
             .filter(|p| !self.removed_pools.contains(&p.pool))
-            .cloned()
+            .count();
+        let filtered: Vec<PoolStatus> = filter_visible_pools(model, query.as_ref())
+            .into_iter()
+            .filter(|p| !self.removed_pools.contains(&p.pool))
             .collect();
 
         // 空状态分支：遵循 Interaction Convention #5（说明原因并给出出路）
@@ -2224,7 +2850,7 @@ impl ModelsView {
         let model = self.store.read(cx).model();
 
         let pool_id = pool.pool.clone();
-        let label = model.pool_label(&pool.pool);
+        let label = model.resolve_pool_display_name(&pool.pool);
         let host = pool_host(model, pool);
         let is_used = model.is_pool_used(&pool.pool);
 
@@ -2618,18 +3244,22 @@ impl ModelsView {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let model = self.store.read(cx).model();
-        let pool = model.find_pool(pool_id)?.clone();
-        let title = model.pool_label(&pool.pool);
+        let pool = model.find_pool_or_virtual(pool_id)?;
+        let title = model.resolve_pool_display_name(&pool.pool);
         let host = pool_host(model, &pool);
         let routes = pool_routed_routes(model, &pool.pool);
+        let is_custom_std = model.is_custom_provider_std_pool(&pool.pool);
+        let is_oauth = model.is_provider_oauth_capable(&pool.plugin, &pool.pool);
 
         let meta_strip = self.render_drawer_meta_strip(&pool, cx);
+        let custom_bar = is_custom_std.then(|| self.render_drawer_custom_std_bar(&pool, cx));
+        let oauth_section = is_oauth.then(|| self.render_drawer_oauth_section(&pool, cx));
         let section_keys = self.render_drawer_keys_section(&pool, cx);
         let section_routes = self.render_drawer_routes_section(&pool.pool, &routes, cx);
         let section_models = self.render_drawer_models_section(&pool, cx);
         let footer = self.render_drawer_footer(&pool, &routes, cx);
 
-        let drawer = DetailDrawer::new("models-detail-drawer", title)
+        let mut drawer = DetailDrawer::new("models-detail-drawer", title)
             .icon_path(provider_icon_path(&pool.pool))
             .subtitle(host)
             .content_key(pool.pool.clone())
@@ -2638,7 +3268,16 @@ impl ModelsView {
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
             }))
-            .child(meta_strip)
+            .child(meta_strip);
+
+        if let Some(bar) = custom_bar {
+            drawer = drawer.child(bar);
+        }
+        if let Some(oauth) = oauth_section {
+            drawer = drawer.child(oauth);
+        }
+
+        let drawer = drawer
             .child(section_keys)
             .child(section_routes)
             .child(section_models)
@@ -2653,6 +3292,406 @@ impl ModelsView {
                 .bottom_0()
                 .child(drawer),
         ))
+    }
+
+    /// 自定义 `provider-std` 供应商实例信息栏：展示实例 ID 并提供「编辑配置」入口。
+    fn render_drawer_custom_std_bar(
+        &self,
+        pool: &PoolStatus,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let inst = self
+            .store
+            .read(cx)
+            .model()
+            .find_provider_std_instance(&pool.pool);
+        let instance_id = inst
+            .as_ref()
+            .map_or_else(|| pool.pool.clone(), |i| i.id.clone());
+        let view_for_edit = cx.entity().clone();
+        let edit_id = instance_id.clone();
+
+        h_flex()
+            .id("models-drawer-custom-std-bar")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.sm)
+            .border_b_1()
+            .border_color(c.line)
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("自定义实例"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(c.ink_2)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .child(instance_id),
+                    ),
+            )
+            .child(register_test_target(
+                div().id("models-drawer-edit-custom-wrap").child(
+                    ZpButton::new("models-drawer-edit-custom")
+                        .small()
+                        .ghost()
+                        .label("编辑配置")
+                        .on_click(move |_, window, cx| {
+                            view_for_edit.update(cx, |this, cx| {
+                                this.open_edit_custom_provider(&edit_id, window, cx);
+                            });
+                        }),
+                ),
+            ))
+    }
+
+    /// 抽屉 OAuth / 设备码浏览器授权分区（仅对支持 OAuth 鉴权的供应商展示）。
+    fn render_drawer_oauth_section(
+        &self,
+        pool: &PoolStatus,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+
+        let active_flow = model
+            .oauth_flow()
+            .filter(|f| f.provider == pool.pool && f.plugin == pool.plugin)
+            .cloned();
+        let method = model.provider_oauth_method(&pool.plugin, &pool.pool);
+
+        let store_for_start = self.store.clone();
+        let start_plugin = pool.plugin.clone();
+        let start_provider = pool.pool.clone();
+        let start_method = method.clone();
+
+        let store_for_cancel = self.store.clone();
+        let view_for_copy = cx.entity().clone();
+        let view_for_finish = cx.entity().clone();
+        let copied = self.oauth_copied_feedback;
+
+        v_flex()
+            .id("models-drawer-oauth-section")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .border_b_1()
+            .border_color(c.line)
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_baseline()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .text_color(c.ink)
+                            .zp_text(tokens.typography.headline, &fonts)
+                            .child("账号授权"),
+                    )
+                    .when_some(method, |this, m| {
+                        this.child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(m),
+                        )
+                    }),
+            )
+            .child(match active_flow {
+                None => h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.md)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("通过浏览器设备码登录，凭据自动加密入池"),
+                    )
+                    .child(register_test_target(
+                        div().id("models-oauth-start-wrap").child(
+                            ZpButton::new("models-oauth-start")
+                                .small()
+                                .primary()
+                                .icon(IconName::ExternalLink)
+                                .label("浏览器授权登录")
+                                .on_click(move |_, _, cx| {
+                                    store_for_start.update(cx, |s, cx| {
+                                        s.start_provider_oauth(
+                                            &start_plugin,
+                                            &start_provider,
+                                            start_method.as_deref(),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                    ))
+                    .into_any_element(),
+                Some(flow) if flow.stage == OAuthFlowStage::Authorizing => h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(c.ink_2)
+                            .zp_text(tokens.typography.control, &fonts)
+                            .child("正在获取设备授权码…"),
+                    )
+                    .child(register_test_target(
+                        div().id("models-oauth-cancel-wrap").child(
+                            ZpButton::new("models-oauth-cancel")
+                                .small()
+                                .ghost()
+                                .label("取消")
+                                .on_click(move |_, _, cx| {
+                                    store_for_cancel.update(cx, |s, cx| {
+                                        s.cancel_provider_oauth(cx);
+                                    });
+                                }),
+                        ),
+                    ))
+                    .into_any_element(),
+                Some(flow) if flow.stage == OAuthFlowStage::Succeeded => h_flex()
+                    .id("models-oauth-succeeded")
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .size(tokens.layout.status_dot_size)
+                                    .flex_shrink_0()
+                                    .rounded(tokens.radius.full)
+                                    .bg(c.live),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.live_fg)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child("授权凭据已加密入池"),
+                            ),
+                    )
+                    .child(register_test_target(
+                        div().id("models-oauth-dismiss-wrap").child(
+                            ZpButton::new("models-oauth-dismiss")
+                                .small()
+                                .ghost()
+                                .label("完成")
+                                .on_click(move |_, _, cx| {
+                                    store_for_cancel.update(cx, |s, cx| {
+                                        s.cancel_provider_oauth(cx);
+                                    });
+                                }),
+                        ),
+                    ))
+                    .into_any_element(),
+                Some(flow) => {
+                    let is_finishing = flow.stage == OAuthFlowStage::Finishing;
+                    let code_opt = flow.user_code.clone();
+                    let uri_opt = flow.verification_uri.clone();
+                    let err_opt = flow.error.clone();
+                    let expires_text = flow
+                        .expires_in_secs
+                        .filter(|&s| s > 0)
+                        .map(|s| format!("有效期 {} 分钟", s.div_ceil(60)));
+
+                    v_flex()
+                        .id("models-oauth-active-panel")
+                        .w_full()
+                        .p(tokens.spacing.md)
+                        .rounded(tokens.radius.md)
+                        .bg(c.bench)
+                        .border_1()
+                        .border_color(c.line)
+                        .gap(tokens.spacing.sm)
+                        .when_some(code_opt, |this, code| {
+                            let copy_code = code.clone();
+                            this.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(tokens.spacing.xxs)
+                                            .child(
+                                                div()
+                                                    .text_color(c.ink_3)
+                                                    .zp_text(tokens.typography.label, &fonts)
+                                                    .child("设备授权码"),
+                                            )
+                                            .child(register_test_target(
+                                                div()
+                                                    .id("models-oauth-user-code")
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_color(c.ink)
+                                                    .zp_text(tokens.typography.mono, &fonts)
+                                                    .child(code),
+                                            )),
+                                    )
+                                    .child(register_test_target(
+                                        div().id("models-oauth-copy-code-wrap").child(
+                                            ZpButton::new("models-oauth-copy-code")
+                                                .small()
+                                                .icon(if copied {
+                                                    IconName::Check
+                                                } else {
+                                                    IconName::Copy
+                                                })
+                                                .fixed_width(px(88.0))
+                                                .label(if copied {
+                                                    "已复制"
+                                                } else {
+                                                    "复制授权码"
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    view_for_copy.update(cx, |this, cx| {
+                                                        this.copy_oauth_code(&copy_code, cx);
+                                                    });
+                                                }),
+                                        ),
+                                    )),
+                            )
+                        })
+                        .when_some(uri_opt, |this, uri| {
+                            let open_uri = uri.clone();
+                            this.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        OverflowTooltipText::new("models-oauth-uri", uri)
+                                            .role(tokens.typography.mono)
+                                            .color(c.ink_2)
+                                            .flex_1(),
+                                    )
+                                    .child(register_test_target(
+                                        div().id("models-oauth-open-link-wrap").child(
+                                            ZpButton::new("models-oauth-open-link")
+                                                .small()
+                                                .ghost()
+                                                .icon(IconName::ExternalLink)
+                                                .label("打开验证页")
+                                                .on_click(move |_, _, cx| {
+                                                    cx.open_url(&open_uri);
+                                                }),
+                                        ),
+                                    )),
+                            )
+                        })
+                        .when_some(expires_text, |this, exp| {
+                            this.child(
+                                div()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child(exp),
+                            )
+                        })
+                        .child(
+                            ZpInput::new("models-oauth-callback-input", &self.oauth_callback_input)
+                                .disabled(is_finishing),
+                        )
+                        .when_some(err_opt, |this, err| {
+                            this.child(
+                                div()
+                                    .id("models-oauth-error")
+                                    .w_full()
+                                    .px(tokens.spacing.sm)
+                                    .py(tokens.spacing.xs)
+                                    .rounded(tokens.radius.sm)
+                                    .bg(c.err_soft)
+                                    .border_1()
+                                    .border_color(c.err_line)
+                                    .text_color(c.err_fg)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child(err),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_end()
+                                .gap(tokens.spacing.sm)
+                                .child(register_test_target(
+                                    div().id("models-oauth-cancel-wrap").child(
+                                        ZpButton::new("models-oauth-cancel")
+                                            .small()
+                                            .ghost()
+                                            .disabled(is_finishing)
+                                            .label("取消")
+                                            .on_click(move |_, _, cx| {
+                                                store_for_cancel.update(cx, |s, cx| {
+                                                    s.cancel_provider_oauth(cx);
+                                                });
+                                            }),
+                                    ),
+                                ))
+                                .child(register_test_target(
+                                    div().id("models-oauth-finish-wrap").child(
+                                        ZpButton::new("models-oauth-finish")
+                                            .small()
+                                            .primary()
+                                            .disabled(is_finishing)
+                                            .label(if is_finishing {
+                                                "验证中…"
+                                            } else {
+                                                "完成授权入池"
+                                            })
+                                            .on_click(move |_, window, cx| {
+                                                view_for_finish.update(cx, |this, cx| {
+                                                    this.submit_oauth_finish(window, cx);
+                                                });
+                                            }),
+                                    ),
+                                )),
+                        )
+                        .into_any_element()
+                }
+            })
     }
 
     /// 抽屉顶部单行固定三列 `cp-meta`（协议 | 首字延迟 + 测试 | 剩余配额 + 刷新），统一 `24px` 居中基线，永不折行。
@@ -3010,6 +4049,18 @@ impl ModelsView {
             let up_pool = pool.pool.clone();
             let up_key_id = key.id;
 
+            let view_for_label = cx.entity().clone();
+            let label_plugin = pool.plugin.clone();
+            let label_pool = pool.pool.clone();
+            let label_key_id = key.id;
+            let current_key_label = key.label.clone();
+
+            let view_for_rotate = cx.entity().clone();
+            let rotate_plugin = pool.plugin.clone();
+            let rotate_pool = pool.pool.clone();
+            let rotate_key_id = key.id;
+            let rotate_current_label = key.label.clone();
+
             let store_for_toggle = self.store.clone();
             let toggle_plugin = pool.plugin.clone();
             let toggle_pool = pool.pool.clone();
@@ -3018,197 +4069,369 @@ impl ModelsView {
             let store_for_remove = self.store.clone();
             let remove_action = danger_action.clone();
 
-            key_rows.push(
-                h_flex()
-                    .id(SharedString::from(format!("models-key-row-{key_uid}")))
-                    .group(row_group.clone())
-                    .relative()
-                    .w_full()
-                    .min_h(tokens.height.dense_row)
-                    .px(tokens.spacing.xl)
-                    .py(tokens.spacing.xs)
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .hover(move |s| s.bg(row_hover_bg))
-                    // 1. 01 序号（故障转移模式显示，均衡轮询留白保持对齐）
-                    .child(
-                        div()
-                            .w(px_to_rems(20.0))
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.mono, &fonts)
-                            .zp_tabular_nums()
-                            .child(if is_failover {
-                                format!("{:02}", idx + 1)
-                            } else {
-                                String::new()
-                            }),
-                    )
-                    // 2. 迷你状态竖条
-                    .child(mini_seg)
-                    // 3. 脱敏密钥 + 行内 429 报错（截断附完整 Tooltip）
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(tokens.spacing.xxs)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(key_text_color)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .child(masked_text),
-                            )
-                            .when_some(inline_error, |this, err| {
-                                this.child(
-                                    OverflowTooltipText::new(
-                                        SharedString::from(format!("models-key-err-{key_uid}")),
-                                        err,
-                                    )
-                                    .role(tokens.typography.label)
-                                    .color(error_color)
-                                    .w_full(),
+            let active_editor = self.key_inline_editor.as_ref().filter(|ed| {
+                ed.plugin == pool.plugin && ed.pool == pool.pool && ed.key_id == key.id
+            });
+            let is_editing_this_key = active_editor.is_some();
+            let key_label_text = key.label.trim().to_string();
+
+            let main_row = h_flex()
+                .id(SharedString::from(format!("models-key-row-{key_uid}")))
+                .group(row_group.clone())
+                .relative()
+                .w_full()
+                .min_h(tokens.height.dense_row)
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.xs)
+                .items_center()
+                .gap(tokens.spacing.sm)
+                .hover(move |s| s.bg(row_hover_bg))
+                // 1. 01 序号（故障转移模式显示，均衡轮询留白保持对齐）
+                .child(
+                    div()
+                        .w(px_to_rems(20.0))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.mono, &fonts)
+                        .zp_tabular_nums()
+                        .child(if is_failover {
+                            format!("{:02}", idx + 1)
+                        } else {
+                            String::new()
+                        }),
+                )
+                // 2. 迷你状态竖条
+                .child(mini_seg)
+                // 3. 脱敏密钥 + 备注 + 行内 429 报错（截断附完整 Tooltip）
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(tokens.spacing.xxs)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(key_text_color)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(masked_text),
+                        )
+                        .when(!key_label_text.is_empty(), |this| {
+                            this.child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!("models-key-label-{key_uid}")),
+                                    key_label_text,
                                 )
-                            }),
-                    )
-                    // 4. 固定宽右槽位（透明叠层：状态/请求数与操作按钮原地透明度切换，零异色矩形补丁、零硬切底层文本、零相邻位移）
-                    .child(
-                        div()
-                            .relative()
-                            .w(px_to_rems(if is_failover { 156.0 } else { 112.0 }))
-                            .h(tokens.height.small_control)
-                            .flex_shrink_0()
-                            .child(
-                                h_flex()
-                                    .size_full()
-                                    .justify_end()
-                                    .items_center()
-                                    .gap(tokens.spacing.md)
-                                    .opacity(if is_armed { 0.0 } else { 1.0 })
-                                    .group_hover(row_group.clone(), |s| s.opacity(0.0))
-                                    .child(
-                                        div()
-                                            .whitespace_nowrap()
-                                            .text_color(cue_color)
-                                            .zp_text(tokens.typography.label, &fonts)
-                                            .zp_tabular_nums()
-                                            .child(cue_text),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w(px_to_rems(56.0))
-                                            .flex_shrink_0()
-                                            .whitespace_nowrap()
-                                            .text_right()
-                                            .text_color(c.ink_3)
-                                            .zp_text(tokens.typography.mono, &fonts)
-                                            .zp_tabular_nums()
-                                            .child(req_text),
-                                    ),
+                                .role(tokens.typography.label)
+                                .color(c.ink_3)
+                                .w_full(),
                             )
-                            .child(
-                                h_flex()
-                                    .absolute()
-                                    .inset_0()
-                                    .justify_end()
-                                    .items_center()
-                                    .gap(tokens.spacing.xs)
-                                    .opacity(if is_armed { 1.0 } else { 0.0 })
-                                    .group_hover(row_group, |s| s.opacity(1.0))
-                                    .when(is_failover, |this| {
-                                        this.child(register_test_target(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "models-key-up-{}",
-                                                    key.id
-                                                )))
-                                                .child(
-                                                    ZpButton::new(SharedString::from(format!(
-                                                        "models-key-up-btn-{key_uid}"
-                                                    )))
-                                                    .small()
-                                                    .ghost()
-                                                    .fixed_width(px(40.0))
-                                                    .disabled(idx == 0)
-                                                    .label("上移")
-                                                    .on_click(move |_, _, cx| {
-                                                        view_for_up.update(cx, |this, cx| {
-                                                            this.move_key_up(
-                                                                &up_pool, up_key_id, cx,
-                                                            );
-                                                        });
-                                                    }),
-                                                ),
-                                        ))
-                                    })
-                                    .child(register_test_target(
+                        })
+                        .when_some(inline_error, |this, err| {
+                            this.child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!("models-key-err-{key_uid}")),
+                                    err,
+                                )
+                                .role(tokens.typography.label)
+                                .color(error_color)
+                                .w_full(),
+                            )
+                        }),
+                )
+                // 4. 固定宽右槽位（透明叠层：状态/请求数与操作按钮原地透明度切换，零异色矩形补丁、零相邻位移）
+                .child(
+                    div()
+                        .relative()
+                        .w(px_to_rems(if is_failover { 236.0 } else { 194.0 }))
+                        .h(tokens.height.small_control)
+                        .flex_shrink_0()
+                        .child(
+                            h_flex()
+                                .size_full()
+                                .justify_end()
+                                .items_center()
+                                .gap(tokens.spacing.md)
+                                .opacity(if is_armed || is_editing_this_key {
+                                    0.0
+                                } else {
+                                    1.0
+                                })
+                                .group_hover(row_group.clone(), |s| s.opacity(0.0))
+                                .child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .text_color(cue_color)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .zp_tabular_nums()
+                                        .child(cue_text),
+                                )
+                                .child(
+                                    div()
+                                        .min_w(px_to_rems(56.0))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_right()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .zp_tabular_nums()
+                                        .child(req_text),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .absolute()
+                                .inset_0()
+                                .justify_end()
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .opacity(if is_armed || is_editing_this_key {
+                                    1.0
+                                } else {
+                                    0.0
+                                })
+                                .group_hover(row_group, |s| s.opacity(1.0))
+                                .when(is_failover, |this| {
+                                    this.child(register_test_target(
                                         div()
                                             .id(SharedString::from(format!(
-                                                "models-key-toggle-{}",
+                                                "models-key-up-{}",
                                                 key.id
                                             )))
                                             .child(
                                                 ZpButton::new(SharedString::from(format!(
-                                                    "models-key-toggle-btn-{key_uid}"
+                                                    "models-key-up-btn-{key_uid}"
                                                 )))
                                                 .small()
                                                 .ghost()
-                                                .fixed_width(px(40.0))
-                                                .label(if is_disabled {
-                                                    "启用"
-                                                } else {
-                                                    "停用"
-                                                })
+                                                .fixed_width(px(38.0))
+                                                .disabled(idx == 0)
+                                                .label("上移")
                                                 .on_click(move |_, _, cx| {
-                                                    store_for_toggle.update(cx, |s, cx| {
-                                                        s.set_pool_key_disabled(
-                                                            &toggle_plugin,
-                                                            &toggle_pool,
-                                                            toggle_key_id,
-                                                            !is_disabled,
-                                                            cx,
-                                                        );
+                                                    view_for_up.update(cx, |this, cx| {
+                                                        this.move_key_up(&up_pool, up_key_id, cx);
                                                     });
                                                 }),
                                             ),
                                     ))
-                                    .child(register_test_target(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "models-key-remove-{}",
-                                                key.id
+                                })
+                                .child(register_test_target(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "models-key-edit-label-{}",
+                                            key.id
+                                        )))
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "models-key-edit-label-btn-{key_uid}"
                                             )))
-                                            .child(
-                                                ZpButton::new(SharedString::from(format!(
-                                                    "models-key-remove-btn-{key_uid}"
-                                                )))
+                                            .small()
+                                            .ghost()
+                                            .fixed_width(px(38.0))
+                                            .selected(matches!(
+                                                active_editor.map(|e| e.mode),
+                                                Some(KeyInlineEditorMode::Label)
+                                            ))
+                                            .label("备注")
+                                            .tooltip("编辑备注")
+                                            .on_click(move |_, window, cx| {
+                                                view_for_label.update(cx, |this, cx| {
+                                                    this.open_key_inline_editor(
+                                                        KeyInlineEditorState {
+                                                            plugin: label_plugin.clone(),
+                                                            pool: label_pool.clone(),
+                                                            key_id: label_key_id,
+                                                            mode: KeyInlineEditorMode::Label,
+                                                            error: None,
+                                                        },
+                                                        current_key_label.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        ),
+                                ))
+                                .child(register_test_target(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "models-key-rotate-{}",
+                                            key.id
+                                        )))
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "models-key-rotate-btn-{key_uid}"
+                                            )))
+                                            .small()
+                                            .ghost()
+                                            .fixed_width(px(38.0))
+                                            .selected(matches!(
+                                                active_editor.map(|e| e.mode),
+                                                Some(KeyInlineEditorMode::RotateSecret)
+                                            ))
+                                            .label("轮换")
+                                            .tooltip("轮换密钥")
+                                            .on_click(move |_, window, cx| {
+                                                view_for_rotate.update(cx, |this, cx| {
+                                                    this.open_key_inline_editor(
+                                                        KeyInlineEditorState {
+                                                            plugin: rotate_plugin.clone(),
+                                                            pool: rotate_pool.clone(),
+                                                            key_id: rotate_key_id,
+                                                            mode: KeyInlineEditorMode::RotateSecret,
+                                                            error: None,
+                                                        },
+                                                        rotate_current_label.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        ),
+                                ))
+                                .child(register_test_target(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "models-key-toggle-{}",
+                                            key.id
+                                        )))
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "models-key-toggle-btn-{key_uid}"
+                                            )))
+                                            .small()
+                                            .ghost()
+                                            .fixed_width(px(38.0))
+                                            .label(if is_disabled { "启用" } else { "停用" })
+                                            .on_click(move |_, _, cx| {
+                                                store_for_toggle.update(cx, |s, cx| {
+                                                    s.set_pool_key_disabled(
+                                                        &toggle_plugin,
+                                                        &toggle_pool,
+                                                        toggle_key_id,
+                                                        !is_disabled,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        ),
+                                ))
+                                .child(register_test_target(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "models-key-remove-{}",
+                                            key.id
+                                        )))
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "models-key-remove-btn-{key_uid}"
+                                            )))
+                                            .small()
+                                            .with_variant(if is_armed {
+                                                crate::ui::components::ZpButtonVariant::Danger
+                                            } else {
+                                                crate::ui::components::ZpButtonVariant::Ghost
+                                            })
+                                            .confirm_pending(is_armed)
+                                            .fixed_width(px(64.0))
+                                            .label(if is_armed { "确认移除" } else { "移除" })
+                                            .on_click(move |_, _, cx| {
+                                                store_for_remove.update(cx, |s, cx| {
+                                                    s.trigger_danger_action(
+                                                        remove_action.clone(),
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        ),
+                                )),
+                        ),
+                );
+
+            let inline_editor_panel = active_editor.map(|ed| {
+                let view_for_save = cx.entity().clone();
+                let view_for_cancel = cx.entity().clone();
+                let (title_label, save_label) = match ed.mode {
+                    KeyInlineEditorMode::Label => ("编辑备注", "保存备注"),
+                    KeyInlineEditorMode::RotateSecret => {
+                        ("轮换密钥（保存后自动重置健康与 429 冷却状态）", "确认轮换")
+                    }
+                };
+                let ed_err = ed.error.clone();
+                v_flex()
+                    .id(SharedString::from(format!("models-key-editor-{}", key.id)))
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.sm)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .p(tokens.spacing.sm)
+                            .rounded(tokens.radius.md)
+                            .bg(c.bench)
+                            .border_1()
+                            .border_color(c.line)
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                div()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child(title_label),
+                            )
+                            .child(ZpInput::new(
+                                "models-key-editor-input",
+                                &self.key_editor_input,
+                            ))
+                            .when_some(ed_err, |this, err| {
+                                this.child(
+                                    div()
+                                        .text_color(c.err_fg)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(err),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .child(register_test_target(
+                                        div().id("models-key-editor-cancel-wrap").child(
+                                            ZpButton::new("models-key-editor-cancel")
                                                 .small()
-                                                .with_variant(if is_armed {
-                                                    crate::ui::components::ZpButtonVariant::Danger
-                                                } else {
-                                                    crate::ui::components::ZpButtonVariant::Ghost
-                                                })
-                                                .confirm_pending(is_armed)
-                                                .fixed_width(px(64.0))
-                                                .label(if is_armed {
-                                                    "确认移除"
-                                                } else {
-                                                    "移除"
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    store_for_remove.update(cx, |s, cx| {
-                                                        s.trigger_danger_action(
-                                                            remove_action.clone(),
-                                                            cx,
-                                                        );
+                                                .ghost()
+                                                .label("取消")
+                                                .on_click(move |_, window, cx| {
+                                                    view_for_cancel.update(cx, |this, cx| {
+                                                        this.cancel_key_inline_editor(window, cx);
                                                     });
                                                 }),
-                                            ),
+                                        ),
+                                    ))
+                                    .child(register_test_target(
+                                        div().id("models-key-editor-save-wrap").child(
+                                            ZpButton::new("models-key-editor-save")
+                                                .small()
+                                                .primary()
+                                                .label(save_label)
+                                                .on_click(move |_, window, cx| {
+                                                    view_for_save.update(cx, |this, cx| {
+                                                        this.submit_key_inline_editor(window, cx);
+                                                    });
+                                                }),
+                                        ),
                                     )),
                             ),
-                    ),
+                    )
+            });
+
+            key_rows.push(
+                v_flex()
+                    .w_full()
+                    .child(main_row)
+                    .when_some(inline_editor_panel, |this, panel| this.child(panel)),
             );
         }
 
@@ -3297,6 +4520,7 @@ impl ModelsView {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let known_peers = self.store.read(cx).model().known_remote_peer_ids();
 
         let mut unique_agents = BTreeSet::new();
         for route in routes {
@@ -3314,7 +4538,12 @@ impl ModelsView {
                     Some(fb) => format!("备用 {fb}"),
                     None => "无备用".to_string(),
                 };
-                let short_model_id = strip_model_display_noise(&route.model_id, Some(pool_id));
+                let remote_split = split_remote_node_model(&route.model_id, &known_peers, None);
+                let short_model_id = match remote_split {
+                    Some((_, model_part)) => model_part.to_string(),
+                    None => strip_model_display_noise(&route.model_id, Some(pool_id)),
+                };
+                let remote_peer = remote_split.map(|(peer, _)| peer.to_string());
 
                 v_flex()
                     .w_full()
@@ -3328,17 +4557,27 @@ impl ModelsView {
                             .justify_between()
                             .gap(tokens.spacing.md)
                             .child(
-                                OverflowTooltipText::new(
-                                    SharedString::from(format!(
-                                        "models-route-model-{}",
-                                        route.model_id
-                                    )),
-                                    short_model_id,
-                                )
-                                .full_text(route.model_id.clone())
-                                .role(tokens.typography.mono)
-                                .color(if is_idle { c.ink_3 } else { c.ink })
-                                .flex_1(),
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(tokens.spacing.sm)
+                                    .when_some(remote_peer, |this, peer| {
+                                        this.child(render_remote_node_marker(&peer, cx))
+                                    })
+                                    .child(
+                                        OverflowTooltipText::new(
+                                            SharedString::from(format!(
+                                                "models-route-model-{}",
+                                                route.model_id
+                                            )),
+                                            short_model_id,
+                                        )
+                                        .full_text(route.model_id.clone())
+                                        .role(tokens.typography.mono)
+                                        .color(if is_idle { c.ink_3 } else { c.ink })
+                                        .flex_1(),
+                                    ),
                             )
                             .child(
                                 div()
@@ -3468,6 +4707,7 @@ impl ModelsView {
             .map_or_else(|| pool.pool.clone(), |e| e.provider_id.clone());
         let provider_lit_key = format!("provider:{}", pool.pool);
 
+        let known_peers = model.known_remote_peer_ids();
         let mut model_rows = Vec::new();
         if let Some(ref e) = entry {
             for item in &e.models {
@@ -3477,7 +4717,13 @@ impl ModelsView {
                 let provider_id = e.provider_id.clone();
                 let model_id = item.id.clone();
                 let row_uid = SharedString::from(format!("{}:{}", provider_id, item.id));
-                let short_id = strip_model_display_noise(&item.id, Some(&pool.pool));
+                let remote_split =
+                    split_remote_node_model(&item.id, &known_peers, item.owned_by.as_deref());
+                let remote_peer = remote_split.map(|(peer, _)| peer.to_string());
+                let short_id = match remote_split {
+                    Some((_, model_part)) => model_part.to_string(),
+                    None => strip_model_display_noise(&item.id, Some(&pool.pool)),
+                };
                 let raw_name = item.name.trim();
                 let name_uses_id = raw_name.is_empty() || raw_name == item.id;
                 let (display_name, display_name_full) = if name_uses_id {
@@ -3531,6 +4777,9 @@ impl ModelsView {
                                 .items_center()
                                 .gap(tokens.spacing.sm)
                                 .child(checkbox)
+                                .when_some(remote_peer, |this, peer| {
+                                    this.child(render_remote_node_marker(&peer, cx))
+                                })
                                 .child(
                                     v_flex()
                                         .flex_1()
@@ -3619,34 +4868,36 @@ impl ModelsView {
                                     .child(format!("{enabled_count}/{total_count}")),
                             ),
                     )
-                    .child(
-                        ZpButton::new("models-drawer-refresh-models")
-                            .small()
-                            .ghost()
-                            .fixed_width(px(68.0))
-                            .disabled(refreshing)
-                            .label(if refreshing {
-                                "刷新中…"
-                            } else {
-                                "刷新目录"
-                            })
-                            .on_click(move |_, _, cx| {
-                                store_for_refresh.update(cx, |s, cx| {
-                                    s.refresh_provider_models(
-                                        Some(refresh_plugin.clone()),
-                                        Some(refresh_provider.clone()),
-                                        true,
-                                        cx,
-                                    );
-                                });
-                                view_for_refresh.update(cx, |this, cx| {
-                                    this.restart_store_lit_in_demo(
-                                        &["models".to_string(), provider_lit_key.clone()],
-                                        cx,
-                                    );
-                                });
-                            }),
-                    ),
+                    .child(register_test_target(
+                        div().id("models-drawer-refresh-models-wrap").child(
+                            ZpButton::new("models-drawer-refresh-models")
+                                .small()
+                                .ghost()
+                                .fixed_width(px(88.0))
+                                .disabled(refreshing)
+                                .label(if refreshing {
+                                    "刷新中…"
+                                } else {
+                                    "刷新模型目录"
+                                })
+                                .on_click(move |_, _, cx| {
+                                    store_for_refresh.update(cx, |s, cx| {
+                                        s.refresh_provider_models(
+                                            Some(refresh_plugin.clone()),
+                                            Some(refresh_provider.clone()),
+                                            true,
+                                            cx,
+                                        );
+                                    });
+                                    view_for_refresh.update(cx, |this, cx| {
+                                        this.restart_store_lit_in_demo(
+                                            &["models".to_string(), provider_lit_key.clone()],
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                    )),
             )
             .when_some(fetch_error, |this, err| {
                 this.child(
@@ -3730,6 +4981,835 @@ impl ModelsView {
                 ),
             ))
     }
+
+    // ---------------------------------------------------------------- 5. 468px Custom provider-std Drawer
+
+    fn render_custom_provider_drawer(
+        &self,
+        draft: &CustomProviderDraft,
+        closing: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let is_edit = draft.editing_id.is_some();
+        let editing_id = draft.editing_id.clone();
+        let title = if is_edit {
+            "编辑自定义供应商"
+        } else {
+            "添加自定义供应商"
+        };
+        let saving = draft.saving;
+        let error_msg = draft.error.clone();
+        let active_protocol = normalize_std_protocol(&self.custom_protocol_draft);
+        let delete_armed = editing_id
+            .as_deref()
+            .is_some_and(|id| self.armed_delete_custom_provider.as_deref() == Some(id));
+
+        let view_for_proto = cx.entity().clone();
+        let view_for_save = cx.entity().clone();
+        let view_for_cancel = cx.entity().clone();
+        let view_for_delete = cx.entity().clone();
+
+        let form_body = v_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .gap(tokens.spacing.lg)
+            // 1. 展示名称
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("展示名称"),
+                    )
+                    .child(
+                        ZpInput::new("models-custom-label-input", &self.custom_label_input)
+                            .disabled(saving),
+                    ),
+            )
+            // 2. 实例 ID
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child(if is_edit {
+                                "实例 ID（已锁定）"
+                            } else {
+                                "实例 ID"
+                            }),
+                    )
+                    .child(
+                        ZpInput::new("models-custom-id-input", &self.custom_id_input)
+                            .disabled(saving || is_edit),
+                    ),
+            )
+            // 3. 协议选择（OpenAI / Anthropic / Gemini）
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("上游协议"),
+                    )
+                    .child(register_test_target(
+                        div().id("models-custom-protocol-segment-wrap").child(
+                            SegmentedUnderline::new(
+                                "models-custom-protocol-segment",
+                                vec![
+                                    SegmentItem::new("openai", "OpenAI"),
+                                    SegmentItem::new("anthropic", "Anthropic"),
+                                    SegmentItem::new("gemini", "Gemini"),
+                                ],
+                                active_protocol,
+                            )
+                            .on_select(
+                                move |selected: &SharedString, _, cx| {
+                                    view_for_proto.update(cx, |this, cx| {
+                                        this.custom_protocol_draft =
+                                            normalize_std_protocol(selected.as_ref()).to_string();
+                                        this.store.update(cx, |s, cx| {
+                                            s.set_custom_provider_protocol(selected.as_ref(), cx);
+                                        });
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        ),
+                    )),
+            )
+            // 4. Base URL
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("Base URL"),
+                    )
+                    .child(
+                        ZpInput::new("models-custom-url-input", &self.custom_url_input)
+                            .disabled(saving),
+                    ),
+            )
+            // 5. 可选首把 API Key（仅新增模式显示）
+            .when(!is_edit, |this| {
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("初始 API Key（可选）"),
+                        )
+                        .child(
+                            ZpInput::new("models-custom-key-input", &self.custom_key_input)
+                                .disabled(saving),
+                        ),
+                )
+            })
+            // 校验或保存错误
+            .when_some(error_msg, |this, err| {
+                this.child(
+                    div()
+                        .id("models-custom-provider-error")
+                        .w_full()
+                        .px(tokens.spacing.md)
+                        .py(tokens.spacing.sm)
+                        .rounded(tokens.radius.md)
+                        .bg(c.err_soft)
+                        .border_1()
+                        .border_color(c.err_line)
+                        .text_color(c.err_fg)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child(err),
+                )
+            });
+
+        let footer = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .child(if let Some(del_id) = editing_id {
+                register_test_target(
+                    div().id("models-custom-delete-wrap").child(
+                        ZpButton::new("models-custom-delete")
+                            .small()
+                            .with_variant(if delete_armed {
+                                crate::ui::components::ZpButtonVariant::Danger
+                            } else {
+                                crate::ui::components::ZpButtonVariant::Ghost
+                            })
+                            .confirm_pending(delete_armed)
+                            .fixed_width(px(88.0))
+                            .label(if delete_armed {
+                                "确认删除"
+                            } else {
+                                "删除供应商"
+                            })
+                            .on_click(move |_, window, cx| {
+                                view_for_delete.update(cx, |this, cx| {
+                                    this.click_delete_custom_provider_in_drawer(
+                                        &del_id, window, cx,
+                                    );
+                                });
+                            }),
+                    ),
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child("保存后自动授予出站域名白名单")
+                    .into_any_element()
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(register_test_target(
+                        div().id("models-custom-cancel-wrap").child(
+                            ZpButton::new("models-custom-cancel")
+                                .small()
+                                .ghost()
+                                .disabled(saving)
+                                .label("取消")
+                                .on_click(move |_, window, cx| {
+                                    view_for_cancel.update(cx, |this, cx| {
+                                        this.close_drawer_direct(window, cx);
+                                    });
+                                }),
+                        ),
+                    ))
+                    .child(register_test_target(
+                        div().id("models-custom-save-wrap").child(
+                            ZpButton::new("models-custom-save")
+                                .small()
+                                .primary()
+                                .disabled(saving)
+                                .label(if saving {
+                                    "保存中…"
+                                } else {
+                                    "保存供应商"
+                                })
+                                .on_click(move |_, window, cx| {
+                                    view_for_save.update(cx, |this, cx| {
+                                        this.submit_custom_provider(window, cx);
+                                    });
+                                }),
+                        ),
+                    )),
+            );
+
+        let drawer = DetailDrawer::new("models-custom-provider-drawer", title)
+            .subtitle("provider-std 兼容上游")
+            .closing(closing)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.close_drawer_direct(window, cx);
+            }))
+            .child(form_body)
+            .footer(footer);
+
+        register_test_target(
+            div()
+                .id("models-custom-drawer-host")
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .child(drawer),
+        )
+    }
+
+    // ---------------------------------------------------------------- 6. 468px Low-Frequency Advanced Routing Drawer
+
+    fn render_advanced_routing_drawer(
+        &self,
+        closing: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+        let known_peers = model.known_remote_peer_ids();
+        let available_targets = model.available_route_targets();
+        let proto_summary = protocol_engine_summary(model.protocol_status());
+
+        let current_default = self
+            .adv_default_route_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+
+        // 分区 1：全局默认路由（支持单色远程节点标记）
+        let default_pick_chips: Vec<_> = available_targets
+            .iter()
+            .take(8)
+            .map(|target| {
+                let is_selected = current_default == *target;
+                let target_click = target.clone();
+                let view_for_pick = cx.entity().clone();
+                let remote = split_remote_node_model(target, &known_peers, None);
+                let display_text = match remote {
+                    Some((_, m)) => m.to_string(),
+                    None => strip_model_display_noise(target, None),
+                };
+                let remote_peer = remote.map(|(p, _)| p.to_string());
+
+                register_test_target(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "models-adv-default-pick-{target}"
+                        )))
+                        .h(tokens.height.small_control)
+                        .px(tokens.spacing.sm)
+                        .rounded(tokens.radius.sm)
+                        .border_1()
+                        .border_color(if is_selected { c.ink } else { c.line })
+                        .bg(if is_selected { c.slab } else { c.bench })
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .hover(move |s| s.bg(c.hover_on(c.slab)))
+                        .on_click(move |_, window, cx| {
+                            view_for_pick.update(cx, |this, cx| {
+                                this.adv_default_route_input.update(cx, |input, cx| {
+                                    input.set_value(target_click.clone(), window, cx);
+                                });
+                                cx.notify();
+                            });
+                        })
+                        .when_some(remote_peer, |this, peer| {
+                            this.child(render_remote_node_marker(&peer, cx))
+                        })
+                        .child(
+                            div()
+                                .max_w(px_to_rems(180.0))
+                                .truncate()
+                                .text_color(if is_selected { c.ink } else { c.ink_2 })
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(display_text),
+                        ),
+                )
+            })
+            .collect();
+
+        let section_default = v_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .border_b_1()
+            .border_color(c.line)
+            .gap(tokens.spacing.sm)
+            .child(
+                div()
+                    .text_color(c.ink)
+                    .zp_text(tokens.typography.headline, &fonts)
+                    .child("全局默认路由"),
+            )
+            .child(ZpInput::new(
+                "models-adv-default-route-input",
+                &self.adv_default_route_input,
+            ))
+            .when(!default_pick_chips.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap(tokens.spacing.xs)
+                        .children(default_pick_chips),
+                )
+            });
+
+        // 分区 2：虚拟路由别名（alias -> target，支持增删与远程节点单色标记）
+        let alias_rows: Vec<_> = self
+            .adv_router_draft
+            .aliases
+            .iter()
+            .map(|(alias, target)| {
+                let alias_del = alias.clone();
+                let view_for_del = cx.entity().clone();
+                let remote = split_remote_node_model(target, &known_peers, None);
+                let target_model_text = match remote {
+                    Some((_, m)) => m.to_string(),
+                    None => target.clone(),
+                };
+                let remote_peer = remote.map(|(p, _)| p.to_string());
+
+                h_flex()
+                    .id(SharedString::from(format!("models-adv-alias-row-{alias}")))
+                    .w_full()
+                    .min_h(tokens.height.command_item)
+                    .py(tokens.spacing.xs)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(px_to_rems(120.0))
+                                    .truncate()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(alias.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(c.ink_4)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child("→"),
+                            )
+                            .when_some(remote_peer, |this, peer| {
+                                this.child(render_remote_node_marker(&peer, cx))
+                            })
+                            .child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!("models-adv-alias-target-{alias}")),
+                                    target_model_text,
+                                )
+                                .full_text(target.clone())
+                                .role(tokens.typography.mono)
+                                .color(c.ink_2)
+                                .flex_1(),
+                            ),
+                    )
+                    .child(register_test_target(
+                        div()
+                            .id(SharedString::from(format!(
+                                "models-adv-alias-remove-{alias}"
+                            )))
+                            .child(
+                                ZpButton::new(SharedString::from(format!(
+                                    "models-adv-alias-remove-btn-{alias}"
+                                )))
+                                .small()
+                                .ghost()
+                                .label("移除")
+                                .on_click(move |_, _, cx| {
+                                    view_for_del.update(cx, |this, cx| {
+                                        this.remove_adv_alias(&alias_del, cx);
+                                    });
+                                }),
+                            ),
+                    ))
+            })
+            .collect();
+
+        let view_for_add_alias = cx.entity().clone();
+        let section_aliases =
+            v_flex()
+                .id("models-adv-aliases-section")
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.lg)
+                .border_b_1()
+                .border_color(c.line)
+                .gap(tokens.spacing.sm)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_baseline()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .child("虚拟路由别名"),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
+                                .child(format!("{} 条", self.adv_router_draft.aliases.len())),
+                        ),
+                )
+                .when(alias_rows.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("尚未配置虚拟路由别名"),
+                    )
+                })
+                .children(alias_rows)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .pt(tokens.spacing.xs)
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(div().w(px_to_rems(132.0)).flex_shrink_0().child(
+                                    ZpInput::new("models-adv-alias-key", &self.adv_alias_key_input),
+                                ))
+                                .child(div().flex_1().min_w_0().child(ZpInput::new(
+                                    "models-adv-alias-target",
+                                    &self.adv_alias_target_input,
+                                ))),
+                        )
+                        .child(
+                            h_flex().w_full().justify_end().child(register_test_target(
+                                div().id("models-adv-alias-add-wrap").child(
+                                    ZpButton::new("models-adv-alias-add")
+                                        .small()
+                                        .icon(IconName::Plus)
+                                        .label("添加别名")
+                                        .on_click(move |_, window, cx| {
+                                            view_for_add_alias.update(cx, |this, cx| {
+                                                this.add_adv_alias(window, cx);
+                                            });
+                                        }),
+                                ),
+                            )),
+                        ),
+                );
+
+        // 分区 3：自定义路由策略开关（跨安全域备用 & 协议转换）+ 远程节点模型来源标记
+        let route_policy_rows: Vec<_> = self
+            .adv_router_draft
+            .routes
+            .iter()
+            .enumerate()
+            .map(|(ix, route)| {
+                let route_name = route.name.clone();
+                let allow_cross_zone = route.allow_cross_zone_fallback;
+                let allow_proto_trans = route.allow_protocol_translation;
+                let remote_split = split_remote_node_model(&route_name, &known_peers, None);
+                let peer_from_cand = route
+                    .candidates
+                    .iter()
+                    .find(|c| c.target.as_deref() == Some("peer"))
+                    .and_then(|c| c.peer_id.clone());
+                let remote_peer = remote_split.map(|(p, _)| p.to_string()).or(peer_from_cand);
+                let display_route = match remote_split {
+                    Some((_, m)) => m.to_string(),
+                    None => route_name.clone(),
+                };
+
+                let view_for_cz = cx.entity().clone();
+                let view_for_pt = cx.entity().clone();
+
+                v_flex()
+                    .id(SharedString::from(format!(
+                        "models-adv-route-row-{route_name}"
+                    )))
+                    .w_full()
+                    .py(tokens.spacing.sm)
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .when_some(remote_peer, |this, peer| {
+                                this.child(render_remote_node_marker(&peer, cx))
+                            })
+                            .child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!(
+                                        "models-adv-route-name-{route_name}"
+                                    )),
+                                    display_route,
+                                )
+                                .full_text(route_name.clone())
+                                .role(tokens.typography.mono)
+                                .color(c.ink)
+                                .flex_1(),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(tokens.spacing.lg)
+                            .child(register_test_target(
+                                h_flex()
+                                    .id(SharedString::from(format!(
+                                        "models-adv-cross-zone-{route_name}"
+                                    )))
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .on_click(move |_, _, cx| {
+                                        view_for_cz.update(cx, |this, cx| {
+                                            if let Some(r) =
+                                                this.adv_router_draft.routes.get_mut(ix)
+                                            {
+                                                r.allow_cross_zone_fallback =
+                                                    !r.allow_cross_zone_fallback;
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .child(
+                                        ZpCheckbox::new(
+                                            SharedString::from(format!(
+                                                "models-adv-cross-zone-cb-{ix}"
+                                            )),
+                                            allow_cross_zone,
+                                        )
+                                        .focusable(false),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_2)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child("跨安全域备用"),
+                                    ),
+                            ))
+                            .child(register_test_target(
+                                h_flex()
+                                    .id(SharedString::from(format!(
+                                        "models-adv-proto-trans-{route_name}"
+                                    )))
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .on_click(move |_, _, cx| {
+                                        view_for_pt.update(cx, |this, cx| {
+                                            if let Some(r) =
+                                                this.adv_router_draft.routes.get_mut(ix)
+                                            {
+                                                r.allow_protocol_translation =
+                                                    !r.allow_protocol_translation;
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .child(
+                                        ZpCheckbox::new(
+                                            SharedString::from(format!(
+                                                "models-adv-proto-trans-cb-{ix}"
+                                            )),
+                                            allow_proto_trans,
+                                        )
+                                        .focusable(false),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_2)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child("允许协议转换"),
+                                    ),
+                            )),
+                    )
+            })
+            .collect();
+
+        let section_routes = v_flex()
+            .id("models-adv-routes-policy-section")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .gap(tokens.spacing.xs)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_baseline()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_color(c.ink)
+                            .zp_text(tokens.typography.headline, &fonts)
+                            .child("路由安全域与协议转换"),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child(proto_summary),
+                    ),
+            )
+            .when(route_policy_rows.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("暂无模型路由组"),
+                )
+            })
+            .children(route_policy_rows);
+
+        // 分区 4：全局最大上下文 Token 上限（ModelPolicyDto.global_max_context_tokens）
+        let cap_presets: [(&str, &str); 4] = [
+            ("128K", "128000"),
+            ("200K", "200000"),
+            ("512K", "524288"),
+            ("不限", ""),
+        ];
+        let preset_buttons: Vec<_> = cap_presets
+            .into_iter()
+            .map(|(label, raw_val)| {
+                let view_for_preset = cx.entity().clone();
+                let next_val = raw_val.to_string();
+                register_test_target(
+                    div()
+                        .id(SharedString::from(format!("models-adv-cap-preset-{label}")))
+                        .child(
+                            ZpButton::new(SharedString::from(format!(
+                                "models-adv-cap-preset-btn-{label}"
+                            )))
+                            .small()
+                            .ghost()
+                            .label(label)
+                            .on_click(move |_, window, cx| {
+                                view_for_preset.update(cx, |this, cx| {
+                                    this.adv_max_context_input.update(cx, |input, cx| {
+                                        input.set_value(next_val.clone(), window, cx);
+                                    });
+                                    this.adv_error = None;
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                )
+            })
+            .collect();
+
+        let section_context_cap = v_flex()
+            .id("models-adv-context-cap-section")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .border_b_1()
+            .border_color(c.line)
+            .gap(tokens.spacing.sm)
+            .child(
+                div()
+                    .text_color(c.ink)
+                    .zp_text(tokens.typography.headline, &fonts)
+                    .child("全局最大上下文上限"),
+            )
+            .child(ZpInput::new(
+                "models-adv-max-context-input",
+                &self.adv_max_context_input,
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(tokens.spacing.xs)
+                    .children(preset_buttons),
+            )
+            .when_some(self.adv_error.clone(), |this, err| {
+                this.child(
+                    div()
+                        .id("models-adv-error")
+                        .w_full()
+                        .px(tokens.spacing.md)
+                        .py(tokens.spacing.sm)
+                        .rounded(tokens.radius.md)
+                        .bg(c.err_soft)
+                        .border_1()
+                        .border_color(c.err_line)
+                        .text_color(c.err_fg)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child(err),
+                )
+            });
+
+        let view_for_cancel = cx.entity().clone();
+        let view_for_save = cx.entity().clone();
+        let footer = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child("同步保存路由表与全局上下文上限"),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(register_test_target(
+                        div().id("models-adv-cancel-wrap").child(
+                            ZpButton::new("models-adv-cancel")
+                                .small()
+                                .ghost()
+                                .label("取消")
+                                .on_click(move |_, window, cx| {
+                                    view_for_cancel.update(cx, |this, cx| {
+                                        this.close_drawer_direct(window, cx);
+                                    });
+                                }),
+                        ),
+                    ))
+                    .child(register_test_target(
+                        div().id("models-adv-save-wrap").child(
+                            ZpButton::new("models-adv-save")
+                                .small()
+                                .primary()
+                                .label("保存设置")
+                                .on_click(move |_, window, cx| {
+                                    view_for_save.update(cx, |this, cx| {
+                                        this.submit_advanced_routing(window, cx);
+                                    });
+                                }),
+                        ),
+                    )),
+            );
+
+        let drawer = DetailDrawer::new("models-advanced-routing-drawer", "高级路由")
+            .subtitle("虚拟别名、全局默认路由与上下文策略")
+            .closing(closing)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.close_drawer_direct(window, cx);
+            }))
+            .child(section_default)
+            .child(section_context_cap)
+            .child(section_aliases)
+            .child(section_routes)
+            .footer(footer);
+
+        register_test_target(
+            div()
+                .id("models-advanced-drawer-host")
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .child(drawer),
+        )
+    }
 }
 
 impl Focusable for ModelsView {
@@ -3760,12 +5840,27 @@ impl Render for ModelsView {
         let c = tokens.colors;
         let m = tokens.motion;
 
-        let open_pool = self.store.read(cx).model().models_drawer_pool.clone();
+        let (open_pool, custom_draft_open, adv_is_open) = {
+            let model = self.store.read(cx).model();
+            (
+                model.models_drawer_pool.clone(),
+                model.custom_provider_drawer().cloned(),
+                model.is_advanced_routing_drawer_open(),
+            )
+        };
         if let Some(ref pool_id) = open_pool {
             self.last_open_drawer_pool = Some(pool_id.clone());
         }
+        if let Some(ref draft) = custom_draft_open {
+            self.last_custom_provider_draft = Some(draft.clone());
+        }
+        if adv_is_open && !self.adv_initialized {
+            self.sync_advanced_routing_draft(window, cx);
+        } else if !adv_is_open && self.adv_initialized {
+            self.adv_initialized = false;
+        }
 
-        // 基于 base::Presence 驱动抽屉退场卸载（零手动后台定时任务，支持中途可打断反转）
+        // 基于 base::Presence 驱动三个互斥 468px 抽屉的进出场动画（零后台定时任务）
         let drawer_is_open = open_pool.is_some();
         let presence_dur = if drawer_is_open {
             m.drawer_enter
@@ -3782,6 +5877,45 @@ impl Render for ModelsView {
             self.last_open_drawer_pool
                 .clone()
                 .map(|pool_id| (pool_id, true))
+        } else {
+            None
+        };
+
+        let custom_is_open = custom_draft_open.is_some();
+        let custom_dur = if custom_is_open {
+            m.drawer_enter
+        } else {
+            m.drawer_exit
+        };
+        let custom_presence = Presence::new(
+            ("models-custom-provider-drawer", "presence-gate"),
+            custom_is_open,
+        )
+        .transition(Transition::new(custom_dur).easing(m.gpui_ease_drawer()))
+        .sample(window, cx);
+        let custom_render = if custom_is_open {
+            custom_draft_open.map(|d| (d, false))
+        } else if custom_presence.should_render() {
+            self.last_custom_provider_draft.clone().map(|d| (d, true))
+        } else {
+            None
+        };
+
+        let adv_dur = if adv_is_open {
+            m.drawer_enter
+        } else {
+            m.drawer_exit
+        };
+        let adv_presence = Presence::new(
+            ("models-advanced-routing-drawer", "presence-gate"),
+            adv_is_open,
+        )
+        .transition(Transition::new(adv_dur).easing(m.gpui_ease_drawer()))
+        .sample(window, cx);
+        let adv_render = if adv_is_open {
+            Some(false)
+        } else if adv_presence.should_render() {
+            Some(true)
         } else {
             None
         };
@@ -3810,7 +5944,7 @@ impl Render for ModelsView {
             }))
             .child(self.render_page_head(window, cx))
             .child(self.render_intake_bar(cx))
-            // 下方内容区：虚拟化全宽 6 列列表 + 右侧 468px 悬浮详情抽屉（无遮罩，左侧保持可点击）+ 非挤压浮动输入反馈胶囊
+            // 下方内容区：100% 单一供应商密钥池列表（ADR-0016）+ 右侧 468px 悬浮抽屉 + 非挤压浮动反馈胶囊
             .child(
                 div()
                     .relative()
@@ -3824,6 +5958,12 @@ impl Render for ModelsView {
                             self.render_detail_drawer(&pool_id, closing, cx),
                             |this, drawer| this.child(drawer),
                         )
+                    })
+                    .when_some(custom_render, |this, (draft, closing)| {
+                        this.child(self.render_custom_provider_drawer(&draft, closing, cx))
+                    })
+                    .when_some(adv_render, |this, closing| {
+                        this.child(self.render_advanced_routing_drawer(closing, cx))
                     })
                     .when_some(self.render_intake_feedback_overlay(cx), |this, overlay| {
                         this.child(overlay)
@@ -4826,5 +6966,374 @@ mod tests {
             assert!(window.try_find("models-search-toggle").is_some());
         })
         .expect("run collapsible search test");
+    }
+
+    #[test]
+    fn parse_context_cap_input_handles_empty_plain_k_m_and_invalid_values() {
+        assert_eq!(parse_context_cap_input(""), Ok(None));
+        assert_eq!(parse_context_cap_input("   "), Ok(None));
+        assert_eq!(parse_context_cap_input("524288"), Ok(Some(524_288)));
+        assert_eq!(parse_context_cap_input("200K"), Ok(Some(200_000)));
+        assert_eq!(parse_context_cap_input("1m"), Ok(Some(1_000_000)));
+        assert!(parse_context_cap_input("0").is_err());
+        assert!(parse_context_cap_input("-100").is_err());
+        assert!(parse_context_cap_input("abc").is_err());
+    }
+
+    #[gpui_kit::test]
+    async fn oauth_custom_provider_crud_key_rotate_and_advanced_routing_drawer_work(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_models_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Models, cx));
+        let store_clone = store.clone();
+        let (handle, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| ModelsView::new(store_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open batch 3 models test window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. OAuth 设备码授权流（Normal 夹具中的 github-copilot 在主列表可见）
+            assert!(window.try_find("models-row-github-copilot").is_some());
+            window.click_at(
+                "models-row-github-copilot",
+                gpui_kit::point(px(80.0), px(28.0)),
+                cx,
+            );
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            assert!(window.try_find("models-oauth-start-wrap").is_some());
+
+            // 点击「浏览器授权登录」-> 展示等宽 user_code、一键复制与验证链接
+            window.click("models-oauth-start-wrap", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("models-oauth-user-code").is_some());
+            assert!(window.try_find("models-oauth-copy-code-wrap").is_some());
+            assert!(window.try_find("models-oauth-open-link-wrap").is_some());
+            window.click("models-oauth-copy-code-wrap", cx);
+            assert!(view.read(cx).oauth_copied_feedback);
+
+            // 点击「完成授权入池」-> 授权成功并写入 github-copilot KeyPool
+            window.click("models-oauth-finish-wrap", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                store.read(cx).model().oauth_flow().map(|f| f.stage),
+                Some(OAuthFlowStage::Succeeded)
+            );
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_pool("github-copilot")
+                    .map(|p| p.keys.len()),
+                Some(1)
+            );
+
+            // Topmost First Esc：先关闭 OAuth 状态，再按一次才关闭详情抽屉
+            let fh = view.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+            window.press("escape", cx);
+            assert!(store.read(cx).model().oauth_flow().is_none());
+            assert!(view.read(cx).is_drawer_open(cx));
+            window.press("escape", cx);
+            assert!(!view.read(cx).is_drawer_open(cx));
+
+            // 2. 自定义 provider-std 供应商 CRUD：从页头按钮打开 468px 抽屉 -> 新增（带首把 Key）-> 编辑 -> 二次确认删除
+            window.click("models-add-custom-provider-wrap", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            let custom_drawer = window.find("models-custom-drawer-host");
+            assert!(custom_drawer.visible());
+            assert!(custom_drawer.bounds().size.width > px(460.0));
+
+            view.update(cx, |v, cx| {
+                v.custom_label_input
+                    .update(cx, |i, cx| i.set_value("OpenRouter 网关", window, cx));
+                v.custom_id_input
+                    .update(cx, |i, cx| i.set_value("openrouter-custom", window, cx));
+                v.custom_protocol_draft = "anthropic".to_string();
+                v.custom_url_input.update(cx, |i, cx| {
+                    i.set_value("https://openrouter.example.com/api/v1", window, cx)
+                });
+                v.custom_key_input.update(cx, |i, cx| {
+                    i.set_value("sk-or-v1-secretkey4321", window, cx)
+                });
+            });
+            window.render_frame(cx);
+            window.click("models-custom-save-wrap", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .is_custom_provider_std_pool("openrouter-custom")
+            );
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_pool("openrouter-custom")
+                    .map(|p| p.keys.len()),
+                Some(1)
+            );
+            assert_eq!(
+                store.read(cx).model().models_drawer_pool.as_deref(),
+                Some("openrouter-custom")
+            );
+
+            // 点击「编辑配置」修改展示名并二次确认删除
+            window.click("models-drawer-edit-custom-wrap", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            assert!(window.try_find("models-custom-delete-wrap").is_some());
+            view.update(cx, |v, cx| {
+                v.custom_label_input
+                    .update(cx, |i, cx| i.set_value("OpenRouter 更新名", window, cx));
+            });
+            window.click("models-custom-save-wrap", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_provider_std_instance("openrouter-custom")
+                    .map(|i| i.label),
+                Some("OpenRouter 更新名".to_string())
+            );
+
+            // 在详情抽屉底部两段确认删除自定义供应商（DeleteProviderStdInstance）
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            window.click("models-drawer-remove-provider-wrap", cx);
+            window.click("models-drawer-remove-provider-wrap", cx);
+            window.render_frame(cx);
+            assert!(
+                !store
+                    .read(cx)
+                    .model()
+                    .is_custom_provider_std_pool("openrouter-custom")
+            );
+
+            // 3. 单把密钥行内「编辑备注」与「轮换密钥」（验证 429 冷却重置为 healthy）+「刷新模型目录」
+            store.update(cx, |s, cx| {
+                s.toggle_demo_429_simulation(cx);
+                s.open_pool_in_models("anthropic", cx);
+            });
+            window.render_frame(cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_pool("anthropic")
+                    .expect("anthropic")
+                    .keys[0]
+                    .health,
+                "cooldown"
+            );
+
+            // 编辑备注
+            window.click("models-key-edit-label-1", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).key_inline_editor.is_some());
+            view.update(cx, |v, cx| {
+                v.key_editor_input
+                    .update(cx, |i, cx| i.set_value("主力生产账号", window, cx));
+            });
+            window.click("models-key-editor-save-wrap", cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).key_inline_editor, None);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_pool("anthropic")
+                    .expect("anthropic")
+                    .keys[0]
+                    .label,
+                "主力生产账号"
+            );
+
+            // 轮换密钥 -> 自动重置 429 冷却为 healthy
+            window.click("models-key-rotate-1", cx);
+            window.render_frame(cx);
+            view.update(cx, |v, cx| {
+                v.key_editor_input.update(cx, |i, cx| {
+                    i.set_value("sk-ant-api03-freshrotated8w2p", window, cx)
+                });
+            });
+            window.click("models-key-editor-save-wrap", cx);
+            window.render_frame(cx);
+            {
+                let pool = store
+                    .read(cx)
+                    .model()
+                    .find_pool("anthropic")
+                    .expect("anthropic");
+                assert_eq!(pool.keys[0].health, "healthy");
+                assert_eq!(pool.keys[0].cooldown_secs, None);
+                assert!(pool.keys[0].masked.ends_with("8w2p"));
+            }
+
+            // 刷新模型目录按钮可触发
+            window.click("models-drawer-refresh-models-wrap", cx);
+            assert!(view.read(cx).watched_lit_intensity("models", cx) > 0.5);
+
+            // 4. 低频 468px「高级路由」抽屉：别名增删、全局默认路由、跨安全域与协议转换开关、全局上下文上限保存与 Esc 关闭
+            window.click("models-open-advanced-routing-wrap", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            let adv_drawer = window.find("models-advanced-drawer-host");
+            assert!(adv_drawer.visible());
+            assert!(adv_drawer.bounds().size.width > px(460.0));
+            // 远程节点模型 hk-gpu/deepseek-r1 在高级路由抽屉中展示
+            assert!(
+                window
+                    .try_find("models-adv-default-pick-hk-gpu/deepseek-r1")
+                    .is_some()
+            );
+
+            // 添加指向远程节点模型的虚拟别名 + 移除旧别名 default
+            view.update(cx, |v, cx| {
+                v.adv_alias_key_input
+                    .update(cx, |i, cx| i.set_value("reasoning", window, cx));
+                v.adv_alias_target_input
+                    .update(cx, |i, cx| i.set_value("hk-gpu/deepseek-r1", window, cx));
+            });
+            window.click("models-adv-alias-add-wrap", cx);
+            window.click("models-adv-alias-remove-default", cx);
+            window.click("models-adv-default-pick-hk-gpu/deepseek-r1", cx);
+            window.click("models-adv-cross-zone-claude-opus-4-6", cx);
+            window.click("models-adv-proto-trans-claude-opus-4-6", cx);
+            window.click("models-adv-cap-preset-200K", cx);
+            window.render_frame(cx);
+
+            // 保存设置 -> 同步写入 RouterConfigDto 与 ModelPolicyDto 并关闭抽屉
+            window.click("models-adv-save-wrap", cx);
+            window.render_frame(cx);
+            assert!(!store.read(cx).model().is_advanced_routing_drawer_open());
+            {
+                let model = store.read(cx).model();
+                assert_eq!(
+                    model.router_config().default_route.as_deref(),
+                    Some("hk-gpu/deepseek-r1")
+                );
+                assert_eq!(
+                    model
+                        .router_config()
+                        .aliases
+                        .get("reasoning")
+                        .map(String::as_str),
+                    Some("hk-gpu/deepseek-r1")
+                );
+                assert!(!model.router_config().aliases.contains_key("default"));
+                let opus_route = model
+                    .router_config()
+                    .routes
+                    .iter()
+                    .find(|r| r.name == "claude-opus-4-6")
+                    .expect("claude-opus-4-6 route");
+                assert!(opus_route.allow_cross_zone_fallback);
+                assert!(!opus_route.allow_protocol_translation);
+                assert_eq!(
+                    model.model_policy().global_max_context_tokens,
+                    Some(200_000)
+                );
+            }
+
+            // 重新打开「高级路由」抽屉并用 Esc 顶层关闭
+            window.click("models-open-advanced-routing-wrap", cx);
+            window.render_frame(cx);
+            assert!(store.read(cx).model().is_advanced_routing_drawer_open());
+            window.focus(&fh, cx);
+            window.press("escape", cx);
+            assert!(!store.read(cx).model().is_advanced_routing_drawer_open());
+            assert!(view.read(cx).focus_handle(cx).is_focused(window));
+        })
+        .expect("run batch 3 models integration test");
+    }
+
+    #[gpui_kit::test]
+    async fn worst_case_long_provider_and_model_names_render_cleanly_in_new_drawers_at_960x640(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Dark, cx);
+            bind_models_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::WorstCase, NavTab::Models, cx));
+        let store_clone = store.clone();
+        let (handle, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| ModelsView::new(store_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open 960x640 worst-case batch 3 window");
+
+        cx.update_window(handle, |_, window, cx| {
+            // 1. WorstCase 中 enterprise-primary 支持 OAuth + 120+ 字符超长模型名 + 16 把密钥
+            store.update(cx, |s, cx| s.open_pool_in_models("enterprise-primary", cx));
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            assert!(window.try_find("models-oauth-start-wrap").is_some());
+            window.click("models-oauth-start-wrap", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("models-oauth-user-code").is_some());
+
+            // 2. WorstCase 中 960x640 下打开「高级路由」抽屉（含 120+ 字符超长路由名）无 panic 且保持 468px 宽
+            window.click("models-open-advanced-routing-wrap", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            let adv_drawer = window.find("models-advanced-drawer-host");
+            assert!(adv_drawer.visible());
+            assert!(adv_drawer.bounds().size.width > px(460.0));
+            assert!(adv_drawer.bounds().size.width <= px(480.0));
+        })
+        .expect("run worst-case batch 3 drawers test");
     }
 }
