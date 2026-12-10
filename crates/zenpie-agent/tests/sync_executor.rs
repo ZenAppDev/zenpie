@@ -240,3 +240,39 @@ fn unsync_removes_only_owned_content() {
     assert!(!h.join(".codex/skills/pdf/SKILL.md").exists());
     assert!(!h.join(".codex/skills/pdf").join(SKILL_MANIFEST).exists());
 }
+
+#[test]
+fn filtered_preview_recomputes_digest_and_applies_cleanly() {
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    seed(h);
+    let ex = executor(h);
+    let mut preview = ex.preview(&plan(h), &caps()).expect("preview");
+    let original_digest = preview.digest.clone();
+    let original_len = preview.changes.len();
+
+    let skip = std::collections::BTreeSet::from(["~/.codex/AGENTS.md".to_string()]);
+    preview.filter_out_paths(&skip);
+
+    assert_eq!(preview.changes.len(), original_len - 1);
+    assert!(
+        !preview
+            .changes
+            .iter()
+            .any(|c| c.path == "~/.codex/AGENTS.md")
+    );
+    assert_ne!(preview.digest, original_digest);
+
+    // 使用旧摘要必须拒绝，使用重算后的新摘要必须成功落盘且跳过文件原样保留
+    assert!(matches!(
+        ex.apply(&preview, &original_digest),
+        Err(SyncError::ConfirmMismatch)
+    ));
+    ex.apply(&preview, &preview.digest)
+        .expect("filtered preview must apply cleanly");
+    assert_eq!(read(h, ".codex/AGENTS.md"), AGENTS, "跳过的文件不得被修改");
+    assert!(
+        read(h, ".codex/config.toml").contains("url = \"http://127.0.0.1:3625/mcp\""),
+        "未跳过的文件应正常写入"
+    );
+}

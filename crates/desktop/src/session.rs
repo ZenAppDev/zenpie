@@ -2750,11 +2750,7 @@ async fn run(
                         .await
                         {
                             Ok(mut preview) => {
-                                if !skip_paths.is_empty() {
-                                    preview
-                                        .changes
-                                        .retain(|c| !skip_paths.contains(&c.path));
-                                }
+                                preview.filter_out_paths(&skip_paths);
                                 let _ = tx.send(Update::AgentPreview { plugin_id, preview });
                             }
                             Err(crate::agent_sync::PlanSyncError::Drift { path, message }) => {

@@ -143,6 +143,15 @@ impl Preview {
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }
+
+    /// 按虚拟路径集合移除用户选择跳过的文件，并同步重算 `digest` 以通过 [`SyncExecutor::apply`] 校验。
+    pub fn filter_out_paths(&mut self, skip_paths: &std::collections::BTreeSet<String>) {
+        if skip_paths.is_empty() {
+            return;
+        }
+        self.changes.retain(|c| !skip_paths.contains(&c.path));
+        self.digest = digest_of(&self.changes);
+    }
 }
 
 fn digest_of(changes: &[FileChange]) -> String {
