@@ -399,6 +399,22 @@ pub struct BatchUpdateOutcome {
     pub applied: Vec<ApplyUpdateResult>,
     /// 含权限扩张或 `rust-dylib` 升格、必须逐个弹窗确认的更新。
     pub needs_individual_review: Vec<ApprovalDialogModel>,
+    /// 单个插件预览或应用失败的记录 `(plugin_id, error)`（单插件异常绝不阻断其余安全更新）。
+    pub failed: Vec<(String, String)>,
+}
+
+/// Pure ADR-0013 candidate filter: skip pinned plugins and anything not reporting `UpdateAvailable`.
+pub(crate) fn is_safe_batch_update_candidate(row: &InstalledPluginRow) -> bool {
+    !row.pinned && matches!(row.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
+}
+
+/// Pure ADR-0013 Stage 0 safety gate: never auto-apply permission expansions, `rust-dylib`
+/// escalations, items flagged for individual confirmation, or first-time installs.
+pub(crate) fn dialog_allows_safe_auto_update(dialog: &ApprovalDialogModel) -> bool {
+    dialog.from_version.is_some()
+        && !dialog.high_risk_amber
+        && dialog.no_new_permissions
+        && !dialog.kind_escalated
 }
 
 /// 双宿主插件中心控制器。
@@ -755,28 +771,64 @@ impl PluginCenter {
         }
     }
 
-    /// 批量更新双宿主中「无权限扩张且未升格 `rust-dylib`」的补丁更新；
-    /// 任何权限扩张或形态升格一律拦截并放进 `needs_individual_review`，交由独立弹窗逐个确认（05 规范 §5.1）。
+    /// 批量更新双宿主中「未锁定、无权限扩张且未升格 `rust-dylib`」的补丁更新；
+    /// 任何权限扩张或形态升格一律拦截并放进 `needs_individual_review`，交由独立弹窗逐个确认（ADR-0013、05 规范 §5.1）。
     pub async fn batch_update_unchanged(&self) -> Result<BatchUpdateOutcome, PluginCenterError> {
         let snap = self.snapshot(false).await?;
+        Ok(self.apply_safe_updates_for_rows(snap.installed).await)
+    }
+
+    /// 基于当前本地缓存状态直接执行安全批量更新（无需重复刷新远端索引，供后台同步完成后及手动一键更新使用）。
+    pub async fn batch_update_unchanged_local(
+        &self,
+    ) -> Result<BatchUpdateOutcome, PluginCenterError> {
+        let local = self.local_snapshot().await?;
+        Ok(self.apply_safe_updates_for_rows(local.installed).await)
+    }
+
+    async fn apply_safe_updates_for_rows(
+        &self,
+        installed: Vec<InstalledPluginRow>,
+    ) -> BatchUpdateOutcome {
         let mut applied = Vec::new();
         let mut needs_individual_review = Vec::new();
-        for row in snap.installed {
-            if !matches!(row.update, Some(PluginUpdateStatus::UpdateAvailable { .. })) {
+        let mut failed = Vec::new();
+        for row in installed {
+            if !is_safe_batch_update_candidate(&row) {
                 continue;
             }
-            let dialog = self.preview_update(&row.id, row.host).await?;
-            if dialog.high_risk_amber {
+            let dialog = match self.preview_update(&row.id, row.host).await {
+                Ok(d) => d,
+                Err(err) => {
+                    tracing::warn!(
+                        plugin = %row.id,
+                        "safe plugin update preview failed, skipping plugin: {err}"
+                    );
+                    failed.push((row.id, err.to_string()));
+                    continue;
+                }
+            };
+            if !dialog_allows_safe_auto_update(&dialog) {
                 needs_individual_review.push(dialog);
-            } else {
-                let sha = dialog.new_combined_sha256.clone();
-                applied.push(self.confirm_and_apply(&dialog, &sha).await?);
+                continue;
+            }
+            let sha = dialog.new_combined_sha256.clone();
+            match self.confirm_and_apply(&dialog, &sha).await {
+                Ok(res) => applied.push(res),
+                Err(err) => {
+                    tracing::warn!(
+                        plugin = %row.id,
+                        "safe plugin update apply failed, skipping plugin: {err}"
+                    );
+                    failed.push((row.id, err.to_string()));
+                }
             }
         }
-        Ok(BatchUpdateOutcome {
+        BatchUpdateOutcome {
             applied,
             needs_individual_review,
-        })
+            failed,
+        }
     }
 
     /// 启用或停用指定插件（双宿主统一分发）。
@@ -1080,5 +1132,131 @@ impl PluginCenter {
                     .map_err(|e| PluginCenterError::Local(e.to_string()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenpie_api::CapabilityDiff;
+
+    use super::*;
+
+    fn sample_row(pinned: bool, update: Option<PluginUpdateStatus>) -> InstalledPluginRow {
+        InstalledPluginRow {
+            id: "provider-zenmux".into(),
+            name: "ZenMux".into(),
+            version: "1.0.1".into(),
+            kind: "wasm".into(),
+            slots: vec!["provider".into()],
+            host: PluginHost::Gateway,
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: "已激活".into(),
+            sha256: Some("oldsha".into()),
+            update,
+            can_rollback: false,
+            pinned,
+            pending_reasons: Vec::new(),
+            capabilities: Value::Null,
+        }
+    }
+
+    fn sample_diff(
+        from_version: Option<&str>,
+        added: CapabilityDiff,
+        kind_escalated: bool,
+        requires_individual_confirmation: bool,
+    ) -> PluginUpdateDiff {
+        PluginUpdateDiff {
+            id: "provider-zenmux".into(),
+            repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
+            from_version: from_version.map(str::to_string),
+            to_version: "1.0.2".into(),
+            old_combined_sha256: from_version.map(|_| "oldsha".into()),
+            new_combined_sha256: "newsha".into(),
+            package_sha256: "pkgsha".into(),
+            capabilities: Value::Null,
+            kind: if kind_escalated {
+                "rust-dylib".into()
+            } else {
+                "wasm".into()
+            },
+            kind_escalated,
+            added,
+            requires_individual_confirmation,
+        }
+    }
+
+    #[test]
+    fn safe_batch_candidate_skips_pinned_and_non_available_plugins() {
+        let avail = PluginUpdateStatus::UpdateAvailable {
+            id: "provider-zenmux".into(),
+            installed: "1.0.1".into(),
+            latest: "1.0.2".into(),
+            summary: None,
+            changelog_url: None,
+        };
+        assert!(is_safe_batch_update_candidate(&sample_row(
+            false,
+            Some(avail.clone())
+        )));
+        assert!(
+            !is_safe_batch_update_candidate(&sample_row(true, Some(avail))),
+            "pinned plugins must never be included in automatic or batch updates"
+        );
+        assert!(!is_safe_batch_update_candidate(&sample_row(
+            false,
+            Some(PluginUpdateStatus::UpToDate {
+                id: "provider-zenmux".into(),
+                installed: "1.0.2".into(),
+            })
+        )));
+        assert!(!is_safe_batch_update_candidate(&sample_row(false, None)));
+    }
+
+    #[test]
+    fn adr0013_safety_gate_blocks_permission_expansion_dylib_escalation_and_fresh_installs() {
+        let safe = ApprovalDialogModel::from_diff(
+            sample_diff(Some("1.0.1"), CapabilityDiff::default(), false, false),
+            PluginHost::Gateway,
+        );
+        assert!(!safe.high_risk_amber);
+        assert!(dialog_allows_safe_auto_update(&safe));
+
+        let expanded_hosts = ApprovalDialogModel::from_diff(
+            sample_diff(
+                Some("1.0.1"),
+                CapabilityDiff {
+                    http_allow_hosts: vec!["evil.example.com".into()],
+                    ..CapabilityDiff::default()
+                },
+                false,
+                false,
+            ),
+            PluginHost::Gateway,
+        );
+        assert!(expanded_hosts.high_risk_amber);
+        assert!(!dialog_allows_safe_auto_update(&expanded_hosts));
+
+        let escalated_dylib = ApprovalDialogModel::from_diff(
+            sample_diff(Some("1.0.1"), CapabilityDiff::default(), true, false),
+            PluginHost::Gateway,
+        );
+        assert!(escalated_dylib.high_risk_amber);
+        assert!(!dialog_allows_safe_auto_update(&escalated_dylib));
+
+        let explicit_confirm = ApprovalDialogModel::from_diff(
+            sample_diff(Some("1.0.1"), CapabilityDiff::default(), false, true),
+            PluginHost::Gateway,
+        );
+        assert!(explicit_confirm.high_risk_amber);
+        assert!(!dialog_allows_safe_auto_update(&explicit_confirm));
+
+        let fresh_install = ApprovalDialogModel::from_diff(
+            sample_diff(None, CapabilityDiff::default(), false, false),
+            PluginHost::Gateway,
+        );
+        assert!(!dialog_allows_safe_auto_update(&fresh_install));
     }
 }

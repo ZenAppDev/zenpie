@@ -1052,15 +1052,153 @@ fn redact_quota_json(keypools: &HostKeyPools, value: &mut Value) {
     }
 }
 
+fn is_valid_hinted_pool_name(candidate: &str, plugin_id: &str, provider_id: &str) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    if trimmed == plugin_id || trimmed == provider_id {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return false;
+    }
+    // Reject API key prefixes (e.g. `sk-mgmt-`) or trailing separators.
+    if trimmed.ends_with('-')
+        || trimmed.ends_with('_')
+        || trimmed.ends_with('.')
+        || trimmed.to_ascii_lowercase().starts_with("sk-")
+    {
+        return false;
+    }
+    true
+}
+
+fn take_pool_ident(s: &str) -> &str {
+    let end = s
+        .bytes()
+        .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
+        .unwrap_or(s.len());
+    &s[..end]
+}
+
+/// Extract a dedicated management/quota KeyPool name mentioned in an `Unconfigured` quota error
+/// message (e.g. `provider-zenmux/zenmux-management` or `` KeyPool `zenmux-management` ``).
+/// Generic across all plugins without hardcoding any plugin IDs.
+fn extract_hinted_quota_pool(plugin_id: &str, provider_id: &str, message: &str) -> Option<String> {
+    if !plugin_id.is_empty() {
+        let prefix = format!("{plugin_id}/");
+        let mut search = message;
+        while let Some(pos) = search.find(&prefix) {
+            let after = &search[pos + prefix.len()..];
+            let cand = take_pool_ident(after);
+            if is_valid_hinted_pool_name(cand, plugin_id, provider_id) {
+                return Some(cand.to_string());
+            }
+            search = after;
+        }
+    }
+
+    const KEYWORDS: &[&str] = &["keypool", "key_pool", "pool", "凭据池", "密钥池"];
+    const STOPWORDS: &[&str] = &[
+        "is",
+        "are",
+        "was",
+        "be",
+        "empty",
+        "missing",
+        "not",
+        "no",
+        "for",
+        "of",
+        "in",
+        "to",
+        "with",
+        "has",
+        "have",
+        "need",
+        "needs",
+        "required",
+        "configured",
+        "unconfigured",
+        "key",
+        "keys",
+    ];
+    let lower = message.to_ascii_lowercase();
+    let plugin_prefix = format!("{plugin_id}/");
+    for kw in KEYWORDS {
+        let mut offset = 0;
+        while let Some(rel) = lower[offset..].find(kw) {
+            let start = offset + rel;
+            let end = start + kw.len();
+            offset = end;
+            if kw.is_ascii() {
+                let prev_ident = start > 0 && message.as_bytes()[start - 1].is_ascii_alphanumeric();
+                let next_ident =
+                    end < message.len() && message.as_bytes()[end].is_ascii_alphanumeric();
+                if prev_ident || next_ident {
+                    continue;
+                }
+            }
+            let rest = message[end..].trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ':' | '：' | '=' | '(' | '（')
+            });
+            let delimited = rest
+                .strip_prefix('`')
+                .and_then(|s| s.split_once('`').map(|(inner, _)| inner))
+                .or_else(|| {
+                    rest.strip_prefix('"')
+                        .and_then(|s| s.split_once('"').map(|(inner, _)| inner))
+                })
+                .or_else(|| {
+                    rest.strip_prefix('\'')
+                        .and_then(|s| s.split_once('\'').map(|(inner, _)| inner))
+                })
+                .or_else(|| {
+                    rest.strip_prefix('「')
+                        .and_then(|s| s.split_once('」').map(|(inner, _)| inner))
+                });
+            if let Some(inner) = delimited {
+                let cand = inner.strip_prefix(&plugin_prefix).unwrap_or(inner).trim();
+                if is_valid_hinted_pool_name(cand, plugin_id, provider_id)
+                    && !STOPWORDS.contains(&cand.to_ascii_lowercase().as_str())
+                {
+                    return Some(cand.to_string());
+                }
+                continue;
+            }
+            let tok = if let Some(after_slash) = rest.strip_prefix(&plugin_prefix) {
+                take_pool_ident(after_slash)
+            } else {
+                take_pool_ident(rest)
+            };
+            if is_valid_hinted_pool_name(tok, plugin_id, provider_id)
+                && !STOPWORDS.contains(&tok.to_ascii_lowercase().as_str())
+            {
+                return Some(tok.to_string());
+            }
+        }
+    }
+
+    None
+}
+
 fn interpret_quota_value(
-    s: &Shared,
+    keypools: &HostKeyPools,
     plugin_id: &str,
     desc: &ProviderDescriptor,
     value: Value,
     latency_ms: u64,
 ) -> ProviderQuotaEntry {
     if let Some(mut ok_val) = value.get("ok").cloned() {
-        redact_quota_json(&s.keypools, &mut ok_val);
+        redact_quota_json(keypools, &mut ok_val);
         return match serde_json::from_value::<ProviderQuotaSnapshot>(ok_val.clone()) {
             Ok(mut snap) => {
                 snap.raw = Some(ok_val);
@@ -1089,7 +1227,11 @@ fn interpret_quota_value(
                 quota_pool: desc.quota_pool.clone(),
                 status: ProviderQuotaStatus::Error,
                 quota: None,
-                message: Some(redact_quota_message(s, &format!("配额响应格式不合法：{e}"))),
+                message: Some(super::pipeline::redact_observer_text(
+                    keypools,
+                    &[],
+                    &format!("配额响应格式不合法：{e}"),
+                )),
                 latency_ms,
             },
         };
@@ -1101,13 +1243,18 @@ fn interpret_quota_value(
             .and_then(Value::as_str)
             .filter(|m| !m.trim().is_empty())
             .unwrap_or("配额查询失败");
-        let redacted = redact_quota_message(s, raw_msg);
+        let redacted = super::pipeline::redact_observer_text(keypools, &[], raw_msg);
         let status = classify_quota_error(raw_code, &redacted);
+        let quota_pool = desc.quota_pool.clone().or_else(|| {
+            matches!(status, ProviderQuotaStatus::Unconfigured)
+                .then(|| extract_hinted_quota_pool(plugin_id, &desc.id, &redacted))
+                .flatten()
+        });
         return ProviderQuotaEntry {
             plugin_id: plugin_id.to_string(),
             provider_id: desc.id.clone(),
             label: desc.name.clone(),
-            quota_pool: desc.quota_pool.clone(),
+            quota_pool,
             status,
             quota: None,
             message: Some(redacted),
@@ -1125,7 +1272,7 @@ fn interpret_quota_value(
         quota_pool: desc.quota_pool.clone(),
         status: ProviderQuotaStatus::Error,
         quota: None,
-        message: Some(redact_quota_message(s, &msg)),
+        message: Some(super::pipeline::redact_observer_text(keypools, &[], &msg)),
         latency_ms,
     }
 }
@@ -1206,13 +1353,76 @@ struct ProvidersQuotaQuery {
     configured_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConfiguredQuotaAction {
+    /// Dedicated or primary quota pool has keys; invoke `provider.quota`.
+    Query,
+    /// Primary inference pool has keys, while dedicated management/quota pool is missing;
+    /// emit an actionable `Unconfigured` entry pointing directly to the missing pool.
+    PromptDedicatedPool(String),
+    /// Provider has no keys configured at all; skip in `configured_only` mode.
+    Skip,
+}
+
+fn plan_configured_quota_check(
+    cfg: &GatewayConfig,
+    plugin_id: &str,
+    desc: &ProviderDescriptor,
+) -> ConfiguredQuotaAction {
+    let dedicated_pool = desc
+        .quota_pool
+        .as_deref()
+        .map(str::trim)
+        .filter(|qp| !qp.is_empty() && *qp != desc.id);
+    if let Some(qp) = dedicated_pool {
+        if cfg.has_pool_keys(plugin_id, qp) {
+            ConfiguredQuotaAction::Query
+        } else if cfg.has_pool_keys(plugin_id, &desc.id) {
+            ConfiguredQuotaAction::PromptDedicatedPool(qp.to_string())
+        } else {
+            ConfiguredQuotaAction::Skip
+        }
+    } else if cfg.has_pool_keys(plugin_id, &desc.id) {
+        ConfiguredQuotaAction::Query
+    } else {
+        ConfiguredQuotaAction::Skip
+    }
+}
+
+#[cfg(test)]
 fn provider_quota_pool_configured(
     cfg: &GatewayConfig,
     plugin_id: &str,
     desc: &ProviderDescriptor,
 ) -> bool {
-    let effective_pool = desc.quota_pool.as_deref().unwrap_or(&desc.id);
-    cfg.has_pool_keys(plugin_id, effective_pool)
+    matches!(
+        plan_configured_quota_check(cfg, plugin_id, desc),
+        ConfiguredQuotaAction::Query
+    )
+}
+
+fn retain_configured_quota_entry(cfg: &GatewayConfig, entry: &ProviderQuotaEntry) -> bool {
+    match entry.status {
+        ProviderQuotaStatus::Unsupported => false,
+        ProviderQuotaStatus::Unconfigured => {
+            if cfg.has_pool_keys(&entry.plugin_id, &entry.provider_id) {
+                return true;
+            }
+            let has_distinct_quota_pool = entry
+                .quota_pool
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|qp| !qp.is_empty() && qp != entry.provider_id);
+            if has_distinct_quota_pool {
+                return cfg
+                    .keypools
+                    .get(&entry.plugin_id)
+                    .is_some_and(|pools| pools.values().any(|p| !p.keys.is_empty()));
+            }
+            false
+        }
+        _ => true,
+    }
 }
 
 /// `GET /api/v1/providers/quota`：按需并发查询全部已激活 `provider` 插件的配额与余额（03-plugin-abi.md §3.3）。
@@ -1333,8 +1543,27 @@ async fn providers_quota(
                         }
                         continue;
                     }
-                    if configured_only && !provider_quota_pool_configured(&cfg, &plugin_id, &desc) {
-                        continue;
+                    if configured_only {
+                        match plan_configured_quota_check(&cfg, &plugin_id, &desc) {
+                            ConfiguredQuotaAction::Query => {}
+                            ConfiguredQuotaAction::PromptDedicatedPool(qp) => {
+                                entries.push(ProviderQuotaEntry {
+                                    plugin_id: plugin_id.clone(),
+                                    provider_id: desc.id,
+                                    label: desc.name,
+                                    quota_pool: Some(qp),
+                                    status: ProviderQuotaStatus::Unconfigured,
+                                    quota: None,
+                                    message: Some(
+                                        "尚未填写独立管理/配额密钥，补充后即可查看剩余套餐与账户余额。"
+                                            .into(),
+                                    ),
+                                    latency_ms: 0,
+                                });
+                                continue;
+                            }
+                            ConfiguredQuotaAction::Skip => continue,
+                        }
                     }
                     let s = Arc::clone(&s);
                     let plugin_id = plugin_id.clone();
@@ -1357,7 +1586,7 @@ async fn providers_quota(
                             .await
                         {
                             Ok(out) => interpret_quota_value(
-                                &s,
+                                &s.keypools,
                                 &plugin_id,
                                 &desc,
                                 out.value.unwrap_or(Value::Null),
@@ -1383,12 +1612,7 @@ async fn providers_quota(
     // 2. 并发拉取每个 provider 的配额快照（单条目超时与错误隔离）
     entries.extend(futures_util::future::join_all(quota_tasks).await);
     if configured_only {
-        entries.retain(|e| {
-            !matches!(
-                e.status,
-                ProviderQuotaStatus::Unconfigured | ProviderQuotaStatus::Unsupported
-            )
-        });
+        entries.retain(|e| retain_configured_quota_entry(&cfg, e));
     }
     entries.sort_by(|a, b| {
         a.plugin_id
@@ -2544,5 +2768,199 @@ mod tests {
         assert_eq!(roundtripped.routes[1].decision, None);
         assert_eq!(roundtripped.routes[1].candidates[0].id, None);
         assert_eq!(roundtripped.routes[1].candidates[0].description, None);
+    }
+
+    #[test]
+    fn configured_quota_plan_and_retain_surface_dedicated_management_pool_v1_0_2() {
+        let key = zenpie_core::crypto::MasterKey::generate().expect("key");
+        let mut cfg = GatewayConfig::default();
+        cfg.add_pool_key(
+            &key,
+            "provider-zenmux",
+            "zenmux-builder",
+            NewPoolKey {
+                label: "builder",
+                secret: "sk-zm-builder-1234",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add builder key");
+
+        let builder = ProviderDescriptor {
+            id: "zenmux-builder".into(),
+            name: "ZenMux Builder Plan".into(),
+            auth: vec!["api_key".into()],
+            quota_supported: Some(true),
+            quota_pool: Some("zenmux-management".into()),
+            protocols: Vec::new(),
+            supports_custom_instances: None,
+            default_base_url: None,
+            extra_pools: Vec::new(),
+        };
+        let payg = ProviderDescriptor {
+            id: "zenmux-payg".into(),
+            name: "ZenMux Pay As You Go".into(),
+            auth: vec!["api_key".into()],
+            quota_supported: Some(true),
+            quota_pool: Some("zenmux-management".into()),
+            protocols: Vec::new(),
+            supports_custom_instances: None,
+            default_base_url: None,
+            extra_pools: Vec::new(),
+        };
+
+        // Builder has inference key but lacks management key -> actionable prompt!
+        assert_eq!(
+            plan_configured_quota_check(&cfg, "provider-zenmux", &builder),
+            ConfiguredQuotaAction::PromptDedicatedPool("zenmux-management".into())
+        );
+        // PayG has neither inference key nor management key -> skipped.
+        assert_eq!(
+            plan_configured_quota_check(&cfg, "provider-zenmux", &payg),
+            ConfiguredQuotaAction::Skip
+        );
+
+        let prompt_entry = ProviderQuotaEntry {
+            plugin_id: "provider-zenmux".into(),
+            provider_id: "zenmux-builder".into(),
+            label: "ZenMux Builder Plan".into(),
+            quota_pool: Some("zenmux-management".into()),
+            status: ProviderQuotaStatus::Unconfigured,
+            quota: None,
+            message: Some("尚未填写独立管理/配额密钥".into()),
+            latency_ms: 0,
+        };
+        assert!(retain_configured_quota_entry(&cfg, &prompt_entry));
+
+        // Truly unconfigured provider (e.g. minimax-global) stays hidden.
+        let unconfigured_minimax = ProviderQuotaEntry {
+            plugin_id: "provider-minimax".into(),
+            provider_id: "minimax-global".into(),
+            label: "MiniMax Global".into(),
+            quota_pool: None,
+            status: ProviderQuotaStatus::Unconfigured,
+            quota: None,
+            message: None,
+            latency_ms: 0,
+        };
+        assert!(!retain_configured_quota_entry(&cfg, &unconfigured_minimax));
+
+        // Once management key is added, both plans can run live quota queries.
+        cfg.add_pool_key(
+            &key,
+            "provider-zenmux",
+            "zenmux-management",
+            NewPoolKey {
+                label: "mgmt",
+                secret: "sk-mgmt-9999",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add mgmt key");
+        assert_eq!(
+            plan_configured_quota_check(&cfg, "provider-zenmux", &builder),
+            ConfiguredQuotaAction::Query
+        );
+        assert_eq!(
+            plan_configured_quota_check(&cfg, "provider-zenmux", &payg),
+            ConfiguredQuotaAction::Query
+        );
+    }
+
+    #[test]
+    fn legacy_v0_1_0_quota_unconfigured_extracts_dedicated_pool_and_retains_prompt() {
+        let key = zenpie_core::crypto::MasterKey::generate().expect("key");
+        let mut cfg = GatewayConfig::default();
+        cfg.add_pool_key(
+            &key,
+            "provider-zenmux",
+            "zenmux-builder",
+            NewPoolKey {
+                label: "builder",
+                secret: "sk-zm-builder-1234",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add builder key");
+
+        // v0.1.0 descriptor has `quota_pool: None`.
+        let legacy_desc = ProviderDescriptor {
+            id: "zenmux-builder".into(),
+            name: "ZenMux Builder Plan".into(),
+            auth: vec!["api_key".into()],
+            quota_supported: Some(true),
+            quota_pool: None,
+            protocols: Vec::new(),
+            supports_custom_instances: None,
+            default_base_url: None,
+            extra_pools: Vec::new(),
+        };
+        assert_eq!(
+            plan_configured_quota_check(&cfg, "provider-zenmux", &legacy_desc),
+            ConfiguredQuotaAction::Query
+        );
+
+        let pools = HostKeyPools::default();
+
+        // Format 1: backtick-quoted KeyPool name.
+        let entry1 = interpret_quota_value(
+            &pools,
+            "provider-zenmux",
+            &legacy_desc,
+            json!({
+                "err": {
+                    "code": "invalid-input",
+                    "message": "查看额度需要管理 Key（sk-mgmt- 开头），请在 KeyPool `zenmux-management` 中配置"
+                }
+            }),
+            15,
+        );
+        assert_eq!(entry1.status, ProviderQuotaStatus::Unconfigured);
+        assert_eq!(entry1.quota_pool.as_deref(), Some("zenmux-management"));
+        assert!(retain_configured_quota_entry(&cfg, &entry1));
+
+        // Format 2: `<plugin_id>/<pool_name>` notation.
+        let entry2 = interpret_quota_value(
+            &pools,
+            "provider-zenmux",
+            &legacy_desc,
+            json!({
+                "err": {
+                    "code": "needs-reauth",
+                    "message": "sk-mgmt- 开头，加进 KeyPool provider-zenmux/zenmux-management；只用于查额度"
+                }
+            }),
+            12,
+        );
+        assert_eq!(entry2.status, ProviderQuotaStatus::Unconfigured);
+        assert_eq!(entry2.quota_pool.as_deref(), Some("zenmux-management"));
+        assert!(retain_configured_quota_entry(&cfg, &entry2));
+
+        // Generic parser must not mistake key prefixes or stopwords for pool names.
+        assert_eq!(
+            extract_hinted_quota_pool(
+                "provider-acme",
+                "acme-main",
+                "KeyPool is empty; requires sk-mgmt- key"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_hinted_quota_pool(
+                "provider-acme",
+                "acme-main",
+                "请在凭据池「acme-billing」添加查询密钥"
+            )
+            .as_deref(),
+            Some("acme-billing")
+        );
+        // Primary pool itself must not be misidentified as a dedicated extra pool.
+        assert_eq!(
+            extract_hinted_quota_pool("provider-acme", "acme-main", "KeyPool `acme-main` is empty"),
+            None
+        );
     }
 }

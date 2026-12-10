@@ -1,6 +1,6 @@
 //! 窗口与本机双宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -30,8 +30,9 @@ use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
 use crate::matrix::{Capability, Matrix, MatrixError, MatrixRow};
 use crate::plugins::{
-    ApprovalDialogModel, LocalPluginsSnapshot, PluginCenter, PluginDrawerRequest,
-    PluginDrawerResponse, PluginHost, RemoteCatalogSnapshot,
+    ApprovalDialogModel, BatchUpdateOutcome, LocalPluginsSnapshot, PluginCenter,
+    PluginDrawerRequest, PluginDrawerResponse, PluginHost, RemoteCatalogSnapshot,
+    dialog_allows_safe_auto_update, is_safe_batch_update_candidate,
 };
 use crate::prefs::DesktopPrefs;
 use crate::shell::CapabilityPlugin;
@@ -114,6 +115,8 @@ pub(crate) enum Command {
     RefreshPluginsLocal {
         mark_seen: bool,
     },
+    /// 批量更新所有未锁定、无权限扩张且未升格 `rust-dylib` 的安全插件补丁（ADR-0013）。
+    ApplySafePluginUpdates,
     /// 保存桌面端 UI 持久化配置（`config/desktop.json`）。
     SaveDesktopPrefs(DesktopPrefs),
     /// 清理可重建缓存（仅清空 `cache/`，保留 `config/`、`data/`、`state/`）。
@@ -1401,30 +1404,170 @@ async fn push_plugins_local(plugins: &PluginCenter, mark_seen: bool, tx: &Unboun
     }
 }
 
-/// 后台异步执行 SWR/强制索引同步，不阻塞主事件循环与本地视图。
-fn spawn_catalog_sync(
+#[derive(Clone)]
+struct PluginSyncContext {
     plugins: PluginCenter,
+    admin: AdminClient,
+    host: Arc<LocalHost>,
+    matrix: Matrix,
+    config_dir: PathBuf,
+    data_dir: PathBuf,
     tx: UnboundedSender<Update>,
-    force: bool,
-    mark_seen: bool,
-) {
-    let _ = tx.send(Update::CatalogSyncing(true));
+    auto_update_plugins: Arc<AtomicBool>,
+    batch_update_in_flight: Arc<AtomicBool>,
+}
+
+struct AtomicFlagGuard(Arc<AtomicBool>);
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn format_safe_plugin_update_notice(outcome: &BatchUpdateOutcome, manual: bool) -> Option<String> {
+    let mut succeeded_labels = Vec::new();
+    let mut rolled_back_count = 0usize;
+    for res in &outcome.applied {
+        if res.applied {
+            let label = match (&res.id, &res.version) {
+                (Some(id), Some(ver)) => format!("{id} v{ver}"),
+                (Some(id), None) => id.clone(),
+                (None, Some(ver)) => format!("v{ver}"),
+                (None, None) => "插件".into(),
+            };
+            succeeded_labels.push(label);
+        } else {
+            rolled_back_count += 1;
+        }
+    }
+    let review_count = outcome.needs_individual_review.len();
+    let failed_count = rolled_back_count + outcome.failed.len();
+
+    if !succeeded_labels.is_empty() {
+        let verb = if manual {
+            "已更新"
+        } else {
+            "已自动更新"
+        };
+        let preview = if succeeded_labels.len() <= 3 {
+            succeeded_labels.join("、")
+        } else {
+            format!("{} 等", succeeded_labels[..3].join("、"))
+        };
+        let mut msg = format!("{verb} {} 个安全插件（{preview}）", succeeded_labels.len());
+        if review_count > 0 {
+            msg.push_str(&format!(
+                "；另有 {review_count} 个插件涉及高风险权限变更需手动确认"
+            ));
+        }
+        if failed_count > 0 {
+            msg.push_str(&format!("；{failed_count} 个更新失败已跳过"));
+        }
+        return Some(msg);
+    }
+
+    if review_count > 0 {
+        let mut msg = format!("{review_count} 个插件涉及高风险权限变更需手动确认，未自动应用");
+        if failed_count > 0 {
+            msg.push_str(&format!("；另有 {failed_count} 个检查或更新失败"));
+        }
+        return Some(msg);
+    }
+
+    if failed_count > 0 {
+        if manual {
+            let detail = outcome
+                .failed
+                .first()
+                .map(|(id, err)| format!("{id}：{err}"))
+                .unwrap_or_else(|| "部分插件更新失败已回退".into());
+            return Some(format!(
+                "安全插件更新失败（共 {failed_count} 项，例如 {detail}）"
+            ));
+        }
+        return None;
+    }
+
+    if manual {
+        Some("当前没有可一键更新的安全插件（已锁定或高风险更新需手动处理）".into())
+    } else {
+        None
+    }
+}
+
+async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
+    if ctx.batch_update_in_flight.swap(true, Ordering::AcqRel) {
+        if manual {
+            let _ = ctx
+                .tx
+                .send(Update::Notice("正在后台更新安全插件，请稍候…".into()));
+        }
+        return;
+    }
+    let _guard = AtomicFlagGuard(Arc::clone(&ctx.batch_update_in_flight));
+    match ctx.plugins.batch_update_unchanged_local().await {
+        Ok(outcome) => {
+            if !outcome.applied.is_empty() {
+                let _ = ctx.tx.send(Update::Agents(live_agent_rows(
+                    &ctx.host,
+                    &ctx.config_dir,
+                    &ctx.data_dir,
+                )));
+                push_plugins_local(&ctx.plugins, false, &ctx.tx).await;
+                if let Ok(s) = snapshot(&ctx.admin, &ctx.host, &ctx.matrix).await {
+                    let _ = ctx.tx.send(s);
+                }
+                push_runtime_views(&ctx.admin, &ctx.host, &ctx.tx).await;
+            }
+            if let Some(msg) = format_safe_plugin_update_notice(&outcome, manual) {
+                let _ = ctx.tx.send(Update::Notice(msg));
+            }
+        }
+        Err(e) => {
+            if manual {
+                let _ = ctx
+                    .tx
+                    .send(Update::Error(format!("安全插件批量更新失败：{e}")));
+            } else {
+                tracing::warn!("automatic safe plugin update check failed: {e}");
+            }
+        }
+    }
+}
+
+/// 后台异步执行安全插件批量更新（严格遵循 ADR-0013，跳过锁定项与高风险权限变更项）。
+fn spawn_safe_plugin_updates(ctx: PluginSyncContext, manual: bool) {
     tokio::spawn(async move {
-        let res = plugins.sync_catalog(None, force, mark_seen).await;
+        run_safe_plugin_updates(&ctx, manual).await;
+    });
+}
+
+/// 后台异步执行 SWR/强制索引同步，不阻塞主事件循环与本地视图；
+/// 若用户已开启「自动更新安全插件」，同步完成后自动为未锁定且无权限扩张的插件应用补丁。
+fn spawn_catalog_sync(ctx: PluginSyncContext, force: bool, mark_seen: bool) {
+    let _ = ctx.tx.send(Update::CatalogSyncing(true));
+    tokio::spawn(async move {
+        let res = ctx.plugins.sync_catalog(None, force, mark_seen).await;
+        let mut has_candidates = false;
         match res {
             Ok(remote) => {
-                let _ = tx.send(Update::RemoteCatalog(remote));
-                if let Ok(local) = plugins.local_snapshot().await {
-                    let _ = tx.send(Update::LocalPlugins(local));
+                let _ = ctx.tx.send(Update::RemoteCatalog(remote));
+                if let Ok(local) = ctx.plugins.local_snapshot().await {
+                    has_candidates = local.installed.iter().any(is_safe_batch_update_candidate);
+                    let _ = ctx.tx.send(Update::LocalPlugins(local));
                 }
             }
             Err(e) => {
                 if force {
-                    let _ = tx.send(Update::Error(e.to_string()));
+                    let _ = ctx.tx.send(Update::Error(e.to_string()));
                 }
             }
         }
-        let _ = tx.send(Update::CatalogSyncing(false));
+        let _ = ctx.tx.send(Update::CatalogSyncing(false));
+        if has_candidates && ctx.auto_update_plugins.load(Ordering::Acquire) {
+            run_safe_plugin_updates(&ctx, false).await;
+        }
     });
 }
 
@@ -1545,6 +1688,55 @@ fn classify_sse_event(event: &str) -> SseAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupBackoffOutcome {
+    RetryNow,
+    Exit,
+}
+
+fn startup_retry_delay_secs(attempt: u32) -> u64 {
+    u64::from(attempt.clamp(1, 3))
+}
+
+async fn wait_startup_retry_backoff(
+    delay: Duration,
+    commands: &mut UnboundedReceiver<Command>,
+    tx: &UnboundedSender<Update>,
+    autostart_cfg: &zenpie_x::autostart::AutostartConfig,
+) -> StartupBackoffOutcome {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            _ = tx.closed() => return StartupBackoffOutcome::Exit,
+            _ = &mut sleep => return StartupBackoffOutcome::RetryNow,
+            cmd = commands.recv() => match cmd {
+                None | Some(Command::CloseForTray) => return StartupBackoffOutcome::Exit,
+                Some(Command::RestartDaemon) => {
+                    let _ = tx.send(Update::Notice("正在重试启动本机网关…".into()));
+                    return StartupBackoffOutcome::RetryNow;
+                }
+                Some(Command::SetAutostart(enabled)) => {
+                    let res = if enabled {
+                        autostart::enable(autostart_cfg).map(|_| ())
+                    } else {
+                        autostart::disable(autostart_cfg)
+                    };
+                    match res {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Autostart(enabled));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Update::Error(err.to_string()));
+                        }
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
 async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
@@ -1556,9 +1748,30 @@ async fn run(
     ));
 
     let daemon_path = exe.with_file_name(format!("zenpied{}", std::env::consts::EXE_SUFFIX));
-    let ctl = DaemonCtl::start(&DaemonOptions::new(daemon_path.clone()))
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut start_attempt: u32 = 0;
+    let ctl = loop {
+        match DaemonCtl::start(&DaemonOptions::new(daemon_path.clone())).await {
+            Ok(c) => break c,
+            Err(e) => {
+                start_attempt = start_attempt.saturating_add(1);
+                let delay = Duration::from_secs(startup_retry_delay_secs(start_attempt));
+                if tx
+                    .send(Update::Error(format!(
+                        "本地服务暂未就绪，正在自动重试：{e}"
+                    )))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                if wait_startup_retry_backoff(delay, &mut commands, tx, &autostart_cfg).await
+                    == StartupBackoffOutcome::Exit
+                {
+                    return Ok(());
+                }
+            }
+        }
+    };
+    let recovered_after_retry = start_attempt > 0;
     let dirs = ctl.dirs().clone();
     let _ = tx.send(Update::InstallInfo(
         crate::win_install::windows_install_info(&dirs),
@@ -1609,6 +1822,9 @@ async fn run(
     let _ = tx.send(Update::LogFiles(
         load_merged_log_files(&admin, &dirs.logs).await,
     ));
+    if recovered_after_retry {
+        let _ = tx.send(Update::Notice("本机网关已连接就绪".into()));
+    }
 
     let mut managed_nodes = load_managed_nodes(data_dir.clone()).await;
 
@@ -1616,6 +1832,23 @@ async fn run(
     if let Some(u) = &updater {
         let _ = tx.send(Update::Ota(ota_snapshot(u)));
     }
+    let auto_update_plugins = Arc::new(AtomicBool::new(updater.as_ref().map_or_else(
+        || UpdatePreferences::load_from_dirs(&dirs).auto_update_plugins,
+        |u| u.prefs().auto_update_plugins,
+    )));
+    let plugin_batch_update_in_flight = Arc::new(AtomicBool::new(false));
+    let make_sync_ctx =
+        |plugins: &PluginCenter, admin: &AdminClient, matrix: &Matrix| PluginSyncContext {
+            plugins: plugins.clone(),
+            admin: admin.clone(),
+            host: Arc::clone(&host),
+            matrix: matrix.clone(),
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            tx: tx.clone(),
+            auto_update_plugins: Arc::clone(&auto_update_plugins),
+            batch_update_in_flight: Arc::clone(&plugin_batch_update_in_flight),
+        };
 
     enum OtaBgEvent {
         Checked {
@@ -1632,11 +1865,10 @@ async fn run(
 
     // Phase 1：冷启动后台延后任务（1.5s 后异步运行 SWR 索引同步与 6h 缓存 OTA 检查，绝不阻塞首帧，§4.3 第 4 条）
     {
-        let bg_plugins = plugins.clone();
-        let bg_tx = tx.clone();
+        let bg_ctx = make_sync_ctx(&plugins, &admin, &matrix);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            spawn_catalog_sync(bg_plugins, bg_tx, false, false);
+            spawn_catalog_sync(bg_ctx, false, false);
         });
     }
     if let Some(u) = &updater
@@ -1665,33 +1897,51 @@ async fn run(
     }
 
     let mut stream = None;
+    let mut sse_reconnect_at: Option<tokio::time::Instant> = None;
     let mut restarting_for_update = false;
     let mut closing_for_tray = false;
     let mut manual_check_in_flight = false;
     let mut pending_manual_download = false;
     let quota_in_flight = Arc::new(AtomicBool::new(false));
     loop {
-        if stream.is_none() {
-            match admin.events().await {
-                Ok(s) => {
+        if stream.is_none() && sse_reconnect_at.is_none_or(|at| tokio::time::Instant::now() >= at) {
+            match tokio::time::timeout(Duration::from_secs(5), admin.events()).await {
+                Ok(Ok(s)) => {
                     stream = Some(s);
+                    sse_reconnect_at = None;
                     let _ = tx.send(Update::SseConnected(true));
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     let _ = tx.send(Update::SseConnected(false));
                     if tx.send(Update::Error(e.to_string())).is_err() {
                         break;
                     }
-                    tokio::select! {
-                        _ = tx.closed() => break,
-                        _ = tokio::time::sleep(Duration::from_secs(2)) => continue,
+                    sse_reconnect_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                }
+                Err(_) => {
+                    let _ = tx.send(Update::SseConnected(false));
+                    if tx
+                        .send(Update::Error(
+                            "连接本机网关实时事件流超时，正在重试…".into(),
+                        ))
+                        .is_err()
+                    {
+                        break;
                     }
+                    sse_reconnect_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
                 }
             }
         }
-        let Some(sse) = &mut stream else { continue };
+        let reconnect_deadline = sse_reconnect_at;
         tokio::select! {
             _ = tx.closed() => break,
+            _ = async {
+                if let Some(at) = reconnect_deadline {
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if stream.is_none() => {}
             Some(bg) = ota_bg_rx.recv() => {
                 if let Some(u) = &mut updater {
                     match bg {
@@ -1929,10 +2179,13 @@ async fn run(
                         }
                     }
                     Command::SyncPlugins { force, mark_seen } => {
-                        spawn_catalog_sync(plugins.clone(), tx.clone(), force, mark_seen);
+                        spawn_catalog_sync(make_sync_ctx(&plugins, &admin, &matrix), force, mark_seen);
                     }
                     Command::RefreshPluginsLocal { mark_seen } => {
                         push_plugins_local(&plugins, mark_seen, tx).await;
+                    }
+                    Command::ApplySafePluginUpdates => {
+                        spawn_safe_plugin_updates(make_sync_ctx(&plugins, &admin, &matrix), true);
                     }
                     Command::SaveDesktopPrefs(prefs) => {
                         if let Err(e) = prefs.save(&config_dir) {
@@ -1949,8 +2202,42 @@ async fn run(
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
                     Command::PreviewUpdate { id, host: h } => match plugins.preview_update(&id, h).await {
-                        Ok(dialog) => { let _ = tx.send(Update::Approval(dialog)); }
-                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        Ok(dialog) if dialog_allows_safe_auto_update(&dialog) => {
+                            let sha = dialog.new_combined_sha256.clone();
+                            match plugins.confirm_and_apply(&dialog, &sha).await {
+                                Ok(res) => {
+                                    let msg = if res.applied {
+                                        format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
+                                    } else {
+                                        format!(
+                                            "{} 更新失败已回退至 v{}",
+                                            dialog.plugin_id,
+                                            res.rolled_back.unwrap_or_default()
+                                        )
+                                    };
+                                    let _ = tx.send(Update::Notice(msg));
+                                    let _ = tx.send(Update::Agents(live_agent_rows(
+                                        &host,
+                                        &config_dir,
+                                        &data_dir,
+                                    )));
+                                    push_plugins_local(&plugins, false, tx).await;
+                                    if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                        let _ = tx.send(s);
+                                    }
+                                    push_runtime_views(&admin, &host, tx).await;
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Error(e.to_string()));
+                                }
+                            }
+                        }
+                        Ok(dialog) => {
+                            let _ = tx.send(Update::Approval(dialog));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
+                        }
                     },
                     Command::PreviewInstall { id, source, host: h } => match plugins.preview_install(&id, source.as_deref(), h).await {
                         Ok(dialog) => { let _ = tx.send(Update::Approval(dialog)); }
@@ -2078,7 +2365,11 @@ async fn run(
                                 let out = match plugins.add_source(&id, &repository, index_url.as_deref()).await {
                                     Ok(_) => {
                                         let _ = tx.send(Update::Notice(format!("已添加插件订阅源 {id}")));
-                                        spawn_catalog_sync(plugins.clone(), tx.clone(), true, false);
+                                        spawn_catalog_sync(
+                                            make_sync_ctx(&plugins, &admin, &matrix),
+                                            true,
+                                            false,
+                                        );
                                         plugins
                                             .sources()
                                             .await
@@ -2273,6 +2564,7 @@ async fn run(
                                     cache_dir.clone(),
                                 );
                                 stream = None;
+                                sse_reconnect_at = None;
                                 let _ = tx.send(Update::SseConnected(false));
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
@@ -2283,6 +2575,8 @@ async fn run(
                             }
                             Err(e) => {
                                 stream = None;
+                                sse_reconnect_at =
+                                    Some(tokio::time::Instant::now() + Duration::from_secs(2));
                                 let _ = tx.send(Update::SseConnected(false));
                                 let _ = tx.send(Update::Error(format!("重启本机网关失败：{e}")));
                             }
@@ -2297,6 +2591,8 @@ async fn run(
                         match res {
                             Ok(()) => {
                                 stream = None;
+                                sse_reconnect_at =
+                                    Some(tokio::time::Instant::now() + Duration::from_secs(2));
                                 let _ = tx.send(Update::SseConnected(false));
                                 let _ = tx.send(Update::Notice("本机网关已排空停止".into()));
                             }
@@ -2690,11 +2986,50 @@ async fn run(
                         }
                     }
                     Command::SetUpdatePrefs(prefs) => {
+                        let prev_auto_plugins = auto_update_plugins.load(Ordering::Acquire);
+                        let next_auto_plugins = prefs.auto_update_plugins;
                         if let Some(u) = &mut updater {
                             match u.set_prefs(prefs) {
                                 Ok(()) => {
+                                    auto_update_plugins
+                                        .store(next_auto_plugins, Ordering::Release);
                                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
                                     let _ = tx.send(Update::Notice("更新偏好已保存".into()));
+                                    if !prev_auto_plugins && next_auto_plugins {
+                                        let ctx = make_sync_ctx(&plugins, &admin, &matrix);
+                                        tokio::spawn(async move {
+                                            if let Ok(local) = ctx.plugins.local_snapshot().await
+                                                && local
+                                                    .installed
+                                                    .iter()
+                                                    .any(is_safe_batch_update_candidate)
+                                            {
+                                                run_safe_plugin_updates(&ctx, false).await;
+                                            }
+                                        });
+                                    }
+                                }
+                                Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                            }
+                        } else {
+                            match prefs.save(&config_dir) {
+                                Ok(()) => {
+                                    auto_update_plugins
+                                        .store(next_auto_plugins, Ordering::Release);
+                                    let _ = tx.send(Update::Notice("更新偏好已保存".into()));
+                                    if !prev_auto_plugins && next_auto_plugins {
+                                        let ctx = make_sync_ctx(&plugins, &admin, &matrix);
+                                        tokio::spawn(async move {
+                                            if let Ok(local) = ctx.plugins.local_snapshot().await
+                                                && local
+                                                    .installed
+                                                    .iter()
+                                                    .any(is_safe_batch_update_candidate)
+                                            {
+                                                run_safe_plugin_updates(&ctx, false).await;
+                                            }
+                                        });
+                                    }
                                 }
                                 Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                             }
@@ -3322,7 +3657,12 @@ async fn run(
                     }
                 }
             }
-            ev = sse.next() => match ev {
+            ev = async {
+                match stream.as_mut() {
+                    Some(sse) => sse.next().await,
+                    None => std::future::pending().await,
+                }
+            }, if stream.is_some() => match ev {
                 Some(Ok(e)) => match classify_sse_event(&e.event) {
                     SseAction::Monitor => {
                         push_monitor_views(&admin, &host, &managed_nodes, tx).await;
@@ -3354,6 +3694,7 @@ async fn run(
                 },
                 _ => {
                     stream = None;
+                    sse_reconnect_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
                     let _ = tx.send(Update::SseConnected(false));
                 }
             }
@@ -3390,8 +3731,10 @@ mod tests {
     use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
     use super::{
-        SseAction, Update, build_plugin_action_call, classify_sse_event, manual_ota_check_feedback,
-        merge_log_files, parse_status_view, session_autostart_config, synthesize_detailed_models,
+        Command, SseAction, StartupBackoffOutcome, Update, build_plugin_action_call,
+        classify_sse_event, format_safe_plugin_update_notice, manual_ota_check_feedback,
+        merge_log_files, parse_status_view, session_autostart_config, startup_retry_delay_secs,
+        synthesize_detailed_models, wait_startup_retry_backoff,
     };
 
     #[test]
@@ -3789,5 +4132,123 @@ mod tests {
         assert!(super::effective_skills_enabled(false, &host));
         host.set_builtin_skills_enabled(false).expect("disable");
         assert!(!super::effective_skills_enabled(false, &host));
+    }
+
+    #[test]
+    fn safe_plugin_update_notice_summarizes_applied_and_high_risk_held_back() {
+        use crate::plugins::{ApprovalDialogModel, BatchUpdateOutcome, PluginHost};
+        use zenpie_api::{ApplyUpdateResult, CapabilityDiff, PluginUpdateDiff};
+
+        let high_risk = ApprovalDialogModel::from_diff(
+            PluginUpdateDiff {
+                id: "skills-hub".into(),
+                repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
+                from_version: Some("1.0.0".into()),
+                to_version: "1.1.0".into(),
+                old_combined_sha256: Some("old".into()),
+                new_combined_sha256: "new".into(),
+                package_sha256: "pkg".into(),
+                capabilities: serde_json::Value::Null,
+                kind: "wasm".into(),
+                kind_escalated: false,
+                added: CapabilityDiff {
+                    agent_paths: vec!["$HOME/.claude".into()],
+                    ..CapabilityDiff::default()
+                },
+                requires_individual_confirmation: true,
+            },
+            PluginHost::Local,
+        );
+
+        let mixed = BatchUpdateOutcome {
+            applied: vec![ApplyUpdateResult {
+                applied: true,
+                id: Some("provider-zenmux".into()),
+                version: Some("1.0.2".into()),
+                rolled_back: None,
+                reason: None,
+            }],
+            needs_individual_review: vec![high_risk.clone()],
+            failed: Vec::new(),
+        };
+        let auto_msg = format_safe_plugin_update_notice(&mixed, false).expect("auto notice");
+        assert!(auto_msg.contains("已自动更新 1 个安全插件"));
+        assert!(auto_msg.contains("provider-zenmux v1.0.2"));
+        assert!(auto_msg.contains("高风险权限变更需手动确认"));
+
+        let manual_msg = format_safe_plugin_update_notice(&mixed, true).expect("manual notice");
+        assert!(manual_msg.contains("已更新 1 个安全插件"));
+        assert!(manual_msg.contains("高风险权限变更需手动确认"));
+
+        let only_high_risk = BatchUpdateOutcome {
+            applied: Vec::new(),
+            needs_individual_review: vec![high_risk],
+            failed: Vec::new(),
+        };
+        let held_msg =
+            format_safe_plugin_update_notice(&only_high_risk, false).expect("held back notice");
+        assert!(held_msg.contains("1 个插件涉及高风险权限变更需手动确认"));
+
+        let empty = BatchUpdateOutcome {
+            applied: Vec::new(),
+            needs_individual_review: Vec::new(),
+            failed: Vec::new(),
+        };
+        assert!(format_safe_plugin_update_notice(&empty, false).is_none());
+        assert!(
+            format_safe_plugin_update_notice(&empty, true)
+                .expect("manual empty notice")
+                .contains("没有可一键更新的安全插件")
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_retry_backoff_caps_delay_and_responds_to_restart_and_close() {
+        assert_eq!(startup_retry_delay_secs(0), 1);
+        assert_eq!(startup_retry_delay_secs(1), 1);
+        assert_eq!(startup_retry_delay_secs(2), 2);
+        assert_eq!(startup_retry_delay_secs(3), 3);
+        assert_eq!(startup_retry_delay_secs(9), 3);
+
+        let autostart_cfg = session_autostart_config(Path::new("zenpie-desktop.exe"));
+
+        // `Command::RestartDaemon` triggers immediate retry instead of waiting for backoff.
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel();
+        cmd_tx.send(Command::RestartDaemon).expect("send restart");
+        let outcome = wait_startup_retry_backoff(
+            std::time::Duration::from_secs(60),
+            &mut cmd_rx,
+            &upd_tx,
+            &autostart_cfg,
+        )
+        .await;
+        assert_eq!(outcome, StartupBackoffOutcome::RetryNow);
+        assert!(matches!(
+            upd_rx.try_recv(),
+            Ok(Update::Notice(msg)) if msg.contains("重试启动")
+        ));
+
+        // `Command::CloseForTray` exits cleanly without hanging on backoff.
+        cmd_tx.send(Command::CloseForTray).expect("send close");
+        let outcome = wait_startup_retry_backoff(
+            std::time::Duration::from_secs(60),
+            &mut cmd_rx,
+            &upd_tx,
+            &autostart_cfg,
+        )
+        .await;
+        assert_eq!(outcome, StartupBackoffOutcome::Exit);
+
+        // Dropping update receiver exits cleanly.
+        drop(upd_rx);
+        let outcome = wait_startup_retry_backoff(
+            std::time::Duration::from_secs(60),
+            &mut cmd_rx,
+            &upd_tx,
+            &autostart_cfg,
+        )
+        .await;
+        assert_eq!(outcome, StartupBackoffOutcome::Exit);
     }
 }
