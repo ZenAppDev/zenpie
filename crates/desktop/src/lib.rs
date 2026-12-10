@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_sync;
+pub mod autostart;
 pub mod daemonctl;
 pub mod federation;
 mod hub;

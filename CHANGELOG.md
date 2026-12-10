@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- **macOS 原生登录项自启与后台归属修复**：macOS 13+ 发行包改用原生 `SMAppService.mainApp` 注册到系统「登录时打开」，正确展示 `ZenPie.app` 名称与图标，启动时自动迁移并清理旧版 `~/Library/LaunchAgents/*.plist`，并通过 `NSAppleEventManager` 识别登录项启动以静默进入菜单栏托盘；兜底 LaunchAgent plist 补充 `AssociatedBundleIdentifiers`、`.app` 补充 `CFBundleDisplayName`，消除系统「后台 App 活动」回退显示签名作者名与默认图标的问题。
+- **跨协议转换边界与原生 Responses 路由加固**：当供应商 `supported_apis` 声明支持 `responses` 时自动补齐 `openai_responses` 以命中原生 `/v1/responses` 路由；按协议安全降级警告门控转换后的 `reasoning_effort` 注入，并在联邦节点跨协议转发时透传清洗后的请求头。
+- **桌面端托盘点击、插件详情抽屉与路由字段修复**：修复 macOS 点击托盘图标误触发主窗口重开的问题（保留 Dock 重开）；保持插件详情检查器视图状态并加固加载门控与配置可达性，保留路由决策字段，并将官方协议插件引用同步为 `protocol-bridge`。
+
 ## [0.4.5] - 2026-12-09
 
 - **模型供应商两级主从视图与可选配额凭据**：将「模型供应商」重构为品牌家族 + 区域/计费方案两级主从布局，统一主次操作按钮层级，支持通用可选配额/附加凭据池管理与模型开关抽屉即时同步。

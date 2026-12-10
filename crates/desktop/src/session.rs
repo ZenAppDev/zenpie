@@ -20,12 +20,12 @@ use zenpie_api::{
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
-use zenpie_x::autostart;
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
 use crate::agent_sync::{
     AgentKeyStore, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
+use crate::autostart::{self, EnableOutcome};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
 use crate::matrix::{Capability, Matrix, MatrixError, MatrixRow};
@@ -2654,21 +2654,39 @@ async fn run(
                         }
                     }
                     Command::SetAutostart(enabled) => {
-                        let res = if enabled {
-                            autostart::enable(&autostart_cfg).map(|_| ())
-                        } else {
-                            autostart::disable(&autostart_cfg)
-                        };
-                        match res {
-                            Ok(()) => {
-                                let _ = tx.send(Update::Autostart(enabled));
-                                let _ = tx.send(Update::Notice(if enabled {
-                                    "已开启登录自启".into()
-                                } else {
-                                    "已关闭登录自启".into()
-                                }));
+                        if enabled {
+                            match autostart::enable(&autostart_cfg) {
+                                Ok(EnableOutcome::Enabled) => {
+                                    let _ = tx.send(Update::Autostart(true));
+                                    let _ = tx.send(Update::Notice("已开启登录自启".into()));
+                                }
+                                Ok(EnableOutcome::RequiresApproval) => {
+                                    let _ = tx.send(Update::Autostart(false));
+                                    let _ = tx.send(Update::Notice(
+                                        "已提交登录项，请在系统设置「登录项与扩展」中允许 ZenPie"
+                                            .into(),
+                                    ));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Autostart(
+                                        autostart::is_enabled(&autostart_cfg).unwrap_or(false),
+                                    ));
+                                    let _ = tx.send(Update::Error(e));
+                                }
                             }
-                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        } else {
+                            match autostart::disable(&autostart_cfg) {
+                                Ok(()) => {
+                                    let _ = tx.send(Update::Autostart(false));
+                                    let _ = tx.send(Update::Notice("已关闭登录自启".into()));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Autostart(
+                                        autostart::is_enabled(&autostart_cfg).unwrap_or(false),
+                                    ));
+                                    let _ = tx.send(Update::Error(e));
+                                }
+                            }
                         }
                     }
                     Command::SetUpdatePrefs(prefs) => {
