@@ -1,4 +1,4 @@
-//! Google Material Design 3 System Tray Mini Popover (`440px` wide × `340..500px`)
+//! Google Material Design 3 System Tray Mini Popover (`440px` wide × `240..500px`)
 //! and Right-Click Quick Menu (`248px` wide × `220..340px`).
 //!
 //! 100% safe Rust GPUI views (`#![forbid(unsafe_code)]`) featuring:
@@ -10,15 +10,19 @@
 //!     `WS_CAPTION` frame stripped to borderless `WS_POPUP`, eliminating square/8px DWM corner
 //!     artifacts outside GPUI's `16px`/`14px` rounded borders;
 //! - Material 3 entrance motion (`crate::ui::motion::animate_popover_enter`);
+//! - Tight content-fitted height with dynamic anchor-pinned resizing across tab switches so
+//!   there is never an empty bottom gap above the footer;
 //! - Edge-aware `打开主窗口` placement (`PopoverAnchorEdge::Top` -> top header on macOS;
 //!   `PopoverAnchorEdge::Bottom` -> bottom footer beside `退出` on Windows);
-//! - Blur-to-hide (`observe_window_activation`) and `Esc`-to-hide without destroying app state;
+//! - Reliable blur-to-hide (`observe_window_activation`), Windows foreground-loss & outside-click
+//!   defense-in-depth watcher, and `Esc`-to-hide without destroying app state;
 //! - 3–4 everyday-Chinese Google pill tabs (`AI 工具` / `用量` / `本地服务` / conditional `工具与技能`
 //!   which is strictly omitted when both `mcp_enabled` and `skills_enabled` are false).
 
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -28,10 +32,12 @@ use crate::shell::PageId;
 use crate::tokens::{Palette, WindowBackdrop, clamp_text_scale};
 use crate::tray::{
     OpenButtonPlacement, POPOVER_DEFAULT_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
-    PopoverAnchorEdge, QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAgentItem, TrayEvent,
-    TrayQuotaItem, TraySnapshot, TrayStore, format_compact_tokens, format_endpoint_url,
-    format_port_label, format_uptime_cn, open_button_placement, tray_gateway_menu_label,
-    tray_update_menu_label,
+    PopoverAnchorEdge, PopupDismissDecision, PopupDismissTracker, QUICK_MENU_MAX_HEIGHT,
+    QUICK_MENU_MIN_HEIGHT, TrayAgentItem, TrayAnchor, TrayEvent, TrayQuotaItem, TraySnapshot,
+    TrayStore, compute_popover_placement, compute_quick_menu_placement,
+    configure_popup_window_with_bounds, format_compact_tokens, format_endpoint_url,
+    format_port_label, format_uptime_cn, hide_popup_window, logical_rect_to_physical,
+    open_button_placement, sample_popup_focus, tray_gateway_menu_label, tray_update_menu_label,
 };
 use crate::ui::motion::{animate_popover_enter, state_layer_hover};
 use crate::ui::{apply_theme_spec, window_background_appearance};
@@ -115,41 +121,83 @@ pub const fn normalize_tab(
     }
 }
 
-/// Compute adaptive popover height (`340..=500px`) from the current snapshot and initial tab.
-pub fn desired_popover_height(snapshot: &TraySnapshot, tab: PopoverTab) -> f32 {
-    let raw = match tab {
+/// Fixed vertical chrome shared by every mini popover tab at `1.0x` text scale:
+/// `2px` outer border + `48px` header + `46px` segmented tabs + `12px` body bottom pad + `46px` footer.
+const POPOVER_CHROME_HEIGHT: f32 = 154.0;
+
+/// Compute tight, content-fitted popover height (`240..=500px`) from the current snapshot, active
+/// tab, and user `text_scale` so the card hugs its rendered body cleanly with zero empty bottom gap.
+pub fn desired_popover_height_scaled(
+    snapshot: &TraySnapshot,
+    tab: PopoverTab,
+    text_scale: f32,
+) -> f32 {
+    let body_h = match tab {
         PopoverTab::Agents => {
-            let rows = snapshot.agents.len().clamp(2, 5) as f32;
-            188.0 + rows * 52.0
+            if snapshot.agents.is_empty() {
+                // Compact empty state panel (`py(20)*2 + 36 icon + gaps + copy + 30 CTA + 2 border`).
+                168.0
+            } else {
+                // Panel border (2) + visible rows (52px each, capped at 5 before scroll)
+                // + gap (8) + count/manage caption row (20).
+                let rows = snapshot.agents.len().min(5) as f32;
+                2.0 + rows * 52.0 + 8.0 + 20.0
+            }
         }
         PopoverTab::Usage => {
-            let quota_rows = snapshot.quotas.len().clamp(1, 4) as f32;
-            258.0 + quota_rows * 52.0
+            // 3-column KPI strip (64) + gap (10) + section heading (24) + gap (8).
+            let head_h = 106.0;
+            let quota_h = if snapshot.quotas.is_empty() {
+                74.0
+            } else {
+                let rows_h: f32 = snapshot
+                    .quotas
+                    .iter()
+                    .take(4)
+                    .map(|q| if q.used_pct.is_some() { 52.0 } else { 40.0 })
+                    .sum();
+                2.0 + rows_h
+            };
+            head_h + quota_h
         }
         PopoverTab::Gateway => {
+            // 3-row tonal card (60 + 60 + 46 + 2 border) + optional status notice (8 gap + 34 banner).
             let notice_h = if snapshot.status_notice.is_some() {
-                38.0
+                42.0
             } else {
                 0.0
             };
-            378.0 + notice_h
+            168.0 + notice_h
         }
         PopoverTab::Tools => {
-            let mut h = 210.0;
+            let mut panel_h = 2.0;
             if snapshot.summary.mcp_enabled {
-                h += 88.0 + (snapshot.mcp_servers.len().min(3) as f32) * 32.0;
+                let rows_h = if snapshot.mcp_servers.is_empty() {
+                    26.0
+                } else {
+                    (snapshot.mcp_servers.len().min(4) as f32) * 28.0
+                };
+                panel_h += 50.0 + rows_h;
             }
             if snapshot.summary.skills_enabled {
-                h += 76.0;
+                panel_h += 64.0;
             }
-            h
+            if panel_h <= 2.0 { 96.0 } else { panel_h }
         }
     };
-    if !raw.is_finite() {
-        POPOVER_DEFAULT_HEIGHT
-    } else {
-        raw.clamp(POPOVER_MIN_HEIGHT, POPOVER_MAX_HEIGHT)
+
+    let base = POPOVER_CHROME_HEIGHT + body_h;
+    if !base.is_finite() {
+        return POPOVER_DEFAULT_HEIGHT;
     }
+    let scale = clamp_text_scale(text_scale);
+    let scaled = base + (base - 96.0).max(0.0) * (scale - 1.0) * 0.45;
+    scaled.round().clamp(POPOVER_MIN_HEIGHT, POPOVER_MAX_HEIGHT)
+}
+
+/// Compute tight, content-fitted popover height (`240..=500px`) at `1.0x` text scale.
+pub fn desired_popover_height(snapshot: &TraySnapshot, tab: PopoverTab) -> f32 {
+    desired_popover_height_scaled(snapshot, tab, 1.0)
 }
 
 /// Resolve the tray popup [`WindowBackdrop`] for a given target OS.
@@ -274,8 +322,10 @@ fn scaled_rem(px_at_1x: f32) -> Rems {
 pub struct TrayPopoverView {
     store: TrayStore,
     prefs: DesktopPrefs,
+    anchor: Option<TrayAnchor>,
     edge: PopoverAnchorEdge,
     tab: PopoverTab,
+    last_applied_height: f32,
     system_is_dark: bool,
     palette: Palette,
     brand_light: Arc<Image>,
@@ -285,6 +335,11 @@ pub struct TrayPopoverView {
     copy_reset_task: Option<Task<()>>,
     quit_menu_open: bool,
     was_activated: bool,
+    configuring_window: bool,
+    dismissed: bool,
+    popup_hwnd: isize,
+    opened_at: Instant,
+    dismiss_tracker: PopupDismissTracker,
     open_epoch: u64,
     last_seen_revision: u64,
     on_event: PopoverEventCallback,
@@ -292,6 +347,7 @@ pub struct TrayPopoverView {
     activation_sub: Option<Subscription>,
     appearance_sub: Option<Subscription>,
     _sync_watch_task: Option<Task<()>>,
+    _focus_watch_task: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for TrayPopoverView {
@@ -323,6 +379,7 @@ impl TrayPopoverView {
             snap.summary.mcp_enabled,
             snap.summary.skills_enabled,
         );
+        let initial_height = desired_popover_height_scaled(&snap, tab, prefs.text_scale);
         let brand_light = Arc::new(Image::from_bytes(
             ImageFormat::Png,
             BRAND_ICON_LIGHT_PNG.to_vec(),
@@ -333,38 +390,13 @@ impl TrayPopoverView {
         ));
         let last_seen_revision = store.revision();
 
-        let watch_store = store.clone();
-        let sync_watch_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
-                let rev = watch_store.revision();
-                let keep_going = this
-                    .update(cx, |view, cx| {
-                        if view.last_seen_revision != rev {
-                            view.last_seen_revision = rev;
-                            let s = view.store.snapshot();
-                            view.tab = normalize_tab(
-                                view.tab,
-                                s.summary.mcp_enabled,
-                                s.summary.skills_enabled,
-                            );
-                            cx.notify();
-                        }
-                    })
-                    .is_ok();
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
-
         Self {
             store,
             prefs,
+            anchor: None,
             edge,
             tab,
+            last_applied_height: initial_height,
             system_is_dark,
             palette,
             brand_light,
@@ -374,30 +406,88 @@ impl TrayPopoverView {
             copy_reset_task: None,
             quit_menu_open: false,
             was_activated: false,
+            configuring_window: false,
+            dismissed: false,
+            popup_hwnd: 0,
+            opened_at: Instant::now(),
+            dismiss_tracker: PopupDismissTracker::new(),
             open_epoch,
             last_seen_revision,
             on_event,
             on_dismiss,
             activation_sub: None,
             appearance_sub: None,
-            _sync_watch_task: sync_watch_task,
+            _sync_watch_task: None,
+            _focus_watch_task: None,
         }
     }
 
-    /// Attach window theme/backdrop, focus, appearance listener, and blur-to-hide listener.
+    /// Attach the resolved [`TrayAnchor`] so initial placement and tab-switch height adjustments
+    /// stay pixel-aligned above the tray icon across DPI scales.
+    pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
+        self.edge = anchor.edge;
+        self.anchor = Some(anchor);
+        self
+    }
+
+    fn target_physical_rect(&self, desired_height: f32) -> Option<(i32, i32, i32, i32)> {
+        let anchor = self.anchor?;
+        let placed = compute_popover_placement(&anchor, desired_height);
+        Some(logical_rect_to_physical(placed.bounds, anchor.scale_factor))
+    }
+
+    fn sync_window_height(&mut self, snap: &TraySnapshot, window: &mut Window) {
+        let next_h = desired_popover_height_scaled(snap, self.tab, self.prefs.text_scale);
+        if (next_h - self.last_applied_height).abs() < 2.0 {
+            return;
+        }
+        self.last_applied_height = next_h;
+        if let Some(anchor) = self.anchor {
+            let placed = compute_popover_placement(&anchor, next_h);
+            let phys = logical_rect_to_physical(placed.bounds, anchor.scale_factor);
+            let hwnd = configure_popup_window_with_bounds(Some(phys), false);
+            if hwnd != 0 {
+                self.popup_hwnd = hwnd;
+            } else {
+                window.resize(gpui_kit::size(
+                    px(placed.bounds.width),
+                    px(placed.bounds.height),
+                ));
+            }
+        }
+    }
+
+    /// Attach window theme/backdrop, exact anchor bounds, focus, appearance sync, live snapshot
+    /// height adaptation, blur-to-hide, and Windows outside-click defense-in-depth watcher.
     pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened_at = Instant::now();
+        self.configuring_window = true;
         self.system_is_dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         self.palette = self.prefs.resolve_palette(self.system_is_dark);
         self.apply_frosted_theme(window, cx);
-        crate::tray::configure_popup_window();
-        cx.defer_in(window, |_this, window, cx| {
+        let initial_rect = self.target_physical_rect(self.last_applied_height);
+        let hwnd = configure_popup_window_with_bounds(initial_rect, true);
+        if hwnd != 0 {
+            self.popup_hwnd = hwnd;
+        }
+        cx.defer_in(window, move |this, window, cx| {
             clear_popup_root_background(window, cx);
-            crate::tray::configure_popup_window();
+            let rect = this.target_physical_rect(this.last_applied_height);
+            let hwnd = configure_popup_window_with_bounds(rect, true);
+            if hwnd != 0 {
+                this.popup_hwnd = hwnd;
+            }
+            this.configuring_window = false;
+            if window.is_window_active() {
+                this.was_activated = true;
+            }
         });
         window.focus(&self.focus_handle, cx);
+        #[cfg(target_os = "macos")]
+        window.activate_window();
         if window.is_window_active() {
             self.was_activated = true;
         }
@@ -405,7 +495,7 @@ impl TrayPopoverView {
         self.activation_sub = Some(cx.observe_window_activation(window, |this, window, _cx| {
             if window.is_window_active() {
                 this.was_activated = true;
-            } else if this.was_activated {
+            } else if this.was_activated && !this.configuring_window {
                 this.dismiss(window);
             }
         }));
@@ -421,6 +511,77 @@ impl TrayPopoverView {
                 this.apply_frosted_theme(window, cx);
                 clear_popup_root_background(window, cx);
                 cx.notify();
+            }
+        }));
+
+        let watch_store = self.store.clone();
+        self._sync_watch_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let rev = watch_store.revision();
+                let keep_going = this
+                    .update_in(cx, |view, window, cx| {
+                        if view.dismissed {
+                            return false;
+                        }
+                        if view.last_seen_revision != rev {
+                            view.last_seen_revision = rev;
+                            let s = view.store.snapshot();
+                            view.tab = normalize_tab(
+                                view.tab,
+                                s.summary.mcp_enabled,
+                                s.summary.skills_enabled,
+                            );
+                            view.sync_window_height(&s, window);
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+
+        // Windows defense-in-depth watcher: dismisses immediately when OS foreground focus leaves
+        // the popup HWND or a fresh mouse click lands outside its screen rectangle (even when
+        // Windows foreground-lock prevents `WM_ACTIVATE(WA_INACTIVE)` from firing).
+        self._focus_watch_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(35))
+                    .await;
+                let keep_going = this
+                    .update_in(cx, |view, window, _cx| {
+                        if view.dismissed {
+                            return false;
+                        }
+                        let hwnd = view.popup_hwnd;
+                        if hwnd == 0 {
+                            return view.opened_at.elapsed() < Duration::from_millis(250);
+                        }
+                        let Some(sample) = sample_popup_focus(hwnd) else {
+                            return false;
+                        };
+                        match view
+                            .dismiss_tracker
+                            .evaluate(view.opened_at.elapsed(), sample)
+                        {
+                            PopupDismissDecision::KeepOpen => true,
+                            PopupDismissDecision::DismissForegroundLost
+                            | PopupDismissDecision::DismissOutsideClick => {
+                                view.dismiss(window);
+                                false
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
             }
         }));
     }
@@ -444,7 +605,12 @@ impl TrayPopoverView {
         )));
     }
 
-    fn dismiss(&self, window: &mut Window) {
+    fn dismiss(&mut self, window: &mut Window) {
+        if self.dismissed {
+            return;
+        }
+        self.dismissed = true;
+        hide_popup_window(self.popup_hwnd);
         (self.on_dismiss)();
         window.remove_window();
     }
@@ -468,10 +634,18 @@ impl TrayPopoverView {
         }));
     }
 
-    fn select_tab(&mut self, tab: PopoverTab, snap: &TraySnapshot, cx: &mut Context<Self>) {
+    fn select_tab(
+        &mut self,
+        tab: PopoverTab,
+        snap: &TraySnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let next = normalize_tab(tab, snap.summary.mcp_enabled, snap.summary.skills_enabled);
         if self.tab != next {
             self.tab = next;
+            self.quit_menu_open = false;
+            self.sync_window_height(snap, window);
             if next == PopoverTab::Usage
                 && snap.quotas.is_empty()
                 && !snap.quotas_loading
@@ -498,13 +672,23 @@ impl TrayPopoverView {
         }
     }
 
+    fn status_pill_label(&self, snap: &TraySnapshot) -> &'static str {
+        if snap.gateway_busy {
+            "处理中"
+        } else if snap.summary.gateway_running {
+            "运行中"
+        } else {
+            "已暂停"
+        }
+    }
+
     fn open_main_button(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, true);
         div()
             .id(id)
             .flex_none()
-            .h(px(28.))
+            .h(px(30.))
             .px(px(12.))
             .rounded_full()
             .bg(c(p.primary_container))
@@ -544,6 +728,8 @@ impl TrayPopoverView {
         let port = format_port_label(&snap.summary.gateway_addr);
         let url = format_endpoint_url(&snap.summary.gateway_addr);
         let place_open_in_header = open_button_placement(self.edge) == OpenButtonPlacement::Header;
+        let status_color = self.status_color(snap);
+        let status_pill_bg = c(status_color).opacity(if p.is_dark() { 0.18 } else { 0.12 });
 
         let right_controls = if place_open_in_header {
             div()
@@ -574,7 +760,7 @@ impl TrayPopoverView {
         } else {
             let copied = self.copied_endpoint;
             let pill_bg =
-                c(p.surface_container_high).opacity(if p.is_dark() { 0.72 } else { 0.82 });
+                c(p.surface_container_high).opacity(if p.is_dark() { 0.78 } else { 0.88 });
             div()
                 .flex_none()
                 .flex()
@@ -583,8 +769,8 @@ impl TrayPopoverView {
                 .child(
                     div()
                         .id("tray-header-copy-port")
-                        .h(px(26.))
-                        .px(px(9.))
+                        .h(px(28.))
+                        .px(px(10.))
                         .rounded_full()
                         .bg(pill_bg)
                         .hover(move |d| d.bg(hover_bg))
@@ -626,7 +812,7 @@ impl TrayPopoverView {
                 .child(
                     div()
                         .id("tray-header-refresh-bottom")
-                        .size(px(26.))
+                        .size(px(28.))
                         .rounded_full()
                         .hover(move |d| d.bg(hover_bg))
                         .cursor_pointer()
@@ -645,10 +831,11 @@ impl TrayPopoverView {
         };
 
         div()
-            .h(px(46.))
+            .h(px(48.))
             .w_full()
             .px(px(16.))
             .flex_none()
+            .debug_selector(|| "tray-popover-header".to_string())
             .flex()
             .items_center()
             .justify_between()
@@ -660,7 +847,7 @@ impl TrayPopoverView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(img(brand_img).size(px(20.)).rounded(px(5.)))
+                    .child(img(brand_img).size(px(20.)).flex_none().rounded(px(5.)))
                     .child(
                         div()
                             .text_size(scaled_rem(15.))
@@ -670,12 +857,46 @@ impl TrayPopoverView {
                             .whitespace_nowrap()
                             .child("ZenPie"),
                     )
-                    .child(self.status_dot(self.status_color(snap)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(22.))
+                            .px(px(8.))
+                            .rounded_full()
+                            .bg(status_pill_bg)
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(c(status_color)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(scaled_rem(11.5))
+                                    .font_weight(weight(500))
+                                    .line_height(scaled_rem(15.))
+                                    .text_color(c(status_color))
+                                    .whitespace_nowrap()
+                                    .child(self.status_pill_label(snap)),
+                            ),
+                    )
                     .when(snap.demo_mode, |d| {
                         d.child(
                             div()
-                                .text_size(scaled_rem(12.))
+                                .flex_none()
+                                .h(px(20.))
+                                .px(px(6.))
+                                .rounded_full()
+                                .bg(c(p.surface_container_high).opacity(0.75))
+                                .flex()
+                                .items_center()
+                                .text_size(scaled_rem(11.))
                                 .text_color(c(p.text_tertiary))
+                                .whitespace_nowrap()
                                 .child("演示"),
                         )
                     }),
@@ -691,16 +912,21 @@ impl TrayPopoverView {
             snap.summary.mcp_enabled,
             snap.summary.skills_enabled,
         );
-        let track_bg = c(p.surface_container_high).opacity(if p.is_dark() { 0.68 } else { 0.80 });
+        let track_bg = c(p.surface_container_high).opacity(if p.is_dark() { 0.72 } else { 0.84 });
+        let track_border = c(p.hairline).opacity(if p.is_dark() { 0.45 } else { 0.65 });
         let hover_bg = state_layer_hover(&p, false);
         let snap_clone = snap.clone();
 
-        div().w_full().px(px(14.)).pb(px(10.)).flex_none().child(
+        div().w_full().px(px(16.)).pb(px(10.)).flex_none().child(
             div()
                 .w_full()
+                .h(px(36.))
                 .p(px(3.))
                 .rounded_full()
                 .bg(track_bg)
+                .border_1()
+                .border_color(track_border)
+                .debug_selector(|| "tray-popover-tabs-track".to_string())
                 .flex()
                 .items_center()
                 .gap(px(2.))
@@ -738,8 +964,8 @@ impl TrayPopoverView {
                                 .text_ellipsis()
                                 .child(tab.label()),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.select_tab(tab, &s_for_click, cx);
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.select_tab(tab, &s_for_click, window, cx);
                         }))
                 })),
         )
@@ -747,9 +973,10 @@ impl TrayPopoverView {
 
     fn tonal_panel(&self) -> Div {
         let p = self.palette;
-        let alpha = if p.is_dark() { 0.72 } else { 0.84 };
+        let alpha = if p.is_dark() { 0.74 } else { 0.88 };
         div()
             .w_full()
+            .flex_shrink_0()
             .rounded(px(12.))
             .bg(c(p.canvas).opacity(alpha))
             .border_1()
@@ -762,30 +989,47 @@ impl TrayPopoverView {
     fn render_agents_tab(&self, snap: &TraySnapshot, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, false);
+        let primary_hover = state_layer_hover(&p, true);
         let hide_accounts = self.prefs.hide_accounts;
 
         if snap.agents.is_empty() {
             return self
                 .tonal_panel()
-                .p(px(22.))
+                .px(px(16.))
+                .py(px(20.))
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
                 .child(
-                    Icon::new(IconName::Bot)
-                        .size(px(20.))
-                        .text_color(c(p.text_tertiary)),
+                    div()
+                        .size(px(36.))
+                        .rounded_full()
+                        .bg(c(p.surface_container_high).opacity(if p.is_dark() {
+                            0.72
+                        } else {
+                            0.90
+                        }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::Bot)
+                                .size(px(18.))
+                                .text_color(c(p.text_secondary)),
+                        ),
                 )
                 .child(
                     div()
                         .text_size(scaled_rem(13.5))
-                        .font_weight(weight(500))
+                        .font_weight(weight(600))
+                        .line_height(scaled_rem(18.))
                         .text_color(c(p.text_primary))
                         .child("暂未检测到已接入的 AI 工具"),
                 )
                 .child(
                     div()
                         .text_size(scaled_rem(12.))
+                        .line_height(scaled_rem(16.))
                         .text_color(c(p.text_secondary))
                         .child("打开主窗口可扫描本机 Claude、Codex、OpenCode 等工具"),
                 )
@@ -793,11 +1037,15 @@ impl TrayPopoverView {
                     div()
                         .id("tray-agents-empty-open")
                         .mt(px(4.))
-                        .px(px(12.))
-                        .py(px(5.))
+                        .h(px(30.))
+                        .px(px(14.))
                         .rounded_full()
                         .bg(c(p.primary_container))
+                        .hover(move |d| d.bg(primary_hover))
                         .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_size(scaled_rem(12.5))
                         .font_weight(weight(500))
                         .text_color(c(p.on_primary_container))
@@ -824,13 +1072,15 @@ impl TrayPopoverView {
             .child(
                 div()
                     .w_full()
-                    .px(px(4.))
+                    .h(px(20.))
+                    .px(px(2.))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
                             .text_size(scaled_rem(12.))
+                            .line_height(scaled_rem(16.))
                             .font_features(TABULAR_NUMS.clone())
                             .text_color(c(p.text_tertiary))
                             .child(format!("已发现 {} 个 AI 工具", snap.agents.len())),
@@ -841,6 +1091,7 @@ impl TrayPopoverView {
                             .cursor_pointer()
                             .text_size(scaled_rem(12.))
                             .font_weight(weight(500))
+                            .line_height(scaled_rem(16.))
                             .text_color(c(p.accent_text))
                             .child("在主窗口管理 →")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, _| {
@@ -867,10 +1118,11 @@ impl TrayPopoverView {
 
         div()
             .id(SharedString::from(format!("tray-agent-row-{idx}")))
+            .debug_selector(move || format!("tray-agent-row-{idx}"))
             .w_full()
-            .min_h(px(48.))
-            .px(px(12.))
-            .py(px(8.))
+            .h(px(52.))
+            .flex_shrink_0()
+            .px(px(14.))
             .when(idx > 0, |d| {
                 d.border_t_1().border_color(c(p.hairline).opacity(0.65))
             })
@@ -879,14 +1131,14 @@ impl TrayPopoverView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(self.status_dot(dot_color))
                     .child(
                         div()
@@ -894,7 +1146,7 @@ impl TrayPopoverView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(1.))
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .text_size(scaled_rem(13.))
@@ -908,7 +1160,7 @@ impl TrayPopoverView {
                             )
                             .child(
                                 div()
-                                    .text_size(scaled_rem(12.))
+                                    .text_size(scaled_rem(11.5))
                                     .line_height(scaled_rem(15.))
                                     .text_color(c(p.text_tertiary))
                                     .whitespace_nowrap()
@@ -928,12 +1180,14 @@ impl TrayPopoverView {
                     .max_w(px(210.))
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap(px(6.))
                     .child(
                         div()
                             .max_w(px(126.))
-                            .text_size(scaled_rem(12.5))
+                            .text_size(scaled_rem(12.))
                             .font_weight(weight(500))
+                            .line_height(scaled_rem(16.))
                             .text_color(c(p.text_secondary))
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -943,11 +1197,13 @@ impl TrayPopoverView {
                     .child(
                         div()
                             .flex_none()
-                            .px(px(7.))
-                            .py(px(2.))
+                            .h(px(22.))
+                            .px(px(8.))
                             .rounded_full()
                             .bg(badge_bg)
-                            .text_size(scaled_rem(11.5))
+                            .flex()
+                            .items_center()
+                            .text_size(scaled_rem(11.))
                             .font_weight(weight(500))
                             .text_color(c(p.text_secondary))
                             .whitespace_nowrap()
@@ -974,17 +1230,19 @@ impl TrayPopoverView {
             div()
                 .flex_1()
                 .min_w_0()
-                .px(px(12.))
-                .py(px(11.))
+                .h(px(62.))
+                .px(px(14.))
+                .py(px(10.))
                 .when(with_left_border, |d| {
                     d.border_l_1().border_color(c(p.hairline).opacity(0.65))
                 })
                 .flex()
                 .flex_col()
-                .gap(px(3.))
+                .justify_center()
+                .gap(px(4.))
                 .child(
                     div()
-                        .text_size(scaled_rem(12.))
+                        .text_size(scaled_rem(11.5))
                         .line_height(scaled_rem(15.))
                         .text_color(c(p.text_secondary))
                         .whitespace_nowrap()
@@ -992,9 +1250,9 @@ impl TrayPopoverView {
                 )
                 .child(
                     div()
-                        .text_size(scaled_rem(18.))
+                        .text_size(scaled_rem(17.))
                         .font_weight(weight(600))
-                        .line_height(scaled_rem(22.))
+                        .line_height(scaled_rem(21.))
                         .font_features(TABULAR_NUMS.clone())
                         .text_color(c(p.text_primary))
                         .whitespace_nowrap()
@@ -1028,7 +1286,7 @@ impl TrayPopoverView {
                 div()
                     .w_full()
                     .px(px(14.))
-                    .py(px(18.))
+                    .py(px(16.))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1037,6 +1295,7 @@ impl TrayPopoverView {
                         div()
                             .text_size(scaled_rem(13.))
                             .font_weight(weight(500))
+                            .line_height(scaled_rem(18.))
                             .text_color(c(p.text_primary))
                             .child(if snap.quotas_loading {
                                 "正在查询供应商额度…"
@@ -1047,6 +1306,7 @@ impl TrayPopoverView {
                     .child(
                         div()
                             .text_size(scaled_rem(12.))
+                            .line_height(scaled_rem(16.))
                             .text_color(c(p.text_secondary))
                             .child("点击右侧「刷新」按需获取各模型供应商剩余额度"),
                     ),
@@ -1061,11 +1321,13 @@ impl TrayPopoverView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(kpi_strip)
             .child(
                 div()
                     .w_full()
+                    .h(px(24.))
+                    .mt(px(2.))
                     .px(px(2.))
                     .flex()
                     .items_center()
@@ -1074,14 +1336,15 @@ impl TrayPopoverView {
                         div()
                             .text_size(scaled_rem(12.5))
                             .font_weight(weight(600))
+                            .line_height(scaled_rem(16.))
                             .text_color(c(p.text_primary))
                             .child("模型供应商额度"),
                     )
                     .child(
                         div()
                             .id("tray-usage-refresh-quota")
+                            .h(px(24.))
                             .px(px(8.))
-                            .py(px(3.))
                             .rounded_full()
                             .hover(move |d| d.bg(hover_bg))
                             .cursor_pointer()
@@ -1097,6 +1360,7 @@ impl TrayPopoverView {
                                 div()
                                     .text_size(scaled_rem(12.))
                                     .font_weight(weight(500))
+                                    .line_height(scaled_rem(16.))
                                     .text_color(c(p.accent_text))
                                     .child(if snap.quotas_loading {
                                         "刷新中…"
@@ -1131,14 +1395,17 @@ impl TrayPopoverView {
 
         div()
             .w_full()
-            .px(px(12.))
+            .min_h(px(if quota.used_pct.is_some() { 52. } else { 40. }))
+            .flex_shrink_0()
+            .px(px(14.))
             .py(px(10.))
             .when(idx > 0, |d| {
                 d.border_t_1().border_color(c(p.hairline).opacity(0.65))
             })
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .justify_center()
+            .gap(px(7.))
             .child(
                 div()
                     .w_full()
@@ -1256,6 +1523,7 @@ impl TrayPopoverView {
                 .child(
                     div()
                         .w_full()
+                        .min_h(px(60.))
                         .px(px(14.))
                         .py(px(12.))
                         .flex()
@@ -1264,25 +1532,31 @@ impl TrayPopoverView {
                         .gap(px(10.))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(px(10.))
                                 .child(self.status_dot(self.status_color(snap)))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(1.))
+                                        .gap(px(2.))
                                         .child(
                                             div()
                                                 .text_size(scaled_rem(13.5))
                                                 .font_weight(weight(600))
+                                                .line_height(scaled_rem(18.))
                                                 .text_color(c(p.text_primary))
                                                 .child(status_label),
                                         )
                                         .child(
                                             div()
                                                 .text_size(scaled_rem(12.))
+                                                .line_height(scaled_rem(16.))
                                                 .font_features(TABULAR_NUMS.clone())
                                                 .text_color(c(p.text_secondary))
                                                 .child(meta_caption),
@@ -1327,14 +1601,15 @@ impl TrayPopoverView {
                 .child(
                     div()
                         .w_full()
+                        .min_h(px(60.))
                         .px(px(14.))
-                        .py(px(11.))
+                        .py(px(12.))
                         .border_t_1()
                         .border_color(c(p.hairline).opacity(0.65))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(10.))
                         .child(
                             div()
                                 .flex_1()
@@ -1345,6 +1620,7 @@ impl TrayPopoverView {
                                 .child(
                                     div()
                                         .text_size(scaled_rem(12.))
+                                        .line_height(scaled_rem(16.))
                                         .text_color(c(p.text_secondary))
                                         .child("本地接入地址"),
                                 )
@@ -1353,6 +1629,7 @@ impl TrayPopoverView {
                                         .font_family(mono_family)
                                         .font_features(TABULAR_NUMS.clone())
                                         .text_size(scaled_rem(12.5))
+                                        .line_height(scaled_rem(17.))
                                         .text_color(c(p.text_primary))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
@@ -1400,6 +1677,7 @@ impl TrayPopoverView {
                     div()
                         .id("tray-gateway-update-row")
                         .w_full()
+                        .min_h(px(46.))
                         .px(px(14.))
                         .py(px(11.))
                         .border_t_1()
@@ -1412,6 +1690,8 @@ impl TrayPopoverView {
                         .gap(px(8.))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
@@ -1426,18 +1706,28 @@ impl TrayPopoverView {
                                     div()
                                         .text_size(scaled_rem(13.))
                                         .font_weight(weight(if has_update { 600 } else { 500 }))
+                                        .line_height(scaled_rem(18.))
                                         .text_color(c(if has_update {
                                             p.accent_text
                                         } else {
                                             p.text_primary
                                         }))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
                                         .child(update_label),
                                 ),
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .text_size(scaled_rem(12.))
-                                .text_color(c(p.text_tertiary))
+                                .text_color(c(if has_update {
+                                    p.accent_text
+                                } else {
+                                    p.text_tertiary
+                                }))
+                                .whitespace_nowrap()
                                 .child(if has_update {
                                     "去主窗口更新 →"
                                 } else {
@@ -1668,8 +1958,8 @@ impl TrayPopoverView {
         div()
             .id("tray-quit-menu-popover")
             .absolute()
-            .right(px(14.))
-            .bottom(px(50.))
+            .right(px(16.))
+            .bottom(px(52.))
             .w(px(248.))
             .rounded(px(12.))
             .bg(bg)
@@ -1680,6 +1970,7 @@ impl TrayPopoverView {
             .flex()
             .flex_col()
             .gap(px(2.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("tray-quit-menu-ui-only")
@@ -1774,7 +2065,7 @@ impl TrayPopoverView {
                     div()
                         .id("tray-footer-quit-trigger")
                         .flex_none()
-                        .h(px(28.))
+                        .h(px(30.))
                         .px(px(10.))
                         .rounded_full()
                         .when(menu_open, |d| d.bg(c(p.surface_container_high)))
@@ -1783,6 +2074,7 @@ impl TrayPopoverView {
                         .flex()
                         .items_center()
                         .gap(px(3.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div()
                                 .text_size(scaled_rem(12.5))
@@ -1861,11 +2153,16 @@ impl TrayPopoverView {
                 )
         };
 
+        let footer_bg = c(p.surface_container).opacity(if p.is_dark() { 0.42 } else { 0.56 });
+        let has_update = snap.summary.update_version.is_some();
+
         div()
-            .h(px(44.))
+            .h(px(46.))
             .w_full()
             .px(px(16.))
             .flex_none()
+            .debug_selector(|| "tray-popover-footer".to_string())
+            .bg(footer_bg)
             .border_t_1()
             .border_color(c(p.hairline).opacity(if p.is_dark() { 0.55 } else { 0.72 }))
             .flex()
@@ -1879,12 +2176,21 @@ impl TrayPopoverView {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(self.status_dot(self.status_color(snap)))
+                    .child(self.status_dot(if has_update {
+                        p.accent
+                    } else {
+                        self.status_color(snap)
+                    }))
                     .child(
                         div()
                             .text_size(scaled_rem(12.))
+                            .font_weight(weight(if has_update { 500 } else { 400 }))
                             .font_features(TABULAR_NUMS.clone())
-                            .text_color(c(p.text_secondary))
+                            .text_color(c(if has_update {
+                                p.accent_text
+                            } else {
+                                p.text_secondary
+                            }))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1930,6 +2236,15 @@ impl Render for TrayPopoverView {
             .text_color(c(p.text_primary))
             .flex()
             .flex_col()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.quit_menu_open {
+                        this.quit_menu_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     if this.quit_menu_open {
@@ -1945,22 +2260,22 @@ impl Render for TrayPopoverView {
                 match ev.keystroke.key.as_str() {
                     "1" => {
                         if let Some(&t) = tabs.first() {
-                            this.select_tab(t, &snap, cx);
+                            this.select_tab(t, &snap, window, cx);
                         }
                     }
                     "2" => {
                         if let Some(&t) = tabs.get(1) {
-                            this.select_tab(t, &snap, cx);
+                            this.select_tab(t, &snap, window, cx);
                         }
                     }
                     "3" => {
                         if let Some(&t) = tabs.get(2) {
-                            this.select_tab(t, &snap, cx);
+                            this.select_tab(t, &snap, window, cx);
                         }
                     }
                     "4" => {
                         if let Some(&t) = tabs.get(3) {
-                            this.select_tab(t, &snap, cx);
+                            this.select_tab(t, &snap, window, cx);
                         }
                     }
                     _ => {}
@@ -1992,10 +2307,25 @@ impl Render for TrayPopoverView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .px(px(14.))
-                    .pb(px(12.))
-                    .child(body),
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px(px(16.))
+                            .pb(px(12.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .flex_col()
+                                    .debug_selector(|| "tray-popover-body-content".to_string())
+                                    .child(body),
+                            ),
+                    ),
             )
             .child(self.render_footer(&snap, cx))
             .when(self.quit_menu_open, |d| {
@@ -2010,10 +2340,14 @@ impl Render for TrayPopoverView {
     }
 }
 
-/// Compute sleek height (`220..=340px`) for the `248px` GPUI-rendered frosted right-click menu.
+/// Compute tight, content-fitted height (`220..=340px`) for the `248px` GPUI-rendered frosted
+/// right-click quick menu (`252px` at `1.0x`: 4 single-line rows + divider + 2-line quit row +
+/// danger quit row + border/padding, leaving zero bottom gap).
 pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
     let scale = clamp_text_scale(text_scale);
-    (272.0 * (0.65 + 0.35 * scale)).clamp(QUICK_MENU_MIN_HEIGHT, QUICK_MENU_MAX_HEIGHT)
+    (252.0 * (0.72 + 0.28 * scale))
+        .round()
+        .clamp(QUICK_MENU_MIN_HEIGHT, QUICK_MENU_MAX_HEIGHT)
 }
 
 /// Sleek `248px` GPUI-rendered Google Material 3 Frosted Quick Menu for tray right-click.
@@ -2024,12 +2358,18 @@ pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
 pub struct TrayMenuView {
     store: TrayStore,
     prefs: DesktopPrefs,
+    anchor: Option<TrayAnchor>,
     system_is_dark: bool,
     palette: Palette,
     focus_handle: FocusHandle,
     copied_addr: bool,
     copy_reset_task: Option<Task<()>>,
     was_activated: bool,
+    configuring_window: bool,
+    dismissed: bool,
+    popup_hwnd: isize,
+    opened_at: Instant,
+    dismiss_tracker: PopupDismissTracker,
     open_epoch: u64,
     last_seen_revision: u64,
     on_event: PopoverEventCallback,
@@ -2037,6 +2377,7 @@ pub struct TrayMenuView {
     activation_sub: Option<Subscription>,
     appearance_sub: Option<Subscription>,
     _sync_watch_task: Option<Task<()>>,
+    _focus_watch_task: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for TrayMenuView {
@@ -2061,60 +2402,78 @@ impl TrayMenuView {
         let system_is_dark = prefs.theme_preset.is_dark();
         let palette = prefs.resolve_palette(system_is_dark);
         let last_seen_revision = store.revision();
-        let watch_store = store.clone();
-        let sync_watch_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
-                let rev = watch_store.revision();
-                let keep_going = this
-                    .update(cx, |view, cx| {
-                        if view.last_seen_revision != rev {
-                            view.last_seen_revision = rev;
-                            cx.notify();
-                        }
-                    })
-                    .is_ok();
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
 
         Self {
             store,
             prefs,
+            anchor: None,
             system_is_dark,
             palette,
             focus_handle: cx.focus_handle(),
             copied_addr: false,
             copy_reset_task: None,
             was_activated: false,
+            configuring_window: false,
+            dismissed: false,
+            popup_hwnd: 0,
+            opened_at: Instant::now(),
+            dismiss_tracker: PopupDismissTracker::new(),
             open_epoch,
             last_seen_revision,
             on_event,
             on_dismiss,
             activation_sub: None,
             appearance_sub: None,
-            _sync_watch_task: sync_watch_task,
+            _sync_watch_task: None,
+            _focus_watch_task: None,
         }
     }
 
-    /// Attach window backdrop, theme tokens, focus, appearance sync, and blur-to-hide.
+    /// Attach the resolved [`TrayAnchor`] so Windows snaps the borderless menu pixel-accurately
+    /// above the tray icon, left-aligned with its left edge.
+    pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
+        self.anchor = Some(anchor);
+        self
+    }
+
+    fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let anchor = self.anchor?;
+        let desired_h = desired_quick_menu_height(self.prefs.text_scale);
+        let placed = compute_quick_menu_placement(&anchor, desired_h);
+        Some(logical_rect_to_physical(placed.bounds, anchor.scale_factor))
+    }
+
+    /// Attach window backdrop, theme tokens, exact placement, focus, appearance sync, blur-to-hide,
+    /// and Windows outside-click defense-in-depth watcher.
     pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened_at = Instant::now();
+        self.configuring_window = true;
         self.system_is_dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         self.palette = self.prefs.resolve_palette(self.system_is_dark);
         self.apply_frosted_theme(window, cx);
-        crate::tray::configure_popup_window();
-        cx.defer_in(window, |_this, window, cx| {
+        let initial_rect = self.target_physical_rect();
+        let hwnd = configure_popup_window_with_bounds(initial_rect, true);
+        if hwnd != 0 {
+            self.popup_hwnd = hwnd;
+        }
+        cx.defer_in(window, move |this, window, cx| {
             clear_popup_root_background(window, cx);
-            crate::tray::configure_popup_window();
+            let rect = this.target_physical_rect();
+            let hwnd = configure_popup_window_with_bounds(rect, true);
+            if hwnd != 0 {
+                this.popup_hwnd = hwnd;
+            }
+            this.configuring_window = false;
+            if window.is_window_active() {
+                this.was_activated = true;
+            }
         });
         window.focus(&self.focus_handle, cx);
+        #[cfg(target_os = "macos")]
+        window.activate_window();
         if window.is_window_active() {
             self.was_activated = true;
         }
@@ -2122,7 +2481,7 @@ impl TrayMenuView {
         self.activation_sub = Some(cx.observe_window_activation(window, |this, window, _cx| {
             if window.is_window_active() {
                 this.was_activated = true;
-            } else if this.was_activated {
+            } else if this.was_activated && !this.configuring_window {
                 this.dismiss(window);
             }
         }));
@@ -2138,6 +2497,67 @@ impl TrayMenuView {
                 this.apply_frosted_theme(window, cx);
                 clear_popup_root_background(window, cx);
                 cx.notify();
+            }
+        }));
+
+        let watch_store = self.store.clone();
+        self._sync_watch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let rev = watch_store.revision();
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if view.dismissed {
+                            return false;
+                        }
+                        if view.last_seen_revision != rev {
+                            view.last_seen_revision = rev;
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+
+        self._focus_watch_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(35))
+                    .await;
+                let keep_going = this
+                    .update_in(cx, |view, window, _cx| {
+                        if view.dismissed {
+                            return false;
+                        }
+                        let hwnd = view.popup_hwnd;
+                        if hwnd == 0 {
+                            return view.opened_at.elapsed() < Duration::from_millis(250);
+                        }
+                        let Some(sample) = sample_popup_focus(hwnd) else {
+                            return false;
+                        };
+                        match view
+                            .dismiss_tracker
+                            .evaluate(view.opened_at.elapsed(), sample)
+                        {
+                            PopupDismissDecision::KeepOpen => true,
+                            PopupDismissDecision::DismissForegroundLost
+                            | PopupDismissDecision::DismissOutsideClick => {
+                                view.dismiss(window);
+                                false
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
             }
         }));
     }
@@ -2160,13 +2580,28 @@ impl TrayMenuView {
         )));
     }
 
-    fn dismiss(&self, window: &mut Window) {
+    fn dismiss(&mut self, window: &mut Window) {
+        if self.dismissed {
+            return;
+        }
+        self.dismissed = true;
+        hide_popup_window(self.popup_hwnd);
         (self.on_dismiss)();
         window.remove_window();
     }
 
     fn emit(&self, event: TrayEvent) {
         (self.on_event)(event);
+    }
+
+    fn icon_slot(child: impl IntoElement) -> Div {
+        div()
+            .w(px(16.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(child)
     }
 
     fn copy_endpoint(&mut self, url: String, cx: &mut Context<Self>) {
@@ -2251,9 +2686,8 @@ impl Render for TrayMenuView {
                     div()
                         .id("tray-qmenu-open-main")
                         .w_full()
-                        .min_h(px(34.))
+                        .h(px(34.))
                         .px(px(10.))
-                        .py(px(6.))
                         .rounded(px(10.))
                         .hover(move |d| d.bg(primary_hover))
                         .cursor_pointer()
@@ -2263,16 +2697,19 @@ impl Render for TrayMenuView {
                         .gap(px(8.))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(
+                                .child(Self::icon_slot(
                                     Icon::new(IconName::LayoutDashboard)
                                         .size(px(14.))
                                         .text_color(c(p.accent_text)),
-                                )
+                                ))
                                 .child(
                                     div()
+                                        .debug_selector(|| "tray-qmenu-label-0".to_string())
                                         .text_size(scaled_rem(13.))
                                         .font_weight(weight(600))
                                         .text_color(c(p.text_primary))
@@ -2294,24 +2731,24 @@ impl Render for TrayMenuView {
                     div()
                         .id("tray-qmenu-gateway")
                         .w_full()
-                        .min_h(px(34.))
+                        .h(px(34.))
                         .px(px(10.))
-                        .py(px(6.))
                         .rounded(px(10.))
                         .hover(move |d| d.bg(hover_bg))
                         .cursor_pointer()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(
+                        .child(Self::icon_slot(
                             div()
                                 .size(px(7.))
                                 .flex_none()
                                 .rounded_full()
                                 .bg(c(dot_color)),
-                        )
+                        ))
                         .child(
                             div()
+                                .debug_selector(|| "tray-qmenu-label-1".to_string())
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(scaled_rem(12.5))
@@ -2331,9 +2768,8 @@ impl Render for TrayMenuView {
                     div()
                         .id("tray-qmenu-copy-addr")
                         .w_full()
-                        .min_h(px(34.))
+                        .h(px(34.))
                         .px(px(10.))
-                        .py(px(6.))
                         .rounded(px(10.))
                         .hover(move |d| d.bg(hover_bg))
                         .cursor_pointer()
@@ -2343,10 +2779,12 @@ impl Render for TrayMenuView {
                         .gap(px(8.))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(
+                                .child(Self::icon_slot(
                                     Icon::new(if copied {
                                         IconName::Check
                                     } else {
@@ -2354,9 +2792,10 @@ impl Render for TrayMenuView {
                                     })
                                     .size(px(13.))
                                     .text_color(c(if copied { p.ok } else { p.text_secondary })),
-                                )
+                                ))
                                 .child(
                                     div()
+                                        .debug_selector(|| "tray-qmenu-label-2".to_string())
                                         .text_size(scaled_rem(12.5))
                                         .font_weight(weight(500))
                                         .text_color(c(if copied { p.ok } else { p.text_primary }))
@@ -2370,6 +2809,7 @@ impl Render for TrayMenuView {
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .text_size(scaled_rem(11.5))
                                 .font_features(TABULAR_NUMS.clone())
                                 .text_color(c(p.text_tertiary))
@@ -2384,24 +2824,26 @@ impl Render for TrayMenuView {
                     div()
                         .id("tray-qmenu-update")
                         .w_full()
-                        .min_h(px(34.))
+                        .h(px(34.))
                         .px(px(10.))
-                        .py(px(6.))
                         .rounded(px(10.))
                         .hover(move |d| d.bg(hover_bg))
                         .cursor_pointer()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(Icon::new(IconName::RefreshCw).size(px(13.)).text_color(c(
-                            if has_update {
-                                p.accent_text
-                            } else {
-                                p.text_secondary
-                            },
-                        )))
+                        .child(Self::icon_slot(
+                            Icon::new(IconName::RefreshCw).size(px(13.)).text_color(c(
+                                if has_update {
+                                    p.accent_text
+                                } else {
+                                    p.text_secondary
+                                },
+                            )),
+                        ))
                         .child(
                             div()
+                                .debug_selector(|| "tray-qmenu-label-3".to_string())
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(scaled_rem(12.5))
@@ -2437,28 +2879,47 @@ impl Render for TrayMenuView {
                     div()
                         .id("tray-qmenu-quit-ui")
                         .w_full()
+                        .min_h(px(46.))
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(10.))
                         .hover(move |d| d.bg(hover_bg))
                         .cursor_pointer()
                         .flex()
-                        .flex_col()
-                        .gap(px(1.))
+                        .items_center()
+                        .gap(px(8.))
+                        .child(Self::icon_slot(
+                            Icon::new(IconName::EyeOff)
+                                .size(px(13.))
+                                .text_color(c(p.text_secondary)),
+                        ))
                         .child(
                             div()
-                                .text_size(scaled_rem(12.5))
-                                .font_weight(weight(500))
-                                .text_color(c(p.text_primary))
-                                .whitespace_nowrap()
-                                .child("仅退出界面"),
-                        )
-                        .child(
-                            div()
-                                .text_size(scaled_rem(11.5))
-                                .text_color(c(p.text_secondary))
-                                .whitespace_nowrap()
-                                .child("保持本地服务在后台运行"),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "tray-qmenu-label-4".to_string())
+                                        .text_size(scaled_rem(12.5))
+                                        .font_weight(weight(500))
+                                        .line_height(scaled_rem(17.))
+                                        .text_color(c(p.text_primary))
+                                        .whitespace_nowrap()
+                                        .child("仅退出界面"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(scaled_rem(11.5))
+                                        .line_height(scaled_rem(15.))
+                                        .text_color(c(p.text_secondary))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child("保持本地服务在后台运行"),
+                                ),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, _| {
                             this.emit(TrayEvent::QuitUiOnly);
@@ -2468,18 +2929,24 @@ impl Render for TrayMenuView {
                 .child(
                     div()
                         .id("tray-qmenu-quit-all")
+                        .debug_selector(|| "tray-qmenu-last-row".to_string())
                         .w_full()
-                        .min_h(px(34.))
+                        .h(px(34.))
                         .px(px(10.))
-                        .py(px(6.))
                         .rounded(px(10.))
                         .hover(move |d| d.bg(danger_hover))
                         .cursor_pointer()
                         .flex()
                         .items_center()
                         .gap(px(8.))
+                        .child(Self::icon_slot(
+                            Icon::new(IconName::Close)
+                                .size(px(13.))
+                                .text_color(c(p.error)),
+                        ))
                         .child(
                             div()
+                                .debug_selector(|| "tray-qmenu-label-5".to_string())
                                 .text_size(scaled_rem(12.5))
                                 .font_weight(weight(500))
                                 .text_color(c(p.error))
@@ -2547,7 +3014,7 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn adaptive_popover_height_stays_within_340_to_500_bounds() {
+    fn adaptive_popover_height_tight_fits_content_within_240_to_500_bounds() {
         let empty = TraySnapshot::default();
         let demo = TraySnapshot::demo();
         for tab in [
@@ -2567,6 +3034,38 @@ mod tests {
                 "demo {tab:?} height {h_demo} out of bounds"
             );
         }
+
+        // 1-agent and 2-agent views tighten down below the old 340px floor so there is no blank void.
+        let mut one_agent = TraySnapshot::demo();
+        one_agent.agents.truncate(1);
+        assert_eq!(
+            desired_popover_height(&one_agent, PopoverTab::Agents),
+            240.0
+        );
+
+        let mut two_agents = TraySnapshot::demo();
+        two_agents.agents.truncate(2);
+        assert_eq!(
+            desired_popover_height(&two_agents, PopoverTab::Agents),
+            288.0
+        );
+
+        // 3-agent demo view matches exact rendered chrome + 3 * 52px rows.
+        assert_eq!(desired_popover_height(&demo, PopoverTab::Agents), 340.0);
+
+        // Gateway without notice is tighter than with a notice banner.
+        let gw_plain = desired_popover_height(&demo, PopoverTab::Gateway);
+        let mut with_notice = demo.clone();
+        with_notice.status_notice = Some("当前已是最新版本".into());
+        let gw_notice = desired_popover_height(&with_notice, PopoverTab::Gateway);
+        assert_eq!(gw_plain, 322.0);
+        assert_eq!(gw_notice, 364.0);
+
+        // Text scaling grows monotonically without exceeding bounds.
+        assert!(
+            desired_popover_height_scaled(&demo, PopoverTab::Usage, 1.25)
+                > desired_popover_height_scaled(&demo, PopoverTab::Usage, 1.0)
+        );
     }
 
     #[core::prelude::v1::test]
@@ -2647,6 +3146,298 @@ mod tests {
                 "quick menu height {h} out of bounds for scale {scale}"
             );
         }
+        assert_eq!(desired_quick_menu_height(1.0), 252.0);
         assert!(desired_quick_menu_height(1.25) >= desired_quick_menu_height(0.90));
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_popover_tabs_align_cleanly_with_zero_empty_bottom_void() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use gpui_kit::{TestAppContext, VisualTestContext};
+
+        use crate::tray::{POPOVER_WIDTH, QUICK_MENU_WIDTH};
+
+        let cases: Vec<(&str, TraySnapshot, PopoverTab)> = vec![
+            ("agents-empty", TraySnapshot::default(), PopoverTab::Agents),
+            (
+                "agents-1",
+                {
+                    let mut s = TraySnapshot::demo();
+                    s.agents.truncate(1);
+                    s
+                },
+                PopoverTab::Agents,
+            ),
+            (
+                "agents-2",
+                {
+                    let mut s = TraySnapshot::demo();
+                    s.agents.truncate(2);
+                    s
+                },
+                PopoverTab::Agents,
+            ),
+            ("agents-demo-3", TraySnapshot::demo(), PopoverTab::Agents),
+            ("usage-demo", TraySnapshot::demo(), PopoverTab::Usage),
+            ("gateway-plain", TraySnapshot::demo(), PopoverTab::Gateway),
+            (
+                "gateway-notice",
+                {
+                    let mut s = TraySnapshot::demo();
+                    s.status_notice = Some("当前已是最新版本".into());
+                    s
+                },
+                PopoverTab::Gateway,
+            ),
+            ("tools-demo", TraySnapshot::demo(), PopoverTab::Tools),
+        ];
+
+        for (label, snap, tab) in cases {
+            let desired_h = desired_popover_height(&snap, tab);
+            gpui_kit::run_test(
+                1,
+                &[],
+                0,
+                &mut |dispatcher, _seed| {
+                    let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                    cx.update(gpui_kit::component::init);
+                    let store = TrayStore::new(snap.clone());
+                    let prefs = DesktopPrefs {
+                        reduce_motion: true,
+                        ..DesktopPrefs::default()
+                    };
+                    let dismiss_count = Arc::new(AtomicUsize::new(0));
+                    let dismiss_cb = dismiss_count.clone();
+                    let window_handle = cx.open_window(
+                        gpui_kit::size(px(POPOVER_WIDTH), px(desired_h)),
+                        move |window, cx| {
+                            let mut v = TrayPopoverView::new(
+                                store,
+                                prefs,
+                                PopoverAnchorEdge::Bottom,
+                                1,
+                                Arc::new(|_| {}),
+                                Arc::new(move || {
+                                    dismiss_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                                cx,
+                            );
+                            v.tab = tab;
+                            v.last_applied_height = desired_h;
+                            v.observe_window(window, cx);
+                            v
+                        },
+                    );
+                    let mut vcx = VisualTestContext::from_window(window_handle.into(), &cx);
+                    vcx.run_until_parked();
+                    vcx.update(|window, cx| {
+                        _ = window.draw(cx);
+                    });
+
+                    let tabs_b = vcx
+                        .debug_bounds("tray-popover-tabs-track")
+                        .expect("tabs track bounds");
+                    let body_b = vcx
+                        .debug_bounds("tray-popover-body-content")
+                        .expect("body content bounds");
+                    let footer_b = vcx
+                        .debug_bounds("tray-popover-footer")
+                        .expect("footer bounds");
+
+                    // Horizontal alignment: tabs track and body content share exact 16px outer gutter.
+                    assert!(
+                        (f32::from(tabs_b.origin.x) - f32::from(body_b.origin.x)).abs() <= 0.5,
+                        "{label}: tabs left {:?} != body left {:?}",
+                        tabs_b.origin.x,
+                        body_b.origin.x
+                    );
+                    assert!(
+                        (f32::from(tabs_b.right()) - f32::from(body_b.right())).abs() <= 0.5,
+                        "{label}: tabs right {:?} != body right {:?}",
+                        tabs_b.right(),
+                        body_b.right()
+                    );
+
+                    // Footer sits flush at the bottom of the rounded card (1px outer border).
+                    assert!(
+                        (f32::from(footer_b.bottom()) - (desired_h - 1.0)).abs() <= 2.0,
+                        "{label}: footer bottom {:?} not flush with card height {desired_h}",
+                        footer_b.bottom()
+                    );
+
+                    // Tight vertical fit: body clears footer cleanly with zero awkward empty void.
+                    let bottom_gap = f32::from(footer_b.origin.y) - f32::from(body_b.bottom());
+                    assert!(
+                        (6.0..=26.0).contains(&bottom_gap),
+                        "{label}: expected tight 6..=26px breathing gap above footer, got {bottom_gap:.1}px \
+                         (desired_h={desired_h}, body_bottom={:?}, footer_top={:?})",
+                        body_b.bottom(),
+                        footer_b.origin.y
+                    );
+
+                    // Escape dismisses idempotently (on_dismiss called once).
+                    vcx.simulate_keystrokes("escape");
+                    vcx.run_until_parked();
+                    assert_eq!(
+                        dismiss_count.load(Ordering::SeqCst),
+                        1,
+                        "{label}: Escape must invoke on_dismiss exactly once"
+                    );
+                },
+                None,
+            );
+        }
+
+        // Also inspect right-click Quick Menu alignment & tight height.
+        let qmenu_h = desired_quick_menu_height(1.0);
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                cx.update(gpui_kit::component::init);
+                let store = TrayStore::new(TraySnapshot::demo());
+                let prefs = DesktopPrefs {
+                    reduce_motion: true,
+                    ..DesktopPrefs::default()
+                };
+                let dismiss_count = Arc::new(AtomicUsize::new(0));
+                let dismiss_cb = dismiss_count.clone();
+                let window_handle = cx.open_window(
+                    gpui_kit::size(px(QUICK_MENU_WIDTH), px(qmenu_h)),
+                    move |window, cx| {
+                        let mut v = TrayMenuView::new(
+                            store,
+                            prefs,
+                            1,
+                            Arc::new(|_| {}),
+                            Arc::new(move || {
+                                dismiss_cb.fetch_add(1, Ordering::SeqCst);
+                            }),
+                            cx,
+                        );
+                        v.observe_window(window, cx);
+                        v
+                    },
+                );
+                let mut vcx = VisualTestContext::from_window(window_handle.into(), &cx);
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    _ = window.draw(cx);
+                });
+
+                let xs: Vec<f32> = [
+                    "tray-qmenu-label-0",
+                    "tray-qmenu-label-1",
+                    "tray-qmenu-label-2",
+                    "tray-qmenu-label-3",
+                    "tray-qmenu-label-4",
+                    "tray-qmenu-label-5",
+                ]
+                .into_iter()
+                .map(|sel| {
+                    f32::from(
+                        vcx.debug_bounds(sel)
+                            .unwrap_or_else(|| panic!("missing {sel}"))
+                            .origin
+                            .x,
+                    )
+                })
+                .collect();
+                let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+                let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    (max_x - min_x) <= 0.5,
+                    "quick menu row labels must share one vertical axis, got xs={xs:?}"
+                );
+
+                let last_row = vcx
+                    .debug_bounds("tray-qmenu-last-row")
+                    .expect("last quick menu row");
+                let bottom_pad = qmenu_h - f32::from(last_row.bottom());
+                assert!(
+                    (4.0..=14.0).contains(&bottom_pad),
+                    "quick menu bottom pad should be tight 4..=14px, got {bottom_pad:.1}px \
+                     (qmenu_h={qmenu_h}, last_bottom={:?})",
+                    last_row.bottom()
+                );
+
+                vcx.simulate_keystrokes("escape");
+                vcx.run_until_parked();
+                assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
+            },
+            None,
+        );
+
+        // Overflow scroll test: 10 AI tools inside bounded popover must scroll cleanly without collapsing rows.
+        let mut many_agents = TraySnapshot::demo();
+        many_agents.agents = (0..10)
+            .map(|i| TrayAgentItem {
+                id: format!("agent-{i}"),
+                name: format!("AI Tool {i}"),
+                active_model: "claude-sonnet-4".into(),
+                provider_badge: "Anthropic".into(),
+                synced: true,
+                mode_label: "合并共管".into(),
+            })
+            .collect();
+        let scroll_h = desired_popover_height(&many_agents, PopoverTab::Agents);
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                cx.update(gpui_kit::component::init);
+                let store = TrayStore::new(many_agents.clone());
+                let prefs = DesktopPrefs {
+                    reduce_motion: true,
+                    ..DesktopPrefs::default()
+                };
+                let window_handle = cx.open_window(
+                    gpui_kit::size(px(POPOVER_WIDTH), px(scroll_h)),
+                    move |window, cx| {
+                        let mut v = TrayPopoverView::new(
+                            store,
+                            prefs,
+                            PopoverAnchorEdge::Bottom,
+                            1,
+                            Arc::new(|_| {}),
+                            Arc::new(|| {}),
+                            cx,
+                        );
+                        v.observe_window(window, cx);
+                        v
+                    },
+                );
+                let mut vcx = VisualTestContext::from_window(window_handle.into(), &cx);
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    _ = window.draw(cx);
+                });
+                let row0_before = vcx.debug_bounds("tray-agent-row-0").expect("row 0 bounds");
+                vcx.simulate_event(gpui_kit::ScrollEvent {
+                    position: gpui_kit::point(px(220.), px(200.)),
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-180.))),
+                    ..Default::default()
+                });
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    _ = window.draw(cx);
+                });
+                let row0_after = vcx
+                    .debug_bounds("tray-agent-row-0")
+                    .expect("row 0 bounds after scroll");
+                assert!(
+                    row0_after.origin.y < row0_before.origin.y,
+                    "10-agent list must scroll cleanly: before={:?}, after={:?}",
+                    row0_before.origin.y,
+                    row0_after.origin.y
+                );
+            },
+            None,
+        );
     }
 }

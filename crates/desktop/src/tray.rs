@@ -32,9 +32,12 @@ use crate::updater::DesktopUpdater;
 /// Fixed width of the Google Material 3 frosted mini popover window (logical pixels).
 pub const POPOVER_WIDTH: f32 = 440.0;
 /// Minimum adaptive height of the mini popover window (logical pixels).
-pub const POPOVER_MIN_HEIGHT: f32 = 340.0;
+///
+/// Tight enough that compact tabs (1–2 AI tools or a single Tools section) sit cleanly above
+/// the footer without an empty bottom gap.
+pub const POPOVER_MIN_HEIGHT: f32 = 240.0;
 /// Default balanced height of the mini popover window (logical pixels).
-pub const POPOVER_DEFAULT_HEIGHT: f32 = 424.0;
+pub const POPOVER_DEFAULT_HEIGHT: f32 = 340.0;
 /// Maximum adaptive height of the mini popover window (logical pixels).
 pub const POPOVER_MAX_HEIGHT: f32 = 500.0;
 /// Fixed width of the GPUI-rendered Google Material 3 frosted right-click quick menu (logical pixels).
@@ -153,6 +156,8 @@ pub struct TrayAnchor {
     pub work_area: RectF,
     /// Which edge the tray occupies relative to the monitor.
     pub edge: PopoverAnchorEdge,
+    /// Monitor DPI scale factor (`1.0` at 96 DPI, `1.5` at 144 DPI, etc.).
+    pub scale_factor: f32,
     /// Optional platform display handle (`HMONITOR` cast on Windows) for exact GPUI display pinning.
     pub display_id_raw: Option<u64>,
 }
@@ -160,10 +165,102 @@ pub struct TrayAnchor {
 /// Final clamped popover window geometry and anchor edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PopoverPlacement {
-    /// Clamped logical bounds (`440px` wide × `340..500px` height when space permits).
+    /// Clamped logical bounds (`440px` wide × `240..500px` height when space permits).
     pub bounds: RectF,
     /// Resolved edge used for edge-aware header/footer layout.
     pub edge: PopoverAnchorEdge,
+}
+
+/// Sanitize a display DPI scale factor into a safe positive finite range (defaulting to `1.0`).
+pub fn normalize_scale_factor(scale: f32) -> f32 {
+    if scale.is_finite() && (0.5..=8.0).contains(&scale) {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// Convert a physical-pixel rectangle `(x, y, width, height)` to GPUI logical pixels at `scale`.
+pub fn physical_rect_to_logical(rect: (f64, f64, f64, f64), scale: f32) -> RectF {
+    let s = normalize_scale_factor(scale);
+    RectF::new(
+        rect.0 as f32 / s,
+        rect.1 as f32 / s,
+        (rect.2.max(0.0) as f32) / s,
+        (rect.3.max(0.0) as f32) / s,
+    )
+}
+
+/// Convert a logical-pixel [`RectF`] to integer physical screen coordinates `(x, y, width, height)`.
+pub fn logical_rect_to_physical(rect: RectF, scale: f32) -> (i32, i32, i32, i32) {
+    let s = normalize_scale_factor(scale);
+    let x = (rect.x * s).round() as i32;
+    let y = (rect.y * s).round() as i32;
+    let w = (rect.width.max(1.0) * s).round().max(1.0) as i32;
+    let h = (rect.height.max(1.0) * s).round().max(1.0) as i32;
+    (x, y, w, h)
+}
+
+/// Returns `true` when physical screen point `pt` lies inside physical rect `(x, y, width, height)`.
+pub fn point_in_physical_rect(pt: (i32, i32), rect: (i32, i32, i32, i32)) -> bool {
+    if rect.2 <= 0 || rect.3 <= 0 {
+        return false;
+    }
+    let right = rect.0.saturating_add(rect.2);
+    let bottom = rect.1.saturating_add(rect.3);
+    pt.0 >= rect.0 && pt.0 < right && pt.1 >= rect.1 && pt.1 < bottom
+}
+
+/// Reconcile a platform tray icon physical rect with the physical click cursor position.
+///
+/// Prefers `icon_rect` when it has positive dimensions and lies within a generous tolerance of
+/// `cursor` (catching stale `(0, 0)` or wrong-monitor rects returned by Windows when the overflow
+/// flyout closes mid-click), otherwise falls back to a `24×24` logical rect centered on `cursor`.
+pub fn reconcile_tray_icon_rect(
+    icon_rect: Option<(f64, f64, f64, f64)>,
+    cursor: Option<(f64, f64)>,
+    scale: f32,
+) -> Option<(f64, f64, f64, f64)> {
+    let s = f64::from(normalize_scale_factor(scale));
+    let valid_icon = icon_rect.filter(|&(x, y, w, h)| {
+        x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
+    });
+    let valid_cursor = cursor.filter(|&(cx, cy)| cx.is_finite() && cy.is_finite());
+
+    if let Some((rx, ry, rw, rh)) = valid_icon {
+        if let Some((cx, cy)) = valid_cursor {
+            let max_dist = 96.0 * s;
+            let dx = if cx < rx {
+                rx - cx
+            } else if cx > rx + rw {
+                cx - (rx + rw)
+            } else {
+                0.0
+            };
+            let dy = if cy < ry {
+                ry - cy
+            } else if cy > ry + rh {
+                cy - (ry + rh)
+            } else {
+                0.0
+            };
+            if dx <= max_dist && dy <= max_dist {
+                return Some((rx, ry, rw, rh));
+            }
+        } else {
+            return Some((rx, ry, rw, rh));
+        }
+    }
+
+    valid_cursor.map(|(cx, cy)| {
+        let icon_side = 24.0 * s;
+        (
+            cx - icon_side * 0.5,
+            cy - icon_side * 0.5,
+            icon_side,
+            icon_side,
+        )
+    })
 }
 
 /// Infer whether the tray anchor sits on the top or bottom half of the display work area.
@@ -197,10 +294,13 @@ pub fn infer_anchor_edge(
     }
 }
 
-/// Compute clamped logical popup bounds anchored `6px` away from the tray icon / cursor rect.
+/// Compute clamped logical popup bounds anchored `6px` away from the tray icon / cursor rect,
+/// left-aligned to the tray icon's left edge (`anchor.anchor_rect.x`) and clamped safely inside
+/// `anchor.work_area`.
 ///
 /// Guarantees the popup stays strictly inside `anchor.work_area` across single-display,
-/// negative-coordinate secondary displays, top menubar, bottom taskbar, and narrow screens.
+/// negative-coordinate secondary displays, HiDPI displays, top menubar, bottom taskbar, and
+/// narrow screens.
 pub fn compute_anchored_popup_placement(
     anchor: &TrayAnchor,
     desired_width: f32,
@@ -223,7 +323,7 @@ pub fn compute_anchored_popup_placement(
     let height = clamped_desired_h.min(max_fit_h).min(work.height.max(1.0));
 
     let raw_x = if anchor.anchor_rect.x.is_finite() {
-        anchor.anchor_rect.center_x() - width * 0.5
+        anchor.anchor_rect.x
     } else {
         work.right() - width - POPOVER_SCREEN_MARGIN
     };
@@ -331,6 +431,8 @@ pub const WIN32_WS_THICKFRAME: u32 = 0x0004_0000;
 pub const WIN32_WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 /// Win32 `WS_EX_TOPMOST` extended style flag set by GPUI for `WindowKind::PopUp`.
 pub const WIN32_WS_EX_TOPMOST: u32 = 0x0000_0008;
+/// Win32 `WS_EX_NOACTIVATE` extended style flag that would prevent a popup from taking focus.
+pub const WIN32_WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 /// Convert a GPUI Windows `WindowKind::PopUp` style (`WS_OVERLAPPED` promoted by Win32 to
 /// `WS_CAPTION`) into a true borderless `WS_POPUP` style while preserving visibility and
@@ -344,11 +446,22 @@ pub const fn strip_popup_frame_style(style: u32) -> u32 {
         | WIN32_WS_POPUP
 }
 
+/// Ensure `WS_EX_NOACTIVATE` is cleared on a tray popup HWND so Windows delivers real
+/// foreground activation (`WM_ACTIVATE`) and blur-to-dismiss deactivation events.
+pub const fn strip_popup_noactivate_ex_style(ex_style: u32) -> u32 {
+    ex_style & !WIN32_WS_EX_NOACTIVATE
+}
+
 /// Returns `true` when an HWND's `GWL_EXSTYLE` matches GPUI's `WindowKind::PopUp` signature
 /// (`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`), distinguishing tray popups from the main window.
 pub const fn is_gpui_popup_ex_style(ex_style: u32) -> bool {
     let required = WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_TOPMOST;
     (ex_style & required) == required
+}
+
+/// Returns `true` when a Win32 window class name belongs to GPUI (`gpui-pre` or `gpui-fast`).
+pub fn is_gpui_window_class(class_name: &str) -> bool {
+    matches!(class_name, "Zed::Window" | "GpuiFast::Window")
 }
 
 /// Validate a screen-space client rect `(x, y, width, height)` for preserving exact popup
@@ -369,10 +482,153 @@ pub const fn popup_client_screen_rect(
     }
 }
 
+/// Grace period after opening a tray popup before outside-click / foreground-loss polling arms.
+///
+/// Prevents transient focus churn during window creation or the opening tray icon mouse click
+/// from dismissing the popup on its first frames.
+pub const POPUP_OUTSIDE_CLICK_GRACE: Duration = Duration::from_millis(140);
+
+/// Debounce window after a blur or outside-click dismissal so clicking the tray icon while its
+/// popup is open toggles it closed cleanly instead of immediately reopening it.
+pub const POPUP_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(320);
+
+/// Point-in-time snapshot of OS foreground and mouse state sampled while a tray popup is visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PopupFocusSample {
+    /// Current OS foreground HWND (`0` when none).
+    pub foreground_hwnd: isize,
+    /// This tray popup's own HWND (`0` when unknown).
+    pub popup_hwnd: isize,
+    /// Popup's current physical screen rect `(x, y, width, height)`.
+    pub popup_rect: Option<(i32, i32, i32, i32)>,
+    /// Current global cursor position in physical screen coordinates.
+    pub cursor_pos: Option<(i32, i32)>,
+    /// Whether any primary, secondary, or middle mouse button is currently held down globally.
+    pub any_mouse_down: bool,
+}
+
+/// Dismissal decision produced by [`PopupDismissTracker::evaluate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupDismissDecision {
+    /// Keep the popup open.
+    KeepOpen,
+    /// Dismiss because another window took foreground focus.
+    DismissForegroundLost,
+    /// Dismiss because a fresh mouse press occurred outside the popup's screen rectangle.
+    DismissOutsideClick,
+}
+
+/// Pure, deterministic state machine backing Windows outside-click and foreground-loss dismissal
+/// as defense-in-depth alongside GPUI's `observe_window_activation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PopupDismissTracker {
+    initialized: bool,
+    ever_foreground: bool,
+    initial_foreground_hwnd: isize,
+    prev_mouse_down: bool,
+    saw_mouse_released: bool,
+}
+
+impl PopupDismissTracker {
+    /// Construct a fresh tracker when a tray popup opens.
+    pub const fn new() -> Self {
+        Self {
+            initialized: false,
+            ever_foreground: false,
+            initial_foreground_hwnd: 0,
+            prev_mouse_down: false,
+            saw_mouse_released: false,
+        }
+    }
+
+    /// Returns `true` if this popup was ever observed as the OS foreground window.
+    pub const fn ever_foreground(&self) -> bool {
+        self.ever_foreground
+    }
+
+    /// Evaluate the latest OS foreground & mouse sample at `elapsed` since popup open.
+    pub fn evaluate(
+        &mut self,
+        elapsed: Duration,
+        sample: PopupFocusSample,
+    ) -> PopupDismissDecision {
+        if !self.initialized {
+            self.initialized = true;
+            self.prev_mouse_down = sample.any_mouse_down;
+            self.saw_mouse_released = !sample.any_mouse_down;
+            if sample.popup_hwnd != 0 && sample.foreground_hwnd == sample.popup_hwnd {
+                self.ever_foreground = true;
+                self.initial_foreground_hwnd = sample.popup_hwnd;
+            } else {
+                self.initial_foreground_hwnd = sample.foreground_hwnd;
+            }
+            return PopupDismissDecision::KeepOpen;
+        }
+
+        let fresh_mouse_down =
+            sample.any_mouse_down && !self.prev_mouse_down && self.saw_mouse_released;
+        if !sample.any_mouse_down {
+            self.saw_mouse_released = true;
+        }
+        self.prev_mouse_down = sample.any_mouse_down;
+
+        if sample.popup_hwnd != 0 && sample.foreground_hwnd == sample.popup_hwnd {
+            self.ever_foreground = true;
+        }
+
+        if elapsed < POPUP_OUTSIDE_CLICK_GRACE {
+            return PopupDismissDecision::KeepOpen;
+        }
+
+        if self.ever_foreground
+            && sample.popup_hwnd != 0
+            && sample.foreground_hwnd != sample.popup_hwnd
+        {
+            return PopupDismissDecision::DismissForegroundLost;
+        }
+
+        if !self.ever_foreground
+            && sample.foreground_hwnd != 0
+            && sample.foreground_hwnd != self.initial_foreground_hwnd
+            && sample.foreground_hwnd != sample.popup_hwnd
+        {
+            return PopupDismissDecision::DismissForegroundLost;
+        }
+
+        if fresh_mouse_down
+            && let (Some(cursor), Some(rect)) = (sample.cursor_pos, sample.popup_rect)
+            && !point_in_physical_rect(cursor, rect)
+        {
+            return PopupDismissDecision::DismissOutsideClick;
+        }
+
+        PopupDismissDecision::KeepOpen
+    }
+}
+
+/// Physical screen-space rectangle `(x, y, width, height)` in device pixels.
+pub type PhysicalRect = (i32, i32, i32, i32);
+
 /// Platform tray popup window configurator hook registered by `main.rs` on Windows.
 pub type PopupWindowConfigurator = fn();
 
+/// Platform hooks for Windows borderless tray popup styling, exact physical positioning,
+/// foreground activation, synchronous hide on dismiss, and focus/outside-click sampling.
+#[derive(Debug, Clone, Copy)]
+pub struct PopupPlatformHooks {
+    /// Strip `WS_CAPTION` / `WS_EX_NOACTIVATE` on the visible GPUI popup HWND, optionally snap
+    /// it to exact physical bounds `(x, y, width, height)`, and optionally bring it to the
+    /// foreground. Returns the configured popup HWND (`0` if none found).
+    pub configure_and_place: fn(Option<PhysicalRect>, bool) -> isize,
+    /// Synchronously hide a closing popup HWND (`ShowWindow(hwnd, SW_HIDE)`) before GPUI's
+    /// async `DestroyWindow` runs so rapid popover-to-menu handoffs never overlap or mis-target.
+    pub hide_hwnd: fn(isize),
+    /// Sample OS foreground window, popup screen rect, global cursor, and mouse button state.
+    pub sample_focus: fn(isize) -> PopupFocusSample,
+}
+
 static POPUP_WINDOW_CONFIGURATOR: RwLock<Option<PopupWindowConfigurator>> = RwLock::new(None);
+static POPUP_PLATFORM_HOOKS: RwLock<Option<PopupPlatformHooks>> = RwLock::new(None);
 
 /// Register the platform tray popup window style configurator (called once at startup in `main.rs`).
 pub fn register_popup_window_configurator(configurator: PopupWindowConfigurator) {
@@ -381,13 +637,59 @@ pub fn register_popup_window_configurator(configurator: PopupWindowConfigurator)
     }
 }
 
+/// Register the full Windows tray popup platform hooks (called once at startup in `main.rs`).
+pub fn register_popup_platform_hooks(hooks: PopupPlatformHooks) {
+    if let Ok(mut guard) = POPUP_PLATFORM_HOOKS.write() {
+        *guard = Some(hooks);
+    }
+}
+
 /// Apply the registered platform popup window style hook, if any (no-op on macOS/Linux/tests).
 pub fn configure_popup_window() {
+    let _ = configure_popup_window_with_bounds(None, false);
+}
+
+/// Configure the active tray popup HWND, snap it to `target_physical_rect` if provided, and
+/// optionally activate it into the OS foreground. Returns the popup HWND (`0` on non-Windows).
+pub fn configure_popup_window_with_bounds(
+    target_physical_rect: Option<(i32, i32, i32, i32)>,
+    activate: bool,
+) -> isize {
+    if let Ok(guard) = POPUP_PLATFORM_HOOKS.read()
+        && let Some(hooks) = *guard
+    {
+        return (hooks.configure_and_place)(target_physical_rect, activate);
+    }
     if let Ok(guard) = POPUP_WINDOW_CONFIGURATOR.read()
         && let Some(configurator) = *guard
     {
         configurator();
     }
+    0
+}
+
+/// Synchronously hide a closing popup HWND via the registered platform hook (no-op on non-Windows).
+pub fn hide_popup_window(popup_hwnd: isize) {
+    if popup_hwnd == 0 {
+        return;
+    }
+    if let Ok(guard) = POPUP_PLATFORM_HOOKS.read()
+        && let Some(hooks) = *guard
+    {
+        (hooks.hide_hwnd)(popup_hwnd);
+    }
+}
+
+/// Sample OS foreground and outside-click state for `popup_hwnd` (`None` on non-Windows / tests).
+pub fn sample_popup_focus(popup_hwnd: isize) -> Option<PopupFocusSample> {
+    if popup_hwnd == 0 {
+        return None;
+    }
+    POPUP_PLATFORM_HOOKS
+        .read()
+        .ok()
+        .and_then(|guard| *guard)
+        .map(|hooks| (hooks.sample_focus)(popup_hwnd))
 }
 
 // ---------------------------------------------------------------- Close-to-tray decision
@@ -1059,9 +1361,13 @@ struct StoredAdminKey {
 
 async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, String)> {
     let ep = Endpoint::for_runtime(&dirs.runtime);
-    let raw = zenpie_x::ipc::call(&ep, br#"{"cmd":"status"}"#)
-        .await
-        .ok()?;
+    let raw = tokio::time::timeout(
+        Duration::from_secs(3),
+        zenpie_x::ipc::call(&ep, br#"{"cmd":"status"}"#),
+    )
+    .await
+    .ok()?
+    .ok()?;
     let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
     let ok = val.get("ok")?;
     let admin_addr = ok.get("admin_addr")?.as_str()?;
@@ -1372,21 +1678,14 @@ fn find_daemon_binary(dirs: &Dirs) -> Option<std::path::PathBuf> {
 }
 
 async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {
-    let ep = Endpoint::for_runtime(&dirs.runtime);
-    let _ = zenpie_x::ipc::call(&ep, br#"{"cmd":"stop"}"#)
-        .await
-        .map_err(|e| format!("停止本地服务失败：{e}"))?;
-    let started = tokio::time::Instant::now();
-    while started.elapsed() < Duration::from_secs(6) {
-        if zenpie_x::ipc::call(&ep, br#"{"cmd":"status"}"#)
-            .await
-            .is_err()
-        {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(120)).await;
-    }
-    Ok(())
+    crate::daemonctl::stop_running_daemon(
+        &dirs.runtime,
+        find_daemon_binary(dirs).as_deref(),
+        Duration::from_secs(6),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("停止本地服务失败：{e}"))
 }
 
 /// Spawn a lightweight background thread that keeps [`TrayStore`] live via gateway SSE even when
@@ -1940,6 +2239,7 @@ mod tests {
             anchor_rect: RectF::new(1820.0, 1032.0, 32.0, 48.0),
             work_area: work,
             edge: infer_anchor_edge(RectF::new(1820.0, 1032.0, 32.0, 48.0), work, false),
+            scale_factor: 1.0,
             display_id_raw: None,
         };
         assert_eq!(anchor.edge, PopoverAnchorEdge::Bottom);
@@ -1951,12 +2251,110 @@ mod tests {
         let placed = compute_popover_placement(&anchor, 420.0);
         assert_eq!(placed.bounds.width, POPOVER_WIDTH);
         assert_eq!(placed.bounds.height, 420.0);
-        // Clamped away from right edge with POPOVER_SCREEN_MARGIN
+        // Clamped away from right edge with POPOVER_SCREEN_MARGIN when icon is near screen edge
         assert_eq!(placed.bounds.right(), work.right() - POPOVER_SCREEN_MARGIN);
         // Sits exactly 6px above bottom work area
         assert_eq!(placed.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
         assert!(placed.bounds.x >= work.x);
         assert!(placed.bounds.y >= work.y);
+    }
+
+    #[test]
+    fn left_aligns_popover_and_quick_menu_directly_above_tray_icon() {
+        let work = RectF::new(0.0, 0.0, 1920.0, 1032.0);
+        // Tray icon has enough horizontal room to its right for left-alignment without clipping.
+        let icon = RectF::new(1280.0, 1036.0, 32.0, 40.0);
+        let anchor = TrayAnchor {
+            anchor_rect: icon,
+            work_area: work,
+            edge: infer_anchor_edge(icon, work, false),
+            scale_factor: 1.0,
+            display_id_raw: None,
+        };
+        assert_eq!(anchor.edge, PopoverAnchorEdge::Bottom);
+
+        let popover = compute_popover_placement(&anchor, 320.0);
+        assert_eq!(popover.bounds.x, icon.x);
+        assert_eq!(popover.bounds.width, POPOVER_WIDTH);
+        assert_eq!(popover.bounds.height, 320.0);
+        assert_eq!(popover.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
+
+        let qmenu = compute_quick_menu_placement(&anchor, 252.0);
+        assert_eq!(qmenu.bounds.x, icon.x);
+        assert_eq!(qmenu.bounds.width, QUICK_MENU_WIDTH);
+        assert_eq!(qmenu.bounds.height, 252.0);
+        assert_eq!(qmenu.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
+
+        // Icon inside Windows 11 overflow flyout above the taskbar: sits 6px above the icon top.
+        let overflow_icon = RectF::new(1360.0, 940.0, 32.0, 32.0);
+        let overflow_anchor = TrayAnchor {
+            anchor_rect: overflow_icon,
+            work_area: work,
+            edge: infer_anchor_edge(overflow_icon, work, false),
+            scale_factor: 1.0,
+            display_id_raw: None,
+        };
+        let overflow_placed = compute_popover_placement(&overflow_anchor, 300.0);
+        assert_eq!(overflow_placed.bounds.x, overflow_icon.x);
+        assert_eq!(
+            overflow_placed.bounds.bottom(),
+            overflow_icon.y - POPOVER_EDGE_GAP
+        );
+    }
+
+    #[test]
+    fn hidpi_physical_logical_roundtrip_and_clamping() {
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let phys_work = (0.0, 0.0, 2560.0, 1368.0);
+            let phys_icon = (1500.0, 1374.0, 48.0, 48.0);
+            let work = physical_rect_to_logical(phys_work, scale);
+            let icon = physical_rect_to_logical(phys_icon, scale);
+            let anchor = TrayAnchor {
+                anchor_rect: icon,
+                work_area: work,
+                edge: infer_anchor_edge(icon, work, false),
+                scale_factor: scale,
+                display_id_raw: None,
+            };
+            let placed = compute_popover_placement(&anchor, 300.0);
+            let (px_x, px_y, px_w, px_h) = logical_rect_to_physical(placed.bounds, scale);
+            assert!(px_x >= 0);
+            assert!(px_y >= 0);
+            assert!(px_x + px_w <= 2560, "scale {scale} overflowed right edge");
+            assert!(px_y + px_h <= 1368, "scale {scale} overlapped taskbar");
+            if icon.x + POPOVER_WIDTH <= work.right() - POPOVER_SCREEN_MARGIN {
+                assert!(
+                    (px_x - 1500).abs() <= 1,
+                    "scale {scale}: expected left edge near 1500, got {px_x}"
+                );
+            }
+        }
+
+        // Invalid scales safely fall back to 1.0.
+        assert_eq!(normalize_scale_factor(0.0), 1.0);
+        assert_eq!(normalize_scale_factor(-2.0), 1.0);
+        assert_eq!(normalize_scale_factor(f32::NAN), 1.0);
+        assert_eq!(normalize_scale_factor(1.5), 1.5);
+    }
+
+    #[test]
+    fn reconciles_valid_and_stale_tray_icon_rects_with_cursor() {
+        // Authentic tray icon rect near click cursor is preserved verbatim.
+        let valid = reconcile_tray_icon_rect(
+            Some((1800.0, 1040.0, 36.0, 36.0)),
+            Some((1818.0, 1058.0)),
+            1.5,
+        );
+        assert_eq!(valid, Some((1800.0, 1040.0, 36.0, 36.0)));
+
+        // Corrupt/stale (0, 0) rect far from cursor falls back to cursor-centered logical 24x24.
+        let stale =
+            reconcile_tray_icon_rect(Some((0.0, 0.0, 32.0, 32.0)), Some((1800.0, 1050.0)), 1.5);
+        assert_eq!(stale, Some((1782.0, 1032.0, 36.0, 36.0)));
+
+        // Missing icon rect falls back to cursor.
+        let cursor_only = reconcile_tray_icon_rect(None, Some((1000.0, 900.0)), 1.0);
+        assert_eq!(cursor_only, Some((988.0, 888.0, 24.0, 24.0)));
     }
 
     #[test]
@@ -1972,6 +2370,7 @@ mod tests {
             anchor_rect,
             work_area: work,
             edge,
+            scale_factor: 2.0,
             display_id_raw: None,
         };
         let placed = compute_popover_placement(&anchor, 440.0);
@@ -1990,6 +2389,7 @@ mod tests {
             anchor_rect: RectF::new(-395.0, 360.0, 24.0, 40.0),
             work_area: work,
             edge: PopoverAnchorEdge::Bottom,
+            scale_factor: 1.5,
             display_id_raw: Some(42),
         };
         let placed = compute_popover_placement(&anchor, 520.0);
@@ -2148,6 +2548,7 @@ mod tests {
             anchor_rect: RectF::new(1820.0, 1032.0, 32.0, 48.0),
             work_area: work,
             edge: PopoverAnchorEdge::Bottom,
+            scale_factor: 1.0,
             display_id_raw: None,
         };
         let placed = compute_quick_menu_placement(&anchor, 286.0);
@@ -2284,5 +2685,176 @@ mod tests {
         );
         assert_eq!(popup_client_screen_rect((100, 100), (0, 400)), None);
         assert_eq!(popup_client_screen_rect((100, 100), (400, -1)), None);
+
+        let ex_with_noact = WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_TOPMOST | WIN32_WS_EX_NOACTIVATE;
+        let ex_clean = strip_popup_noactivate_ex_style(ex_with_noact);
+        assert_eq!(ex_clean & WIN32_WS_EX_NOACTIVATE, 0);
+        assert!(is_gpui_popup_ex_style(ex_clean));
+
+        assert!(is_gpui_window_class("Zed::Window"));
+        assert!(is_gpui_window_class("GpuiFast::Window"));
+        assert!(!is_gpui_window_class("Shell_TrayWnd"));
+
+        assert!(point_in_physical_rect((100, 200), (100, 200, 440, 320)));
+        assert!(point_in_physical_rect((539, 519), (100, 200, 440, 320)));
+        assert!(!point_in_physical_rect((540, 200), (100, 200, 440, 320)));
+        assert!(!point_in_physical_rect((99, 200), (100, 200, 440, 320)));
+    }
+
+    #[test]
+    fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
+        let popup_rect = Some((1000, 600, 440, 340));
+        let popup_hwnd = 0x1111;
+        let other_hwnd = 0x2222;
+        let third_hwnd = 0x3333;
+
+        // Case 1: Popup cleanly takes foreground; inside clicks stay open, losing focus dismisses.
+        let mut t1 = PopupDismissTracker::new();
+        assert_eq!(
+            t1.evaluate(
+                Duration::ZERO,
+                PopupFocusSample {
+                    foreground_hwnd: popup_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((1100, 960)),
+                    any_mouse_down: false,
+                }
+            ),
+            PopupDismissDecision::KeepOpen
+        );
+        assert!(t1.ever_foreground());
+        // Click INSIDE the popup keeps it open.
+        assert_eq!(
+            t1.evaluate(
+                POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(20),
+                PopupFocusSample {
+                    foreground_hwnd: popup_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((1200, 750)),
+                    any_mouse_down: true,
+                }
+            ),
+            PopupDismissDecision::KeepOpen
+        );
+        // Another window takes foreground -> immediate dismissal.
+        assert_eq!(
+            t1.evaluate(
+                POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(60),
+                PopupFocusSample {
+                    foreground_hwnd: other_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((200, 200)),
+                    any_mouse_down: false,
+                }
+            ),
+            PopupDismissDecision::DismissForegroundLost
+        );
+
+        // Case 2: Windows foreground lock prevented activation (`ever_foreground == false`).
+        // A held mouse button at open must NOT dismiss until released and freshly pressed outside.
+        let mut t2 = PopupDismissTracker::new();
+        assert_eq!(
+            t2.evaluate(
+                Duration::ZERO,
+                PopupFocusSample {
+                    foreground_hwnd: other_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((1100, 960)),
+                    any_mouse_down: true,
+                }
+            ),
+            PopupDismissDecision::KeepOpen
+        );
+        assert!(!t2.ever_foreground());
+        // Still holding initial button after grace -> KeepOpen.
+        assert_eq!(
+            t2.evaluate(
+                POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(10),
+                PopupFocusSample {
+                    foreground_hwnd: other_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((1100, 960)),
+                    any_mouse_down: true,
+                }
+            ),
+            PopupDismissDecision::KeepOpen
+        );
+        // Button released -> armed for next press.
+        assert_eq!(
+            t2.evaluate(
+                POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(40),
+                PopupFocusSample {
+                    foreground_hwnd: other_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((500, 500)),
+                    any_mouse_down: false,
+                }
+            ),
+            PopupDismissDecision::KeepOpen
+        );
+        // Fresh click OUTSIDE popup rect (even though foreground HWND didn't change!) -> dismisses!
+        assert_eq!(
+            t2.evaluate(
+                POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(80),
+                PopupFocusSample {
+                    foreground_hwnd: other_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((500, 500)),
+                    any_mouse_down: true,
+                }
+            ),
+            PopupDismissDecision::DismissOutsideClick
+        );
+
+        // Case 3: Never foreground, then user switches windows via Alt+Tab / Start menu -> dismisses!
+        let mut t3 = PopupDismissTracker::new();
+        assert_eq!(
+            t3.evaluate(
+                Duration::ZERO,
+                PopupFocusSample {
+                    foreground_hwnd: other_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((1100, 960)),
+                    any_mouse_down: false,
+                }
+            ),
+            PopupDismissDecision::KeepOpen
+        );
+        // Transient switch during grace window is ignored.
+        assert_eq!(
+            t3.evaluate(
+                Duration::from_millis(50),
+                PopupFocusSample {
+                    foreground_hwnd: third_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((1100, 960)),
+                    any_mouse_down: false,
+                }
+            ),
+            PopupDismissDecision::KeepOpen
+        );
+        // After grace window, changed foreground HWND dismisses cleanly.
+        assert_eq!(
+            t3.evaluate(
+                POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(10),
+                PopupFocusSample {
+                    foreground_hwnd: third_hwnd,
+                    popup_hwnd,
+                    popup_rect,
+                    cursor_pos: Some((1100, 960)),
+                    any_mouse_down: false,
+                }
+            ),
+            PopupDismissDecision::DismissForegroundLost
+        );
     }
 }
