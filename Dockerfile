@@ -5,7 +5,7 @@
 
 FROM rust:1-slim-bookworm AS builder
 
-ARG RUST_TOOLCHAIN=1.100.1
+ARG RUST_TOOLCHAIN=nightly
 WORKDIR /src
 
 # ADR-0012：zenpie-host / zenpie-core 保持零 C 编译；zenpied 仅在入口经审计白名单编译 mimalloc（libmimalloc-sys），

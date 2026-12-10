@@ -10,7 +10,7 @@
 
 ## 跑法
 
-需要 rustup（仓库的 `rust-toolchain.toml` 固定 1.100.1）与 `wasm32-unknown-unknown` 目标：
+需要 rustup（仓库的 `rust-toolchain.toml` 指定 `nightly` 渠道）与 `wasm32-unknown-unknown` 目标：
 
 ```bash
 rustup target add wasm32-unknown-unknown

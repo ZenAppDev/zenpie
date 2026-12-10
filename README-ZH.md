@@ -99,7 +99,7 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ### 本地运行
 
-通过 `rustup` 安装 Rust。仓库已固定工具链版本和测试夹具使用的 Wasm 目标。构建桌面端前，先准备当前系统所需的图形工具链。[工具链配置](rust-toolchain.toml) · [平台依赖](docs/guides/dev-environment.md)
+通过 `rustup` 安装 Rust。仓库已固定工具链渠道（`nightly`）和测试夹具使用的 Wasm 目标。构建桌面端前，先准备当前系统所需的图形工具链。[工具链配置](rust-toolchain.toml) · [平台依赖](docs/guides/dev-environment.md)
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git

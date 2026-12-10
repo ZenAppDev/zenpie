@@ -99,7 +99,7 @@ Core built-in hubs work with zero plugins installed ([ADR-0014](docs/adr/0014-Sh
 
 ### Run locally
 
-Install Rust through `rustup`. The repository pins the toolchain and the Wasm target used by test fixtures. For desktop builds, set up the graphics toolchain for your OS first. [Toolchain](rust-toolchain.toml) · [Platform setup](docs/guides/dev-environment.md)
+Install Rust through `rustup`. The repository pins the `nightly` toolchain channel and the Wasm target used by test fixtures. For desktop builds, set up the graphics toolchain for your OS first. [Toolchain](rust-toolchain.toml) · [Platform setup](docs/guides/dev-environment.md)
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git

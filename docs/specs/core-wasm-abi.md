@@ -26,7 +26,7 @@ ADR-0002 定案用 `wasmi` 执行 Core Wasm（`wasm32-unknown-unknown`），并�
 ## 1. 模块形态
 
 - **编译目标**：`wasm32-unknown-unknown`，产物为单个 Core Wasm 模块 `plugin.wasm`。
-- **特性基线**：以仓库固定工具链（`rust-toolchain.toml`）下该目标的默认特性为准；宿主 `wasmi::Config` 不开启 `simd` 与 `memory64`，越界特性在 `Module::new` 校验阶段直接拒绝。实测 Rust 1.100.1 默认产物可直接通过校验（见实测报告）。
+- **特性基线**：以仓库工具链（`rust-toolchain.toml`，`nightly` 渠道）下该目标的默认特性为准；宿主 `wasmi::Config` 不开启 `simd` 与 `memory64`，越界特性在 `Module::new` 校验阶段直接拒绝。实测 Rust 1.100.1 默认产物可直接通过校验（见实测报告）。
 - **只允许函数导入**：不得导入 memory / table / global。
 - **禁止 `start` 段**：实例化不得执行任何插件代码；初始化逻辑放在第一次导出调用里（SDK 惰性完成）。
 - **必须导出**：
