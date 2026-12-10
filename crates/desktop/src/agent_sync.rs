@@ -4,7 +4,7 @@
 //! - 嵌套结构：`{"scope": "global", "gateway": {"base_url", "api_key"?, "models": [...]}, "rules"?, "skills"?}`；
 //! - 每个 Agent 独立签发并复用 1 把绑定 `agent` 的网关 API Key（优先存系统安全存储，不可用时回退
 //!   `<data-dir>/desktop-agent-keys.json` `0600` 文件，遵循 ADR-0005），反复点击「预览 Diff」绝不重复签发；
-//! - 模型列表优先读取运行中网关的 `GET /v1/models`（自动覆盖任意路由插件、Key 作用域与联邦节点模型），
+//! - 模型列表优先读取运行中网关的 `GET /v1/models`（自动覆盖任意路由插件、Key 作用域与远程节点模型），
 //!   并结合活跃 `router` 插件的 `default_route` 置顶排序及离线回退；
 //! - 自动读取 `<config-dir>/AGENTS.md`（即 `~/.zenpie/config/AGENTS.md`）作为全局受管规则 `rules`；
 //! - 静态技能统一以 `id`（合法目录名）作为 `skills[].name` 交给 Agent 插件落盘，避免展示名含空格被执行器拒收。
@@ -89,6 +89,9 @@ pub struct AgentSyncPolicy {
     /// 该 Agent 独立指定的默认模型（`None` 跟随网关 `router-core` 的 `default_route`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// 该 Agent 独立指定的备用模型（主模型限流或不可用时的首选回退模型）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_model: Option<String>,
     /// 该 Agent 独立指定的默认思考强度（`None` 跟随网关 `model_policy` 或模型默认）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -103,7 +106,18 @@ impl Default for AgentSyncPolicy {
             sync_skills: true,
             sync_rules: true,
             default_model: None,
+            backup_model: None,
             reasoning_effort: None,
+        }
+    }
+}
+
+impl AgentSyncPolicy {
+    /// 首次探测到尚未配置的本机 Agent 时采用的默认策略（`Private` / 不接管，遵守 `PRODUCT.md:24` 与 `DESIGN.md` Convention #9）。
+    pub fn default_private() -> Self {
+        Self {
+            mode: AgentOwnershipMode::Private,
+            ..Self::default()
         }
     }
 }
@@ -857,7 +871,7 @@ pub(crate) fn is_provider_entry_configured(
 /// - 若 `router_settings` 声明了 `default_route`，仅当其仍存在于活跃模型列表（或离线回退列表）时将其置顶
 ///   （绝不把已被停用的 `default_route` 重新塞回 `gateway.models`）；
 /// - 自动剔除指向已有本地路由组名的冗余短别名（如 `aliases.default -> MiniMax-M4`、`aliases.minimax -> MiniMax-M4`），
-///   避免把网关侧兼容别名当作假模型污染 Agent 模型选择器；指向远端联邦节点（`<peer_id>/<model>`）或独立目标的别名仍原样保留；
+///   避免把网关侧兼容别名当作假模型污染 Agent 模型选择器；指向远程节点（`<peer_id>/<model>`）或独立目标的别名仍原样保留；
 /// - 当 `/v1/models` 为空时，自动回退读取 `routes[].name`、非冗余 `aliases` 键与 `models[]`。
 pub fn merge_gateway_models(
     live_models: &[String],
@@ -995,7 +1009,7 @@ pub fn apply_agent_default_model(
 
 /// 聚合可供桌面端「Agent 接入」选择的 ZenPie 模型列表，返回 `(网关默认模型, 去重有序候选模型列表)`。
 ///
-/// 排序优先级：`router-core` 的 `default_route` > 活跃 `routes[].name` > 非冗余别名（如对等联邦节点别名）
+/// 排序优先级：`router-core` 的 `default_route` > 活跃 `routes[].name` > 非冗余别名（如远程节点别名）
 /// > 已配置供应商目录中已启用的模型；严格剔除已停用模型、未配置供应商对应的陈旧路由以及指向本机既有路由的冗余别名。
 pub fn available_agent_models(
     router_settings: &Value,
@@ -1777,8 +1791,41 @@ pub async fn plan_agent_sync_with_store(
     .await
 }
 
-/// 带完整 [`AgentSyncPolicy`] 的端到端 `plan-sync`（生产路径：自动解析当前用户主目录用于检测受管/私有技能）。
-pub async fn plan_agent_sync_with_policy(
+/// `plan-sync` 失败分类：显式区分外部手改漂移（`Drift`）与常规错误，便于桌面端弹出逐文件跳过/覆盖引导。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanSyncError {
+    /// 目标受管文件被外部手工修改，暂停自动覆盖。
+    Drift {
+        /// 发生漂移的虚拟路径（如 `~/.claude/CLAUDE.md`）。
+        path: String,
+        /// 面向用户的事实说明。
+        message: String,
+    },
+    /// 其他错误（插件未就绪、权限不足、IO 错误等）。
+    Other(String),
+}
+
+impl PlanSyncError {
+    /// 转为平面错误文案。
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Drift { message, .. } | Self::Other(message) => message,
+        }
+    }
+}
+
+fn classify_host_plan_error(err: zenpie_agent::HostError) -> PlanSyncError {
+    match err {
+        zenpie_agent::HostError::Sync(zenpie_agent::SyncError::Drift(path)) => {
+            let message = format!("{path} 已被手动修改，已暂停自动覆盖");
+            PlanSyncError::Drift { path, message }
+        }
+        other => PlanSyncError::Other(format_host_plan_error(other)),
+    }
+}
+
+/// 带完整 [`AgentSyncPolicy`] 的端到端 `plan-sync`，保留结构化 `Drift` 错误分支供桌面端展示漂移决策。
+pub async fn plan_agent_sync_with_policy_outcome(
     admin: &AdminClient,
     host: &LocalHost,
     config_dir: &Path,
@@ -1786,11 +1833,11 @@ pub async fn plan_agent_sync_with_policy(
     inference_url: &str,
     plugin_id: &str,
     policy: &AgentSyncPolicy,
-) -> Result<Preview, String> {
+) -> Result<Preview, PlanSyncError> {
     let store = AgentKeyStore::in_data_dir(data_dir);
     let home = zenpie_x::dirs::home_dir();
     let os_config = home.as_deref().map(default_os_config_dir);
-    plan_agent_sync_with_store_policy(
+    plan_agent_sync_with_store_policy_outcome(
         admin,
         host,
         config_dir,
@@ -1802,6 +1849,29 @@ pub async fn plan_agent_sync_with_policy(
         os_config.as_deref(),
     )
     .await
+}
+
+/// 带完整 [`AgentSyncPolicy`] 的端到端 `plan-sync`（生产路径：自动解析当前用户主目录用于检测受管/私有技能）。
+pub async fn plan_agent_sync_with_policy(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+) -> Result<Preview, String> {
+    plan_agent_sync_with_policy_outcome(
+        admin,
+        host,
+        config_dir,
+        data_dir,
+        inference_url,
+        plugin_id,
+        policy,
+    )
+    .await
+    .map_err(PlanSyncError::into_message)
 }
 
 /// Zed 同步落盘后需同步到平台系统钥匙串的凭据动作。
@@ -1934,15 +2004,46 @@ pub async fn plan_agent_sync_with_store_policy(
     user_home: Option<&Path>,
     os_config_dir: Option<&Path>,
 ) -> Result<Preview, String> {
+    plan_agent_sync_with_store_policy_outcome(
+        admin,
+        host,
+        config_dir,
+        store,
+        inference_url,
+        plugin_id,
+        policy,
+        user_home,
+        os_config_dir,
+    )
+    .await
+    .map_err(PlanSyncError::into_message)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn plan_agent_sync_with_store_policy_outcome(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    store: &AgentKeyStore,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+    user_home: Option<&Path>,
+    os_config_dir: Option<&Path>,
+) -> Result<Preview, PlanSyncError> {
     if policy.mode == AgentOwnershipMode::Private {
-        return Err(format!(
+        return Err(PlanSyncError::Other(format!(
             "{plugin_id} 当前为「不接管」模式，不会写入其配置（可切换为「合并接管 / 完全接管」，或点击「预览解绑」撤回旧条目）"
-        ));
+        )));
     }
 
     let agent_id = resolve_agent_id(host, plugin_id).await;
     let api_key = if policy.sync_models || policy.sync_mcp {
-        Some(ensure_agent_api_key(admin, store, &agent_id).await?)
+        Some(
+            ensure_agent_api_key(admin, store, &agent_id)
+                .await
+                .map_err(PlanSyncError::Other)?,
+        )
     } else {
         None
     };
@@ -1966,7 +2067,23 @@ pub async fn plan_agent_sync_with_store_policy(
             router_settings.as_ref(),
             provider_models.as_ref(),
         );
-        let ordered = apply_agent_default_model(merged, policy.default_model.as_deref());
+        let mut ordered = apply_agent_default_model(merged, policy.default_model.as_deref());
+        if let Some(backup) = policy
+            .backup_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && ordered.first().map(String::as_str) != Some(backup)
+        {
+            if let Some(pos) = ordered.iter().position(|m| m == backup) {
+                let item = ordered.remove(pos);
+                let insert_at = usize::from(!ordered.is_empty());
+                ordered.insert(insert_at, item);
+            } else {
+                let insert_at = usize::from(!ordered.is_empty());
+                ordered.insert(insert_at, backup.to_string());
+            }
+        }
         let live_detailed = live_detailed_res.unwrap_or_default();
         let details = build_agent_model_details(
             &ordered,
@@ -1994,7 +2111,7 @@ pub async fn plan_agent_sync_with_store_policy(
     };
 
     let rules = if policy.sync_rules {
-        read_global_rules(config_dir)?
+        read_global_rules(config_dir).map_err(PlanSyncError::Other)?
     } else {
         None
     };
@@ -2004,7 +2121,7 @@ pub async fn plan_agent_sync_with_store_policy(
             let index = host
                 .call_skills("list-index", json!({"scope": {"agent": agent_id}}))
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| PlanSyncError::Other(e.to_string()))?;
             extract_static_skills(&index)
         } else {
             Vec::new()
@@ -2057,7 +2174,7 @@ pub async fn plan_agent_sync_with_store_policy(
     );
     host.plan_sync(plugin_id, &agent_id, input)
         .await
-        .map_err(format_host_plan_error)
+        .map_err(classify_host_plan_error)
 }
 
 #[cfg(test)]
@@ -2286,8 +2403,13 @@ mod tests {
             sync_skills: true,
             sync_rules: false,
             default_model: Some("claude-sonnet-4".into()),
+            backup_model: Some("gpt-5.4".into()),
             reasoning_effort: Some("high".into()),
         };
+        assert_eq!(
+            AgentSyncPolicy::default_private().mode,
+            AgentOwnershipMode::Private
+        );
         let saved = save_agent_sync_policy(dir.path(), "agent-opencode", policy.clone())
             .expect("save policy");
         assert_eq!(saved.get("agent-opencode"), Some(&policy));

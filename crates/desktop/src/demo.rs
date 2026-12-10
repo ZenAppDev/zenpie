@@ -9,17 +9,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use zenpie_agent::{FileChange, Preview};
+use zenpie_agent::{FileChange, Preview, skills_discovery};
 use zenpie_api::{
-    Assignment, KeyPoolSpec, LoadMode, McpConfigDto, McpServerAuthHeaderInfo, McpServerInfo,
-    ModelPolicyDto, NetworkZone, PoolKeyStatus, PoolStatus, ProtocolCapabilities, ProtocolConfig,
-    ProtocolLossyMode, ProtocolPair, ProtocolStatus, ProviderCapabilityInfo,
-    ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit, ProviderModelsEntry,
-    ProviderModelsResponse, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot,
-    ProviderQuotaStatus, ProviderQuotaWindow, RequestTrace, RouteDecisionTrace, RouterCandidateDto,
-    RouterConfigDto, RouterRouteDto, SearchConfigDto, SearchSourceDto, Status as GatewayStatus,
-    Targets, TraceHop,
+    ActionSpec, Assignment, CapabilityDiff, ConfigSchema, FieldKind, FieldSpec, InferenceModelItem,
+    KeyPoolSpec, KeySummary, LoadMode, LogEntry, LogFileInfo, McpConfigDto,
+    McpServerAuthHeaderInfo, McpServerInfo, ModelPolicyDto, ModelProviderOrigin, NetworkConfigDto,
+    NetworkZone, PeerHealth, PeerInfo, PluginUiDescribe, PluginUpdateDiff, PoolKeyStatus,
+    PoolStatus, ProtocolCapabilities, ProtocolConfig, ProtocolLossyMode, ProtocolPair,
+    ProtocolStatus, ProviderCapabilityInfo, ProviderModelFetchStatus, ProviderModelItem,
+    ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
+    RegistryEntryInfo, RegistrySlot, RequestTrace, RouteDecisionTrace, RouterCandidateDto,
+    RouterConfigDto, RouterRouteDto, SearchConfigDto, SearchSourceDto, SelectOption,
+    Status as GatewayStatus, StatusItem, StatusTone as DeclStatusTone, StatusView, StorageStats,
+    SyncConfigDto, SyncConflictItem, SyncStatus, Targets, TraceHop, ZoneProfile, mcp_registry,
 };
 
 use crate::agent_sync::{
@@ -28,6 +33,10 @@ use crate::agent_sync::{
 use crate::diff_util::{PreviewDiff, diff_preview};
 use crate::federation::{TraceRow, trace_row};
 use crate::matrix::{Capability, MatrixRow};
+use crate::plugins::{
+    ApprovalDialogModel, CatalogPluginRow, ExclusiveSlotRow, InstalledPluginRow,
+    LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
+};
 use crate::session::{LiveAgentRow, LiveOverview};
 
 /// 默认 TPS 滑动统计窗口（60 秒）。
@@ -538,6 +547,48 @@ pub struct DemoDataset {
     pub traces: Vec<RequestTrace>,
     /// 能力资格判定引擎。
     pub eligibility: CapabilityEligibility,
+    /// `/v1/models` 详细模型清单（含远程节点归属模型如 `hk-gpu/deepseek-r1`）。
+    pub detailed_models: Vec<InferenceModelItem>,
+    /// `provider-std` 自定义实例演示配置（供自定义供应商 CRUD 演示）。
+    pub provider_std_settings: serde_json::Value,
+    /// 演示模式 MCP 官方注册表检索夹具。
+    pub demo_mcp_registry: Vec<mcp_registry::Listing>,
+    /// 演示模式 skills.sh 搜索夹具。
+    pub demo_skills_search: Vec<skills_discovery::SearchHit>,
+    /// 演示模式 `SKILL.md` 只读审阅夹具（用于本地/GitHub Skill 导入审核流程）。
+    pub demo_sample_skill_review: Option<Arc<skills_discovery::Review>>,
+    /// 已安装插件与独占槽位快照（系统抽屉 · 插件管理）。
+    pub local_plugins: LocalPluginsSnapshot,
+    /// 远端插件目录快照（系统抽屉 · 插件管理）。
+    pub remote_catalog: RemoteCatalogSnapshot,
+    /// Stage 0 权限 Diff 审批示例模型（点击安装/升级演示项时按需触发）。
+    pub sample_approval: Option<ApprovalDialogModel>,
+    /// `zenpie-decl 1.1` 第三方插件声明式配置与状态视图夹具。
+    pub demo_plugin_ui: BTreeMap<String, (PluginUiDescribe, Option<StatusView>)>,
+    /// 远程节点清单（系统抽屉 · 远程节点）。
+    pub peers: Vec<PeerInfo>,
+    /// 推理面 API Key 清单。
+    pub api_keys: Vec<KeySummary>,
+    /// 管理面 Admin Key 清单。
+    pub admin_keys: Vec<KeySummary>,
+    /// 安全域访问策略清单。
+    pub zone_profiles: Vec<ZoneProfile>,
+    /// 诊断日志文件列表。
+    pub log_files: Vec<LogFileInfo>,
+    /// 实时网关日志条目。
+    pub logs: Vec<LogEntry>,
+    /// 存储空间统计。
+    pub storage: Option<StorageStats>,
+    /// 网络与代理配置。
+    pub network_config: NetworkConfigDto,
+    /// 跨设备 Git 同步状态（含远端/本机领先与冲突夹具）。
+    pub sync_status: SyncStatus,
+    /// 演示模式同步 SSH 公钥夹具。
+    pub demo_sync_ssh_pubkey: Option<String>,
+    /// 演示模式跨设备 JSON 快照导出内容。
+    pub demo_sync_snapshot_json: String,
+    /// 演示模式模拟受管文件外部漂移（Drift）路径表（`plugin_id -> 虚拟路径`）。
+    pub demo_drift_paths: BTreeMap<String, String>,
 }
 
 impl DemoDataset {
@@ -584,6 +635,27 @@ impl DemoDataset {
             router_config: RouterConfigDto::default(),
             traces: Vec::new(),
             eligibility: CapabilityEligibility::default(),
+            detailed_models: Vec::new(),
+            provider_std_settings: serde_json::json!({ "instances": [] }),
+            demo_mcp_registry: Vec::new(),
+            demo_skills_search: Vec::new(),
+            demo_sample_skill_review: None,
+            local_plugins: LocalPluginsSnapshot::default(),
+            remote_catalog: RemoteCatalogSnapshot::default(),
+            sample_approval: None,
+            demo_plugin_ui: BTreeMap::new(),
+            peers: Vec::new(),
+            api_keys: Vec::new(),
+            admin_keys: Vec::new(),
+            zone_profiles: Vec::new(),
+            log_files: Vec::new(),
+            logs: Vec::new(),
+            storage: None,
+            network_config: NetworkConfigDto::default(),
+            sync_status: SyncStatus::default(),
+            demo_sync_ssh_pubkey: None,
+            demo_sync_snapshot_json: String::new(),
+            demo_drift_paths: BTreeMap::new(),
         }
     }
 
@@ -805,6 +877,27 @@ impl DemoDataset {
             },
             traces: vec![trace],
             eligibility: CapabilityEligibility::default(),
+            detailed_models: Vec::new(),
+            provider_std_settings: serde_json::json!({ "instances": [] }),
+            demo_mcp_registry: Vec::new(),
+            demo_skills_search: Vec::new(),
+            demo_sample_skill_review: None,
+            local_plugins: LocalPluginsSnapshot::default(),
+            remote_catalog: RemoteCatalogSnapshot::default(),
+            sample_approval: None,
+            demo_plugin_ui: BTreeMap::new(),
+            peers: Vec::new(),
+            api_keys: Vec::new(),
+            admin_keys: Vec::new(),
+            zone_profiles: Vec::new(),
+            log_files: Vec::new(),
+            logs: Vec::new(),
+            storage: None,
+            network_config: NetworkConfigDto::default(),
+            sync_status: SyncStatus::default(),
+            demo_sync_ssh_pubkey: None,
+            demo_sync_snapshot_json: String::new(),
+            demo_drift_paths: BTreeMap::new(),
         }
     }
 
@@ -994,6 +1087,7 @@ fn build_normal_dataset() -> DemoDataset {
             policy: AgentSyncPolicy {
                 mode: AgentOwnershipMode::Merge,
                 default_model: Some("claude-sonnet-4-6".into()),
+                backup_model: Some("gpt-5.4".into()),
                 reasoning_effort: Some("medium".into()),
                 ..AgentSyncPolicy::default()
             },
@@ -1023,6 +1117,7 @@ fn build_normal_dataset() -> DemoDataset {
             policy: AgentSyncPolicy {
                 mode: AgentOwnershipMode::FullTakeover,
                 default_model: Some("claude-opus-4-6".into()),
+                backup_model: Some("claude-sonnet-4-6".into()),
                 reasoning_effort: Some("high".into()),
                 ..AgentSyncPolicy::default()
             },
@@ -1133,6 +1228,7 @@ fn build_normal_dataset() -> DemoDataset {
                 sync_skills: false,
                 sync_rules: false,
                 default_model: None,
+                backup_model: None,
                 reasoning_effort: None,
             },
             config_path: Some("$CONFIG_DIR/dsh/config.toml".into()),
@@ -1197,6 +1293,17 @@ fn build_normal_dataset() -> DemoDataset {
             default_base_url: Some("https://api.minimaxi.com/v1".into()),
             ..ProviderCapabilityInfo::default()
         },
+        ProviderCapabilityInfo {
+            plugin_id: "provider-copilot".into(),
+            plugin_name: "GitHub Copilot".into(),
+            provider_id: "github-copilot".into(),
+            name: "GitHub Copilot".into(),
+            auth: vec!["oauth_device".into()],
+            quota_supported: Some(true),
+            protocols: vec!["openai_chat".into()],
+            default_base_url: Some("https://api.githubcopilot.com".into()),
+            ..ProviderCapabilityInfo::default()
+        },
     ];
 
     let keypools = vec![
@@ -1216,7 +1323,7 @@ fn build_normal_dataset() -> DemoDataset {
                 },
                 PoolKeyStatus {
                     id: 2,
-                    label: "备援账户".into(),
+                    label: "备用账户".into(),
                     masked: "sk-a••••3c1d".into(),
                     health: "healthy".into(),
                     cooldown_secs: None,
@@ -1250,7 +1357,7 @@ fn build_normal_dataset() -> DemoDataset {
                 },
                 PoolKeyStatus {
                     id: 2,
-                    label: "Builder 备援 1".into(),
+                    label: "Builder 备用 1".into(),
                     masked: "zm-b••••8d2f".into(),
                     health: "healthy".into(),
                     cooldown_secs: None,
@@ -1259,7 +1366,7 @@ fn build_normal_dataset() -> DemoDataset {
                 },
                 PoolKeyStatus {
                     id: 3,
-                    label: "Builder 备援 2".into(),
+                    label: "Builder 备用 2".into(),
                     masked: "zm-b••••1b6e".into(),
                     health: "healthy".into(),
                     cooldown_secs: None,
@@ -1776,6 +1883,13 @@ fn build_normal_dataset() -> DemoDataset {
             },
             load_mode: LoadMode::Static,
         },
+        Assignment {
+            id: "peer:hk-gpu".into(),
+            label: "远程节点 · 香港 GPU".into(),
+            enabled: false,
+            targets: Targets::Specific { agents: Vec::new() },
+            load_mode: LoadMode::Dynamic,
+        },
     ];
 
     let skills = vec![
@@ -1868,6 +1982,13 @@ fn build_normal_dataset() -> DemoDataset {
         search: SearchConfigDto {
             sources: vec![
                 SearchSourceDto {
+                    id: "anysearch".into(),
+                    kind: "anysearch".into(),
+                    pool: None,
+                    enabled: true,
+                    ..SearchSourceDto::default()
+                },
+                SearchSourceDto {
                     id: "tavily".into(),
                     kind: "tavily".into(),
                     pool: Some("tavily".into()),
@@ -1880,6 +2001,20 @@ fn build_normal_dataset() -> DemoDataset {
                     pool: Some("exa".into()),
                     enabled: true,
                     ..SearchSourceDto::default()
+                },
+                SearchSourceDto {
+                    id: "brave".into(),
+                    kind: "brave".into(),
+                    pool: Some("brave".into()),
+                    enabled: false,
+                    ..SearchSourceDto::default()
+                },
+                SearchSourceDto {
+                    id: "searxng".into(),
+                    kind: "searxng".into(),
+                    base_url: Some("https://searx.example.com".into()),
+                    pool: None,
+                    enabled: false,
                 },
             ],
         },
@@ -2047,7 +2182,7 @@ fn build_normal_dataset() -> DemoDataset {
                     },
                     RouterCandidateDto {
                         id: Some("anthropic-opus".into()),
-                        description: Some("Anthropic 直连备援".into()),
+                        description: Some("Anthropic 直连备用".into()),
                         plugin: Some("provider-std".into()),
                         provider: Some("anthropic".into()),
                         pool: Some("anthropic".into()),
@@ -2107,6 +2242,19 @@ fn build_normal_dataset() -> DemoDataset {
                     pool: Some("minimax-cn".into()),
                     model: "MiniMax-M5".into(),
                     protocol: Some("anthropic".into()),
+                    ..RouterCandidateDto::default()
+                }],
+                ..RouterRouteDto::default()
+            },
+            RouterRouteDto {
+                name: "hk-gpu/deepseek-r1".into(),
+                strategy: "failover".into(),
+                candidates: vec![RouterCandidateDto {
+                    id: Some("peer-hk-deepseek".into()),
+                    description: Some("远程节点 · 香港 GPU".into()),
+                    target: Some("peer".into()),
+                    peer_id: Some("hk-gpu".into()),
+                    model: "deepseek-r1".into(),
                     ..RouterCandidateDto::default()
                 }],
                 ..RouterRouteDto::default()
@@ -2349,7 +2497,109 @@ fn build_normal_dataset() -> DemoDataset {
             }],
             ..RequestTrace::default()
         },
+        // 历史多跳故障转移追踪（位于 60s 窗口外，不影响当前实时 TPS 与最新 TTFT）
+        RequestTrace {
+            request_id: "req_demo_fallback_08".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 95_000,
+            kind: "inference".into(),
+            agent: Some("claude".into()),
+            key_id: Some("key_claude".into()),
+            model: Some("claude-opus-4-6".into()),
+            protocol: Some("anthropic".into()),
+            status: 200,
+            total_ms: 3_420,
+            ttft_ms: Some(242),
+            input_tokens: Some(15_600),
+            output_tokens: Some(156),
+            actual_model: Some("claude-opus-4-6".into()),
+            served_model: Some("claude-opus-4-6-20260901".into()),
+            reasoning_effort: Some("high".into()),
+            stop_reason: Some("end_turn".into()),
+            hops: vec![
+                TraceHop {
+                    target: "provider".into(),
+                    plugin: Some("provider-std".into()),
+                    provider: Some("anthropic".into()),
+                    model: Some("claude-opus-4-6".into()),
+                    status: Some(429),
+                    latency_ms: 180,
+                    outcome: "rate_limited".into(),
+                    detail: Some("429 限流，已自动切换至备用供应商".into()),
+                    ..TraceHop::default()
+                },
+                TraceHop {
+                    target: "provider".into(),
+                    plugin: Some("provider-zenmux".into()),
+                    provider: Some("zenmux-builder".into()),
+                    model: Some("claude-opus-4-6".into()),
+                    status: Some(200),
+                    latency_ms: 62,
+                    outcome: "ok".into(),
+                    ..TraceHop::default()
+                },
+            ],
+            ..RequestTrace::default()
+        },
+        // 历史错误追踪（远程节点连接超时）
+        RequestTrace {
+            request_id: "req_demo_error_09".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 118_000,
+            kind: "inference".into(),
+            agent: Some("opencode".into()),
+            key_id: Some("key_opencode".into()),
+            model: Some("hk-gpu/deepseek-r1".into()),
+            protocol: Some("openai".into()),
+            status: 502,
+            total_ms: 5_004,
+            ttft_ms: None,
+            input_tokens: Some(4_200),
+            output_tokens: None,
+            error_summary: Some("远程节点 hk-gpu 连接超时（502 Bad Gateway）".into()),
+            hops: vec![TraceHop {
+                target: "peer".into(),
+                peer_id: Some("hk-gpu".into()),
+                model: Some("deepseek-r1".into()),
+                status: Some(502),
+                latency_ms: 5_004,
+                outcome: "failed".into(),
+                detail: Some("上游网关超时".into()),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+        // 历史远程节点成功调用追踪
+        RequestTrace {
+            request_id: "req_demo_peer_10".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 140_000,
+            kind: "inference".into(),
+            agent: Some("codex".into()),
+            key_id: Some("key_codex".into()),
+            model: Some("hk-gpu/deepseek-r1".into()),
+            protocol: Some("openai".into()),
+            status: 200,
+            total_ms: 2_880,
+            ttft_ms: Some(88),
+            input_tokens: Some(8_100),
+            output_tokens: Some(112),
+            actual_model: Some("deepseek-r1".into()),
+            stop_reason: Some("stop".into()),
+            hops: vec![TraceHop {
+                target: "peer".into(),
+                peer_id: Some("hk-gpu".into()),
+                model: Some("deepseek-r1".into()),
+                status: Some(200),
+                latency_ms: 88,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
     ];
+
+    let fixtures = build_demo_fixtures(now_secs, false);
 
     DemoDataset {
         mode: DemoMode::Normal,
@@ -2384,6 +2634,27 @@ fn build_normal_dataset() -> DemoDataset {
         router_config,
         traces,
         eligibility: CapabilityEligibility::default(),
+        detailed_models: fixtures.detailed_models,
+        provider_std_settings: fixtures.provider_std_settings,
+        demo_mcp_registry: fixtures.demo_mcp_registry,
+        demo_skills_search: fixtures.demo_skills_search,
+        demo_sample_skill_review: fixtures.demo_sample_skill_review,
+        local_plugins: fixtures.local_plugins,
+        remote_catalog: fixtures.remote_catalog,
+        sample_approval: fixtures.sample_approval,
+        demo_plugin_ui: fixtures.demo_plugin_ui,
+        peers: fixtures.peers,
+        api_keys: fixtures.api_keys,
+        admin_keys: fixtures.admin_keys,
+        zone_profiles: fixtures.zone_profiles,
+        log_files: fixtures.log_files,
+        logs: fixtures.logs,
+        storage: fixtures.storage,
+        network_config: fixtures.network_config,
+        sync_status: fixtures.sync_status,
+        demo_sync_ssh_pubkey: fixtures.demo_sync_ssh_pubkey,
+        demo_sync_snapshot_json: fixtures.demo_sync_snapshot_json,
+        demo_drift_paths: fixtures.demo_drift_paths,
     }
 }
 
@@ -2524,6 +2795,7 @@ fn build_worst_case_dataset() -> DemoDataset {
                 sync_skills: false,
                 sync_rules: false,
                 default_model: None,
+                backup_model: None,
                 reasoning_effort: None,
             },
             config_path: None,
@@ -3064,6 +3336,8 @@ fn build_worst_case_dataset() -> DemoDataset {
         });
     }
 
+    let fixtures = build_demo_fixtures(now_secs, true);
+
     DemoDataset {
         mode: DemoMode::WorstCase,
         now_ms,
@@ -3120,6 +3394,689 @@ fn build_worst_case_dataset() -> DemoDataset {
         },
         traces,
         eligibility: CapabilityEligibility::default(),
+        detailed_models: fixtures.detailed_models,
+        provider_std_settings: fixtures.provider_std_settings,
+        demo_mcp_registry: fixtures.demo_mcp_registry,
+        demo_skills_search: fixtures.demo_skills_search,
+        demo_sample_skill_review: fixtures.demo_sample_skill_review,
+        local_plugins: fixtures.local_plugins,
+        remote_catalog: fixtures.remote_catalog,
+        sample_approval: fixtures.sample_approval,
+        demo_plugin_ui: fixtures.demo_plugin_ui,
+        peers: fixtures.peers,
+        api_keys: fixtures.api_keys,
+        admin_keys: fixtures.admin_keys,
+        zone_profiles: fixtures.zone_profiles,
+        log_files: fixtures.log_files,
+        logs: fixtures.logs,
+        storage: fixtures.storage,
+        network_config: fixtures.network_config,
+        sync_status: fixtures.sync_status,
+        demo_sync_ssh_pubkey: fixtures.demo_sync_ssh_pubkey,
+        demo_sync_snapshot_json: fixtures.demo_sync_snapshot_json,
+        demo_drift_paths: fixtures.demo_drift_paths,
+    }
+}
+
+struct DemoExtraFixtures {
+    detailed_models: Vec<InferenceModelItem>,
+    provider_std_settings: serde_json::Value,
+    demo_mcp_registry: Vec<mcp_registry::Listing>,
+    demo_skills_search: Vec<skills_discovery::SearchHit>,
+    demo_sample_skill_review: Option<Arc<skills_discovery::Review>>,
+    local_plugins: LocalPluginsSnapshot,
+    remote_catalog: RemoteCatalogSnapshot,
+    sample_approval: Option<ApprovalDialogModel>,
+    demo_plugin_ui: BTreeMap<String, (PluginUiDescribe, Option<StatusView>)>,
+    peers: Vec<PeerInfo>,
+    api_keys: Vec<KeySummary>,
+    admin_keys: Vec<KeySummary>,
+    zone_profiles: Vec<ZoneProfile>,
+    log_files: Vec<LogFileInfo>,
+    logs: Vec<LogEntry>,
+    storage: Option<StorageStats>,
+    network_config: NetworkConfigDto,
+    sync_status: SyncStatus,
+    demo_sync_ssh_pubkey: Option<String>,
+    demo_sync_snapshot_json: String,
+    demo_drift_paths: BTreeMap<String, String>,
+}
+
+fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
+    let detailed_models = vec![
+        InferenceModelItem {
+            id: "claude-sonnet-4-6".into(),
+            owned_by: "zenpie".into(),
+            providers: vec![
+                ModelProviderOrigin {
+                    plugin: "provider-std".into(),
+                    provider: "anthropic".into(),
+                    label: "Anthropic".into(),
+                },
+                ModelProviderOrigin {
+                    plugin: "provider-zenmux".into(),
+                    provider: "zenmux-builder".into(),
+                    label: "ZenMux Builder".into(),
+                },
+            ],
+            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            default_reasoning_effort: Some("medium".into()),
+            limit: Some(ProviderModelLimit {
+                context: Some(200_000),
+                output: Some(64_000),
+            }),
+            ..InferenceModelItem::default()
+        },
+        InferenceModelItem {
+            id: "claude-opus-4-6".into(),
+            owned_by: "zenpie".into(),
+            providers: vec![
+                ModelProviderOrigin {
+                    plugin: "provider-zenmux".into(),
+                    provider: "zenmux-builder".into(),
+                    label: "ZenMux Builder".into(),
+                },
+                ModelProviderOrigin {
+                    plugin: "provider-std".into(),
+                    provider: "anthropic".into(),
+                    label: "Anthropic".into(),
+                },
+            ],
+            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into(), "max".into()],
+            default_reasoning_effort: Some("high".into()),
+            limit: Some(ProviderModelLimit {
+                context: Some(524_288),
+                output: Some(128_000),
+            }),
+            ..InferenceModelItem::default()
+        },
+        InferenceModelItem {
+            id: "gpt-5.4".into(),
+            owned_by: "OpenAI".into(),
+            providers: vec![ModelProviderOrigin {
+                plugin: "provider-std".into(),
+                provider: "openai".into(),
+                label: "OpenAI".into(),
+            }],
+            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            default_reasoning_effort: Some("high".into()),
+            limit: Some(ProviderModelLimit {
+                context: Some(400_000),
+                output: Some(128_000),
+            }),
+            ..InferenceModelItem::default()
+        },
+        InferenceModelItem {
+            id: "hk-gpu/deepseek-r1".into(),
+            owned_by: "peer:hk-gpu".into(),
+            zone: Some("external".into()),
+            env: Some("香港 GPU".into()),
+            translated: false,
+            providers: Vec::new(),
+            reasoning_efforts: vec!["medium".into(), "high".into()],
+            default_reasoning_effort: Some("high".into()),
+            limit: Some(ProviderModelLimit {
+                context: Some(128_000),
+                output: Some(32_768),
+            }),
+        },
+    ];
+
+    let provider_std_settings = serde_json::json!({
+        "instances": [
+            {
+                "id": "deepseek",
+                "label": "DeepSeek",
+                "protocol": "openai",
+                "base_url": "https://api.deepseek.com/v1"
+            }
+        ]
+    });
+
+    let demo_mcp_registry = vec![
+        mcp_registry::Listing {
+            name: "io.github.upstash/context7".into(),
+            version: "1.4.2".into(),
+            title: "Context7".into(),
+            description: "实时查询最新开源框架与库文档".into(),
+            streamable_http: true,
+        },
+        mcp_registry::Listing {
+            name: "com.github/github-mcp-server".into(),
+            version: "2.1.0".into(),
+            title: "GitHub MCP".into(),
+            description: "读写仓库 Issue、PR 与代码搜索".into(),
+            streamable_http: true,
+        },
+        mcp_registry::Listing {
+            name: "com.notion/mcp".into(),
+            version: "1.0.8".into(),
+            title: "Notion".into(),
+            description: "检索并编辑 Notion 文档与数据库".into(),
+            streamable_http: true,
+        },
+        mcp_registry::Listing {
+            name: "io.sentry/sentry-mcp".into(),
+            version: "0.9.3".into(),
+            title: "Sentry".into(),
+            description: "查询线上异常堆栈与发布健康度".into(),
+            streamable_http: true,
+        },
+    ];
+
+    let demo_skills_search = vec![
+        skills_discovery::SearchHit {
+            name: "rust-review".into(),
+            repository: "ZenAppDev/zenpie-skills".into(),
+            skill_id: "rust-review".into(),
+        },
+        skills_discovery::SearchHit {
+            name: "security-audit".into(),
+            repository: "ZenAppDev/zenpie-skills".into(),
+            skill_id: "security-audit".into(),
+        },
+        skills_discovery::SearchHit {
+            name: "gpui-polish".into(),
+            repository: "ZenAppDev/zenpie-skills".into(),
+            skill_id: "gpui-polish".into(),
+        },
+    ];
+
+    let demo_sample_skill_review = skills_discovery::review_from_files(
+        "https://github.com/ZenAppDev/zenpie-skills",
+        "skills/security-audit",
+        BTreeMap::from([
+            (
+                "SKILL.md".into(),
+                "---\nname: security-audit\ndescription: 检查权限边界、密钥脱敏与出站主机白名单。\n---\n\n# Security Audit\n\n1. 核对所有外部请求是否经过出站主机白名单。\n2. 确认日志与错误摘要中不含明文凭据。\n".into(),
+            ),
+            (
+                "references/checklist.md".into(),
+                "- 禁止明文密钥落盘\n- 校验 SHA-256 摘要\n".into(),
+            ),
+        ]),
+    )
+    .ok()
+    .map(Arc::new);
+
+    let local_plugins = LocalPluginsSnapshot {
+        installed: vec![
+            InstalledPluginRow {
+                id: "provider-std".into(),
+                name: "Standard Providers".into(),
+                version: "1.2.0".into(),
+                kind: "wasm".into(),
+                slots: vec!["provider".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: Some("a1b2c3d4e5f60718293a4b5c6d7e8f90".into()),
+                update: None,
+                can_rollback: true,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: serde_json::json!({
+                    "http_allow_hosts": ["api.anthropic.com", "api.openai.com", "api.deepseek.com"]
+                }),
+            },
+            InstalledPluginRow {
+                id: "provider-zenmux".into(),
+                name: "ZenMux".into(),
+                version: "1.1.0".into(),
+                kind: "wasm".into(),
+                slots: vec!["provider".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: Some("11223344556677889900aabbccddeeff".into()),
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: serde_json::json!({
+                    "http_allow_hosts": ["zenmux.ai"]
+                }),
+            },
+            InstalledPluginRow {
+                id: "middleware-redact".into(),
+                name: "PII Redact Middleware".into(),
+                version: "1.0.2".into(),
+                kind: "wasm".into(),
+                slots: vec!["middleware".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: Some("99887766554433221100ffeeddccbbaa".into()),
+                update: None,
+                can_rollback: true,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: serde_json::json!({
+                    "use_slots": ["middleware"]
+                }),
+            },
+            InstalledPluginRow {
+                id: "agent-claude".into(),
+                name: "Claude Code Adapter".into(),
+                version: "1.0.4".into(),
+                kind: "wasm".into(),
+                slots: vec!["agent".into()],
+                host: PluginHost::Local,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: Some("fedcba98765432100123456789abcdef".into()),
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: serde_json::json!({
+                    "agent_paths": ["~/.claude.json", "~/.claude/CLAUDE.md", "~/.claude/skills/**"]
+                }),
+            },
+        ],
+        exclusive_slots: vec![
+            ExclusiveSlotRow {
+                slot: "router".into(),
+                host: PluginHost::Gateway,
+                active_id: Some("router-core".into()),
+                candidates: vec!["router-core".into()],
+            },
+            ExclusiveSlotRow {
+                slot: "protocol".into(),
+                host: PluginHost::Gateway,
+                active_id: Some("protocol-core".into()),
+                candidates: vec!["protocol-core".into()],
+            },
+            ExclusiveSlotRow {
+                slot: "mcp".into(),
+                host: PluginHost::Gateway,
+                active_id: Some("mcp-hub".into()),
+                candidates: vec!["mcp-hub".into()],
+            },
+            ExclusiveSlotRow {
+                slot: "skills".into(),
+                host: PluginHost::Local,
+                active_id: Some("skills-hub".into()),
+                candidates: vec!["skills-hub".into()],
+            },
+        ],
+        update_count: 1,
+    };
+
+    let remote_catalog = RemoteCatalogSnapshot {
+        catalog: vec![
+            CatalogPluginRow {
+                source_id: "official".into(),
+                entry: RegistryEntryInfo {
+                    id: "observer-otlp".into(),
+                    name: "OTLP Telemetry Observer".into(),
+                    description: "将推理与 MCP 追踪导出至 OpenTelemetry 后端".into(),
+                    license: Some("Apache-2.0".into()),
+                    path: "plugins/observer-otlp".into(),
+                    version: "1.1.0".into(),
+                    tag: "observer-otlp-v1.1.0".into(),
+                    abi_version: "1.1".into(),
+                    decl_version: Some("1.1".into()),
+                    min_host_version: Some("0.4.0".into()),
+                    kind: "wasm".into(),
+                    targets: vec!["wasm32-unknown-unknown".into()],
+                    slots: vec![RegistrySlot {
+                        slot: "observer".into(),
+                        cardinality: "multi".into(),
+                    }],
+                    download_url: "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-otlp-v1.1.0/observer-otlp.tar.gz".into(),
+                    sha256: "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a".into(),
+                    published_at: "2026-12-08T10:00:00Z".into(),
+                    summary: Some("支持批量压缩与熔断降级".into()),
+                    changelog_url: None,
+                    deprecated: None,
+                },
+                host: PluginHost::Gateway,
+                installed: false,
+                new_in_registry: true,
+                incompatible: None,
+            },
+            CatalogPluginRow {
+                source_id: "official".into(),
+                entry: RegistryEntryInfo {
+                    id: "provider-copilot".into(),
+                    name: "GitHub Copilot Provider".into(),
+                    description: "通过 OAuth 设备码接入 GitHub Copilot 模型订阅".into(),
+                    license: Some("Apache-2.0".into()),
+                    path: "plugins/provider-copilot".into(),
+                    version: "1.3.0".into(),
+                    tag: "provider-copilot-v1.3.0".into(),
+                    abi_version: "1.1".into(),
+                    decl_version: Some("1.1".into()),
+                    min_host_version: Some("0.4.0".into()),
+                    kind: "wasm".into(),
+                    targets: vec!["wasm32-unknown-unknown".into()],
+                    slots: vec![RegistrySlot {
+                        slot: "provider".into(),
+                        cardinality: "multi".into(),
+                    }],
+                    download_url: "https://github.com/ZenAppDev/zenpie-plugins/releases/download/provider-copilot-v1.3.0/provider-copilot.tar.gz".into(),
+                    sha256: "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b".into(),
+                    published_at: "2026-12-07T08:30:00Z".into(),
+                    summary: Some("支持订阅配额查询与自动刷新令牌".into()),
+                    changelog_url: None,
+                    deprecated: None,
+                },
+                host: PluginHost::Gateway,
+                installed: false,
+                new_in_registry: false,
+                incompatible: None,
+            },
+        ],
+        new_count: 1,
+        last_synced_at: Some(now_secs.saturating_sub(420)),
+        stale: false,
+        sources: Vec::new(),
+    };
+
+    let sample_approval = Some(ApprovalDialogModel::from_diff(
+        PluginUpdateDiff {
+            id: "observer-otlp".into(),
+            repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
+            from_version: None,
+            to_version: "1.1.0".into(),
+            old_combined_sha256: None,
+            new_combined_sha256: "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a"
+                .into(),
+            package_sha256: "7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d"
+                .into(),
+            kind: "wasm".into(),
+            kind_escalated: false,
+            requires_individual_confirmation: true,
+            added: CapabilityDiff {
+                http_allow_hosts: vec!["otlp.example.com".into()],
+                allow_private_network: false,
+                use_slots: vec!["observer".into()],
+                storage: false,
+                agent_paths: Vec::new(),
+                probe_binaries: Vec::new(),
+            },
+            capabilities: serde_json::Value::Null,
+        },
+        PluginHost::Gateway,
+    ));
+
+    let redact_status = StatusView {
+        summary: Some("已启用脱敏与响应还原（ADR-0015）".into()),
+        tone: DeclStatusTone::Ok,
+        items: vec![
+            StatusItem {
+                label: "脱敏规则".into(),
+                value: "Email / 手机号 / API Key".into(),
+                tone: DeclStatusTone::Neutral,
+                mono: false,
+            },
+            StatusItem {
+                label: "累计脱敏".into(),
+                value: "148 次".into(),
+                tone: DeclStatusTone::Ok,
+                mono: true,
+            },
+        ],
+        notices: Vec::new(),
+    };
+    let redact_describe = PluginUiDescribe {
+        layout: None,
+        nodes: Vec::new(),
+        config_schema: Some(ConfigSchema {
+            title: Some("隐私脱敏设置".into()),
+            description: Some("在请求离开本机前替换敏感字段，并在收到响应后自动还原。".into()),
+            fields: vec![
+                FieldSpec {
+                    key: "restore_response".into(),
+                    label: "响应自动还原".into(),
+                    description: Some("将脱敏占位符还原为原始值返回给本机 Agent".into()),
+                    kind: FieldKind::Bool,
+                    default: Some(serde_json::json!(true)),
+                    ..FieldSpec::default()
+                },
+                FieldSpec {
+                    key: "mode".into(),
+                    label: "脱敏强度".into(),
+                    kind: FieldKind::Select {
+                        options: vec![
+                            SelectOption {
+                                value: "standard".into(),
+                                label: "标准（密钥与邮箱）".into(),
+                                description: None,
+                            },
+                            SelectOption {
+                                value: "strict".into(),
+                                label: "严格（含内网 IP 与路径）".into(),
+                                description: None,
+                            },
+                        ],
+                    },
+                    default: Some(serde_json::json!("standard")),
+                    ..FieldSpec::default()
+                },
+                FieldSpec {
+                    key: "custom_patterns".into(),
+                    label: "自定义敏感前缀".into(),
+                    placeholder: Some("corp_secret_".into()),
+                    kind: FieldKind::StringList,
+                    ..FieldSpec::default()
+                },
+            ],
+            ..ConfigSchema::default()
+        }),
+        actions: vec![ActionSpec {
+            id: "test_redact".into(),
+            label: "运行脱敏自检".into(),
+            description: Some("使用内置样本验证脱敏与还原往返一致性".into()),
+            ..ActionSpec::default()
+        }],
+        status: Some(redact_status.clone()),
+    };
+    let mut demo_plugin_ui = BTreeMap::new();
+    demo_plugin_ui.insert(
+        "middleware-redact".into(),
+        (redact_describe, Some(redact_status)),
+    );
+
+    let mut peers = vec![PeerInfo {
+        id: "hk-gpu".into(),
+        name: "香港 GPU".into(),
+        zone: NetworkZone::External,
+        env: Some("香港".into()),
+        inference_url: "https://hk-gpu.example.com:3625".into(),
+        enabled: true,
+        health: PeerHealth::Online,
+        latency_ms: Some(38),
+        model_count: 2,
+        mcp_tool_count: 3,
+        ..PeerInfo::default()
+    }];
+    if worst_case {
+        peers.push(PeerInfo {
+            id: "corp-intranet-gpu-01".into(),
+            name: "公司机房 GPU · Northwind Internal".into(),
+            zone: NetworkZone::Intranet,
+            env: Some("内网集群".into()),
+            inference_url: "https://gpu-01.northwind.internal:3625".into(),
+            enabled: true,
+            health: PeerHealth::Degraded,
+            latency_ms: Some(980),
+            model_count: 14,
+            mcp_tool_count: 8,
+            ..PeerInfo::default()
+        });
+    }
+
+    let api_keys = vec![
+        KeySummary {
+            id: "key_claude".into(),
+            label: "Desktop Sync (claude)".into(),
+            agent: Some("claude".into()),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: now_secs.saturating_sub(86_400 * 5),
+        },
+        KeySummary {
+            id: "key_opencode".into(),
+            label: "Desktop Sync (opencode)".into(),
+            agent: Some("opencode".into()),
+            allowed_zones: vec![NetworkZone::Local, NetworkZone::External],
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: now_secs.saturating_sub(86_400 * 3),
+        },
+    ];
+    let admin_keys = vec![KeySummary {
+        id: "adm_local_desktop".into(),
+        label: "本机桌面端管理密钥".into(),
+        agent: None,
+        allowed_zones: Vec::new(),
+        allowed_envs: Vec::new(),
+        profile: None,
+        created_at: now_secs.saturating_sub(86_400 * 14),
+    }];
+    let zone_profiles = vec![ZoneProfile {
+        id: "local-intranet".into(),
+        label: "仅本机与内网".into(),
+        allowed_zones: vec![NetworkZone::Local, NetworkZone::Intranet],
+        allowed_envs: vec!["公司".into()],
+    }];
+
+    let log_files = vec![
+        LogFileInfo {
+            name: "zenpied-runtime.2026-12-09.log".into(),
+            path: "~/.zenpie/logs/zenpied-runtime.2026-12-09.log".into(),
+            size_bytes: 184_320,
+            modified_at: now_secs.saturating_sub(12),
+        },
+        LogFileInfo {
+            name: "zenpie-desktop.2026-12-09.log".into(),
+            path: "~/.zenpie/logs/zenpie-desktop.2026-12-09.log".into(),
+            size_bytes: 42_190,
+            modified_at: now_secs.saturating_sub(45),
+        },
+    ];
+    let logs = vec![
+        LogEntry {
+            ts: now_secs.saturating_sub(15),
+            plugin: "router-core".into(),
+            level: "info".into(),
+            target: "zenpie_core::router".into(),
+            message: "claude-sonnet-4-6 -> provider-std/anthropic (200, 38ms)".into(),
+        },
+        LogEntry {
+            ts: now_secs.saturating_sub(95),
+            plugin: "provider-std".into(),
+            level: "warn".into(),
+            target: "zenpie_core::keypool".into(),
+            message: "anthropic 主密钥收到 429，请求已自动切换至备用供应商 zenmux-builder".into(),
+        },
+        LogEntry {
+            ts: now_secs.saturating_sub(118),
+            plugin: "federation".into(),
+            level: "error".into(),
+            target: "zenpie_core::peer".into(),
+            message: "远程节点 hk-gpu 请求超时（502 Bad Gateway，5004ms）".into(),
+        },
+    ];
+    let storage = Some(StorageStats {
+        home_dir: "~/.zenpie".into(),
+        source_bytes: 3_480_000,
+        cache_bytes: 18_920_000,
+        logs_bytes: 2_140_000,
+        state_bytes: 420_000,
+    });
+    let network_config = NetworkConfigDto::default();
+
+    let sync_status = SyncStatus {
+        enabled: true,
+        git_available: true,
+        git_version: Some("git version 2.47.1".into()),
+        config: SyncConfigDto {
+            enabled: true,
+            remote_url: "git@github.com:demo/zenpie-sync.git".into(),
+            branch: "main".into(),
+            device_name: "MacBook-Pro".into(),
+            sync_secrets: false,
+            sync_peers_template: true,
+            sync_desktop_prefs: true,
+            sync_agents_md: true,
+            auto_fetch_interval_mins: 15,
+            proxy: "inherit".into(),
+            ..SyncConfigDto::default()
+        },
+        last_synced_commit: Some("a4b8c2d9".into()),
+        last_synced_at: Some(now_secs.saturating_sub(1_200)),
+        last_remote_commit: Some("e7f1a09b".into()),
+        local_ahead: vec!["config/AGENTS.md".into()],
+        remote_ahead: vec!["gateway/router.json".into()],
+        converged: Vec::new(),
+        conflicts: if worst_case {
+            vec![SyncConflictItem {
+                path: "gateway/router.json".into(),
+                base_hash: Some("1111aaaa".into()),
+                local_hash: Some("2222bbbb".into()),
+                remote_hash: Some("3333cccc".into()),
+                local_preview: r#"{"default_route":"claude-opus-4-6"}"#.into(),
+                remote_preview: r#"{"default_route":"claude-sonnet-4-6"}"#.into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        pending_install_plugins: Vec::new(),
+        pending_sync_agents: Vec::new(),
+    };
+    let demo_sync_ssh_pubkey = Some(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoZenPieSyncKeyForOfflinePreviewOnly zenpie@MacBook-Pro"
+            .into(),
+    );
+    let demo_sync_snapshot_json = serde_json::to_string_pretty(&serde_json::json!({
+        "files": {
+            "gateway/router.json": "{\"default_route\":\"claude-sonnet-4-6\"}",
+            "config/AGENTS.md": "# ZenPie Global Rules\n"
+        }
+    }))
+    .unwrap_or_default();
+
+    let mut demo_drift_paths = BTreeMap::new();
+    demo_drift_paths.insert("agent-claude".into(), "~/.claude/CLAUDE.md".into());
+    demo_drift_paths.insert(
+        "agent-opencode".into(),
+        "~/.config/opencode/AGENTS.md".into(),
+    );
+
+    DemoExtraFixtures {
+        detailed_models,
+        provider_std_settings,
+        demo_mcp_registry,
+        demo_skills_search,
+        demo_sample_skill_review,
+        local_plugins,
+        remote_catalog,
+        sample_approval,
+        demo_plugin_ui,
+        peers,
+        api_keys,
+        admin_keys,
+        zone_profiles,
+        log_files,
+        logs,
+        storage,
+        network_config,
+        sync_status,
+        demo_sync_ssh_pubkey,
+        demo_sync_snapshot_json,
+        demo_drift_paths,
     }
 }
 

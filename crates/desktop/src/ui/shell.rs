@@ -1640,13 +1640,13 @@ impl AppShell {
                     },
                     ShellCommandDef {
                         id: "system-federation",
-                        label: "节点联邦".into(),
+                        label: "远程节点".into(),
                         category: "系统与诊断",
                         keywords: &[
                             "system-federation",
                             "federation",
                             "peers",
-                            "联邦",
+                            "远程节点",
                             "节点",
                             "系统",
                         ],
@@ -2625,7 +2625,7 @@ fn render_gateway_popover_content(
                                 .ghost()
                                 .small()
                                 .radius(inner_btn_radius)
-                                .label("节点联邦")
+                                .label("远程节点")
                                 .on_click(move |_, _, cx| {
                                     let _ = weak_fed.update(cx, |this, cx| {
                                         this.gateway_popover_open = false;
@@ -3539,7 +3539,7 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(orrery.read(cx).pose(), CameraPose::Expanded);
 
-            // 点击网关状态浮层中的「节点联邦」应关闭浮层并打开 SystemDrawer::Federation
+            // 点击网关状态浮层中的「远程节点」应关闭浮层并打开 SystemDrawer::Federation
             window.click("topbar-gateway-status", cx);
             window.render_frame(cx);
             assert!(shell.read(cx).is_gateway_popover_open());

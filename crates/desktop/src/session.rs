@@ -101,6 +101,13 @@ pub(crate) enum Command {
         request: Box<crate::hub::Request>,
         reply: crate::hub::Reply,
     },
+    /// 响应式 Hub 请求：直接将流式与终态结果经 `Update::HubOutcome` 回传给 `DesktopStore`。
+    HubRequest {
+        tag: String,
+        request: Box<crate::hub::Request>,
+    },
+    /// 用户显式触发本机 Agent 目录只读探测：发现后默认初始化为 `Private`（不接管）并持久化 `agents_probed = true`。
+    ProbeLocalAgents,
     SaveMatrix(MatrixRow),
     /// 批量更新同能力下的多条分配（例如 Skills 一键应用默认配置）。
     SaveMatrixBatch(Vec<MatrixRow>),
@@ -244,6 +251,13 @@ pub(crate) enum Command {
         plugin_id: String,
         policy: AgentSyncPolicy,
     },
+    /// 带外部漂移（Drift）策略的同步预览：支持按路径跳过或覆盖已手改的受管文件。
+    PlanAgentSyncWithDrift {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+        skip_paths: BTreeSet<String>,
+        overwrite_paths: BTreeSet<String>,
+    },
     PlanAgentUnsync {
         plugin_id: String,
     },
@@ -279,6 +293,14 @@ pub(crate) enum Command {
     SyncImportSnapshot {
         json: String,
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
+    /// 响应式导出跨设备 JSON 快照（结果经 `Update::SyncSnapshotExported` 返回）。
+    SyncExportSnapshotAsync {
+        include_secrets: bool,
+    },
+    /// 响应式导入跨设备 JSON 快照（结果经 `Update::SyncSnapshotImported` 返回）。
+    SyncImportSnapshotAsync {
+        json: String,
     },
     /// Enable or disable the built-in MCP Hub (`PUT /api/v1/mcp/config`).
     #[allow(dead_code)]
@@ -406,10 +428,26 @@ pub(crate) enum Update {
         plugin_id: String,
         preview: Preview,
     },
+    /// 同步预览或写入阶段检测到受管文件被外部手改（Drift），交由用户逐文件决策。
+    AgentSyncDrift {
+        plugin_id: String,
+        path: String,
+        message: String,
+    },
     AgentSynced {
         plugin_id: String,
         snapshot: String,
     },
+    /// 响应式 Hub 请求结果（MCP 注册表/导入、OAuth、Skills 检索与审阅、自定义供应商等）。
+    HubOutcome {
+        tag: String,
+        done: bool,
+        result: Result<crate::hub::Response, String>,
+    },
+    /// 跨设备配置快照 JSON 导出结果。
+    SyncSnapshotExported(Result<String, String>),
+    /// 跨设备配置快照 JSON 导入结果。
+    SyncSnapshotImported(Result<String, String>),
     /// 同步或清理 Zed 系统钥匙串里的 `ZenPie` API Key（供 Zed Agent 面板认证并显示模型）。
     ZedCredentials(ZedCredentialUpdate),
     /// 后端 SSE 实时事件流连接状态变化（`true` = 已建立实时推送，`false` = 断开/自动重连中）。
@@ -1104,7 +1142,10 @@ fn live_agent_rows(host: &LocalHost, config_dir: &Path, data_dir: &Path) -> Vec<
             let last_snapshot = states.get(&p.id).map(|s| s.last_snapshot_id.clone());
             let rules_support = crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id);
             let private_state = crate::agent_sync::inspect_agent_private_state(&plugins_dir, &p.id);
-            let policy = policies.get(&p.id).cloned().unwrap_or_default();
+            let policy = policies
+                .get(&p.id)
+                .cloned()
+                .unwrap_or_else(AgentSyncPolicy::default_private);
             LiveAgentRow {
                 plugin_id: p.id,
                 name: p.name,
@@ -1117,6 +1158,40 @@ fn live_agent_rows(host: &LocalHost, config_dir: &Path, data_dir: &Path) -> Vec<
             }
         })
         .collect()
+}
+
+/// 显式探测本机 Agent：对尚未保存策略的新发现 Agent 持久化初始化为 `Private`（不接管）。
+fn probe_and_init_local_agents(
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+) -> Vec<LiveAgentRow> {
+    let existing_policies = crate::agent_sync::load_agent_sync_policies(config_dir);
+    for plugin in host.plugins() {
+        if plugin.slots.iter().any(|s| s == "agent") && !existing_policies.contains_key(&plugin.id)
+        {
+            let _ = crate::agent_sync::save_agent_sync_policy(
+                config_dir,
+                &plugin.id,
+                AgentSyncPolicy::default_private(),
+            );
+        }
+    }
+    live_agent_rows(host, config_dir, data_dir)
+}
+
+fn push_agents_if_probed(
+    agents_probed: bool,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    tx: &UnboundedSender<Update>,
+) {
+    if agents_probed {
+        let _ = tx.send(Update::Agents(live_agent_rows(host, config_dir, data_dir)));
+    } else {
+        let _ = tx.send(Update::Agents(Vec::new()));
+    }
 }
 
 fn push_global_rules(config_dir: &Path, tx: &UnboundedSender<Update>) {
@@ -1164,7 +1239,7 @@ fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) -> Opt
     }
 }
 
-/// 「用量与日志」联邦视图最多展示的入口请求数。
+/// 跨节点调用链追踪最多展示的入口请求数。
 const TRACE_ROWS: usize = 60;
 /// 其中最多向受管对端节点追查调用链的条数（每条对每个受管节点一次请求）。
 const TRACE_LINK_LOOKUPS: usize = 20;
@@ -1574,8 +1649,8 @@ async fn run(
     let mut ctl = Some(ctl);
 
     // Phase 0：本地优先瞬时首帧（外网请求数 = 0，11 规范 §4.1 / §4.3）
-    let (loaded_prefs, quarantined) = DesktopPrefs::load(&config_dir);
-    let _ = tx.send(Update::DesktopPrefs(loaded_prefs));
+    let (mut current_prefs, quarantined) = DesktopPrefs::load(&config_dir);
+    let _ = tx.send(Update::DesktopPrefs(current_prefs.clone()));
     if let Some(backup) = quarantined {
         let _ = tx.send(Update::Notice(format!(
             "desktop.json 已损坏并备份至 {}，已恢复默认布局",
@@ -1597,13 +1672,16 @@ async fn run(
         cache_dir.clone(),
     );
 
-    // 首帧立即推送本地总览、已装插件、缓存目录、全局 AGENTS.md、Agent 状态与日志（绝不等待外网）
+    // 首帧立即推送本地总览、已装插件、缓存目录、全局 AGENTS.md、Agent 状态与日志（绝不等待外网；
+    // 未显式探测本机 Agent 前严禁扫描 `~/.claude` / `~/.codex` 等外部目录）
     push_global_rules(&config_dir, tx);
-    let _ = tx.send(Update::Agents(live_agent_rows(
+    push_agents_if_probed(
+        current_prefs.agents_probed,
         &host,
         &config_dir,
         &data_dir,
-    )));
+        tx,
+    );
     if let Ok(s) = snapshot(&admin, &host, &matrix).await {
         let _ = tx.send(s);
     }
@@ -1858,6 +1936,90 @@ async fn run(
                             });
                         }
                     }
+                    Command::HubRequest { tag, request } => {
+                        let is_mut = crate::hub::is_mutating(&request);
+                        let cred_mut = crate::hub::mutates_credentials(&request);
+                        let refresh_target = crate::hub::model_refresh_target(&request);
+                        let (hub_tx, mut hub_rx) = unbounded_channel();
+                        let forward_tx = tx.clone();
+                        let forward_tag = tag.clone();
+                        tokio::spawn(async move {
+                            while let Some((done, result)) = hub_rx.recv().await {
+                                let _ = forward_tx.send(Update::HubOutcome {
+                                    tag: forward_tag.clone(),
+                                    done,
+                                    result,
+                                });
+                            }
+                        });
+                        if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
+                            if let Some(message) =
+                                crate::hub::run(*request, &admin, &host, hub_tx).await
+                            {
+                                if let Ok(update) = snapshot(&admin, &host, &matrix).await {
+                                    let _ = tx.send(update);
+                                }
+                                let _ = tx.send(Update::Notice(message));
+                            }
+                        } else {
+                            let (admin, host, matrix, tx) =
+                                (admin.clone(), host.clone(), matrix.clone(), tx.clone());
+                            tokio::spawn(async move {
+                                if let Some(message) =
+                                    crate::hub::run(*request, &admin, &host, hub_tx).await
+                                {
+                                    if is_mut {
+                                        if let Ok(update) = snapshot(&admin, &host, &matrix).await {
+                                            let _ = tx.send(update);
+                                        }
+                                        push_runtime_views(&admin, &host, &tx).await;
+                                        if cred_mut
+                                            && let Ok(quotas) =
+                                                admin.provider_quotas_configured().await
+                                        {
+                                            let _ = tx.send(Update::ProviderQuotas(quotas));
+                                        }
+                                        if let Some((plugin_id, provider_id)) = refresh_target {
+                                            let m_admin = admin.clone();
+                                            let m_host = host.clone();
+                                            let m_tx = tx.clone();
+                                            tokio::spawn(async move {
+                                                let req = RefreshProviderModelsRequest {
+                                                    plugin_id,
+                                                    provider_id,
+                                                    sync_routes: true,
+                                                };
+                                                if let Ok(resp) =
+                                                    m_admin.refresh_provider_models(&req).await
+                                                {
+                                                    let _ = m_tx.send(Update::ProviderModels(resp));
+                                                    push_runtime_views(&m_admin, &m_host, &m_tx)
+                                                        .await;
+                                                }
+                                            });
+                                        }
+                                    }
+                                    let _ = tx.send(Update::Notice(message));
+                                }
+                            });
+                        }
+                    }
+                    Command::ProbeLocalAgents => {
+                        let rows = probe_and_init_local_agents(&host, &config_dir, &data_dir);
+                        let detected_count = rows.len();
+                        current_prefs.agents_probed = true;
+                        if let Err(e) = current_prefs.save(&config_dir) {
+                            let _ = tx.send(Update::Error(format!("保存探测状态失败：{e}")));
+                        }
+                        let _ = tx.send(Update::DesktopPrefs(current_prefs.clone()));
+                        let _ = tx.send(Update::Agents(rows));
+                        if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                            let _ = tx.send(s);
+                        }
+                        let _ = tx.send(Update::Notice(format!(
+                            "已探测到 {detected_count} 个本机 Agent（新发现项默认不接管）"
+                        )));
+                    }
                     Command::SaveMatrix(row) => {
                         match matrix.set(row.capability, row.assignment.clone()).await {
                             Ok(_) => {
@@ -1938,6 +2100,7 @@ async fn run(
                         push_plugins_local(&plugins, mark_seen, tx).await;
                     }
                     Command::SaveDesktopPrefs(prefs) => {
+                        current_prefs = prefs.clone();
                         if let Err(e) = prefs.save(&config_dir) {
                             let _ = tx.send(Update::Error(format!("保存桌面偏好失败：{e}")));
                         }
@@ -1976,7 +2139,7 @@ async fn run(
                                     )
                                 };
                                 let _ = tx.send(Update::Notice(msg));
-                                let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                                push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                                 push_plugins_local(&plugins, false, tx).await;
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
@@ -1989,7 +2152,7 @@ async fn run(
                     Command::Rollback { id, host: h } => match plugins.rollback(&id, h).await {
                         Ok(ver) => {
                             let _ = tx.send(Update::Notice(format!("{id} 已回退至 v{ver}")));
-                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -2001,7 +2164,7 @@ async fn run(
                     Command::RemovePlugin { id, host: h } => match plugins.remove_plugin(&id, h).await {
                         Ok(()) => {
                             let _ = tx.send(Update::Notice(format!("已卸载插件 {id}")));
-                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -2014,7 +2177,7 @@ async fn run(
                         Ok(()) => {
                             let verb = if enabled { "已启用" } else { "已停用" };
                             let _ = tx.send(Update::Notice(format!("{verb}插件 {id}")));
-                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -2026,7 +2189,7 @@ async fn run(
                     Command::SwitchExclusive { id, slot, host: h } => match plugins.switch_exclusive(&id, &slot, h).await {
                         Ok(()) => {
                             let _ = tx.send(Update::Notice(format!("已将 {id} 设为 {slot} 的当前插件")));
-                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -2046,7 +2209,7 @@ async fn run(
                     Command::ReloadPlugin { id, host: h } => match plugins.reload_plugin(&id, h).await {
                         Ok(()) => {
                             let _ = tx.send(Update::Notice(format!("已热重载插件 {id}")));
-                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -2058,7 +2221,7 @@ async fn run(
                     Command::ConfirmPlugin { id, host: h, expected_sha256 } => match plugins.confirm_plugin(&id, h, &expected_sha256).await {
                         Ok(()) => {
                             let _ = tx.send(Update::Notice(format!("已确认信任插件 {id}")));
-                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -2154,7 +2317,7 @@ async fn run(
                     Command::AddPeer(req) => match admin.add_peer(&req).await {
                         Ok(info) => {
                             let _ = tx.send(Update::Notice(format!(
-                                "已添加对等节点 {}（{}）",
+                                "已添加远程节点 {}（{}）",
                                 info.name, info.id
                             )));
                             push_runtime_views(&admin, &host, tx).await;
@@ -2164,7 +2327,7 @@ async fn run(
                     Command::UpdatePeer { id, req } => match admin.update_peer(&id, &req).await {
                         Ok(info) => {
                             let _ = tx.send(Update::Notice(format!(
-                                "已更新对等节点 {}（{}）",
+                                "已更新远程节点 {}（{}）",
                                 info.name, info.id
                             )));
                             push_runtime_views(&admin, &host, tx).await;
@@ -2173,7 +2336,7 @@ async fn run(
                     },
                     Command::RemovePeer { id } => match admin.remove_peer(&id).await {
                         Ok(_) => {
-                            let _ = tx.send(Update::Notice(format!("已移除对等节点 {id}")));
+                            let _ = tx.send(Update::Notice(format!("已移除远程节点 {id}")));
                             push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -2487,11 +2650,13 @@ async fn run(
                         match crate::agent_sync::save_global_rules(&config_dir, &content) {
                             Ok(snap) => {
                                 let _ = tx.send(Update::GlobalRules(snap));
-                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                push_agents_if_probed(
+                                    current_prefs.agents_probed,
                                     &host,
                                     &config_dir,
                                     &data_dir,
-                                )));
+                                    tx,
+                                );
                                 if let Ok(st) = admin.sync_status().await {
                                     let _ = tx.send(Update::Sync(st));
                                 }
@@ -2509,11 +2674,13 @@ async fn run(
                             policy,
                         ) {
                             Ok(_) => {
-                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                push_agents_if_probed(
+                                    current_prefs.agents_probed,
                                     &host,
                                     &config_dir,
                                     &data_dir,
-                                )));
+                                    tx,
+                                );
                                 let _ = tx.send(Update::Notice(format!(
                                     "已保存 {plugin_id} 接管模式与同步维度"
                                 )));
@@ -2529,7 +2696,7 @@ async fn run(
                             &plugin_id,
                             policy.clone(),
                         );
-                        match crate::agent_sync::plan_agent_sync_with_policy(
+                        match crate::agent_sync::plan_agent_sync_with_policy_outcome(
                             &admin,
                             &host,
                             &config_dir,
@@ -2543,7 +2710,61 @@ async fn run(
                             Ok(preview) => {
                                 let _ = tx.send(Update::AgentPreview { plugin_id, preview });
                             }
-                            Err(e) => {
+                            Err(crate::agent_sync::PlanSyncError::Drift { path, message }) => {
+                                let _ = tx.send(Update::AgentSyncDrift {
+                                    plugin_id,
+                                    path,
+                                    message,
+                                });
+                            }
+                            Err(crate::agent_sync::PlanSyncError::Other(e)) => {
+                                let _ = tx.send(Update::Error(e));
+                            }
+                        }
+                    }
+                    Command::PlanAgentSyncWithDrift {
+                        plugin_id,
+                        policy,
+                        skip_paths,
+                        overwrite_paths: _,
+                    } => {
+                        let mut effective_policy = policy.clone();
+                        if skip_paths
+                            .iter()
+                            .any(|p| p.ends_with(".md") || p.ends_with(".rules"))
+                        {
+                            effective_policy.sync_rules = false;
+                        }
+                        if skip_paths.iter().any(|p| p.contains("/skills/")) {
+                            effective_policy.sync_skills = false;
+                        }
+                        match crate::agent_sync::plan_agent_sync_with_policy_outcome(
+                            &admin,
+                            &host,
+                            &config_dir,
+                            &data_dir,
+                            &inference_url,
+                            &plugin_id,
+                            &effective_policy,
+                        )
+                        .await
+                        {
+                            Ok(mut preview) => {
+                                if !skip_paths.is_empty() {
+                                    preview
+                                        .changes
+                                        .retain(|c| !skip_paths.contains(&c.path));
+                                }
+                                let _ = tx.send(Update::AgentPreview { plugin_id, preview });
+                            }
+                            Err(crate::agent_sync::PlanSyncError::Drift { path, message }) => {
+                                let _ = tx.send(Update::AgentSyncDrift {
+                                    plugin_id,
+                                    path,
+                                    message,
+                                });
+                            }
+                            Err(crate::agent_sync::PlanSyncError::Other(e)) => {
                                 let _ = tx.send(Update::Error(e));
                             }
                         }
@@ -2626,6 +2847,16 @@ async fn run(
                                     &data_dir,
                                 )));
                                 let _ = tx.send(Update::Notice(notice));
+                            }
+                            Err(zenpie_agent::HostError::Sync(zenpie_agent::SyncError::Drift(
+                                path,
+                            ))) => {
+                                let message = format!("{path} 已被手动修改，已暂停自动覆盖");
+                                let _ = tx.send(Update::AgentSyncDrift {
+                                    plugin_id,
+                                    path,
+                                    message,
+                                });
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
@@ -2803,11 +3034,13 @@ async fn run(
                             let _ = tx.send(Update::Notice(msg));
                             if res.applied {
                                 push_global_rules(&config_dir, tx);
-                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                push_agents_if_probed(
+                                    current_prefs.agents_probed,
                                     &host,
                                     &config_dir,
                                     &data_dir,
-                                )));
+                                    tx,
+                                );
                             }
                             push_runtime_views(&admin, &host, tx).await;
                         }
@@ -2898,6 +3131,40 @@ async fn run(
                             Err(e) => Err(e),
                         };
                         let _ = reply.send(out);
+                    }
+                    Command::SyncExportSnapshotAsync { include_secrets } => {
+                        let out = admin
+                            .sync_export(include_secrets)
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|snap| {
+                                serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())
+                            });
+                        let _ = tx.send(Update::SyncSnapshotExported(out));
+                    }
+                    Command::SyncImportSnapshotAsync { json } => {
+                        let parsed = serde_json::from_str::<SyncGatewaySnapshot>(&json)
+                            .map_err(|e| format!("快照 JSON 格式无效：{e}"));
+                        let out = match parsed {
+                            Ok(snap) => match admin.sync_import(&snap).await {
+                                Ok(res) => {
+                                    let msg = format!(
+                                        "已导入 {} 个配置项（重新加密 {} 条凭据）",
+                                        res.applied_files.len(),
+                                        res.imported_secrets
+                                    );
+                                    push_global_rules(&config_dir, tx);
+                                    if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                        let _ = tx.send(s);
+                                    }
+                                    push_runtime_views(&admin, &host, tx).await;
+                                    Ok(msg)
+                                }
+                                Err(e) => Err(e.to_string()),
+                            },
+                            Err(e) => Err(e),
+                        };
+                        let _ = tx.send(Update::SyncSnapshotImported(out));
                     }
                     Command::SetMcpEnabled(enabled) => {
                         let mut first_err: Option<String> = None;
@@ -3314,7 +3581,7 @@ async fn run(
                         let update = snapshot(&admin, &host, &matrix).await.unwrap_or_else(Update::Error);
                         if tx.send(update).is_err() { break; }
                         push_global_rules(&config_dir, tx);
-                        let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                        push_agents_if_probed(current_prefs.agents_probed, &host, &config_dir, &data_dir, tx);
                         push_runtime_views(&admin, &host, tx).await;
                         if refresh_traces {
                             managed_nodes = load_managed_nodes(data_dir.clone()).await;

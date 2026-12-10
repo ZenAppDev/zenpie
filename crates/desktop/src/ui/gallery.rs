@@ -469,7 +469,7 @@ impl Render for GalleryView {
                                                 div()
                                                     .text_color(c.ink)
                                                     .zp_text(tokens.typography.headline, &fonts)
-                                                    .child("供应商路由与备援策略"),
+                                                    .child("供应商路由与备用策略"),
                                             ),
                                     )
                                     .child(
@@ -505,7 +505,7 @@ impl Render for GalleryView {
                                                 div()
                                                     .text_color(c.ink_2)
                                                     .zp_text(tokens.typography.body, &fonts)
-                                                    .child("ZenMux 返回 429，Claude Code 将改用备援密钥池。"),
+                                                    .child("ZenMux 返回 429，Claude Code 将改用备用密钥池。"),
                                             ),
                                     )
                                     .child(
@@ -692,7 +692,7 @@ impl Render for GalleryView {
                                             })),
                                     )
                                     .child(
-                                        ListRow::new("row-selected", "ZenMux 备援池")
+                                        ListRow::new("row-selected", "ZenMux 备用池")
                                             .leading_icon_path(icons::provider_icon_path("zenmux"))
                                             .subtitle("zenmux.ai/api/v1")
                                             .selected(self.selected_row.as_deref() == Some("row-selected"))
@@ -1130,7 +1130,7 @@ impl Render for GalleryView {
                                 "https://openrouter.ai/api/v1/chat/completions",
                             ),
                             _ => (
-                                "ZenMux 备援池",
+                                "ZenMux 备用池",
                                 "https://zenmux.ai/api/v1/chat/completions · failover",
                             ),
                         };

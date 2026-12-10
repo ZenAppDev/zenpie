@@ -503,6 +503,11 @@ impl LocalHost {
         skills_discovery::review(&self.http, repository, path).await
     }
 
+    /// 读取本地技能目录（含 `SKILL.md` 及同级/子目录文本文件），生成只读审阅。
+    pub fn review_local_skill(&self, dir: &Path) -> Result<Review, HostError> {
+        skills_discovery::review_local_dir(dir)
+    }
+
     /// 将用户确认过的同一份字节写入本机技能库。
     pub fn install_skill(
         &self,

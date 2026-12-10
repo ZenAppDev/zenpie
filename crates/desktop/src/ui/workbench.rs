@@ -15,7 +15,7 @@
 //!     接管方式 `SegmentedUnderline`（`合并接管` / `完全接管` / `不接管`）、单个固定宽度 `预览 Diff` 按钮；
 //!   - 48px 单行不换行路由条（4px 网格对齐）：锁定宽度的 `224×32px` 模型选择器触发器（展开 `392px` 悬浮 `base::Popover`，含自动聚焦搜索、
 //!     `42px` 供应商图标快筛轨、`224px` 滚动模型清单与真实延迟读数，支持 `↑/↓/Enter/Esc`，零纵向页面推挤）+ 固定 `112px` 密钥池 `MeterSegments` +
-//!     固定 `110px` 备援池槽位（无备援显示 `"无备援"`）+ 紧凑 `策略` 悬浮 `base::Popover`；
+//!     固定 `110px` 备用池槽位（无备用显示 `"无备用"`）+ 紧凑 `策略` 悬浮 `base::Popover`；
 //!   - 工具勾选框网格：4 档无数字噪声分类页签（`全部` / `MCP` / `联网搜索` / `Skills`）+ 紧凑 `152px` `FilterInput` +
 //!     基于 `uniform_list` 虚拟化的 2 列 `48px` `CheckboxGridCell`（附 `Scrollbar::vertical` 与 `> 12px` 滚动收起 Hero 信号）+
 //!     底部无框安静 `保留本机` 行（横向可滚 + `ScrollEdgeFade`）；
@@ -1018,7 +1018,7 @@ impl WorkbenchRenderSnapshot {
                 FallbackPoolData {
                     pool_id: fb.pool.clone(),
                     display,
-                    tooltip: SharedString::from(format!("在模型页查看备援池 {fb_label}")),
+                    tooltip: SharedString::from(format!("在模型页查看备用池 {fb_label}")),
                 }
             });
 
@@ -2395,7 +2395,7 @@ impl WorkbenchView {
                 )
             });
 
-        // 2. 固定 112px 主密钥池计量竖条 + 可用数槽位（零条件文本挤动右侧备援列）
+        // 2. 固定 112px 主密钥池计量竖条 + 可用数槽位（零条件文本挤动右侧备用列）
         let primary_meter_slot = if let Some(pool) = &routing.primary_pool {
             let pool_id = pool.pool_id.clone();
             let segments = pool.segments.clone();
@@ -2462,7 +2462,7 @@ impl WorkbenchView {
                 .into_any_element()
         };
 
-        // 3. 固定 164px 备援池槽位（无备援时以静音「无备援」占位，绝不消失或跳动）
+        // 3. 固定 164px 备用池槽位（无备用时以静音「无备用」占位，绝不消失或跳动）
         let fallback_slot = if let Some(fb) = &routing.fallback_pool {
             let fb_id = fb.pool_id.clone();
             let tip = fb.tooltip.clone();
@@ -2492,7 +2492,7 @@ impl WorkbenchView {
                         .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
-                        .child("备援"),
+                        .child("备用"),
                 )
                 .child(
                     OverflowTooltipText::new("wb-fallback-pool-label", fb.display.clone())
@@ -2516,7 +2516,7 @@ impl WorkbenchView {
                         .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
-                        .child("无备援"),
+                        .child("无备用"),
                 )
                 .into_any_element()
         };
@@ -4391,7 +4391,7 @@ mod tests {
         );
         events.borrow_mut().clear();
 
-        // 2. 路由条固定槽位宽度校验：在短模型名与长模型名之间切换时，密钥池计量条与备援槽位零漂移
+        // 2. 路由条固定槽位宽度校验：在短模型名与长模型名之间切换时，密钥池计量条与备用槽位零漂移
         cx.update_window(handle, |_, window, cx| {
             let meter_x_initial = window.find("wb-pool-meter:anthropic").bounds().origin.x;
             let trigger_w_initial = window.find("wb-model-picker-trigger").bounds().size.width;
@@ -4414,7 +4414,7 @@ mod tests {
             );
             assert!(
                 window.try_find("wb-fallback-empty").is_some(),
-                "无备援池时应保留固定占位槽位显示「无备援」"
+                "无备用池时应保留固定占位槽位显示「无备用」"
             );
 
             // 3. 打开模型选择器 -> 发出 RequestCollapseHero

@@ -7,6 +7,11 @@ pub mod models;
 pub mod orrery_hero;
 pub mod shell;
 pub mod state;
+mod state_capabilities;
+mod state_drift;
+mod state_models;
+mod state_system;
+mod state_workbench;
 pub mod sync_modal;
 pub mod system_drawer;
 pub mod workbench;
@@ -24,7 +29,10 @@ pub use gallery::GalleryView;
 pub use models::{ModelsView, bind_models_keys};
 pub use orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
 pub use shell::{AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys, parse_orrery_pose};
-pub use state::{DesktopModel, DesktopStore, StoreEvent, StoreMode, SystemSection};
+pub use state::{
+    CustomProviderDraft, DesktopModel, DesktopStore, IntakeDraftState, IntakeTab, OAuthFlowStage,
+    OAuthFlowState, StoreEvent, StoreMode, SystemSection, TraceFilter,
+};
 pub use sync_modal::SyncDiffModal;
 pub use system_drawer::SystemDrawerView;
 pub use workbench::{ToolCategoryFilter, WorkbenchView, bind_workbench_keys};

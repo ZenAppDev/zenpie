@@ -83,7 +83,7 @@ pub fn bind_capabilities_keys(cx: &mut App) {
 /// 能力页分组类别（严格与顶部分类筛选及天体仪环层一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapabilityGroup {
-    /// 远程 / 联邦 MCP 服务。
+    /// 远程 MCP 服务。
     Mcp,
     /// 内置联网搜索工具（`web_search` / `fetch`）。
     Search,
@@ -3048,7 +3048,7 @@ mod tests {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                             Default::default(),
-                            size(px(1400.0), px(880.0)),
+                            size(px(1400.0), px(960.0)),
                         ))),
                         ..Default::default()
                     },

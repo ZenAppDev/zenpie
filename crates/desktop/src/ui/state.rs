@@ -16,20 +16,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{AsyncApp, Context, EventEmitter, Task};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use zenpie_agent::{FileChange, Preview};
+use zenpie_agent::{FileChange, Preview, skills_discovery};
 use zenpie_api::{
-    AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpConfigDto,
-    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto,
-    NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
-    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, RequestTrace, RouterConfigDto, SearchConfigDto,
-    Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto, SyncResolutionChoice,
-    SyncStatus, Targets, TraceHop, UpdatePeerRequest, UpdateProviderModelsSelectionRequest,
-    ZoneProfile,
+    AddMcpServerRequest, AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo,
+    McpConfigDto, McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto,
+    NetworkTestResultDto, NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus,
+    PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse, RequestTrace,
+    RouterConfigDto, SearchConfigDto, Status as GatewayStatus, StatusView, StorageStats,
+    SyncConfigDto, SyncResolutionChoice, SyncStatus, Targets, TraceHop, UpdatePeerRequest,
+    UpdateProviderModelsSelectionRequest, ZoneProfile, mcp_registry,
 };
 use zenpie_x::ota::ReleaseOffer;
 
@@ -106,7 +107,7 @@ pub enum SystemSection {
     Logs,
     /// 跨设备 Git 配置同步。
     Sync,
-    /// 多实例联邦与节点凭据。
+    /// 远程节点与访问凭据。
     Federation,
     /// 客户端更新与开机自启。
     Updates,
@@ -142,7 +143,7 @@ impl SystemSection {
             Self::Network => "网络代理",
             Self::Logs => "运行日志",
             Self::Sync => "跨设备同步",
-            Self::Federation => "节点联邦",
+            Self::Federation => "远程节点",
             Self::Updates => "应用更新",
         }
     }
@@ -161,7 +162,7 @@ pub enum DangerAction {
     DeleteMcpServer { id: String },
     /// 卸载已安装插件。
     RemovePlugin { id: String, host: PluginHost },
-    /// 移除已关联的联邦对等节点。
+    /// 移除已关联的远程节点。
     RemovePeer { id: String },
     /// 吊销密钥。
     RemoveApiKey { id: String },
@@ -246,6 +247,8 @@ pub struct SyncDiffSession {
     pub applying: bool,
     /// 预览或写入失败时的事实错误说明。
     pub error: Option<String>,
+    /// 检测到外部手改漂移（Drift）的目标文件虚拟路径（存在时展示逐文件跳过/覆盖引导）。
+    pub drift_path: Option<String>,
 }
 
 impl SyncDiffSession {
@@ -266,6 +269,7 @@ impl SyncDiffSession {
             loading: true,
             applying: false,
             error: None,
+            drift_path: None,
         }
     }
 
@@ -288,6 +292,7 @@ impl SyncDiffSession {
             loading: false,
             applying: false,
             error: None,
+            drift_path: None,
         }
     }
 
@@ -371,8 +376,127 @@ pub enum StoreEvent {
     QuitRequested,
 }
 
+/// 工作台请求追踪抽屉的筛选维度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TraceFilter {
+    /// 全部追踪记录。
+    #[default]
+    All,
+    /// 仅错误或异常状态（HTTP >= 400 或存在错误摘要）。
+    Errors,
+    /// 仅包含多跳故障转移 / 备用切换的记录。
+    Fallback,
+}
+
+/// 能力页智能接入抽屉的子分页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IntakeTab {
+    /// 智能识别输入（JSON / URL / GitHub 仓库 / 本地路径）。
+    #[default]
+    Smart,
+    /// 官方 MCP 注册表检索。
+    McpRegistry,
+    /// skills.sh / GitHub 技能发现。
+    SkillHub,
+    /// 本地目录 `SKILL.md` 导入审阅。
+    LocalSkill,
+}
+
+/// 能力页智能接入 / 注册表搜索 / `SKILL.md` 审阅抽屉的草稿状态。
+#[derive(Debug, Clone, Default)]
+pub struct IntakeDraftState {
+    /// 当前分页。
+    pub tab: IntakeTab,
+    /// 搜索词或路径输入。
+    pub query: String,
+    /// 原始粘贴内容（如 `mcpServers` JSON 或 URL）。
+    pub raw_input: String,
+    /// 是否正在等待异步检索或审阅结果。
+    pub loading: bool,
+    /// 最近一次校验或请求错误。
+    pub error: Option<String>,
+    /// 状态提示文案。
+    pub status_message: Option<String>,
+    /// MCP 官方注册表搜索结果。
+    pub mcp_search_results: Vec<mcp_registry::Listing>,
+    /// 选中 MCP 条目的固定版本审阅详情。
+    pub mcp_preview: Option<mcp_registry::Preview>,
+    /// 从粘贴 JSON 解析出的待导入 MCP 服务清单。
+    pub parsed_mcp_batch: Vec<AddMcpServerRequest>,
+    /// skills.sh 搜索结果。
+    pub skill_search_results: Vec<skills_discovery::SearchHit>,
+    /// GitHub 仓库候选技能目录。
+    pub skill_candidates: Option<Arc<skills_discovery::RepositorySkills>>,
+    /// 待审阅的 `SKILL.md` 完整内容与静态审计结果。
+    pub skill_review: Option<Arc<skills_discovery::Review>>,
+    /// 导入时选中的目标 Agent 短标识集合。
+    pub selected_agents: BTreeSet<String>,
+}
+
+/// 模型页自定义 `provider-std` 上游实例草稿。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CustomProviderDraft {
+    /// 编辑已有实例时记录原 ID；新增时为 `None`。
+    pub editing_id: Option<String>,
+    /// 实例标识（小写字母、数字、`-` / `_`）。
+    pub id: String,
+    /// 展示名称。
+    pub label: String,
+    /// 协议类型（`openai` / `anthropic` / `gemini`）。
+    pub protocol: String,
+    /// 上游基础地址（`https://...`）。
+    pub base_url: String,
+    /// 可选首把 API Key（不落盘明文，创建后加密写入 KeyPool）。
+    pub initial_api_key: String,
+    /// 是否正在保存。
+    pub saving: bool,
+    /// 校验或保存错误说明。
+    pub error: Option<String>,
+}
+
+/// 订阅 / OAuth 供应商设备码登录阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OAuthFlowStage {
+    /// 正在向插件请求验证链接与设备码。
+    #[default]
+    Authorizing,
+    /// 等待用户在浏览器完成授权并输入设备码 / 回调码。
+    AwaitingUser,
+    /// 正在轮询或换取最终凭据写入 KeyPool。
+    Finishing,
+    /// 登录已完成。
+    Succeeded,
+    /// 登录失败或超时。
+    Failed,
+}
+
+/// 模型页订阅 / OAuth 供应商登录会话状态。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OAuthFlowState {
+    /// 所属插件 id。
+    pub plugin: String,
+    /// 供应商 id。
+    pub provider: String,
+    /// 鉴权方式（如 `oauth_device`）。
+    pub method: String,
+    /// 当前阶段。
+    pub stage: OAuthFlowStage,
+    /// 验证链接。
+    pub verification_uri: Option<String>,
+    /// 设备码（展示给用户复制）。
+    pub user_code: Option<String>,
+    /// 后端返回的会话态令牌 / device_code。
+    pub state_token: Option<String>,
+    /// 有效期（秒）。
+    pub expires_in_secs: Option<u64>,
+    /// 用户手动粘贴的回调授权码（如适用）。
+    pub callback_code: String,
+    /// 失败时的错误说明。
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
-struct DemoRollbackSnapshot {
+pub(super) struct DemoRollbackSnapshot {
     previous_snapshot: Option<String>,
     previous_policy: AgentSyncPolicy,
     previous_synced_policy: Option<AgentSyncPolicy>,
@@ -390,11 +514,11 @@ struct DemoRollbackSnapshot {
 /// 跨页跳转、Esc 层级关闭、双向分配一致性、Sync Diff 生命周期与天体仪投影。
 #[derive(Debug, Clone)]
 pub struct DesktopModel {
-    mode: StoreMode,
-    demo_now_ms: u64,
-    sse_connected: bool,
-    quit_requested: bool,
-    last_error: Option<String>,
+    pub(super) mode: StoreMode,
+    pub(super) demo_now_ms: u64,
+    pub(super) sse_connected: bool,
+    pub(super) quit_requested: bool,
+    pub(super) last_error: Option<String>,
 
     // ---- 导航与跨页上下文 ----
     /// 当前激活顶层页签（`工作台 | 模型 | 能力`）。
@@ -405,7 +529,7 @@ pub struct DesktopModel {
     pub models_drawer_pool: Option<String>,
     /// 能力页当前选中的工具 ID 列表（支持单选与多选批量模式）。
     pub capabilities_selected_ids: Vec<String>,
-    capabilities_selection_anchor: Option<String>,
+    pub(super) capabilities_selection_anchor: Option<String>,
     /// 能力页右侧详情 / 批量分配抽屉是否打开。
     pub capabilities_drawer_open: bool,
     /// 同步确认 Diff 模态会话（高于抽屉层级，带遮罩）。
@@ -418,84 +542,115 @@ pub struct DesktopModel {
     pub pending_danger_confirm: Option<DangerAction>,
     /// 底部居中确认提示条。
     pub toast: Option<ToastMessage>,
-    next_toast_id: u64,
+    pub(super) next_toast_id: u64,
     /// 真实事件亮起时间戳表（键为业务对象，值为 Unix 毫秒，1.4s 内以 `live` 色高亮）。
-    event_lit: BTreeMap<String, u64>,
-    prefs: DesktopPrefs,
+    pub(super) event_lit: BTreeMap<String, u64>,
+    pub(super) prefs: DesktopPrefs,
+
+    // ---- 五路扩展模块共享视图状态 ----
+    // 工作台
+    pub(super) trace_drawer_open: bool,
+    pub(super) trace_filter: TraceFilter,
+    pub(super) expanded_trace_id: Option<String>,
+    pub(super) agents_probed_override: Option<bool>,
+    pub(super) demo_unprobed_agents: Vec<DemoAgent>,
+    // 能力页
+    pub(super) search_drawer_open: bool,
+    pub(super) intake_drawer: Option<IntakeDraftState>,
+    // 模型页
+    pub(super) advanced_routing_drawer_open: bool,
+    pub(super) custom_provider_drawer: Option<CustomProviderDraft>,
+    pub(super) oauth_flow: Option<OAuthFlowState>,
+    // 系统抽屉
+    pub(super) sync_snapshot_export: Option<String>,
+    pub(super) sync_snapshot_import_status: Option<Result<String, String>>,
+    pub(super) selected_log_level: Option<String>,
+    pub(super) log_search_query: String,
+    pub(super) selected_plugin_ui_id: Option<String>,
+    // 同步 Diff / 外部漂移（Drift）
+    pub(super) sync_drift_path: Option<String>,
+    pub(super) sync_drift_skip_paths: BTreeSet<String>,
+    pub(super) sync_drift_overwrite_paths: BTreeSet<String>,
 
     // ---- 核心领域数据 ----
-    gateway_status: Option<GatewayStatus>,
-    overview: Option<LiveOverview>,
-    agents: Vec<DemoAgent>,
-    local_agent_ids: Vec<String>,
-    capability_plugins: Vec<CapabilityPlugin>,
-    provider_descriptors: Vec<ProviderDescriptorInfo>,
-    provider_capabilities: Vec<ProviderCapabilityInfo>,
-    provider_models: ProviderModelsResponse,
-    provider_models_refreshing: bool,
-    detailed_models: Vec<InferenceModelItem>,
-    keypools: Vec<PoolStatus>,
-    key_meta: BTreeMap<(String, String, u64), DemoKeyMeta>,
-    provider_quotas: ProviderQuotaResponse,
-    provider_quotas_loading: bool,
-    mcp_servers: Vec<McpServerInfo>,
-    mcp_config: McpConfigDto,
-    mcp_search: SearchConfigDto,
-    mcp_settings: serde_json::Value,
-    mcp_test_results: BTreeMap<String, McpServerTestResult>,
-    skills: Vec<DemoSkillMeta>,
-    matrix_rows: Vec<MatrixRow>,
+    pub(super) gateway_status: Option<GatewayStatus>,
+    pub(super) overview: Option<LiveOverview>,
+    pub(super) agents: Vec<DemoAgent>,
+    pub(super) local_agent_ids: Vec<String>,
+    pub(super) capability_plugins: Vec<CapabilityPlugin>,
+    pub(super) provider_descriptors: Vec<ProviderDescriptorInfo>,
+    pub(super) provider_capabilities: Vec<ProviderCapabilityInfo>,
+    pub(super) provider_models: ProviderModelsResponse,
+    pub(super) provider_models_refreshing: bool,
+    pub(super) detailed_models: Vec<InferenceModelItem>,
+    pub(super) keypools: Vec<PoolStatus>,
+    pub(super) key_meta: BTreeMap<(String, String, u64), DemoKeyMeta>,
+    pub(super) provider_quotas: ProviderQuotaResponse,
+    pub(super) provider_quotas_loading: bool,
+    pub(super) mcp_servers: Vec<McpServerInfo>,
+    pub(super) mcp_config: McpConfigDto,
+    pub(super) mcp_search: SearchConfigDto,
+    pub(super) mcp_settings: serde_json::Value,
+    pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
+    pub(super) skills: Vec<DemoSkillMeta>,
+    pub(super) matrix_rows: Vec<MatrixRow>,
     /// 已写入各 Agent 原生配置文件的基线分配真值：`(norm_agent_id, capability, tool_id) -> bool`。
-    synced_assignments: BTreeMap<(String, Capability, String), bool>,
+    pub(super) synced_assignments: BTreeMap<(String, Capability, String), bool>,
     /// 已写入各 Agent 原生配置文件的同步策略基线（用于判断接管模式 / 默认模型是否真实发生变更）。
-    synced_policies: BTreeMap<String, AgentSyncPolicy>,
+    pub(super) synced_policies: BTreeMap<String, AgentSyncPolicy>,
     /// 尚未写入 Agent 原生配置的待同步变更清单（严格由 `matrix_rows` 与 `synced_assignments` 派生）。
-    pending_assignments: Vec<PendingAssignmentChange>,
-    eligibility: CapabilityEligibility,
-    protocol_status: ProtocolStatus,
-    pipeline_status: Option<PipelineStatus>,
-    model_policy: ModelPolicyDto,
-    router_config: RouterConfigDto,
-    router_settings: serde_json::Value,
-    provider_std_settings: serde_json::Value,
-    global_rules: GlobalRulesSnapshot,
-    raw_traces: Vec<RequestTrace>,
-    trace_rows: Vec<TraceRow>,
-    seen_trace_ids: BTreeSet<String>,
-    pending_orrery_routes: Vec<RouteRequest>,
-    next_route_seq: u64,
+    pub(super) pending_assignments: Vec<PendingAssignmentChange>,
+    pub(super) eligibility: CapabilityEligibility,
+    pub(super) protocol_status: ProtocolStatus,
+    pub(super) pipeline_status: Option<PipelineStatus>,
+    pub(super) model_policy: ModelPolicyDto,
+    pub(super) router_config: RouterConfigDto,
+    pub(super) router_settings: serde_json::Value,
+    pub(super) provider_std_settings: serde_json::Value,
+    pub(super) global_rules: GlobalRulesSnapshot,
+    pub(super) raw_traces: Vec<RequestTrace>,
+    pub(super) trace_rows: Vec<TraceRow>,
+    pub(super) seen_trace_ids: BTreeSet<String>,
+    pub(super) pending_orrery_routes: Vec<RouteRequest>,
+    pub(super) next_route_seq: u64,
 
     // ---- 次级系统抽屉数据 ----
-    local_plugins: LocalPluginsSnapshot,
-    remote_catalog: RemoteCatalogSnapshot,
-    catalog_syncing: bool,
-    pending_approval: Option<ApprovalDialogModel>,
-    plugin_ui_cache: BTreeMap<String, PluginUiEntry>,
-    network_config: NetworkConfigDto,
-    network_testing: bool,
-    network_test_result: Option<Result<NetworkTestResultDto, String>>,
-    log_files: Vec<LogFileInfo>,
-    log_tail_loading: bool,
-    log_tail: Option<(String, String)>,
-    logs: Vec<LogEntry>,
-    storage: Option<StorageStats>,
-    sync_status: SyncStatus,
-    generated_sync_key: Option<String>,
-    peers: Vec<PeerInfo>,
-    api_keys: Vec<KeySummary>,
-    admin_keys: Vec<KeySummary>,
-    zone_profiles: Vec<ZoneProfile>,
-    issued_key_banner: Option<IssuedKeyBanner>,
-    autostart: bool,
-    ota: Option<OtaSnapshot>,
-    install_info: Option<InstallInfo>,
-    last_zed_credentials: Option<ZedCredentialUpdate>,
+    pub(super) local_plugins: LocalPluginsSnapshot,
+    pub(super) remote_catalog: RemoteCatalogSnapshot,
+    pub(super) catalog_syncing: bool,
+    pub(super) pending_approval: Option<ApprovalDialogModel>,
+    pub(super) plugin_ui_cache: BTreeMap<String, PluginUiEntry>,
+    pub(super) network_config: NetworkConfigDto,
+    pub(super) network_testing: bool,
+    pub(super) network_test_result: Option<Result<NetworkTestResultDto, String>>,
+    pub(super) log_files: Vec<LogFileInfo>,
+    pub(super) log_tail_loading: bool,
+    pub(super) log_tail: Option<(String, String)>,
+    pub(super) logs: Vec<LogEntry>,
+    pub(super) storage: Option<StorageStats>,
+    pub(super) sync_status: SyncStatus,
+    pub(super) generated_sync_key: Option<String>,
+    pub(super) peers: Vec<PeerInfo>,
+    pub(super) api_keys: Vec<KeySummary>,
+    pub(super) admin_keys: Vec<KeySummary>,
+    pub(super) zone_profiles: Vec<ZoneProfile>,
+    pub(super) issued_key_banner: Option<IssuedKeyBanner>,
+    pub(super) autostart: bool,
+    pub(super) ota: Option<OtaSnapshot>,
+    pub(super) install_info: Option<InstallInfo>,
+    pub(super) last_zed_credentials: Option<ZedCredentialUpdate>,
 
-    // ---- 离线演示专用 Diff 预设与回滚快照 ----
-    demo_previews: BTreeMap<String, Preview>,
-    demo_rollback_snapshots: BTreeMap<(String, String), DemoRollbackSnapshot>,
-    demo_snapshot_seq: u64,
-    demo_quota_refresh_seq: u64,
+    // ---- 离线演示专用夹具与回滚快照 ----
+    pub(super) demo_previews: BTreeMap<String, Preview>,
+    pub(super) demo_rollback_snapshots: BTreeMap<(String, String), DemoRollbackSnapshot>,
+    pub(super) demo_snapshot_seq: u64,
+    pub(super) demo_quota_refresh_seq: u64,
+    pub(super) demo_mcp_registry: Vec<mcp_registry::Listing>,
+    pub(super) demo_skills_search: Vec<skills_discovery::SearchHit>,
+    pub(super) demo_sample_skill_review: Option<Arc<skills_discovery::Review>>,
+    pub(super) demo_sample_approval: Option<ApprovalDialogModel>,
+    pub(super) demo_sync_snapshot_json: String,
+    pub(super) demo_drift_paths: BTreeMap<String, String>,
 }
 
 impl DesktopModel {
@@ -521,6 +676,24 @@ impl DesktopModel {
             next_toast_id: 1,
             event_lit: BTreeMap::new(),
             prefs: DesktopPrefs::default(),
+            trace_drawer_open: false,
+            trace_filter: TraceFilter::All,
+            expanded_trace_id: None,
+            agents_probed_override: None,
+            demo_unprobed_agents: Vec::new(),
+            search_drawer_open: false,
+            intake_drawer: None,
+            advanced_routing_drawer_open: false,
+            custom_provider_drawer: None,
+            oauth_flow: None,
+            sync_snapshot_export: None,
+            sync_snapshot_import_status: None,
+            selected_log_level: None,
+            log_search_query: String::new(),
+            selected_plugin_ui_id: None,
+            sync_drift_path: None,
+            sync_drift_skip_paths: BTreeSet::new(),
+            sync_drift_overwrite_paths: BTreeSet::new(),
             gateway_status: None,
             overview: None,
             agents: Vec::new(),
@@ -586,12 +759,30 @@ impl DesktopModel {
             demo_rollback_snapshots: BTreeMap::new(),
             demo_snapshot_seq: 1,
             demo_quota_refresh_seq: 0,
+            demo_mcp_registry: Vec::new(),
+            demo_skills_search: Vec::new(),
+            demo_sample_skill_review: None,
+            demo_sample_approval: None,
+            demo_sync_snapshot_json: String::new(),
+            demo_drift_paths: BTreeMap::new(),
         }
     }
 
     /// 按 [`DemoMode`] 构建完整离线演示状态模型（零网关连接）。
     pub fn from_demo(mode: DemoMode, initial_tab: NavTab) -> Self {
         Self::from_demo_dataset(DemoDataset::for_mode(mode), initial_tab)
+    }
+
+    /// 构建首次启动「尚未探测本机 Agent」态的离线演示状态模型（用于验收与单测首屏探测引导流程）。
+    pub fn new_demo_unprobed(mode: DemoMode) -> Self {
+        let mut model = Self::from_demo(mode, NavTab::Workbench);
+        model.prefs.agents_probed = false;
+        model.agents_probed_override = Some(false);
+        model.demo_unprobed_agents = std::mem::take(&mut model.agents);
+        model.local_agent_ids.clear();
+        model.selected_agent_id = None;
+        model.recompute_pending_assignments();
+        model
     }
 
     /// 从任意 [`DemoDataset`]（如 `normal` / `worst_case` / `empty` / `single_item`）初始化离线演示模型。
@@ -652,6 +843,7 @@ impl DesktopModel {
         model.mode = StoreMode::Demo(dataset.mode);
         model.demo_now_ms = dataset.now_ms;
         model.sse_connected = true;
+        model.prefs.agents_probed = true;
         model.selected_agent_id = selected_agent_id;
         model.gateway_status = Some(dataset.gateway_status);
         model.overview = Some(overview);
@@ -659,6 +851,7 @@ impl DesktopModel {
         model.local_agent_ids = local_agent_ids;
         model.provider_capabilities = dataset.providers;
         model.provider_models = dataset.provider_models;
+        model.detailed_models = dataset.detailed_models;
         model.keypools = dataset.keypools;
         model.key_meta = dataset.key_meta;
         model.provider_quotas = dataset.provider_quotas;
@@ -673,10 +866,44 @@ impl DesktopModel {
         model.protocol_status = dataset.protocol_status;
         model.model_policy = dataset.model_policy;
         model.router_config = dataset.router_config;
+        model.provider_std_settings = dataset.provider_std_settings;
         model.raw_traces = dataset.traces;
         model.trace_rows = trace_rows;
         model.seen_trace_ids = seen_trace_ids;
+        model.local_plugins = dataset.local_plugins;
+        model.remote_catalog = dataset.remote_catalog;
+        model.plugin_ui_cache = dataset
+            .demo_plugin_ui
+            .into_iter()
+            .map(|(plugin_id, (describe, status_view))| {
+                (
+                    plugin_id,
+                    PluginUiEntry {
+                        loading: false,
+                        describe: Some(describe),
+                        status_view,
+                        error: None,
+                    },
+                )
+            })
+            .collect();
+        model.peers = dataset.peers;
+        model.api_keys = dataset.api_keys;
+        model.admin_keys = dataset.admin_keys;
+        model.zone_profiles = dataset.zone_profiles;
+        model.log_files = dataset.log_files;
+        model.logs = dataset.logs;
+        model.storage = dataset.storage;
+        model.network_config = dataset.network_config;
+        model.sync_status = dataset.sync_status;
+        model.generated_sync_key = dataset.demo_sync_ssh_pubkey;
         model.demo_previews = dataset.previews;
+        model.demo_mcp_registry = dataset.demo_mcp_registry;
+        model.demo_skills_search = dataset.demo_skills_search;
+        model.demo_sample_skill_review = dataset.demo_sample_skill_review;
+        model.demo_sample_approval = dataset.sample_approval;
+        model.demo_sync_snapshot_json = dataset.demo_sync_snapshot_json;
+        model.demo_drift_paths = dataset.demo_drift_paths;
         model.recompute_pending_assignments();
         model
     }
@@ -724,6 +951,97 @@ impl DesktopModel {
     /// 桌面端持久化偏好快照。
     pub fn prefs(&self) -> &DesktopPrefs {
         &self.prefs
+    }
+
+    /// 是否已完成过本机 Agent 目录探测。
+    pub fn is_agents_probed(&self) -> bool {
+        self.agents_probed_override
+            .unwrap_or(self.prefs.agents_probed)
+    }
+
+    /// `provider-std` 自定义供应商实例配置 JSON。
+    pub fn provider_std_settings(&self) -> &serde_json::Value {
+        &self.provider_std_settings
+    }
+
+    /// 工作台请求追踪抽屉是否打开。
+    pub const fn is_trace_drawer_open(&self) -> bool {
+        self.trace_drawer_open
+    }
+
+    /// 工作台请求追踪抽屉当前筛选维度。
+    pub const fn trace_filter(&self) -> TraceFilter {
+        self.trace_filter
+    }
+
+    /// 工作台请求追踪抽屉当前展开的 `request_id`。
+    pub fn expanded_trace_id(&self) -> Option<&str> {
+        self.expanded_trace_id.as_deref()
+    }
+
+    /// 能力页联网搜索引擎配置抽屉是否打开。
+    pub const fn is_search_drawer_open(&self) -> bool {
+        self.search_drawer_open
+    }
+
+    /// 能力页智能接入 / 注册表检索 / `SKILL.md` 审阅抽屉状态。
+    pub fn intake_drawer(&self) -> Option<&IntakeDraftState> {
+        self.intake_drawer.as_ref()
+    }
+
+    /// 模型页高级路由策略抽屉是否打开。
+    pub const fn is_advanced_routing_drawer_open(&self) -> bool {
+        self.advanced_routing_drawer_open
+    }
+
+    /// 模型页自定义 `provider-std` 实例草稿。
+    pub fn custom_provider_drawer(&self) -> Option<&CustomProviderDraft> {
+        self.custom_provider_drawer.as_ref()
+    }
+
+    /// 模型页 OAuth / 订阅设备码登录会话。
+    pub fn oauth_flow(&self) -> Option<&OAuthFlowState> {
+        self.oauth_flow.as_ref()
+    }
+
+    /// 最近导出的跨设备 JSON 快照文本。
+    pub fn sync_snapshot_export(&self) -> Option<&str> {
+        self.sync_snapshot_export.as_deref()
+    }
+
+    /// 最近一次导入跨设备 JSON 快照的状态结果。
+    pub fn sync_snapshot_import_status(&self) -> Option<&Result<String, String>> {
+        self.sync_snapshot_import_status.as_ref()
+    }
+
+    /// 运行日志当前选中的级别筛选（`None` 为全部）。
+    pub fn selected_log_level(&self) -> Option<&str> {
+        self.selected_log_level.as_deref()
+    }
+
+    /// 运行日志搜索关键词。
+    pub fn log_search_query(&self) -> &str {
+        &self.log_search_query
+    }
+
+    /// 当前打开声明式设置面板的插件 ID。
+    pub fn selected_plugin_ui_id(&self) -> Option<&str> {
+        self.selected_plugin_ui_id.as_deref()
+    }
+
+    /// 当前待决策的外部漂移（Drift）文件路径。
+    pub fn sync_drift_path(&self) -> Option<&str> {
+        self.sync_drift_path.as_deref()
+    }
+
+    /// 本次同步中用户选择跳过的漂移文件路径集合。
+    pub fn sync_drift_skip_paths(&self) -> &BTreeSet<String> {
+        &self.sync_drift_skip_paths
+    }
+
+    /// 本次同步中用户确认覆盖的漂移文件路径集合。
+    pub fn sync_drift_overwrite_paths(&self) -> &BTreeSet<String> {
+        &self.sync_drift_overwrite_paths
     }
 
     /// 网关运行状态。
@@ -1004,7 +1322,7 @@ impl DesktopModel {
         self.generated_sync_key.as_deref()
     }
 
-    /// 已关联联邦对等节点清单。
+    /// 已关联远程节点清单。
     pub fn peers(&self) -> &[PeerInfo] {
         &self.peers
     }
@@ -1590,18 +1908,43 @@ impl DesktopModel {
         // 仅针对当前激活页签关闭对应抽屉。
         match self.active_tab {
             NavTab::Models => {
+                if self.oauth_flow.is_some() {
+                    self.oauth_flow = None;
+                    return true;
+                }
+                if self.custom_provider_drawer.is_some() {
+                    self.custom_provider_drawer = None;
+                    return true;
+                }
+                if self.advanced_routing_drawer_open {
+                    self.advanced_routing_drawer_open = false;
+                    return true;
+                }
                 if self.models_drawer_pool.is_some() {
                     self.models_drawer_pool = None;
                     return true;
                 }
             }
             NavTab::Capabilities => {
+                if self.intake_drawer.is_some() {
+                    self.intake_drawer = None;
+                    return true;
+                }
+                if self.search_drawer_open {
+                    self.search_drawer_open = false;
+                    return true;
+                }
                 if self.capabilities_drawer_open {
                     self.capabilities_drawer_open = false;
                     return true;
                 }
             }
-            NavTab::Workbench => {}
+            NavTab::Workbench => {
+                if self.trace_drawer_open {
+                    self.trace_drawer_open = false;
+                    return true;
+                }
+            }
         }
         false
     }
@@ -2156,10 +2499,10 @@ impl DesktopModel {
                 .key_meta
                 .entry((plugin.clone(), pool_name.clone(), target_key_id))
                 .or_default();
-            meta.last_error = Some(format!("{pool_label} 返回 429，请求已切换至备援密钥"));
+            meta.last_error = Some(format!("{pool_label} 返回 429，请求已切换至备用密钥"));
         }
 
-        // 重新同步该密钥池的主承接标记（failover 切至下一个健康备援，round_robin 保持健康密钥均活跃）
+        // 重新同步该密钥池的主承接标记（failover 切至下一个健康备用，round_robin 保持健康密钥均活跃）
         let is_failover = strategy.eq_ignore_ascii_case("failover");
         let next_primary_id = if is_failover {
             self.keypools[pool_ix]
@@ -2207,7 +2550,7 @@ impl DesktopModel {
             );
         } else {
             self.show_toast(
-                format!("已开启 429 限流模拟：{pool_label} 主密钥冷却中，请求已切换至备援"),
+                format!("已开启 429 限流模拟：{pool_label} 主密钥冷却中，请求已切换至备用"),
                 StatusTone::Warn,
             );
         }
@@ -3022,7 +3365,66 @@ impl DesktopModel {
                 self.global_rules = rules;
             }
             Update::AgentPreview { plugin_id, preview } => {
+                self.sync_drift_path = None;
                 self.receive_agent_preview(&plugin_id, preview);
+            }
+            Update::AgentSyncDrift {
+                plugin_id,
+                path,
+                message,
+            } => {
+                self.sync_drift_path = Some(path.clone());
+                let (agent_id, agent_name, is_unsync) = match self.find_agent(&plugin_id) {
+                    Some(a) => (
+                        a.agent_id.clone(),
+                        a.name.clone(),
+                        self.sync_diff_modal
+                            .as_ref()
+                            .is_some_and(|m| m.plugin_id == plugin_id && m.is_unsync),
+                    ),
+                    None => (normalize_agent_id(&plugin_id), plugin_id.clone(), false),
+                };
+                let modal = self.sync_diff_modal.get_or_insert_with(|| {
+                    SyncDiffSession::loading(agent_id, plugin_id, agent_name, is_unsync)
+                });
+                modal.loading = false;
+                modal.applying = false;
+                modal.drift_path = Some(path);
+                modal.error = Some(message.clone());
+                let toast = self.show_toast(message, StatusTone::Warn);
+                events.push(StoreEvent::ToastShown(toast));
+            }
+            Update::HubOutcome { tag, done, result } => {
+                self.apply_hub_outcome(&tag, done, result, &mut events);
+            }
+            Update::SyncSnapshotExported(res) => match res {
+                Ok(json) => {
+                    self.sync_snapshot_export = Some(json);
+                    let toast = self.show_toast("已导出跨设备配置快照", StatusTone::Live);
+                    events.push(StoreEvent::ToastShown(toast));
+                }
+                Err(err) => {
+                    self.last_error = Some(err.clone());
+                    let toast = self.show_toast(format!("导出快照失败：{err}"), StatusTone::Err);
+                    events.push(StoreEvent::ErrorOccurred(err));
+                    events.push(StoreEvent::ToastShown(toast));
+                }
+            },
+            Update::SyncSnapshotImported(res) => {
+                self.sync_snapshot_import_status = Some(res.clone());
+                match res {
+                    Ok(msg) => {
+                        let toast = self.show_toast(msg, StatusTone::Live);
+                        events.push(StoreEvent::ToastShown(toast));
+                    }
+                    Err(err) => {
+                        self.last_error = Some(err.clone());
+                        let toast =
+                            self.show_toast(format!("导入快照失败：{err}"), StatusTone::Err);
+                        events.push(StoreEvent::ErrorOccurred(err));
+                        events.push(StoreEvent::ToastShown(toast));
+                    }
+                }
             }
             Update::AgentSynced {
                 plugin_id,
@@ -3077,7 +3479,140 @@ impl DesktopModel {
 
     // ---------------------------------------------------------------- 内部辅助方法
 
-    fn ingest_live_agents(&mut self, rows: Vec<LiveAgentRow>) {
+    pub(super) fn apply_hub_outcome(
+        &mut self,
+        tag: &str,
+        done: bool,
+        result: Result<crate::hub::Response, String>,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        match result {
+            Ok(crate::hub::Response::McpPage(page)) => {
+                let draft = self
+                    .intake_drawer
+                    .get_or_insert_with(IntakeDraftState::default);
+                draft.mcp_search_results = page.items;
+                if done {
+                    draft.loading = false;
+                }
+                draft.error = None;
+            }
+            Ok(crate::hub::Response::McpPreview(preview)) => {
+                let draft = self
+                    .intake_drawer
+                    .get_or_insert_with(IntakeDraftState::default);
+                draft.mcp_preview = Some(preview);
+                draft.loading = false;
+                draft.error = None;
+            }
+            Ok(crate::hub::Response::McpServerSaved(info)) => {
+                if let Some(existing) = self.mcp_servers.iter_mut().find(|s| s.id == info.id) {
+                    *existing = info.clone();
+                } else {
+                    self.mcp_servers.push(info.clone());
+                }
+                if let Some(draft) = self.intake_drawer.as_mut() {
+                    draft.loading = false;
+                    draft.error = None;
+                    draft.status_message = Some(format!("已保存 MCP 服务「{}」", info.label));
+                }
+            }
+            Ok(crate::hub::Response::ProviderAuthorized(val)) => {
+                let flow = self.oauth_flow.get_or_insert_with(OAuthFlowState::default);
+                flow.stage = OAuthFlowStage::AwaitingUser;
+                flow.verification_uri = val
+                    .get("verification_uri")
+                    .or_else(|| val.get("url"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string);
+                flow.user_code = val
+                    .get("user_code")
+                    .or_else(|| val.get("code"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string);
+                flow.state_token = val
+                    .get("state")
+                    .or_else(|| val.get("device_code"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string);
+                flow.expires_in_secs = val.get("expires_in").and_then(serde_json::Value::as_u64);
+                flow.error = None;
+            }
+            Ok(crate::hub::Response::SkillsPage(page)) => {
+                let draft = self
+                    .intake_drawer
+                    .get_or_insert_with(IntakeDraftState::default);
+                draft.skill_search_results = page.map(|p| p.data).unwrap_or_default();
+                if done {
+                    draft.loading = false;
+                }
+                draft.error = None;
+            }
+            Ok(crate::hub::Response::SkillsCandidates(repo)) => {
+                let draft = self
+                    .intake_drawer
+                    .get_or_insert_with(IntakeDraftState::default);
+                draft.skill_candidates = Some(repo);
+                draft.loading = false;
+                draft.error = None;
+            }
+            Ok(crate::hub::Response::SkillsReview(review)) => {
+                let draft = self
+                    .intake_drawer
+                    .get_or_insert_with(IntakeDraftState::default);
+                draft.skill_review = Some(review);
+                draft.loading = false;
+                draft.error = None;
+            }
+            Ok(crate::hub::Response::Added(message)) => {
+                if tag.starts_with("oauth")
+                    && let Some(flow) = self.oauth_flow.as_mut()
+                {
+                    flow.stage = OAuthFlowStage::Succeeded;
+                    flow.error = None;
+                }
+                if tag.starts_with("provider_std")
+                    && let Some(draft) = self.custom_provider_drawer.as_mut()
+                {
+                    draft.saving = false;
+                    draft.error = None;
+                }
+                if (tag.starts_with("mcp") || tag.starts_with("skill") || tag.starts_with("intake"))
+                    && let Some(draft) = self.intake_drawer.as_mut()
+                {
+                    draft.loading = false;
+                    draft.error = None;
+                    draft.status_message = Some(message);
+                }
+            }
+            Err(err) => {
+                if tag.starts_with("oauth")
+                    && let Some(flow) = self.oauth_flow.as_mut()
+                {
+                    flow.stage = OAuthFlowStage::Failed;
+                    flow.error = Some(err.clone());
+                } else if tag.starts_with("provider_std")
+                    && let Some(draft) = self.custom_provider_drawer.as_mut()
+                {
+                    draft.saving = false;
+                    draft.error = Some(err.clone());
+                } else if (tag.starts_with("mcp")
+                    || tag.starts_with("skill")
+                    || tag.starts_with("intake"))
+                    && let Some(draft) = self.intake_drawer.as_mut()
+                {
+                    draft.loading = false;
+                    draft.error = Some(err.clone());
+                }
+                self.last_error = Some(err.clone());
+                let toast = self.show_toast(err.clone(), StatusTone::Err);
+                events.push(StoreEvent::ErrorOccurred(err));
+                events.push(StoreEvent::ToastShown(toast));
+            }
+        }
+    }
+
+    pub(super) fn ingest_live_agents(&mut self, rows: Vec<LiveAgentRow>) {
         let existing_meta: BTreeMap<String, (Option<String>, bool)> = self
             .agents
             .iter()
@@ -3126,7 +3661,7 @@ impl DesktopModel {
         self.recompute_pending_assignments();
     }
 
-    fn ingest_live_trace_rows(&mut self, rows: Vec<TraceRow>) -> Vec<RouteRequest> {
+    pub(super) fn ingest_live_trace_rows(&mut self, rows: Vec<TraceRow>) -> Vec<RouteRequest> {
         let raw_traces: Vec<RequestTrace> = rows.iter().map(trace_row_to_request_trace).collect();
         let mut new_routes = Vec::new();
         for trace in &raw_traces {
@@ -3143,7 +3678,7 @@ impl DesktopModel {
         new_routes
     }
 
-    fn upsert_matrix_row(&mut self, row: MatrixRow) {
+    pub(super) fn upsert_matrix_row(&mut self, row: MatrixRow) {
         if let Some(existing) = self
             .matrix_rows
             .iter_mut()
@@ -3155,7 +3690,7 @@ impl DesktopModel {
         }
     }
 
-    fn seed_missing_synced_baselines(&mut self) {
+    pub(super) fn seed_missing_synced_baselines(&mut self) {
         for agent in &self.agents {
             let norm = normalize_agent_id(&agent.agent_id);
             self.synced_policies
@@ -3177,7 +3712,11 @@ impl DesktopModel {
         }
     }
 
-    fn mark_agent_synced_baseline(&mut self, norm_agent: &str, snapshot: Option<String>) {
+    pub(super) fn mark_agent_synced_baseline(
+        &mut self,
+        norm_agent: &str,
+        snapshot: Option<String>,
+    ) {
         for row in &self.matrix_rows {
             if !self
                 .eligibility
@@ -3206,7 +3745,7 @@ impl DesktopModel {
         }
     }
 
-    fn recompute_pending_assignments(&mut self) {
+    pub(super) fn recompute_pending_assignments(&mut self) {
         let mut pending = Vec::new();
         for agent in &self.agents {
             if !agent.is_managed() {
@@ -3368,7 +3907,7 @@ impl DesktopModel {
         })
     }
 
-    fn build_demo_preview(&self, agent: &DemoAgent, is_unsync: bool) -> Preview {
+    pub(super) fn build_demo_preview(&self, agent: &DemoAgent, is_unsync: bool) -> Preview {
         let pending_for_agent: Vec<&PendingAssignmentChange> = self
             .pending_assignments
             .iter()
@@ -3513,9 +4052,9 @@ impl DesktopModel {
 /// 通过 `store.update(cx, |s, cx| s.<action>(..., cx))` 触发领域操作，
 /// 并在 `cx.observe(&store, ...)` 或 `cx.subscribe(&store, ...)` 中响应状态与事件更新。
 pub struct DesktopStore {
-    model: DesktopModel,
-    command_tx: Option<UnboundedSender<Command>>,
-    _drain_task: Option<Task<()>>,
+    pub(super) model: DesktopModel,
+    pub(super) command_tx: Option<UnboundedSender<Command>>,
+    pub(super) _drain_task: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for DesktopStore {
@@ -3610,10 +4149,30 @@ impl DesktopStore {
         self.model.mode()
     }
 
-    fn send_command(&self, cmd: Command) {
+    pub(super) fn send_command(&self, cmd: Command) {
         if let Some(tx) = &self.command_tx {
             let _ = tx.send(cmd);
         }
+    }
+
+    #[allow(dead_code, reason = "供 Phase B 五路视图状态扩展模块直接调用")]
+    pub(super) fn send_hub_request(&self, tag: impl Into<String>, request: crate::hub::Request) {
+        self.send_command(Command::HubRequest {
+            tag: tag.into(),
+            request: Box::new(request),
+        });
+    }
+
+    #[allow(dead_code, reason = "供 Phase B 五路视图状态扩展模块直接调用")]
+    pub(super) fn emit_toast(
+        &mut self,
+        message: impl Into<String>,
+        tone: StatusTone,
+        cx: &mut Context<Self>,
+    ) -> ToastMessage {
+        let toast = self.model.show_toast(message, tone);
+        cx.emit(StoreEvent::ToastShown(toast.clone()));
+        toast
     }
 
     // ---------------------------------------------------------------- 导航与浮层
@@ -4481,7 +5040,7 @@ impl DesktopStore {
         cx.notify();
     }
 
-    /// 探测指定联邦节点连通性。
+    /// 探测指定远程节点连通性。
     pub fn probe_peer(&mut self, id: String, cx: &mut Context<Self>) {
         if !self.model.is_demo() {
             self.send_command(Command::ProbePeer { id });
@@ -4489,7 +5048,7 @@ impl DesktopStore {
         cx.notify();
     }
 
-    /// 新增联邦对等节点。
+    /// 新增远程节点。
     pub fn add_peer(&mut self, req: AddPeerRequest, cx: &mut Context<Self>) {
         if !self.model.is_demo() {
             self.send_command(Command::AddPeer(req));
@@ -4497,7 +5056,7 @@ impl DesktopStore {
         cx.notify();
     }
 
-    /// 更新联邦对等节点配置。
+    /// 更新远程节点配置。
     pub fn update_peer(&mut self, id: String, req: UpdatePeerRequest, cx: &mut Context<Self>) {
         if !self.model.is_demo() {
             self.send_command(Command::UpdatePeer { id, req });
@@ -4864,7 +5423,7 @@ mod tests {
 
         // 系统抽屉标签与不可逆动作文案统一校验
         assert_eq!(SystemSection::Logs.label(), "运行日志");
-        assert_eq!(SystemSection::Federation.label(), "节点联邦");
+        assert_eq!(SystemSection::Federation.label(), "远程节点");
         assert_eq!(SystemSection::Updates.label(), "应用更新");
         assert_eq!(
             DangerAction::DeleteMcpServer { id: "demo".into() }.confirm_label(),
@@ -5611,5 +6170,75 @@ mod tests {
             assert_eq!(routes[0].agent_id, "claude");
             assert_eq!(routes[0].pool_id, "anthropic");
         });
+    }
+
+    #[test]
+    fn phase_a_foundation_unprobed_demo_fixtures_and_reactive_updates() {
+        // 1. 首次启动未探测本机 Agent 模式
+        let unprobed = DesktopModel::new_demo_unprobed(DemoMode::Normal);
+        assert!(!unprobed.is_agents_probed());
+        assert!(unprobed.agents().is_empty());
+        assert!(unprobed.selected_agent_id.is_none());
+        assert!(!unprobed.demo_unprobed_agents.is_empty());
+
+        // 2. Normal 演示夹具完整水合（远程节点模型/工具、多跳追踪、插件 UI、快照、漂移路径）
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        assert!(model.is_agents_probed());
+        assert!(
+            model
+                .detailed_models()
+                .iter()
+                .any(|m| m.id == "hk-gpu/deepseek-r1" && m.owned_by == "peer:hk-gpu")
+        );
+        assert!(model.find_matrix_row_by_id("peer:hk-gpu").is_some());
+        assert!(
+            model
+                .trace_rows()
+                .iter()
+                .any(|t| t.request_id == "req_demo_fallback_08" && t.hops.len() == 2)
+        );
+        assert!(model.plugin_ui("middleware-redact").is_some());
+        assert!(!model.peers().is_empty());
+        assert!(model.demo_drift_paths.contains_key("agent-claude"));
+
+        // 3. 响应式 Update：Drift / HubOutcome / SyncSnapshotExported / SyncSnapshotImported
+        let drift_events = model.apply_update(Update::AgentSyncDrift {
+            plugin_id: "agent-claude".into(),
+            path: "~/.claude/CLAUDE.md".into(),
+            message: "~/.claude/CLAUDE.md 已被手动修改，已暂停自动覆盖".into(),
+        });
+        assert!(!drift_events.is_empty());
+        assert_eq!(model.sync_drift_path(), Some("~/.claude/CLAUDE.md"));
+        assert_eq!(
+            model
+                .sync_diff_modal
+                .as_ref()
+                .and_then(|m| m.drift_path.as_deref()),
+            Some("~/.claude/CLAUDE.md")
+        );
+
+        model.apply_update(Update::HubOutcome {
+            tag: "oauth:github-copilot".into(),
+            done: true,
+            result: Ok(crate::hub::Response::ProviderAuthorized(
+                serde_json::json!({
+                    "verification_uri": "https://github.com/login/device",
+                    "user_code": "ABCD-1234",
+                    "expires_in": 900
+                }),
+            )),
+        });
+        let flow = model.oauth_flow().expect("oauth flow");
+        assert_eq!(flow.stage, OAuthFlowStage::AwaitingUser);
+        assert_eq!(flow.user_code.as_deref(), Some("ABCD-1234"));
+
+        model.apply_update(Update::SyncSnapshotExported(Ok("{\"files\":{}}".into())));
+        assert_eq!(model.sync_snapshot_export(), Some("{\"files\":{}}"));
+
+        model.apply_update(Update::SyncSnapshotImported(Ok("已导入 2 个配置项".into())));
+        assert_eq!(
+            model.sync_snapshot_import_status(),
+            Some(&Ok("已导入 2 个配置项".to_string()))
+        );
     }
 }

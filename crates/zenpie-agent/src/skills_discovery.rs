@@ -769,6 +769,181 @@ pub(super) async fn review(
     })
 }
 
+/// 从内存文件集合构造只读技能审阅（执行与远端审阅相同的 `SKILL.md` frontmatter 校验、静态安全审计与摘要计算）。
+pub fn review_from_files(
+    repository: impl Into<String>,
+    subpath: impl Into<String>,
+    files: BTreeMap<String, String>,
+) -> Result<Review, HostError> {
+    if files.len() > MAX_FILES {
+        return Err(bad("技能超过 256 个文件或 16 MiB"));
+    }
+    let mut total_bytes = 0usize;
+    let mut seen_paths = BTreeSet::new();
+    let mut findings = Vec::new();
+    for (rel, content) in &files {
+        if rel.eq_ignore_ascii_case(crate::sync::SKILL_MANIFEST) {
+            return Err(bad("技能文件名与 ZenPie 的受管清单重名"));
+        }
+        if !portable_path(rel) || !seen_paths.insert(rel.to_lowercase()) {
+            return Err(bad("技能包含越界或在跨平台文件系统中重名的路径"));
+        }
+        total_bytes = total_bytes
+            .checked_add(content.len())
+            .ok_or_else(|| bad("技能超过 256 个文件或 16 MiB"))?;
+        if total_bytes > MAX_BYTES {
+            return Err(bad("技能超过 256 个文件或 16 MiB"));
+        }
+        audit(rel, content, false, &mut findings);
+        if findings.len() > 4096 {
+            return Err(bad("技能触发了超过 4096 条审阅发现"));
+        }
+    }
+    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    let data = frontmatter(
+        files
+            .get("SKILL.md")
+            .ok_or_else(|| bad("技能缺少 SKILL.md"))?,
+    )?;
+    let file_hashes: BTreeMap<_, _> = files
+        .iter()
+        .map(|(path, file)| (path.clone(), sha256_hex(file.as_bytes())))
+        .collect();
+    Ok(Review {
+        files,
+        findings,
+        metadata: Metadata {
+            name: data.name,
+            from_skills_sh: false,
+            summary: data.description,
+            repository: repository.into(),
+            subpath: subpath.into(),
+            commit_sha: "local".into(),
+            content_sha256: directory_digest(&file_hashes),
+            file_hashes,
+        },
+    })
+}
+
+fn collect_local_skill_dir(
+    root: &Path,
+    prefix: &str,
+    files: &mut BTreeMap<String, String>,
+    seen_paths: &mut BTreeSet<String>,
+    total_bytes: &mut usize,
+    findings: &mut Vec<Finding>,
+) -> Result<(), HostError> {
+    let dir = if prefix.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(prefix)
+    };
+    let read_dir = std::fs::read_dir(&dir)
+        .map_err(|e| bad(format!("读取本地技能目录 {} 失败：{e}", dir.display())))?;
+    let mut entries: Vec<_> = read_dir.collect::<Result<Vec<_>, _>>().map_err(err)?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return Err(bad("技能目录包含非 UTF-8 文件名"));
+        };
+        if matches!(name_str, ".DS_Store" | ".git") {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            name_str.to_string()
+        } else {
+            format!("{prefix}/{name_str}")
+        };
+        if rel.eq_ignore_ascii_case(crate::sync::SKILL_MANIFEST) {
+            return Err(bad("技能文件名与 ZenPie 的受管清单重名"));
+        }
+        if !portable_path(&rel) || !seen_paths.insert(rel.to_lowercase()) {
+            return Err(bad("技能包含越界或在跨平台文件系统中重名的路径"));
+        }
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(err)?;
+        if meta.file_type().is_symlink() {
+            return Err(bad(format!("技能包含符号链接 {rel}")));
+        }
+        if meta.is_dir() {
+            collect_local_skill_dir(root, &rel, files, seen_paths, total_bytes, findings)?;
+            continue;
+        }
+        if !meta.is_file() {
+            return Err(bad(format!("技能包含特殊文件 {rel}")));
+        }
+        let size = usize::try_from(meta.len()).map_err(|_| bad("技能超过 256 个文件或 16 MiB"))?;
+        if files.len() == MAX_FILES || size > MAX_BYTES.saturating_sub(*total_bytes) {
+            return Err(bad("技能超过 256 个文件或 16 MiB"));
+        }
+        let bytes = std::fs::read(entry.path()).map_err(err)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| bad(format!("{rel} 是二进制文件，当前 Agent 同步契约只支持文本")))?;
+        *total_bytes += text.len();
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o111 != 0
+        };
+        #[cfg(not(unix))]
+        let executable = false;
+        audit(&rel, &text, executable, findings);
+        if findings.len() > 4096 {
+            return Err(bad("技能触发了超过 4096 条审阅发现"));
+        }
+        files.insert(rel, text);
+    }
+    Ok(())
+}
+
+/// 读取本地技能目录中的 `SKILL.md` 及同级/子目录文本文件，生成可审阅并直接导入的 [`Review`]。
+pub fn review_local_dir(dir: &Path) -> Result<Review, HostError> {
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| bad(format!("无法访问本地技能目录 {}：{e}", dir.display())))?;
+    if meta.file_type().is_symlink() {
+        return Err(bad("本地技能目录不能是符号链接"));
+    }
+    if !meta.is_dir() {
+        return Err(bad(format!("{} 不是有效目录", dir.display())));
+    }
+    let mut files = BTreeMap::new();
+    let mut seen_paths = BTreeSet::new();
+    let mut total_bytes = 0usize;
+    let mut findings = Vec::new();
+    collect_local_skill_dir(
+        dir,
+        "",
+        &mut files,
+        &mut seen_paths,
+        &mut total_bytes,
+        &mut findings,
+    )?;
+    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    let data = frontmatter(
+        files
+            .get("SKILL.md")
+            .ok_or_else(|| bad("该目录下未找到 SKILL.md"))?,
+    )?;
+    let file_hashes: BTreeMap<_, _> = files
+        .iter()
+        .map(|(path, file)| (path.clone(), sha256_hex(file.as_bytes())))
+        .collect();
+    Ok(Review {
+        files,
+        findings,
+        metadata: Metadata {
+            name: data.name,
+            from_skills_sh: false,
+            summary: data.description,
+            repository: format!("local:{}", dir.display()),
+            subpath: String::new(),
+            commit_sha: "local".into(),
+            content_sha256: directory_digest(&file_hashes),
+            file_hashes,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,5 +1060,36 @@ mod tests {
         let http = zenpie_x::ota::http_client().expect("HTTP client");
         let err = review(&http, &repo, "a").await.expect_err("reject symlink");
         assert!(err.to_string().contains("符号链接"));
+    }
+
+    #[test]
+    fn review_local_dir_inspects_skill_md_and_installs_cleanly() {
+        let src = tempfile::tempdir().expect("src");
+        let body = "---\nname: local-audit\ndescription: Local skill directory test.\n---\n# Local Audit\n";
+        std::fs::write(src.path().join("SKILL.md"), body).expect("write SKILL.md");
+        std::fs::create_dir_all(src.path().join("references")).expect("mkdir references");
+        std::fs::write(src.path().join("references/checklist.md"), "- check\n").expect("write ref");
+
+        let rev = review_local_dir(src.path()).expect("review local dir");
+        assert_eq!(rev.name(), "local-audit");
+        assert_eq!(rev.file("SKILL.md"), Some(body));
+        assert_eq!(rev.file("references/checklist.md"), Some("- check\n"));
+        assert!(rev.findings().is_empty());
+
+        let data = tempfile::tempdir().expect("data");
+        let settings = LocalSettings::new(data.path().into());
+        let id = settings
+            .install("skills-hub", &rev, vec!["claude".into()])
+            .expect("install local skill");
+        assert_eq!(id, "local-audit");
+        assert_eq!(
+            std::fs::read_to_string(data.path().join("skills/local-audit/SKILL.md"))
+                .expect("read installed"),
+            body
+        );
+
+        let empty = tempfile::tempdir().expect("empty");
+        let err = review_local_dir(empty.path()).expect_err("missing SKILL.md");
+        assert!(err.to_string().contains("SKILL.md"));
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! 遵循 `PRODUCT.md`（低频高级选项默认折叠）与 `DESIGN.md`（不新增第 4 个顶层页签）：
 //! - 仅在 `store.model().system_drawer` 为 `Some(section)` 时渲染 468px 右侧 `DetailDrawer`；
-//! - 顶部通过 `SegmentedUnderline` 在 6 个低频分区间原地淡入切换：`插件` / `网络` / `日志` / `同步` / `联邦` / `更新`；
+//! - 顶部通过 `SegmentedUnderline` 在 6 个低频分区间原地淡入切换：`插件` / `网络` / `日志` / `同步` / `远程节点` / `更新`；
 //! - 遵循 `The Jobs Rule` 与 `The Hairline Within Rule`：抽屉内全宽发丝线分区，零框中框卡片、零 `·` 拼接、零教学说明；
 //! - 遵循 `The Status-Only Color Rule` 与 `The Real Event Rule`：静态健康态（`Online` / `UpToDate` / `Ready`）保持中性墨色，
 //!   `live_fg` 严格保留给 1.4s 真实事件亮起并通过 `window.request_animation_frame()` 在活跃期平滑褪回（空闲零后台定时任务）；
@@ -1412,7 +1412,7 @@ impl SystemDrawerView {
                 .pb(tokens.spacing.sm)
                 .items_baseline()
                 .gap(tokens.spacing.xs)
-                .child(section_heading("对等节点", cx))
+                .child(section_heading("远程节点", cx))
                 .child(
                     div()
                         .whitespace_nowrap()
@@ -1430,7 +1430,7 @@ impl SystemDrawerView {
                     .pb(tokens.spacing.lg)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
-                    .child("尚未添加对等节点"),
+                    .child("尚未添加远程节点"),
             );
         } else {
             let mut list = v_flex().w_full();
@@ -1530,7 +1530,7 @@ impl SystemDrawerView {
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap(tokens.spacing.xs)
-                                        // 永久固定 6×6px 对等节点健康点槽位，零在线/降级横跳
+                                        // 永久固定 6×6px 远程节点健康点槽位，零在线/降级横跳
                                         .child(
                                             div()
                                                 .size(px(6.0))
@@ -2027,7 +2027,7 @@ fn section_short_label(section: SystemSection) -> &'static str {
         SystemSection::Network => "网络",
         SystemSection::Logs => "日志",
         SystemSection::Sync => "同步",
-        SystemSection::Federation => "联邦",
+        SystemSection::Federation => "远程节点",
         SystemSection::Updates => "更新",
     }
 }
@@ -2286,7 +2286,7 @@ mod tests {
         let store =
             cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
 
-        // 注入插件清单、Stage 0 权限 Diff 审批模型、日志文件、尾部内容、联邦节点与安全域
+        // 注入插件清单、Stage 0 权限 Diff 审批模型、日志文件、尾部内容、远程节点与安全域
         let approval = ApprovalDialogModel::from_diff(
             PluginUpdateDiff {
                 id: "provider-extra".into(),

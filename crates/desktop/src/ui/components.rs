@@ -4408,7 +4408,7 @@ mod tests {
                 )
                 .child(
                     ListRow::new("h-row-2", "ZenMux")
-                        .subtitle_sans("备援密钥池")
+                        .subtitle_sans("备用密钥池")
                         .selected(true)
                         .middle(
                             AgentStrip::new("h-rw-strip", interactive_chips)

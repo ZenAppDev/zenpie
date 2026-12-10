@@ -16,7 +16,7 @@
 //! - **`468px` 右侧动画 `DetailDrawer`（基于 `base::Presence` 无遮罩进出场，零手动后台定时任务；列表保持可点击、点另一行原地 160ms 切换、关闭 180ms 滑出）**：
 //!   - 顶部单行不换行三列 `cp-meta`（`协议 | 首字延迟 + 测试 | 剩余配额 + 刷新`，三列值行统一 `24px` 居中基线）；
 //!   - 全宽边到边发丝线分区，标题统一 `15px Headline ink` + `items_baseline()`：`密钥列表`（`40px` 单行密集行 + 悬停显隐 `上移` / `停用` / 固定宽两段确认 `移除`）、
-//!     `路由到这里`（去噪模型 ID、备援供应商与单色 Agent SVG）、`模型可见性`（复用共享 `ZpCheckbox`）；
+//!     `路由到这里`（去噪模型 ID、备用供应商与单色 Agent SVG）、`模型可见性`（复用共享 `ZpCheckbox`）；
 //!   - 底部内凹 `bench` 底栏：钥匙串安全说明（武装时切换为实时影响提示）+ 幽灵两段确认 `移除供应商`。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -232,7 +232,7 @@ pub enum PoolQuotaDisplay {
 pub struct PoolRouteEntry {
     /// 逻辑模型 ID。
     pub model_id: String,
-    /// 备援供应商展示名（无备援时为 `None`）。
+    /// 备用供应商展示名（无备用时为 `None`）。
     pub fallback_label: Option<String>,
     /// 当前通过该模型路由到此池的已接管 Agent（`(agent_id, display_name)`）。
     pub agents: Vec<(String, String)>,
@@ -647,7 +647,7 @@ pub(crate) fn pool_models_preview_for_budget(
     (parts.join("  "), Some(full_tooltip))
 }
 
-/// 派生抽屉「路由到这里」分区的模型、备援供应商及使用中的 Agent 列表。
+/// 派生抽屉「路由到这里」分区的模型、备用供应商及使用中的 Agent 列表。
 pub fn pool_routed_routes(model: &DesktopModel, pool_name: &str) -> Vec<PoolRouteEntry> {
     let router = model.router_config();
     let managed = model.managed_agents();
@@ -662,7 +662,7 @@ pub fn pool_routed_routes(model: &DesktopModel, pool_name: &str) -> Vec<PoolRout
             continue;
         };
 
-        // 优先取当前池之后的下一个备援候选，否则取其他候选
+        // 优先取当前池之后的下一个备用候选，否则取其他候选
         let fallback_pool = route
             .candidates
             .iter()
@@ -712,7 +712,7 @@ pub fn build_remove_provider_impact(routes: &[PoolRouteEntry]) -> String {
                 continue;
             }
             let note = match &route.fallback_label {
-                Some(fb) => format!("{agent_name} 将改用备援 {fb}"),
+                Some(fb) => format!("{agent_name} 将改用备用 {fb}"),
                 None => format!("{agent_name} 将没有可用模型"),
             };
             notes.push(note);
@@ -3255,7 +3255,7 @@ impl ModelsView {
                                             .tooltip(if demo_429_active {
                                                 "结束演示 429 限流并恢复主密钥"
                                             } else {
-                                                "模拟主密钥触发 429 限流并切换备援"
+                                                "模拟主密钥触发 429 限流并切换备用"
                                             })
                                             .on_click(move |_, _, cx| {
                                                 store_for_demo_429.update(cx, |s, cx| {
@@ -3287,7 +3287,7 @@ impl ModelsView {
             .children(key_rows)
     }
 
-    /// 抽屉分区 2：「路由到这里」（展示去噪模型 ID、备援供应商与单色 Agent SVG 图标）。
+    /// 抽屉分区 2：「路由到这里」（展示去噪模型 ID、备用供应商与单色 Agent SVG 图标）。
     fn render_drawer_routes_section(
         &self,
         pool_id: &str,
@@ -3311,8 +3311,8 @@ impl ModelsView {
             .map(|route| {
                 let is_idle = route.agents.is_empty();
                 let fb_text = match &route.fallback_label {
-                    Some(fb) => format!("备援 {fb}"),
-                    None => "无备援".to_string(),
+                    Some(fb) => format!("备用 {fb}"),
+                    None => "无备用".to_string(),
                 };
                 let short_model_id = strip_model_display_noise(&route.model_id, Some(pool_id));
 
@@ -4089,7 +4089,7 @@ mod tests {
         assert!(!normal.is_pool_used("minimax-cn"));
         assert!(pool_routed_agent_chips(&normal, "minimax-cn").is_empty());
 
-        // 路由到这里：至少包含模型与备援信息
+        // 路由到这里：至少包含模型与备用信息
         let anthropic_routes = pool_routed_routes(&normal, "anthropic");
         assert!(!anthropic_routes.is_empty());
         let impact = build_remove_provider_impact(&anthropic_routes);

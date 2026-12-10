@@ -111,9 +111,12 @@ pub struct DesktopPrefs {
     /// 窗口尺寸与位置。
     #[serde(default)]
     pub window: WindowPrefs,
-    /// 多实例联邦视图下的上次作用域（`federation_all` 或 `node:<id>`）。
+    /// 历史多节点作用域字段（保持 `federation_all` / `node:<id>` 序列化兼容）。
     #[serde(default = "default_scope")]
     pub last_scope: String,
+    /// 是否已由用户显式触发过本机 Agent 目录探测（首次安装默认为 `false`，严禁静默扫描 `~/.claude` 等目录）。
+    #[serde(default)]
+    pub agents_probed: bool,
     /// 向前/向后兼容的扩展字段。
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -138,6 +141,7 @@ impl Default for DesktopPrefs {
             theme: default_theme(),
             window: WindowPrefs::default(),
             last_scope: default_scope(),
+            agents_probed: false,
             extra: BTreeMap::new(),
         }
     }
@@ -184,14 +188,28 @@ mod tests {
     fn roundtrip_and_corrupt_recovery() {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
+        assert!(!prefs.agents_probed, "全新安装默认不应静默探测本机 Agent");
         prefs.set_theme_mode(ThemeMode::Dark);
         prefs.last_scope = "node:cloud-hk".into();
+        prefs.agents_probed = true;
         prefs.save(tmp.path()).expect("save");
 
         let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
         assert!(quarantined.is_none());
         assert_eq!(loaded.theme_mode(), ThemeMode::Dark);
         assert_eq!(loaded.last_scope, "node:cloud-hk");
+        assert!(loaded.agents_probed);
+
+        // 旧版配置缺失 agents_probed 字段时应安全反序列化为 false
+        std::fs::write(
+            tmp.path().join(DESKTOP_PREFS_FILE),
+            br#"{"schema_version":1,"theme":"dark","last_scope":"federation_all"}"#,
+        )
+        .expect("legacy");
+        let (legacy_loaded, legacy_q) = DesktopPrefs::load(tmp.path());
+        assert!(legacy_q.is_none());
+        assert!(!legacy_loaded.agents_probed);
+        assert_eq!(legacy_loaded.last_scope, "federation_all");
 
         // 破坏文件 → 自动备份 .corrupt.<ts> 并回退默认值
         std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), b"{broken").expect("corrupt");
@@ -199,6 +217,7 @@ mod tests {
         assert!(backup.expect("backup").is_file());
         assert_eq!(fallback.theme_mode(), ThemeMode::Light);
         assert_eq!(fallback.last_scope, "federation_all");
+        assert!(!fallback.agents_probed);
     }
 
     #[test]

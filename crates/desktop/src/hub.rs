@@ -5,6 +5,7 @@
 #![allow(dead_code, reason = "UI/UX 重设计期间保留无头桥接模块，待新版界面接入")]
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -128,7 +129,7 @@ impl SearchSourceDraft {
 pub(crate) struct RouterCandidateDraft {
     pub(crate) id: Option<String>,
     pub(crate) description: Option<String>,
-    /// `false` = 本机 provider 插件，`true` = 对等节点 `peer`。
+    /// `false` = 本机 provider 插件，`true` = 远程节点 `peer`。
     pub(crate) is_peer: bool,
     pub(crate) plugin: String,
     pub(crate) provider: String,
@@ -223,6 +224,10 @@ pub(crate) enum Request {
     SkillsReview {
         repository: Arc<skills::RepositorySkills>,
         path: String,
+    },
+    /// 检查本地技能目录（读取 `SKILL.md` 及同级文件）并生成只读审阅，确认后经 `SkillsConfirm` 导入。
+    SkillsInspectLocal {
+        path: PathBuf,
     },
     SkillsConfirm {
         plugin: String,
@@ -1526,6 +1531,13 @@ pub(crate) async fn run(
             .await
             .map(|review| Response::SkillsReview(Arc::new(review)))
             .map_err(|e| e.to_string()),
+        Request::SkillsInspectLocal { path } => {
+            tokio::task::spawn_blocking(move || skills::review_local_dir(&path))
+                .await
+                .map_err(|e| format!("读取本地技能目录失败：{e}"))
+                .and_then(|res| res.map_err(|e| e.to_string()))
+                .map(|review| Response::SkillsReview(Arc::new(review)))
+        }
         Request::SkillsConfirm {
             plugin,
             review,

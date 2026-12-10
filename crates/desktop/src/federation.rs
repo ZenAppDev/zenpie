@@ -1,94 +1,29 @@
-//! 桌面端多实例对等联邦零黑盒工作区（08-multi-instance-federation.md §6，02-layout.md §4.5）。
+//! 桌面端远程节点清单持久化、密钥存储与跨节点追踪拼装。
 //!
 //! 职责边界：
-//! - 维护当前视图作用域 [`InstanceScope`]（全部节点联邦汇总 vs 单一受管节点）；
-//! - 封装 [`InstanceManager`]，支持对本机与任意远端/内网受管节点执行平等的 `KeyPool` 读写与状态刷新；
-//! - 将桌面端自己的节点清单独立落盘于 `<data-dir>/desktop-nodes.json`（`0600` 权限），
-//!   与 `gateway.json` 彻底隔离，确保远端管理 Key 绝不污染网关推理配置（§7.1）；
+//! - 将桌面端自己的远程节点清单独立落盘于 `<data-dir>/desktop-nodes.json`（`0600` 权限），
+//!   与 `gateway.json` 彻底隔离，确保远端管理 Key 绝不污染网关推理配置；
 //!   各节点管理 Key 优先存系统安全存储（macOS Keychain / Windows Credential Manager /
 //!   Linux Secret Service），不可用时才回退写进这份 `0600` 文件（ADR-0005，见 [`SecretBackend`]）；
-//! - 强制执行 D5 边界：切到远端无头节点作用域时禁止「同步本机 Agent 配置」，仅作只读说明。
+//! - 提供 [`TraceRow`] 与 [`trace_row`]，将入口请求与远程节点记录关联为完整调用链。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
-use zenpie_client::{
-    AdminClient, ClientError, DiscoveredPeerHint, InstanceConfig, InstanceManager,
-    InstanceSnapshot, NodeAccessMode, NodeTrace,
-};
+use zenpie_api::{NetworkZone, RequestTrace, TraceHop};
+use zenpie_client::NodeTrace;
 
-/// 桌面端联邦工作区错误。
+/// 桌面端远程节点存储错误。
 #[derive(Debug, Error)]
 pub enum FederationError {
-    /// 目标节点不存在。
-    #[error("节点 {0} 不存在")]
-    UnknownNode(String),
-    /// 目标节点为仅推理只读接入，不支持管理面写操作（08 规范 §6.3）。
-    #[error("节点 {0} 未配置管理 Key（仅推理只读模式），无法修改其管理面配置")]
-    ReadOnlyNode(String),
-    /// 管理面 API 调用失败。
-    #[error("管理面请求失败：{0}")]
-    Client(#[from] ClientError),
     /// 本地节点清单持久化失败。
     #[error("节点清单读写失败：{0}")]
     Io(#[from] std::io::Error),
     /// 本地节点清单 JSON 编解码失败。
     #[error("节点清单解析失败：{0}")]
     Json(#[from] serde_json::Error),
-}
-
-/// 顶部栏作用域切换器的当前视图范围（02-layout.md §4.5）。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum InstanceScope {
-    /// 全部节点（联邦汇总视角）。
-    #[default]
-    FederationAll,
-    /// 聚焦到单个受管或只读节点（按节点 ID）。
-    Node(String),
-}
-
-/// 按安全域分组后的节点视图。
-#[derive(Debug, Clone)]
-pub struct ZoneGroup {
-    /// 安全域。
-    pub zone: NetworkZone,
-    /// 中文分组标题（`本机` / `内网` / `远端`）。
-    pub label: &'static str,
-    /// 该分组下的节点快照列表。
-    pub nodes: Vec<InstanceSnapshot>,
-}
-
-/// 带所属节点归属标注的 `KeyPool` 视图（用于全局汇总或单节点编辑）。
-#[derive(Debug, Clone)]
-pub struct ScopedPoolView {
-    /// 所属节点 ID。
-    pub node_id: String,
-    /// 所属节点显示名。
-    pub node_name: String,
-    /// 所属节点安全域。
-    pub zone: NetworkZone,
-    /// 所属节点的控制面访问模式。
-    pub access: NodeAccessMode,
-    /// 该节点上的 `KeyPool` 状态（含每把 Key 的掩码、健康态与冷却倒计时）。
-    pub pool: PoolStatus,
-}
-
-/// 高危确认弹窗顶部必须展示的目标节点头部信息（08 规范 §6.4）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TargetNodeHeader {
-    /// 节点 ID。
-    pub node_id: String,
-    /// 节点展示名。
-    pub node_name: String,
-    /// 安全域中文标签。
-    pub zone_label: &'static str,
-    /// 节点不可变 `instance_id`（离线尚未拉取时为 `None`）。
-    pub instance_id: Option<String>,
-    /// 节点管理面 URL（仅推理只读节点为 `None`）。
-    pub admin_url: Option<String>,
 }
 
 /// 持久化于 `<data-dir>/desktop-nodes.json` 的受管节点记录（与 `gateway.json` 严格隔离）。
@@ -355,7 +290,7 @@ pub fn zone_label(zone: NetworkZone) -> &'static str {
     }
 }
 
-/// 「用量与日志」联邦视图的一行：一次请求从入口节点到对端节点的完整调用链（08 规范 §6.2）。
+/// 跨节点调用链追踪展示行：一次请求从入口节点到远程节点的完整调用链。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TraceRow {
     /// 跨节点共享追踪 ID。
@@ -472,9 +407,9 @@ fn hop_label(h: &TraceHop) -> String {
     }
 }
 
-/// 把入口节点的一条追踪与对端节点上同 `request_id` 的记录拼成一行调用链（纯函数）。
+/// 把入口节点的一条追踪与远程节点上同 `request_id` 的记录拼成一行调用链（纯函数）。
 ///
-/// `linked` 为 [`FederationWorkspace::trace_request`] 的结果；对端记录按 `via` 含入口节点 `instance_id` 关联到对应的 Peer 跳。
+/// `linked` 为各远程节点按 `request_id` 关联查询返回的结果；远程节点记录按 `via` 含入口节点 `instance_id` 关联到对应的 Peer 跳。
 pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
     let downstream: Vec<&NodeTrace> = linked
         .iter()
@@ -589,372 +524,9 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
     }
 }
 
-/// 多实例联邦零黑盒工作区控制器。
-#[derive(Debug, Default)]
-pub struct FederationWorkspace {
-    manager: InstanceManager,
-    scope: InstanceScope,
-}
-
-impl FederationWorkspace {
-    /// 创建空工作区（默认视角为 `FederationAll`）。
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 登记本机托管节点（固定 `id = "local"`, `zone = Local`, `is_local = true`）。
-    pub fn register_local(
-        &mut self,
-        name: impl Into<String>,
-        inference_url: impl Into<String>,
-        admin_url: impl Into<String>,
-        client: AdminClient,
-    ) {
-        self.manager.register_managed(
-            InstanceConfig {
-                id: "local".into(),
-                name: name.into(),
-                zone: NetworkZone::Local,
-                env: Some("本机".into()),
-                inference_url: inference_url.into(),
-                admin_url: Some(admin_url.into()),
-                is_local: true,
-            },
-            client,
-        );
-    }
-
-    /// 登记任意远端或内网受管节点（拥有管理 Key，零黑盒直连）。
-    pub fn add_managed_node(&mut self, config: InstanceConfig, client: AdminClient) {
-        self.manager.register_managed(config, client);
-    }
-
-    /// 登记仅推理节点（无管理 Key，只读优雅降级）。
-    pub fn add_inference_only_node(&mut self, config: InstanceConfig) {
-        self.manager.register_inference_only(config);
-    }
-
-    /// 移除节点；若当前作用域正聚焦在该节点，则自动回到 `FederationAll`。
-    pub fn remove_node(&mut self, id: &str) -> bool {
-        let removed = self.manager.unregister(id);
-        if removed && matches!(&self.scope, InstanceScope::Node(cur) if cur == id) {
-            self.scope = InstanceScope::FederationAll;
-        }
-        removed
-    }
-
-    /// 刷新全部已登记节点。
-    pub async fn refresh_all(&mut self) -> Vec<InstanceSnapshot> {
-        self.manager.refresh_all().await
-    }
-
-    /// 刷新指定节点。
-    pub async fn refresh_node(&mut self, id: &str) -> Result<InstanceSnapshot, FederationError> {
-        Ok(self.manager.refresh_node(id).await?)
-    }
-
-    /// 当前作用域。
-    pub fn scope(&self) -> &InstanceScope {
-        &self.scope
-    }
-
-    /// 切换作用域（若目标节点未登记则保持原作用域并返回 `false`）。
-    pub fn set_scope(&mut self, scope: InstanceScope) -> bool {
-        match &scope {
-            InstanceScope::FederationAll => {
-                self.scope = scope;
-                true
-            }
-            InstanceScope::Node(id) => {
-                if self.manager.snapshot(id).is_some() {
-                    self.scope = scope;
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-    }
-
-    /// 返回指定节点最新快照。
-    pub fn snapshot(&self, id: &str) -> Option<&InstanceSnapshot> {
-        self.manager.snapshot(id)
-    }
-
-    /// 返回全部节点快照。
-    pub fn snapshots(&self) -> Vec<InstanceSnapshot> {
-        self.manager.snapshots()
-    }
-
-    /// 返回 `(在线节点数, 离线或受限节点数)` 汇总。
-    pub fn online_summary(&self) -> (usize, usize) {
-        let snaps = self.manager.snapshots();
-        let online = snaps.iter().filter(|s| s.online).count();
-        (online, snaps.len().saturating_sub(online))
-    }
-
-    /// 按 `本机 → 内网 → 远端` 顺序分组返回全部节点（02-layout.md §4.5）。
-    pub fn grouped_nodes(&self) -> Vec<ZoneGroup> {
-        let snaps = self.manager.snapshots();
-        let order = [
-            NetworkZone::Local,
-            NetworkZone::Intranet,
-            NetworkZone::External,
-        ];
-        order
-            .into_iter()
-            .filter_map(|zone| {
-                let nodes: Vec<InstanceSnapshot> = snaps
-                    .iter()
-                    .filter(|s| s.config.zone == zone)
-                    .cloned()
-                    .collect();
-                if nodes.is_empty() {
-                    None
-                } else {
-                    Some(ZoneGroup {
-                        zone,
-                        label: zone_label(zone),
-                        nodes,
-                    })
-                }
-            })
-            .collect()
-    }
-
-    /// 当前处于远端/非本机单节点作用域时，返回顶部提示条文案（02-layout.md §4.5）。
-    pub fn active_node_banner(&self) -> Option<String> {
-        let InstanceScope::Node(id) = &self.scope else {
-            return None;
-        };
-        let snap = self.manager.snapshot(id)?;
-        if snap.config.is_local {
-            return None;
-        }
-        let access_hint = match snap.access {
-            NodeAccessMode::Managed => "管理面直连",
-            NodeAccessMode::InferenceOnly => "仅推理只读",
-        };
-        Some(format!(
-            "当前正在管理远端节点：{}（{} · {}）—— 修改将实时作用于该节点",
-            snap.config.name,
-            zone_label(snap.config.zone),
-            access_hint
-        ))
-    }
-
-    /// 构造高危操作确认弹窗头部的目标节点标识（08 规范 §6.4）。
-    pub fn target_node_dialog_header(&self, node_id: &str) -> Option<TargetNodeHeader> {
-        let snap = self.manager.snapshot(node_id)?;
-        Some(TargetNodeHeader {
-            node_id: snap.config.id.clone(),
-            node_name: snap.config.name.clone(),
-            zone_label: zone_label(snap.config.zone),
-            instance_id: snap.status.as_ref().map(|s| s.instance_id.clone()),
-            admin_url: snap.config.admin_url.clone(),
-        })
-    }
-
-    /// D5 边界检查：是否允许在当前作用域下执行本机 Agent 配置同步（08 规范 §6.2）。
-    ///
-    /// 远端无头服务器没有本机桌面端 IDE 配置文件，因此切换到任意非本机节点时返回 `false`。
-    pub fn agent_sync_allowed_in_scope(&self) -> bool {
-        match &self.scope {
-            InstanceScope::FederationAll => true,
-            InstanceScope::Node(id) => self.manager.snapshot(id).is_some_and(|s| s.config.is_local),
-        }
-    }
-
-    /// 汇总当前作用域与可选安全域筛选下的全部 `KeyPool`（零黑盒查看各节点 Key 明细）。
-    pub fn aggregated_keypools(&self, zone_filter: Option<NetworkZone>) -> Vec<ScopedPoolView> {
-        let snaps: Vec<InstanceSnapshot> = match &self.scope {
-            InstanceScope::FederationAll => self.manager.snapshots(),
-            InstanceScope::Node(id) => self.manager.snapshot(id).into_iter().cloned().collect(),
-        };
-        let mut out = Vec::new();
-        for snap in snaps {
-            if let Some(z) = zone_filter
-                && snap.config.zone != z
-            {
-                continue;
-            }
-            for pool in snap.keypools {
-                out.push(ScopedPoolView {
-                    node_id: snap.config.id.clone(),
-                    node_name: snap.config.name.clone(),
-                    zone: snap.config.zone,
-                    access: snap.access,
-                    pool,
-                });
-            }
-        }
-        out
-    }
-
-    /// 直连目标节点修改指定 `KeyPool` 的调度策略，并即时刷新该节点快照。
-    pub async fn edit_node_pool_strategy(
-        &mut self,
-        node_id: &str,
-        plugin: &str,
-        pool: &str,
-        strategy: &str,
-    ) -> Result<serde_json::Value, FederationError> {
-        let client = self.writable_client(node_id)?;
-        let updated = client.set_pool_strategy(plugin, pool, strategy).await?;
-        let _ = self.manager.refresh_node(node_id).await;
-        Ok(updated)
-    }
-
-    /// 直连目标节点向指定 `KeyPool` 添加一把 Key，并即时刷新该节点快照。
-    pub async fn add_node_pool_key(
-        &mut self,
-        node_id: &str,
-        plugin: &str,
-        pool: &str,
-        req: &AddPoolKeyRequest,
-    ) -> Result<serde_json::Value, FederationError> {
-        let client = self.writable_client(node_id)?;
-        let updated = client.add_pool_key(plugin, pool, req).await?;
-        let _ = self.manager.refresh_node(node_id).await;
-        Ok(updated)
-    }
-
-    /// 直连目标节点移除指定 `KeyPool` 中的一把 Key，并即时刷新该节点快照。
-    pub async fn remove_node_pool_key(
-        &mut self,
-        node_id: &str,
-        plugin: &str,
-        pool: &str,
-        key_id: u64,
-    ) -> Result<serde_json::Value, FederationError> {
-        let client = self.writable_client(node_id)?;
-        let updated = client.remove_pool_key(plugin, pool, key_id).await?;
-        let _ = self.manager.refresh_node(node_id).await;
-        Ok(updated)
-    }
-
-    /// 列出已连接节点上报但尚未纳入桌面端控制面直管的关联对等节点提示（仅提示，不自动直连）。
-    pub fn discovered_hints(&self) -> Vec<DiscoveredPeerHint> {
-        self.manager.discovered_unmanaged_peers()
-    }
-
-    /// 「用量与日志」联邦视图：在全部受管节点上按 `X-Zenpie-Request-Id` 串起一次请求的完整调用链（08 规范 §6.2）。
-    pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
-        self.manager.trace_request(request_id).await
-    }
-
-    fn writable_client(&self, node_id: &str) -> Result<AdminClient, FederationError> {
-        let Some(snap) = self.manager.snapshot(node_id) else {
-            return Err(FederationError::UnknownNode(node_id.to_string()));
-        };
-        if snap.access == NodeAccessMode::InferenceOnly {
-            return Err(FederationError::ReadOnlyNode(node_id.to_string()));
-        }
-        self.manager
-            .client(node_id)
-            .cloned()
-            .ok_or_else(|| FederationError::ReadOnlyNode(node_id.to_string()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn dummy_client(url: &str) -> AdminClient {
-        AdminClient::new(url, "test-admin-key").expect("valid client")
-    }
-
-    #[test]
-    fn groups_nodes_in_local_intranet_external_order_and_enforces_d5_boundary() {
-        let mut ws = FederationWorkspace::new();
-        ws.add_managed_node(
-            InstanceConfig {
-                id: "cloud-hk".into(),
-                name: "香港云网关".into(),
-                zone: NetworkZone::External,
-                env: Some("远端云".into()),
-                inference_url: "https://hk.example.com".into(),
-                admin_url: Some("https://hk-admin.example.com".into()),
-                is_local: false,
-            },
-            dummy_client("https://hk-admin.example.com"),
-        );
-        ws.register_local(
-            "本机网关",
-            "http://127.0.0.1:3625",
-            "http://127.0.0.1:3626",
-            dummy_client("http://127.0.0.1:3626"),
-        );
-        ws.add_inference_only_node(InstanceConfig {
-            id: "corp-gpu".into(),
-            name: "公司机房 GPU".into(),
-            zone: NetworkZone::Intranet,
-            env: Some("公司".into()),
-            inference_url: "https://gpu.corp.local".into(),
-            admin_url: None,
-            is_local: false,
-        });
-
-        let groups = ws.grouped_nodes();
-        let zones: Vec<NetworkZone> = groups.iter().map(|g| g.zone).collect();
-        assert_eq!(
-            zones,
-            vec![
-                NetworkZone::Local,
-                NetworkZone::Intranet,
-                NetworkZone::External
-            ]
-        );
-
-        // 全局与本机作用域允许 Agent 同步；远端节点禁止（D5 边界）
-        assert!(ws.agent_sync_allowed_in_scope());
-        assert!(ws.active_node_banner().is_none());
-
-        assert!(ws.set_scope(InstanceScope::Node("local".into())));
-        assert!(ws.agent_sync_allowed_in_scope());
-        assert!(ws.active_node_banner().is_none());
-
-        assert!(ws.set_scope(InstanceScope::Node("cloud-hk".into())));
-        assert!(!ws.agent_sync_allowed_in_scope());
-        let banner = ws.active_node_banner().expect("remote banner");
-        assert!(banner.contains("香港云网关"));
-        assert!(banner.contains("远端"));
-
-        // 高危确认弹窗头部必须带节点名、安全域与管理面 URL
-        let header = ws
-            .target_node_dialog_header("cloud-hk")
-            .expect("target header");
-        assert_eq!(header.zone_label, "远端");
-        assert_eq!(
-            header.admin_url.as_deref(),
-            Some("https://hk-admin.example.com")
-        );
-
-        // 移除正在聚焦的节点时自动回到 FederationAll
-        assert!(ws.remove_node("cloud-hk"));
-        assert_eq!(ws.scope(), &InstanceScope::FederationAll);
-    }
-
-    #[tokio::test]
-    async fn inference_only_node_rejects_pool_writes_with_clear_error() {
-        let mut ws = FederationWorkspace::new();
-        ws.add_inference_only_node(InstanceConfig {
-            id: "readonly-peer".into(),
-            name: "只读节点".into(),
-            zone: NetworkZone::External,
-            env: None,
-            inference_url: "https://ro.example.com".into(),
-            admin_url: None,
-            is_local: false,
-        });
-        let err = ws
-            .edit_node_pool_strategy("readonly-peer", "provider-openai", "default", "failover")
-            .await
-            .expect_err("readonly node must reject writes");
-        assert!(matches!(err, FederationError::ReadOnlyNode(_)));
-        assert!(err.to_string().contains("只读"));
-    }
 
     fn sample_records() -> Vec<DesktopNodeRecord> {
         vec![DesktopNodeRecord {
