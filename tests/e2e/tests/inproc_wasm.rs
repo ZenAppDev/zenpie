@@ -350,6 +350,58 @@ async fn e2e_loader_007_provider_plain_http_with_host_grant() {
     assert_eq!(http.recorded()[0].url, url);
 }
 
+/// 非流式推理要等上游生成完整个回复才拿到响应头：上游 20 s 才回头时，未声明 `call_timeout_ms`
+/// 的 provider 插件不能被通用的 15 s 插件调用超时打断，而是按请求预算等下去。
+#[tokio::test(start_paused = true)]
+async fn e2e_loader_007_provider_waits_for_slow_non_streaming_upstream() {
+    let rt = runtime();
+    let http = FakeHttp::new();
+    let url = "https://api.example.com/v1/chat/completions";
+    http.respond_always(
+        url,
+        FakeResponse::ok("slow-ok").with_head_delay(Duration::from_secs(20)),
+    );
+    let spec =
+        PluginSpec::new("fixture-slow-provider", Slot::Provider).allow_hosts(&["api.example.com"]);
+    assert!(spec.limits.call_timeout_ms.is_none());
+    let plugin = load(
+        &rt,
+        &spec,
+        GuestVariant::Gateway,
+        HostServices {
+            http: Some(http.transport()),
+            ..HostServices::default()
+        },
+    );
+    let args = serde_json::to_vec(&json!({
+        "provider-id": "passthrough",
+        "cred": {},
+        "req": {"method": "POST", "url": url, "headers": [], "body": null, "timeout-ms": 600_000},
+    }))
+    .expect("json");
+    let started = tokio::time::Instant::now();
+    let out = plugin
+        .call(
+            &CallContext::host().with_budget(Duration::from_secs(600)),
+            "provider",
+            "call",
+            args,
+        )
+        .await
+        .expect("上游 20 s 才回头时 provider.call 不得超时");
+    assert!(started.elapsed() >= Duration::from_secs(20));
+    let value = out.value.as_ref().expect("value");
+    assert_eq!(value["ok"]["status"], 200);
+    let handle = value["ok"]["body"].as_u64().expect("body handle") as u32;
+    let body = out
+        .take_body(handle)
+        .expect("body")
+        .collect()
+        .await
+        .expect("collect");
+    assert_eq!(body, b"slow-ok");
+}
+
 /// 声明内网能力但嵌入方未注入内网客户端时，不得静默退回公网客户端。
 #[tokio::test]
 async fn e2e_loader_007_provider_private_network_requires_transport() {
