@@ -294,20 +294,9 @@ pub(super) fn primary_pools_for_plugin(
             pools.insert(desc.provider_id.clone());
         }
     }
-    if has_custom
-        && let Some(instances) = provider_std_settings
-            .get("instances")
-            .and_then(Value::as_array)
-    {
-        for inst in instances {
-            if let Some(id) = inst
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                pools.insert(id.to_string());
-            }
+    if has_custom {
+        for inst in crate::hub::provider_std_instances(provider_std_settings) {
+            pools.insert(inst.id);
         }
     }
     pools
@@ -6055,6 +6044,14 @@ mod tests {
             primary_pools_for_plugin(&[], &legacy_desc, &std_settings, "provider-std");
         assert!(std_primary.contains("openai"));
         assert!(std_primary.contains("corp-gw"));
+
+        // The plugin's canonical object form resolves to the same pools.
+        let object_settings = serde_json::json!({
+            "instances": {"corp-gw": {"kind": "openai", "base_url": "https://gw.example.com"}}
+        });
+        let object_primary =
+            primary_pools_for_plugin(&[], &legacy_desc, &object_settings, "provider-std");
+        assert!(object_primary.contains("corp-gw"));
     }
 
     #[core::prelude::v1::test]

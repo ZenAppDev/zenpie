@@ -1335,8 +1335,18 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         let _ = tx.send(Update::RouterSettings(router_settings.clone()));
     }
     if plugins.iter().any(|p| p.id == "provider-std")
-        && let Ok(std_settings) = admin.settings("provider-std", "default").await
+        && let Ok(mut std_settings) = admin.settings("provider-std", "default").await
     {
+        // 旧版桌面端把自定义中转存成了插件读不到的数组，这里一次性迁移成插件认的对象格式
+        if let Some(migrated) = crate::hub::migrate_provider_std_settings(&std_settings) {
+            match admin
+                .put_settings("provider-std", "default", &migrated)
+                .await
+            {
+                Ok(_) => std_settings = migrated,
+                Err(e) => tracing::warn!("provider-std 自定义中转迁移失败，下次刷新重试：{e}"),
+            }
+        }
         let _ = tx.send(Update::ProviderStdSettings(std_settings));
     }
     let _ = tx.send(Update::Peers(peers));
