@@ -11,7 +11,7 @@ use gpui_kit::component::{IconName, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled, Window, div,
+    IntoElement, ParentElement as _, Render, SharedString, Styled, Window, div, px,
 };
 
 use crate::theme::{ZpTextStyled as _, apply_theme, zp_fonts, zp_mode, zp_tokens};
@@ -20,7 +20,7 @@ use crate::ui::components::{
     AgentChip, AgentChipState, AgentStrip, CheckboxGridCell, CommandPalette, CommandPaletteItem,
     DetailDrawer, FilterInput, KeySegmentState, ListRow, MeterSegments, PageHead, PageHeadKv,
     SegmentItem, SegmentedUnderline, StatusTone, Toast, VernierScaleView, VernierTone, ZpButton,
-    ZpInput,
+    ZpCheckbox, ZpInput,
 };
 use crate::ui::shell::{DismissOverlay, ToggleCommandPalette};
 
@@ -30,8 +30,11 @@ const GALLERY_KEY_CONTEXT: &str = "ZenPieShell";
 pub struct GalleryView {
     focus_handle: FocusHandle,
     active_segment: SharedString,
+    active_effort: SharedString,
     selected_row: Option<SharedString>,
     checked_tools: [bool; 3],
+    standalone_checked: bool,
+    pagehead_rate_limited: bool,
     danger_confirm_pending: bool,
     drawer_open: bool,
     palette_open: bool,
@@ -45,6 +48,7 @@ impl fmt::Debug for GalleryView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GalleryView")
             .field("active_segment", &self.active_segment)
+            .field("active_effort", &self.active_effort)
             .field("selected_row", &self.selected_row)
             .field("drawer_open", &self.drawer_open)
             .field("palette_open", &self.palette_open)
@@ -66,8 +70,11 @@ impl GalleryView {
         Self {
             focus_handle,
             active_segment: SharedString::from("all"),
+            active_effort: SharedString::from("mid"),
             selected_row: Some(SharedString::from("row-selected")),
             checked_tools: [true, false, true],
+            standalone_checked: true,
+            pagehead_rate_limited: false,
             danger_confirm_pending: false,
             drawer_open: false,
             palette_open: false,
@@ -76,7 +83,7 @@ impl GalleryView {
             palette_input,
             toast_message: Some((
                 SharedString::from("已同步 Claude Code 配置（2 项变更）"),
-                StatusTone::Live,
+                StatusTone::Neutral,
             )),
         }
     }
@@ -252,6 +259,12 @@ impl Render for GalleryView {
                 .status_dot(StatusTone::Err),
         ];
 
+        let effort_segments = vec![
+            SegmentItem::new("low", "低"),
+            SegmentItem::new("mid", "中"),
+            SegmentItem::new("high", "高"),
+        ];
+
         let agent_strip_items = vec![
             AgentChip::new("claude-code", "CC", "Claude Code", AgentChipState::Assigned),
             AgentChip::new("codex", "CX", "Codex", AgentChipState::PendingWrite),
@@ -269,6 +282,10 @@ impl Render for GalleryView {
                 AgentChipState::Unsupported(SharedString::from("Zed 没有 Skills 机制")),
             ),
         ];
+        let readonly_agents = vec![
+            AgentChip::new("claude-code", "CC", "Claude Code", AgentChipState::Assigned),
+            AgentChip::new("codex", "CX", "Codex", AgentChipState::Assigned),
+        ];
 
         let main_scroll = v_flex()
             .id("gallery-scroll")
@@ -277,13 +294,32 @@ impl Render for GalleryView {
             .w_full()
             .overflow_y_scrollbar()
             .bg(c.bench)
-            // 1. PageHead (86px, single 24px Geist Pixel Square readout)
+            // 1. PageHead (86px, single 24px Geist Pixel Square numerator + 11px ink-3 denominator/unit)
             .child(
-                PageHead::new("142")
-                    .readout_unit("TPS")
-                    .readout_tone(StatusTone::Live)
-                    .kv(PageHeadKv::new("接管的 Agent", "5 / 6"))
-                    .kv(PageHeadKv::new("待写入变更", "2").tone(StatusTone::Warn))
+                PageHead::new(if self.pagehead_rate_limited { "13" } else { "16" })
+                    .readout_denominator("/ 16")
+                    .readout_unit("可用密钥")
+                    .readout_tone(if self.pagehead_rate_limited {
+                        StatusTone::Warn
+                    } else {
+                        StatusTone::Neutral
+                    })
+                    .kv(PageHeadKv::new("首字延迟", "51 ms"))
+                    .kv(PageHeadKv::new("待写入", "2 处").tone(StatusTone::Warn))
+                    .control(
+                        ZpButton::new("gallery-toggle-429")
+                            .ghost()
+                            .small()
+                            .label(if self.pagehead_rate_limited {
+                                "切回正常"
+                            } else {
+                                "模拟 429"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pagehead_rate_limited = !this.pagehead_rate_limited;
+                                cx.notify();
+                            })),
+                    )
                     .control(
                         div()
                             .w(px_to_rems(196.0))
@@ -526,9 +562,10 @@ impl Render for GalleryView {
                                     .child(
                                         ZpButton::new("btn-danger")
                                             .danger()
+                                            .fixed_width(px(116.0))
                                             .confirm_pending(self.danger_confirm_pending)
                                             .label(if self.danger_confirm_pending {
-                                                "再次点击移除供应商"
+                                                "确认移除"
                                             } else {
                                                 "移除供应商"
                                             })
@@ -554,6 +591,7 @@ impl Render for GalleryView {
                             )
                             .child(
                                 h_flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(tokens.spacing.lg)
                                     .child(
@@ -573,6 +611,19 @@ impl Render for GalleryView {
                                                 cx.notify();
                                             },
                                         )),
+                                    )
+                                    .child(
+                                        SegmentedUnderline::new(
+                                            "gallery-effort-seg",
+                                            effort_segments,
+                                            self.active_effort.clone(),
+                                        )
+                                        .on_select(cx.listener(
+                                            |this, id: &SharedString, _, cx| {
+                                                this.active_effort = id.clone();
+                                                cx.notify();
+                                            },
+                                        )),
                                     ),
                             ),
                     )
@@ -587,20 +638,29 @@ impl Render for GalleryView {
                                     .border_color(c.line)
                                     .child(
                                         ListRow::new("row-normal", "Anthropic 官方池")
-                                            .subtitle("claude-sonnet-4-6")
+                                            .subtitle("api.anthropic.com")
                                             .selected(self.selected_row.as_deref() == Some("row-normal"))
                                             .middle(
-                                                MeterSegments::new(
-                                                    "meter-large-normal",
-                                                    vec![
-                                                        KeySegmentState::Active,
-                                                        KeySegmentState::Standby,
-                                                        KeySegmentState::Standby,
-                                                        KeySegmentState::Disabled,
-                                                    ],
-                                                )
-                                                .large()
-                                                .summary("3/4"),
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(tokens.spacing.lg)
+                                                    .child(
+                                                        MeterSegments::new(
+                                                            "meter-large-normal",
+                                                            vec![
+                                                                KeySegmentState::Active,
+                                                                KeySegmentState::Standby,
+                                                                KeySegmentState::Standby,
+                                                                KeySegmentState::Disabled,
+                                                            ],
+                                                        )
+                                                        .large()
+                                                        .summary("3/4"),
+                                                    )
+                                                    .child(AgentStrip::new(
+                                                        "gallery-readonly-agents",
+                                                        readonly_agents,
+                                                    )),
                                             )
                                             .trailing(
                                                 VernierScaleView::new("vernier-row-normal", 0.78)
@@ -614,7 +674,7 @@ impl Render for GalleryView {
                                     )
                                     .child(
                                         ListRow::new("row-selected", "ZenMux 备援池")
-                                            .subtitle("openai/gpt-5.2-codex")
+                                            .subtitle("zenmux.ai/api/v1")
                                             .selected(self.selected_row.as_deref() == Some("row-selected"))
                                             .middle(
                                                 MeterSegments::new(
@@ -640,7 +700,7 @@ impl Render for GalleryView {
                                     )
                                     .child(
                                         ListRow::new("row-unused", "OpenRouter 归档池")
-                                            .subtitle("deepseek/r1")
+                                            .subtitle_sans("未分配任何激活 Agent")
                                             .unused(true)
                                             .show_unused_tag(true)
                                             .selected(self.selected_row.as_deref() == Some("row-unused"))
@@ -663,16 +723,25 @@ impl Render for GalleryView {
                                     )
                                     .child(
                                         ListRow::new("row-capability", "github-mcp")
-                                            .subtitle("mcp · stdio")
-                                            .middle(AgentStrip::new(
-                                                "gallery-agent-strip",
-                                                agent_strip_items,
-                                            ))
+                                            .subtitle("https://api.githubcopilot.com/mcp/")
+                                            .middle(
+                                                AgentStrip::new(
+                                                    "gallery-agent-strip",
+                                                    agent_strip_items,
+                                                )
+                                                .on_toggle(cx.listener(|this, id: &SharedString, _, cx| {
+                                                    this.toast_message = Some((
+                                                        SharedString::from(format!("已切换 {id} 分配状态")),
+                                                        StatusTone::Neutral,
+                                                    ));
+                                                    cx.notify();
+                                                })),
+                                            )
                                             .trailing(
                                                 div()
                                                     .text_color(c.warn)
                                                     .zp_text(tokens.typography.label, &fonts)
-                                                    .child("2 项待同步"),
+                                                    .child("2 处"),
                                             ),
                                     ),
                             ),
@@ -698,6 +767,8 @@ impl Render for GalleryView {
                                                     self.checked_tools[0],
                                                 )
                                                 .icon(IconName::Folder)
+                                                .load_mode("常驻")
+                                                .trailing_meta("14ms")
                                                 .on_toggle(cx.listener(|this, _, _, cx| {
                                                     this.checked_tools[0] = !this.checked_tools[0];
                                                     cx.notify();
@@ -710,6 +781,8 @@ impl Render for GalleryView {
                                                     self.checked_tools[1],
                                                 )
                                                 .icon(IconName::HardDrive)
+                                                .load_mode("按需")
+                                                .trailing_meta("9ms")
                                                 .pending_sync(true)
                                                 .on_toggle(cx.listener(|this, _, _, cx| {
                                                     this.checked_tools[1] = !this.checked_tools[1];
@@ -722,7 +795,34 @@ impl Render for GalleryView {
                                                     "code-review-skill",
                                                     false,
                                                 )
+                                                .trailing_meta("Skill")
                                                 .unsupported_reason("Zed 没有 Skills 机制"),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .h(tokens.height.dense_row)
+                                                    .px(tokens.spacing.xl)
+                                                    .items_center()
+                                                    .gap(tokens.spacing.sm)
+                                                    .border_b_1()
+                                                    .border_color(c.line)
+                                                    .child(
+                                                        ZpCheckbox::new(
+                                                            "gallery-standalone-cb",
+                                                            self.standalone_checked,
+                                                        )
+                                                        .on_toggle(cx.listener(|this, _, _, cx| {
+                                                            this.standalone_checked =
+                                                                !this.standalone_checked;
+                                                            cx.notify();
+                                                        })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_color(c.ink_2)
+                                                            .zp_text(tokens.typography.control, &fonts)
+                                                            .child("独立 ZpCheckbox（支持 Tab + Space/Enter 与 0.84 按压缩放）"),
+                                                    ),
                                             ),
                                     )
                                     .child(
@@ -849,8 +949,26 @@ impl Render for GalleryView {
                     .w_full()
                     .flex()
                     .child(main_scroll)
-                    // 468px 右侧详情抽屉（不加遮罩，左侧保持可点）
+                    // 468px 右侧详情抽屉（不加遮罩，左侧保持可点；240ms 滑入 + 160ms 内容切换）
                     .when(self.drawer_open, |this| {
+                        let content_key = self
+                            .selected_row
+                            .clone()
+                            .unwrap_or_else(|| SharedString::from("row-selected"));
+                        let (drawer_title, drawer_sub) = match content_key.as_ref() {
+                            "row-normal" => (
+                                "Anthropic 官方池",
+                                "https://api.anthropic.com/v1/messages",
+                            ),
+                            "row-unused" => (
+                                "OpenRouter 归档池",
+                                "https://openrouter.ai/api/v1/chat/completions",
+                            ),
+                            _ => (
+                                "ZenMux 备援池",
+                                "https://zenmux.ai/api/v1/chat/completions · failover",
+                            ),
+                        };
                         this.child(
                             div()
                                 .absolute()
@@ -858,8 +976,9 @@ impl Render for GalleryView {
                                 .right_0()
                                 .bottom_0()
                                 .child(
-                                    DetailDrawer::new("gallery-drawer", "ZenMux 备援池")
-                                        .subtitle("openai/gpt-5.2-codex · failover")
+                                    DetailDrawer::new("gallery-drawer", drawer_title)
+                                        .subtitle(drawer_sub)
+                                        .content_key(content_key)
                                         .on_close(cx.listener(|this, _, window, cx| {
                                             this.drawer_open = false;
                                             window.focus(&this.focus_handle, cx);
@@ -867,6 +986,11 @@ impl Render for GalleryView {
                                         }))
                                         .child(
                                             v_flex()
+                                                .w_full()
+                                                .px(tokens.spacing.xl)
+                                                .py(tokens.spacing.lg)
+                                                .border_b_1()
+                                                .border_color(c.line)
                                                 .gap(tokens.spacing.sm)
                                                 .child(
                                                     div()
@@ -889,6 +1013,11 @@ impl Render for GalleryView {
                                         )
                                         .child(
                                             v_flex()
+                                                .w_full()
+                                                .px(tokens.spacing.xl)
+                                                .py(tokens.spacing.lg)
+                                                .border_b_1()
+                                                .border_color(c.line)
                                                 .gap(tokens.spacing.xs)
                                                 .child(
                                                     div()
