@@ -1,0 +1,297 @@
+//! Tray OTA update check/download/verify/apply flow and safe local plugin updates.
+
+use zenpie_x::ota::UpdateState;
+
+use crate::plugins::PluginCenter;
+use crate::tray_memory::collect_allocator_memory;
+use crate::updater::DesktopUpdater;
+
+use super::snapshot::{open_local_host_refreshed, probe_local_admin};
+use super::worker::SyncWorker;
+use super::{TrayUpdatePhase, format_tray_plugin_update_notice};
+
+impl SyncWorker {
+    pub(super) fn record_initial_update_state(&mut self, u: DesktopUpdater, state: UpdateState) {
+        match state {
+            UpdateState::Ready(prep) => {
+                let ver = prep.version;
+                self.store.update(|s| {
+                    s.summary.update_version = Some(ver.clone());
+                    s.update_phase = TrayUpdatePhase::Ready { version: ver };
+                });
+                self.updater = Some(u);
+                (self.on_changed)();
+            }
+            UpdateState::Available(offer) => {
+                let ver = offer.version;
+                self.store.update(|s| s.summary.update_version = Some(ver));
+                self.updater = Some(u);
+                (self.on_changed)();
+            }
+            _ => {}
+        }
+    }
+
+    fn take_refreshed_updater(&mut self) -> Option<DesktopUpdater> {
+        let mut u = self
+            .updater
+            .take()
+            .or_else(|| DesktopUpdater::for_current_process_dirs(self.dirs.clone()).ok())?;
+        let _ = u.refresh_http_client();
+        Some(u)
+    }
+
+    fn mark_checking_updates(&self) {
+        self.store.update(|s| {
+            s.checking_updates = true;
+            s.update_phase = TrayUpdatePhase::Checking;
+            s.status_notice = Some("正在检查更新…".into());
+        });
+        (self.on_changed)();
+    }
+
+    fn report_updater_disabled(&self) {
+        self.store.update(|s| {
+            s.checking_updates = false;
+            s.update_phase = TrayUpdatePhase::Failed("当前构建未启用自动更新".into());
+            s.status_notice = Some("当前构建未启用自动更新".into());
+        });
+    }
+
+    fn report_update_check_failed(&self, msg: String) {
+        self.store.update(|s| {
+            s.checking_updates = false;
+            s.update_phase = TrayUpdatePhase::Failed(msg.clone());
+            s.status_notice = Some(format!("检查更新失败：{msg}"));
+        });
+    }
+
+    async fn run_safe_plugin_updates(&mut self) -> String {
+        if self.admin.is_none() {
+            self.admin = probe_local_admin(&self.dirs).await;
+        }
+        let Some((client, _)) = self.admin.as_ref() else {
+            return "当前已是最新版本".into();
+        };
+        if self.host.is_none() {
+            self.host = open_local_host_refreshed(&self.dirs).await;
+        }
+        let center = PluginCenter::new(
+            client.clone(),
+            self.host.clone(),
+            self.dirs.data.clone(),
+            self.dirs.cache.clone(),
+        );
+        if let Err(err) = center.sync_catalog(None, true, false).await {
+            tracing::warn!("tray plugin catalog sync failed: {err}");
+            return "应用已是最新（插件仓库同步失败，请检查网络或代理）".into();
+        }
+        match center.batch_update_unchanged_local().await {
+            Ok(outcome) => format_tray_plugin_update_notice(&outcome),
+            Err(err) => {
+                tracing::warn!("tray safe plugin update failed: {err}");
+                "应用已是最新（安全插件更新检查失败）".into()
+            }
+        }
+    }
+
+    async fn finish_up_to_date_check(&mut self) {
+        let notice = self.run_safe_plugin_updates().await;
+        self.store.update(|s| {
+            s.checking_updates = false;
+            s.update_phase = TrayUpdatePhase::Idle;
+            s.summary.update_version = None;
+            s.status_notice = Some(notice);
+        });
+        self.updater = None;
+        if self.is_idle() {
+            collect_allocator_memory();
+        }
+    }
+
+    pub(super) async fn handle_check_updates(&mut self) {
+        if self.store.snapshot().update_phase.is_busy() {
+            return;
+        }
+        self.mark_checking_updates();
+        let Some(mut u) = self.take_refreshed_updater() else {
+            self.report_updater_disabled();
+            (self.on_changed)();
+            return;
+        };
+        match u.check_cached(true).await.clone() {
+            UpdateState::Available(offer) => {
+                let ver = offer.version;
+                self.store.update(|s| {
+                    s.checking_updates = false;
+                    s.update_phase = TrayUpdatePhase::Idle;
+                    s.summary.update_version = Some(ver.clone());
+                    s.status_notice = Some(format!("发现新版本 v{ver}，点击即可直接更新"));
+                });
+                self.updater = Some(u);
+            }
+            UpdateState::UpToDate => {
+                self.finish_up_to_date_check().await;
+            }
+            UpdateState::Ready(prep) => {
+                let ver = prep.version;
+                self.store.update(|s| {
+                    s.checking_updates = false;
+                    s.update_phase = TrayUpdatePhase::Ready {
+                        version: ver.clone(),
+                    };
+                    s.summary.update_version = Some(ver.clone());
+                    s.status_notice = Some(format!("v{ver} 已就绪，点击立即重启更新"));
+                });
+                self.updater = Some(u);
+            }
+            UpdateState::Failed(msg) => {
+                self.report_update_check_failed(msg);
+                self.updater = Some(u);
+            }
+            _ => {
+                self.store.update(|s| {
+                    s.checking_updates = false;
+                    s.update_phase = TrayUpdatePhase::Idle;
+                });
+                self.updater = Some(u);
+            }
+        }
+        if self.is_idle() {
+            collect_allocator_memory();
+        }
+        (self.on_changed)();
+    }
+
+    pub(super) async fn handle_update_now(&mut self) {
+        if self.store.snapshot().update_phase.is_busy() {
+            return;
+        }
+        let Some(mut u) = self.take_refreshed_updater() else {
+            self.report_updater_disabled();
+            (self.on_changed)();
+            return;
+        };
+        let _ = u.hydrate_from_shared_or_staged();
+
+        // 1. Resolve target offer or ready package (reusing cached discovery without re-checking).
+        let mut ready_version = match u.state() {
+            UpdateState::Ready(prep) => Some(prep.version.clone()),
+            _ => None,
+        };
+        let mut offer_to_download = match u.state() {
+            UpdateState::Available(offer) => Some(offer.clone()),
+            _ => None,
+        };
+
+        if ready_version.is_none() && offer_to_download.is_none() {
+            self.mark_checking_updates();
+            match u.check_cached(true).await.clone() {
+                UpdateState::Available(offer) => {
+                    offer_to_download = Some(offer);
+                }
+                UpdateState::Ready(prep) => {
+                    ready_version = Some(prep.version);
+                }
+                UpdateState::UpToDate => {
+                    self.finish_up_to_date_check().await;
+                    (self.on_changed)();
+                    return;
+                }
+                UpdateState::Failed(msg) => {
+                    self.report_update_check_failed(msg);
+                    self.updater = Some(u);
+                    (self.on_changed)();
+                    return;
+                }
+                _ => {
+                    self.store.update(|s| {
+                        s.checking_updates = false;
+                        s.update_phase = TrayUpdatePhase::Idle;
+                    });
+                    self.updater = Some(u);
+                    (self.on_changed)();
+                    return;
+                }
+            }
+        }
+
+        // 2. Download, verify (4x SHA-256), and stage if not already ready on disk.
+        if ready_version.is_none()
+            && let Some(offer) = offer_to_download
+        {
+            let ver = offer.version.clone();
+            self.store.update(|s| {
+                s.checking_updates = true;
+                s.summary.update_version = Some(ver.clone());
+                s.update_phase = TrayUpdatePhase::Downloading {
+                    version: ver.clone(),
+                };
+                s.status_notice = Some(format!("正在下载并校验 v{ver}…"));
+            });
+            (self.on_changed)();
+            match u.download_and_arm(offer).await {
+                Ok(prep) => {
+                    ready_version = Some(prep.version.clone());
+                }
+                Err(err) => {
+                    self.store.update(|s| {
+                        s.checking_updates = false;
+                        s.update_phase = TrayUpdatePhase::Failed(err.to_string());
+                        s.status_notice = Some(format!("下载 v{ver} 失败：{err}"));
+                    });
+                    self.updater = Some(u);
+                    (self.on_changed)();
+                    return;
+                }
+            }
+        }
+
+        // 3. Drain local `zenpie`, cancel background helper, arm single `--relaunch` helper,
+        //    and signal `main.rs` to quit cleanly so the swap & relaunch runs immediately.
+        if let Some(ver) = ready_version {
+            self.store.update(|s| {
+                s.checking_updates = true;
+                s.summary.update_version = Some(ver.clone());
+                s.update_phase = TrayUpdatePhase::Applying {
+                    version: ver.clone(),
+                };
+                s.status_notice = Some(format!("正在重启并更新 v{ver}…"));
+            });
+            (self.on_changed)();
+            self.stream = None;
+            self.admin = None;
+            match u.restart_to_apply(None).await {
+                Ok(armed) => {
+                    armed.keep_until_exit();
+                    self.store.update(|s| {
+                        s.checking_updates = false;
+                        s.update_phase = TrayUpdatePhase::Ready {
+                            version: ver.clone(),
+                        };
+                        s.status_notice = Some(format!("正在重启以应用 v{ver}…"));
+                    });
+                    self.updater = Some(u);
+                    (self.on_changed)();
+                    if let Some(cb) = self.on_quit_for_update.as_deref() {
+                        cb();
+                    }
+                    return;
+                }
+                Err(err) => {
+                    self.store.update(|s| {
+                        s.checking_updates = false;
+                        s.update_phase = TrayUpdatePhase::Ready {
+                            version: ver.clone(),
+                        };
+                        s.status_notice = Some(format!(
+                            "v{ver} 已下载完成，自动重启失败（重启即可生效）：{err}"
+                        ));
+                    });
+                    (self.on_changed)();
+                }
+            }
+        }
+        self.updater = Some(u);
+    }
+}
