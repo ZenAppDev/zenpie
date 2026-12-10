@@ -16,7 +16,7 @@ pub use components::{
     AgentChip, AgentChipState, AgentStrip, CheckboxGridCell, CommandPalette, CommandPaletteItem,
     DetailDrawer, FilterInput, KeySegmentState, ListRow, MeterSegments, MeterSize, PageHead,
     PageHeadKv, SegmentItem, SegmentedUnderline, StatusTone, Toast, VernierScaleView, VernierTone,
-    ZpButton, ZpButtonSize, ZpButtonVariant, ZpInput, ZpInputVariant,
+    ZpButton, ZpButtonSize, ZpButtonVariant, ZpCheckbox, ZpInput, ZpInputVariant,
 };
 pub use gallery::GalleryView;
 pub use models::{ModelsView, bind_models_keys};
@@ -25,4 +25,4 @@ pub use shell::{AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys, p
 pub use state::{DesktopModel, DesktopStore, StoreEvent, StoreMode, SystemSection};
 pub use sync_modal::SyncDiffModal;
 pub use system_drawer::SystemDrawerView;
-pub use workbench::{ToolCategoryFilter, WorkbenchView};
+pub use workbench::{ToolCategoryFilter, WorkbenchView, bind_workbench_keys};

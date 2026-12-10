@@ -29,7 +29,7 @@ use desktop::orrery::CameraPose;
 use desktop::tokens::{ThemeMode, size};
 use desktop::ui::{
     AppShell, AppShellOptions, DesktopStore, GalleryView, NavTab, bind_capabilities_keys,
-    bind_models_keys, bind_shell_keys, parse_orrery_pose,
+    bind_models_keys, bind_shell_keys, bind_workbench_keys, parse_orrery_pose,
 };
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -517,6 +517,7 @@ fn main() -> ExitCode {
             desktop::theme::register_fonts(cx);
             desktop::theme::apply_theme(initial_theme, cx);
             bind_shell_keys(cx);
+            bind_workbench_keys(cx);
             bind_models_keys(cx);
             bind_capabilities_keys(cx);
             let mut win_prefs = initial_window.clone();

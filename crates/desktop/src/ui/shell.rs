@@ -2,32 +2,45 @@
 //!
 //! 结构遵循 `DESIGN.md` Layout、Fixed Position、Topmost First 与 Navigation 规范：
 //! - 顶部 44px `TitleBar`（`bench` 底 + 底部 `line` 发丝线 + macOS 红绿灯留空），
-//!   左侧承载品牌字标与 3 个顶层页签（`工作台` / `模型` / `能力`），绝不新增第 4 个页签；
-//! - 激活页签底部 1.5px `ink` 下划线，右上角按 `DesktopModel::nav_badges()` 显示 5px `warn` / `err` 提示点；
-//! - 右侧固定位置控件：演示模式下显示 `常规数据` / `极端数据` 数据集切换（实时模式隐藏）、`⌘K` 命令面板、`系统` 抽屉入口与 `浅色` / `深色` 主题切换；
+//!   左侧承载 ZenPie 官方单色 SVG 品牌标 + `"ZenPie"` 字标与 3 个顶层页签（`工作台` / `模型` / `能力`），绝不新增第 4 个页签；
+//! - 激活页签底部 `200ms ease-out` 滑动 `1.5px` `ink` 下划线（遵循 `reduced_motion`），
+//!   右上角按 `DesktopModel::nav_badges()` 显示 `5px` `warn` / `err` 提示点并附带描述性 Tooltip；
+//! - 右侧克制无噪控件：仅演示模式下显示幽灵样式 `常规数据` / `极端数据` 切换（无边框，实时模式隐藏）、`⌘K` 命令面板、`1px` 竖线分隔、
+//!   网关状态指示器（`• 运行中` / `• 故障转移` / `• 未连接`，点击展开紧凑状态浮层并可直达系统联邦/日志）、
+//!   纯图标动作导向主题切换（浅色显示月亮切深色，深色显示太阳切浅色）与纯图标系统抽屉入口（`系统与诊断`）；
 //! - 主内容区按页签切换：工作台为天体仪 `OrreryHeroView` + `WorkbenchView`（嵌入式模态关闭，由 `AppShell` 全局挂载），
 //!   模型页为 `ModelsView`，能力页为 `CapabilitiesView`；
-//! - 全局浮层严格按 Z-order 叠加：当前页与页内 468px 抽屉 → `SystemDrawerView` → `SyncDiffModal`（带 `scrim`）→ `CommandPalette`（带 `scrim`，0ms 开关）→ `Toast`；
+//! - 全局浮层严格按 Z-order 叠加：当前页与页内 468px 抽屉 → `SystemDrawerView` → 网关状态浮层 → `SyncDiffModal`（Proof Sheet，带 `scrim`）→ `CommandPalette`（带 `scrim`，0ms 开关）→ `Toast`（非错误 3.5s 悬停暂停自动淡出 + 140ms 退场）；
 //! - `Esc` 严格遵循 `The Topmost First Rule` 经 `DesktopStore::handle_escape()` 逐层关闭并归还焦点。
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use gpui_kit::base::{ElementExt as _, Transition, transition};
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, actions,
-    div, px,
+    Animation, AnimationExt as _, App, AppContext as _, AsyncApp, Bounds, Context, Entity,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, TestSupportExt as _, Window, actions, div, px, svg,
 };
 
 use crate::demo::DemoMode;
-use crate::orrery::{CameraPose, NodeStatus};
+use crate::federation::TraceRow;
+use crate::icons::ZENPIE_MARK_ICON;
+use crate::orrery::{CameraPose, NodeStatus, OrrerySceneInput};
 use crate::theme::{ZpTextStyled as _, apply_theme, zp_fonts, zp_mode, zp_tokens};
 use crate::tokens::{ThemeMode, px_to_rems};
 use crate::ui::capabilities::CapabilitiesView;
-use crate::ui::components::{CommandPalette, CommandPaletteItem, StatusTone, Toast, ZpButton};
+use crate::ui::components::{
+    CommandPalette, CommandPaletteItem, KeySegmentState, StatusTone, Toast, ZpButton,
+};
 use crate::ui::models::ModelsView;
 use crate::ui::orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
 use crate::ui::state::{DesktopModel, DesktopStore, StoreEvent, StoreMode, SystemSection};
@@ -39,6 +52,15 @@ const SHELL_KEY_CONTEXT: &str = "ZenPieShell";
 
 /// 天体仪展开态底部展示的真实调用摘要上限。
 const MAX_ORRERY_RECENT_CALLS: usize = 3;
+
+/// 非错误 Toast 默认自动淡出倒计时（3.5s，悬停时暂停）。
+const TOAST_AUTO_DISMISS_DURATION: Duration = Duration::from_millis(3_500);
+
+/// 指针离开 Toast 后保留的最短剩余展示时间，避免离开瞬间立刻消失。
+const TOAST_HOVER_RESUME_MIN: Duration = Duration::from_millis(500);
+
+/// Toast 退场动画时长（与 `components::Toast::closing(true)` 的 140ms 一致）。
+const TOAST_EXIT_DURATION: Duration = Duration::from_millis(140);
 
 actions!(
     zenpie_shell,
@@ -214,7 +236,85 @@ impl AppShellOptions {
     }
 }
 
-/// 从 `DesktopModel` 投影天体仪左下角展示的最近真实调用摘要（最多 3 条，按时间倒序）。
+/// 顶栏网关状态指示器语义档位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GatewayHealth {
+    /// 网关已连接且无密钥限流。
+    Running,
+    /// 网关已连接，但存在 429 限流密钥触发故障转移。
+    Failover,
+    /// 未连接本机网关或心跳离线。
+    Disconnected,
+}
+
+/// 顶栏导航页签几何测量缓存（用于 `200ms ease-out` 滑动 1.5px 下划线）。
+#[derive(Debug, Clone, Default)]
+struct NavTabBounds {
+    container: Bounds<Pixels>,
+    items: [Bounds<Pixels>; 3],
+    measured: bool,
+}
+
+/// 将 Unix 毫秒时间戳格式化为确定性 `HH:MM:SS`（UTC 钟面，零 C / 零 unsafe）。
+fn format_timestamp_hms(epoch_ms: u64) -> String {
+    let total_secs = epoch_ms / 1_000;
+    let day_secs = total_secs % 86_400;
+    let hours = day_secs / 3_600;
+    let minutes = (day_secs % 3_600) / 60;
+    let seconds = day_secs % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
+}
+
+/// 将运行时长秒数格式化为紧凑人类可读标签。
+fn format_uptime(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else if mins > 0 {
+        format!("{mins}m")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// 计算单条追踪记录在天体仪 4 列调用日志中的目标短标签（工具取服务名，推理取紧凑模型代号）。
+fn short_call_target(row: &TraceRow, model: &DesktopModel, is_tool: bool) -> String {
+    if is_tool {
+        let raw = row.target.trim();
+        if !raw.is_empty() && raw != "—" {
+            return raw.split('/').next().unwrap_or(raw).to_string();
+        }
+        return if row.provider.trim().is_empty() {
+            "MCP".to_string()
+        } else {
+            row.provider.clone()
+        };
+    }
+    let raw = row
+        .actual_model
+        .as_deref()
+        .filter(|s| !s.trim().is_empty() && s.trim() != "—")
+        .unwrap_or(row.target.as_str())
+        .trim();
+    if !raw.is_empty() && raw != "—" {
+        let after_vendor = raw.rsplit('/').next().unwrap_or(raw);
+        return after_vendor
+            .strip_prefix("claude-")
+            .unwrap_or(after_vendor)
+            .to_string();
+    }
+    if !row.provider.trim().is_empty() {
+        model.pool_label(&row.provider)
+    } else {
+        "—".to_string()
+    }
+}
+
+/// 从 `DesktopModel` 投影天体仪左下角展示的最近真实调用摘要（最多 3 条，4 列对齐，按时间倒序）。
 fn build_orrery_call_records(model: &DesktopModel) -> Vec<OrreryCallRecord> {
     let rows = model.trace_rows();
     let mut indices: Vec<usize> = (0..rows.len()).collect();
@@ -228,11 +328,9 @@ fn build_orrery_call_records(model: &DesktopModel) -> Vec<OrreryCallRecord> {
             let agent_label = model
                 .find_agent(&row.agent)
                 .map_or_else(|| row.agent.clone(), |a| a.name.clone());
-            let pool_label = if row.provider.trim().is_empty() {
-                row.target.clone()
-            } else {
-                model.pool_label(&row.provider)
-            };
+            let is_tool =
+                row.kind.eq_ignore_ascii_case("mcp") || row.provider.eq_ignore_ascii_case("mcp");
+            let target_label = short_call_target(row, model, is_tool);
             let status = if row.status == 429 || row.hops.iter().any(|h| h.status == Some(429)) {
                 NodeStatus::Warn
             } else if row.status >= 500 || row.status == 401 || row.status == 403 {
@@ -240,15 +338,159 @@ fn build_orrery_call_records(model: &DesktopModel) -> Vec<OrreryCallRecord> {
             } else {
                 NodeStatus::Neutral
             };
-            OrreryCallRecord::new(
+            let mut record = OrreryCallRecord::new(
                 row.request_id.clone(),
                 agent_label,
-                pool_label,
+                target_label,
                 row.total_ms,
                 status,
             )
+            .with_is_tool(is_tool);
+            if row.started_at_ms > 0 {
+                record = record.with_timestamp(format_timestamp_hms(row.started_at_ms));
+            }
+            record
         })
         .collect()
+}
+
+/// 提取最近一次具备真实首字耗时记录的 TTFT（毫秒）。
+fn latest_ttft_ms(model: &DesktopModel) -> Option<u64> {
+    model
+        .trace_rows()
+        .iter()
+        .filter(|row| row.ttft_ms.is_some())
+        .max_by_key(|row| row.started_at_ms)
+        .and_then(|row| row.ttft_ms)
+}
+
+/// 聚合天体仪与网关状态浮层展示的 `(可用密钥数, 总密钥数)`（优先统计已激活密钥池）。
+fn aggregate_key_counts(model: &DesktopModel) -> Option<(usize, usize)> {
+    let active = model.active_pools();
+    let (avail, total) = if !active.is_empty() {
+        active.into_iter().fold((0usize, 0usize), |(a, t), kp| {
+            let (ka, kt) = model.pool_available_key_counts(kp);
+            (a + ka, t + kt)
+        })
+    } else {
+        model
+            .keypools()
+            .iter()
+            .fold((0usize, 0usize), |(a, t), kp| {
+                let (ka, kt) = model.pool_available_key_counts(kp);
+                (a + ka, t + kt)
+            })
+    };
+    (total > 0).then_some((avail, total))
+}
+
+/// 投影各已接管 Agent 在天体仪上的对象级状态色（与工作台侧栏口径一致）。
+fn build_agent_statuses(
+    model: &DesktopModel,
+    scene: &OrrerySceneInput,
+) -> HashMap<String, NodeStatus> {
+    let pool_statuses: HashMap<&str, NodeStatus> = scene
+        .pools
+        .iter()
+        .map(|p| (p.id.as_str(), p.status))
+        .collect();
+    let mut statuses = HashMap::with_capacity(scene.agents.len());
+    for agent_input in &scene.agents {
+        let mut pool_worst = NodeStatus::Neutral;
+        for pid in &agent_input.pool_ids {
+            match pool_statuses.get(pid.as_str()).copied() {
+                Some(NodeStatus::Err) => {
+                    pool_worst = NodeStatus::Err;
+                    break;
+                }
+                Some(NodeStatus::Warn) => pool_worst = NodeStatus::Warn,
+                _ => {}
+            }
+        }
+        let has_pending = model.agent_pending_count(&agent_input.id) > 0
+            || model
+                .find_agent(&agent_input.id)
+                .is_some_and(|a| a.pending_sync);
+        let status = if pool_worst == NodeStatus::Err {
+            NodeStatus::Err
+        } else if has_pending || pool_worst == NodeStatus::Warn {
+            NodeStatus::Warn
+        } else if model.agent_tps(&agent_input.id) > 0.0 {
+            NodeStatus::Live
+        } else {
+            NodeStatus::Neutral
+        };
+        statuses.insert(agent_input.id.clone(), status);
+    }
+    statuses
+}
+
+/// 计算顶栏网关状态指示器档位及当前处于 429 限流冷却的密钥数。
+fn compute_gateway_health(model: &DesktopModel) -> (GatewayHealth, usize) {
+    if model.gateway_status().is_none() {
+        return (GatewayHealth::Disconnected, 0);
+    }
+    let rate_limited_keys = model
+        .keypools()
+        .iter()
+        .flat_map(|kp| model.pool_meter_segments(kp))
+        .filter(|seg| matches!(seg, KeySegmentState::RateLimited))
+        .count();
+    if rate_limited_keys > 0 {
+        (GatewayHealth::Failover, rate_limited_keys)
+    } else {
+        (GatewayHealth::Running, 0)
+    }
+}
+
+/// 为顶栏导航页签的 5px 状态提示点生成描述性悬停文案（消除无标签色点，修复 F9）。
+fn nav_badge_tooltip(model: &DesktopModel, tab: NavTab, tone: StatusTone) -> SharedString {
+    let pending_writes = model.pending_write_count();
+    let pending_agents = model
+        .managed_agents()
+        .into_iter()
+        .filter(|a| a.pending_sync)
+        .count();
+    match tab {
+        NavTab::Workbench => {
+            if pending_writes > 0 {
+                SharedString::from(format!("{pending_writes} 项待写入"))
+            } else if pending_agents > 0 {
+                SharedString::from(format!("{pending_agents} 个 Agent 待写入"))
+            } else {
+                SharedString::from("存在待写入变更")
+            }
+        }
+        NavTab::Models => {
+            let has_429 = model.keypools().iter().any(|kp| {
+                model
+                    .pool_meter_segments(kp)
+                    .into_iter()
+                    .any(|s| matches!(s, KeySegmentState::RateLimited))
+            });
+            let has_low_quota = model
+                .keypools()
+                .iter()
+                .any(|kp| model.is_provider_quota_low(&kp.pool));
+            match tone {
+                StatusTone::Err => SharedString::from("密钥池存在异常密钥"),
+                StatusTone::Warn if has_429 && has_low_quota => {
+                    SharedString::from("密钥池存在限流且配额偏低")
+                }
+                StatusTone::Warn if has_429 => SharedString::from("密钥池存在限流"),
+                StatusTone::Warn if has_low_quota => SharedString::from("供应商配额低于 45%"),
+                StatusTone::Warn => SharedString::from("密钥池存在告警"),
+                StatusTone::Live | StatusTone::Neutral => SharedString::from("模型状态更新"),
+            }
+        }
+        NavTab::Capabilities => {
+            if pending_writes > 0 {
+                SharedString::from(format!("{pending_writes} 项待写入"))
+            } else {
+                SharedString::from("能力分配待写入")
+            }
+        }
+    }
 }
 
 /// 挑选最优先用于 `预览 Diff` 命令的已接管 Agent（优先当前选中的有待写入项的 Agent）。
@@ -299,8 +541,17 @@ pub struct AppShell {
     focus_handle: FocusHandle,
     palette_input: Entity<InputState>,
     palette_selected_ix: usize,
+    gateway_popover_open: bool,
     shell_toast: Option<(SharedString, StatusTone)>,
     last_store_toast_id: u64,
+    toast_gen: u64,
+    toast_closing: bool,
+    toast_hovered: bool,
+    toast_remaining: Duration,
+    toast_timer_started_at: Option<Instant>,
+    toast_auto_dismiss_task: Option<Task<()>>,
+    toast_exit_task: Option<Task<()>>,
+    reduced_motion_override: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -309,7 +560,10 @@ impl fmt::Debug for AppShell {
         f.debug_struct("AppShell")
             .field("options", &self.options)
             .field("palette_selected_ix", &self.palette_selected_ix)
+            .field("gateway_popover_open", &self.gateway_popover_open)
             .field("has_shell_toast", &self.shell_toast.is_some())
+            .field("toast_closing", &self.toast_closing)
+            .field("toast_hovered", &self.toast_hovered)
             .finish()
     }
 }
@@ -397,8 +651,17 @@ impl AppShell {
             focus_handle,
             palette_input,
             palette_selected_ix: 0,
+            gateway_popover_open: false,
             shell_toast: None,
             last_store_toast_id,
+            toast_gen: 0,
+            toast_closing: false,
+            toast_hovered: false,
+            toast_remaining: TOAST_AUTO_DISMISS_DURATION,
+            toast_timer_started_at: None,
+            toast_auto_dismiss_task: None,
+            toast_exit_task: None,
+            reduced_motion_override: None,
             _subscriptions: subscriptions,
         };
         shell.sync_orrery_from_store(true, cx);
@@ -426,6 +689,7 @@ impl AppShell {
             StoreEvent::ToastShown(toast) => {
                 this.last_store_toast_id = toast.id;
                 this.shell_toast = None;
+                this.arm_toast_lifecycle(toast.tone, cx);
                 cx.notify();
             }
             StoreEvent::ErrorOccurred(_) => {
@@ -448,8 +712,20 @@ impl AppShell {
     }
 
     fn sync_orrery_from_store(&mut self, seed_initial_routes: bool, cx: &mut Context<Self>) {
-        let (scene, tps, recent_calls, initial_routes, store_toast) = {
+        let (
+            scene,
+            tps,
+            ttft_ms,
+            key_counts,
+            agent_statuses,
+            recent_calls,
+            initial_routes,
+            store_toast,
+            has_higher_overlay,
+        ) = {
             let model = self.store.read(cx).model();
+            let scene = model.orrery_scene_input();
+            let agent_statuses = build_agent_statuses(model, &scene);
             let initial_routes = if seed_initial_routes {
                 model
                     .recent_orrery_routes()
@@ -461,28 +737,137 @@ impl AppShell {
                 Vec::new()
             };
             (
-                model.orrery_scene_input(),
+                scene,
                 model.current_tps(),
+                latest_ttft_ms(model),
+                aggregate_key_counts(model),
+                agent_statuses,
                 build_orrery_call_records(model),
                 initial_routes,
                 model.toast.clone(),
+                model.command_palette_open
+                    || model.sync_diff_modal.is_some()
+                    || model.system_drawer.is_some(),
             )
         };
+
+        if has_higher_overlay && self.gateway_popover_open {
+            self.gateway_popover_open = false;
+        }
 
         self.orrery.update(cx, |hero, cx| {
             hero.sync_scene(&scene, cx);
             hero.set_tps(tps, cx);
+            hero.set_ttft_ms(ttft_ms, cx);
+            match key_counts {
+                Some((avail, total)) => hero.set_key_counts(avail, total, cx),
+                None => hero.clear_key_counts(cx),
+            }
+            hero.set_agent_statuses(agent_statuses, cx);
             hero.set_recent_calls(recent_calls, cx);
             for route in initial_routes {
                 hero.launch_route(route, cx);
             }
         });
 
-        if let Some(toast) = store_toast
-            && toast.id != self.last_store_toast_id
+        match store_toast {
+            Some(toast) if toast.id != self.last_store_toast_id => {
+                self.last_store_toast_id = toast.id;
+                self.shell_toast = None;
+                self.arm_toast_lifecycle(toast.tone, cx);
+            }
+            None if self.shell_toast.is_none()
+                && (self.toast_closing || self.toast_auto_dismiss_task.is_some()) =>
+            {
+                self.reset_toast_timers();
+            }
+            _ => {}
+        }
+    }
+
+    fn effective_reduced_motion(&self, cx: &App) -> bool {
+        self.reduced_motion_override
+            .unwrap_or_else(|| cx.reduce_motion())
+    }
+
+    fn reset_toast_timers(&mut self) {
+        self.toast_auto_dismiss_task = None;
+        self.toast_exit_task = None;
+        self.toast_timer_started_at = None;
+        self.toast_closing = false;
+        self.toast_hovered = false;
+        self.toast_remaining = TOAST_AUTO_DISMISS_DURATION;
+    }
+
+    fn arm_toast_lifecycle(&mut self, tone: StatusTone, cx: &mut Context<Self>) {
+        self.toast_gen = self.toast_gen.wrapping_add(1);
+        self.toast_closing = false;
+        self.toast_exit_task = None;
+        self.toast_auto_dismiss_task = None;
+        self.toast_timer_started_at = None;
+        self.toast_remaining = TOAST_AUTO_DISMISS_DURATION;
+        if tone != StatusTone::Err && !self.toast_hovered {
+            self.schedule_toast_auto_dismiss(cx);
+        }
+    }
+
+    fn schedule_toast_auto_dismiss(&mut self, cx: &mut Context<Self>) {
+        let generation = self.toast_gen;
+        let wait = self.toast_remaining;
+        self.toast_timer_started_at = Some(Instant::now());
+        self.toast_auto_dismiss_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.toast_gen == generation && !shell.toast_hovered && !shell.toast_closing {
+                    shell.begin_toast_exit(cx);
+                }
+            });
+        }));
+    }
+
+    /// 触发当前 Toast 退出（140ms 淡出动画，`reduced_motion` 下立即清空）。
+    pub fn begin_toast_exit(&mut self, cx: &mut Context<Self>) {
+        if self.active_toast(cx).is_none() || self.toast_closing {
+            return;
+        }
+        self.toast_auto_dismiss_task = None;
+        self.toast_timer_started_at = None;
+        if self.effective_reduced_motion(cx) {
+            self.dismiss_toast(cx);
+            return;
+        }
+        self.toast_closing = true;
+        let generation = self.toast_gen;
+        self.toast_exit_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+            cx.background_executor().timer(TOAST_EXIT_DURATION).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.toast_gen == generation && shell.toast_closing {
+                    shell.dismiss_toast(cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// 更新 Toast 指针悬停态（悬停时暂停 3.5s 自动淡出计时，移开后恢复倒计时）。
+    pub fn set_toast_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.toast_hovered == hovered {
+            return;
+        }
+        self.toast_hovered = hovered;
+        if hovered {
+            if let Some(started) = self.toast_timer_started_at.take() {
+                self.toast_remaining = self
+                    .toast_remaining
+                    .saturating_sub(started.elapsed())
+                    .max(TOAST_HOVER_RESUME_MIN);
+            }
+            self.toast_auto_dismiss_task = None;
+        } else if !self.toast_closing
+            && let Some((_, tone)) = self.active_toast(cx)
+            && tone != StatusTone::Err
         {
-            self.last_store_toast_id = toast.id;
-            self.shell_toast = None;
+            self.schedule_toast_auto_dismiss(cx);
         }
     }
 
@@ -533,8 +918,39 @@ impl AppShell {
         self.store.read(cx).model().command_palette_open
     }
 
+    /// 当前顶栏网关状态浮层是否打开。
+    pub fn is_gateway_popover_open(&self) -> bool {
+        self.gateway_popover_open
+    }
+
+    /// 当前 Toast 是否处于 140ms 退场动画阶段。
+    pub fn is_toast_closing(&self) -> bool {
+        self.toast_closing
+    }
+
+    /// 显式覆盖壳体 `reduced_motion` 标志（`None` 表示跟随系统设置；供确定性测试使用）。
+    pub fn set_reduced_motion(&mut self, reduced: Option<bool>, cx: &mut Context<Self>) {
+        self.reduced_motion_override = reduced;
+        cx.notify();
+    }
+
+    /// 切换顶栏网关状态紧凑浮层开关。
+    pub fn toggle_gateway_popover(&mut self, cx: &mut Context<Self>) {
+        self.gateway_popover_open = !self.gateway_popover_open;
+        cx.notify();
+    }
+
+    /// 关闭顶栏网关状态紧凑浮层。
+    pub fn close_gateway_popover(&mut self, cx: &mut Context<Self>) {
+        if self.gateway_popover_open {
+            self.gateway_popover_open = false;
+            cx.notify();
+        }
+    }
+
     /// 切换顶层页签。
     pub fn set_active_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        self.gateway_popover_open = false;
         self.store.update(cx, |s, cx| s.set_active_tab(tab, cx));
     }
 
@@ -584,6 +1000,7 @@ impl AppShell {
         self.system_drawer = new_system_drawer;
         self.options.demo_mode = true;
         self.options.worst_case = next_demo == DemoMode::WorstCase;
+        self.gateway_popover_open = false;
         self.last_store_toast_id = 0;
         self._subscriptions = subscriptions;
 
@@ -599,6 +1016,9 @@ impl AppShell {
     pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next_open = !self.is_palette_open(cx);
         self.palette_selected_ix = 0;
+        if next_open {
+            self.gateway_popover_open = false;
+        }
         self.store
             .update(cx, |s, cx| s.set_command_palette_open(next_open, cx));
         if next_open {
@@ -628,6 +1048,11 @@ impl AppShell {
             self.close_palette(window, cx);
             return true;
         }
+        if self.gateway_popover_open {
+            self.close_gateway_popover(cx);
+            window.focus(&self.focus_handle, cx);
+            return true;
+        }
         let sync_applying = {
             let model = self.store.read(cx).model();
             model.pending_danger_confirm.is_none()
@@ -649,7 +1074,7 @@ impl AppShell {
         false
     }
 
-    /// 显示一条底部确认提示条。
+    /// 显示一条底部确认提示条（非错误提示自动启动 3.5s 悬停可暂停倒计时）。
     pub fn show_toast(
         &mut self,
         message: impl Into<SharedString>,
@@ -657,14 +1082,17 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.shell_toast = Some((message.into(), tone));
+        self.arm_toast_lifecycle(tone, cx);
         cx.notify();
     }
 
-    /// 关闭当前底部提示条。
+    /// 立即关闭当前底部提示条并取消自动淡出/退场计时器。
     pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        let had_closing = self.toast_closing;
+        self.reset_toast_timers();
         let had_shell = self.shell_toast.take().is_some();
         self.store.update(cx, |s, cx| s.dismiss_toast(cx));
-        if had_shell {
+        if had_shell || had_closing {
             cx.notify();
         }
     }
@@ -818,25 +1246,35 @@ impl AppShell {
         }
     }
 
-    fn render_topbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_topbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let theme_mode = zp_mode(cx);
-        let (active_tab, badges, store_mode, system_open) = {
+        let reduced_motion = self.effective_reduced_motion(cx);
+        let (active_tab, badges, badge_tips, store_mode, gateway_health, rate_limited_keys) = {
             let s = self.store.read(cx);
             let m = s.model();
-            (
-                m.active_tab,
-                m.nav_badges(),
-                s.mode(),
-                m.system_drawer.is_some(),
-            )
+            let badges = m.nav_badges();
+            let tips: [Option<SharedString>; 3] = [
+                badges
+                    .workbench
+                    .map(|t| nav_badge_tooltip(m, NavTab::Workbench, t)),
+                badges
+                    .models
+                    .map(|t| nav_badge_tooltip(m, NavTab::Models, t)),
+                badges
+                    .capabilities
+                    .map(|t| nav_badge_tooltip(m, NavTab::Capabilities, t)),
+            ];
+            let (gw_health, limited_cnt) = compute_gateway_health(m);
+            (m.active_tab, badges, tips, s.mode(), gw_health, limited_cnt)
         };
 
-        let (theme_icon, theme_label, theme_tip) = match theme_mode {
-            ThemeMode::Light => (IconName::Sun, "浅色", "切换到深色主题"),
-            ThemeMode::Dark => (IconName::Moon, "深色", "切换到浅色主题"),
+        // 动作导向图标与悬停提示：浅色态显示月亮（点击切深色），深色态显示太阳（点击切浅色）
+        let (theme_icon, theme_tip) = match theme_mode {
+            ThemeMode::Light => (IconName::Moon, "切换到深色主题"),
+            ThemeMode::Dark => (IconName::Sun, "切换到浅色主题"),
         };
 
         let demo_toggle_meta = match store_mode {
@@ -844,6 +1282,84 @@ impl AppShell {
             StoreMode::Demo(DemoMode::WorstCase) => Some(("极端数据", "切换至常规数据")),
             StoreMode::Live => None,
         };
+
+        let (gw_dot_color, gw_text_color, gw_hover_color, gw_label, gw_tip) = match gateway_health {
+            GatewayHealth::Running => (
+                c.live,
+                c.ink_2,
+                c.ink,
+                "运行中",
+                SharedString::from("网关运行中 · 点击查看详情"),
+            ),
+            GatewayHealth::Failover => (
+                c.warn,
+                c.warn_fg,
+                c.warn_fg,
+                "故障转移",
+                SharedString::from(format!(
+                    "{rate_limited_keys} 把密钥触发 429 限流 · 点击查看详情"
+                )),
+            ),
+            GatewayHealth::Disconnected => (
+                c.err,
+                c.err_fg,
+                c.err_fg,
+                "未连接",
+                SharedString::from("本机网关未连接 · 点击查看诊断"),
+            ),
+        };
+
+        // 顶栏 3 个页签的 200ms ease-out 滑动 1.5px 下划线（对齐 SegmentedUnderline）
+        let active_ix = NavTab::ALL
+            .iter()
+            .position(|&tab| tab == active_tab)
+            .unwrap_or(0);
+        let nav_bounds_rc = window
+            .use_keyed_state("topbar-nav-tabs-bounds", cx, |_, _| {
+                Rc::new(RefCell::new(NavTabBounds::default()))
+            })
+            .read(cx)
+            .clone();
+        let measured_active = {
+            let b = nav_bounds_rc.borrow();
+            let item_b = b.items[active_ix];
+            if b.container.size.width > px(0.0) && item_b.size.width > px(0.0) {
+                Some((item_b.origin.x - b.container.origin.x, item_b.size.width))
+            } else {
+                None
+            }
+        };
+        let underline_duration = if reduced_motion {
+            Duration::ZERO
+        } else {
+            tokens.motion.nav_underline
+        };
+        let sliding_underline = measured_active.map(|(target_left, target_width)| {
+            let policy = Transition::new(underline_duration).easing(tokens.motion.gpui_ease_out());
+            let left = transition(
+                "topbar-nav-underline-left",
+                target_left,
+                policy.clone(),
+                window,
+                cx,
+            );
+            let width = transition(
+                "topbar-nav-underline-width",
+                target_width,
+                policy,
+                window,
+                cx,
+            );
+            div()
+                .absolute()
+                .bottom_0()
+                .left(left)
+                .w(width)
+                .h(tokens.layout.underline_height)
+                .bg(c.ink)
+        });
+        let has_sliding = sliding_underline.is_some();
+        let container_bounds = nav_bounds_rc.clone();
 
         TitleBar::new()
             .h(tokens.height.topbar)
@@ -854,18 +1370,47 @@ impl AppShell {
                     .h_full()
                     .items_center()
                     .gap(tokens.spacing.lg)
-                    .child(
-                        div()
-                            .text_color(c.ink)
-                            .zp_text(tokens.typography.name, &fonts)
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("ZenPie"),
-                    )
+                    // 品牌标（ZenPie 官方单色 SVG + Name 13px ink）
                     .child(
                         h_flex()
+                            .id("topbar-brand")
+                            .test_support()
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                svg()
+                                    .path(ZENPIE_MARK_ICON)
+                                    .size(px_to_rems(16.0))
+                                    .text_color(c.ink)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.name, &fonts)
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("ZenPie"),
+                            ),
+                    )
+                    // 3 个顶层导航页签（滑动 1.5px 下划线 + 带描述 Tooltip 的 5px 提示点）
+                    .child(
+                        h_flex()
+                            .id("topbar-nav-tabs")
+                            .relative()
                             .h_full()
                             .items_center()
-                            .children(NavTab::ALL.into_iter().map(|tab| {
+                            .on_prepaint(move |bounds, window, cx| {
+                                let mut b = container_bounds.borrow_mut();
+                                let was_measured = b.measured;
+                                b.container = bounds;
+                                if !was_measured && bounds.size.width > px(0.0) {
+                                    b.measured = true;
+                                    if !reduced_motion && !cx.reduce_motion() {
+                                        window.request_animation_frame();
+                                    }
+                                }
+                            })
+                            .children(NavTab::ALL.into_iter().enumerate().map(|(ix, tab)| {
                                 let active = tab == active_tab;
                                 let text_color = if active { c.ink } else { c.ink_3 };
                                 let hover_color = if active { c.ink } else { c.ink_2 };
@@ -875,6 +1420,8 @@ impl AppShell {
                                     Some(StatusTone::Live) => Some(c.live),
                                     Some(StatusTone::Neutral) | None => None,
                                 };
+                                let badge_tip = badge_tips[ix].clone();
+                                let item_bounds = nav_bounds_rc.clone();
 
                                 div()
                                     .id(SharedString::from(format!("topbar-tab-{}", tab.id())))
@@ -893,12 +1440,23 @@ impl AppShell {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_active_tab(tab, cx);
                                     }))
+                                    .when_some(badge_tip, |this, tip| {
+                                        this.tooltip(move |window, cx| {
+                                            Tooltip::new(tip.clone()).build(window, cx)
+                                        })
+                                    })
                                     .child(
                                         h_flex()
                                             .relative()
                                             .items_start()
                                             .gap(tokens.spacing.xxs)
-                                            .child(tab.label())
+                                            .child(
+                                                div()
+                                                    .on_prepaint(move |bounds, _, _| {
+                                                        item_bounds.borrow_mut().items[ix] = bounds;
+                                                    })
+                                                    .child(tab.label()),
+                                            )
                                             .when_some(badge_color, |this, dc| {
                                                 this.child(
                                                     div()
@@ -909,7 +1467,8 @@ impl AppShell {
                                                 )
                                             }),
                                     )
-                                    .when(active, |this| {
+                                    // 首帧未量测 bounds 前以静态底线兜底
+                                    .when(active && !has_sliding, |this| {
                                         this.child(
                                             div()
                                                 .absolute()
@@ -920,7 +1479,8 @@ impl AppShell {
                                                 .bg(c.ink),
                                         )
                                     })
-                            })),
+                            }))
+                            .when_some(sliding_underline, |this, bar| this.child(bar)),
                     ),
             )
             .child(
@@ -929,18 +1489,19 @@ impl AppShell {
                     .pr(tokens.spacing.lg)
                     .items_center()
                     .gap(tokens.spacing.xs)
-                    // 演示模式专属数据集切换（固定宽度，实时模式下绝不显示）
+                    // 演示模式专属数据集切换（无边框幽灵样式，实时模式绝不渲染）
                     .when_some(demo_toggle_meta, |this, (label, tip)| {
                         this.child(
                             div()
                                 .id("topbar-demo-mode-slot")
                                 .test_support()
-                                .w(px_to_rems(72.0))
+                                .w(px_to_rems(68.0))
                                 .flex_shrink_0()
                                 .flex()
                                 .justify_end()
                                 .child(
                                     ZpButton::new("topbar-demo-mode-toggle")
+                                        .ghost()
                                         .small()
                                         .label(label)
                                         .tooltip(tip)
@@ -950,73 +1511,341 @@ impl AppShell {
                                 ),
                         )
                     })
-                    // ⌘K 命令面板入口（固定宽度）
+                    // ⌘K 命令面板入口
                     .child(
-                        div()
-                            .w(px_to_rems(42.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                ZpButton::new("topbar-cmd-k")
-                                    .ghost()
-                                    .small()
-                                    .label("⌘K")
-                                    .tooltip("打开命令面板 (⌘K)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_palette(window, cx);
-                                    })),
-                            ),
+                        ZpButton::new("topbar-cmd-k")
+                            .ghost()
+                            .small()
+                            .label("⌘K")
+                            .tooltip("打开命令面板 (⌘K)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_palette(window, cx);
+                            })),
                     )
-                    // 系统抽屉入口（不新增第 4 个顶层页签）
+                    // 1px 柔和竖向分隔线
                     .child(
                         div()
-                            .w(px_to_rems(58.0))
+                            .mx(tokens.spacing.xxs)
+                            .w(px(1.0))
+                            .h(px_to_rems(14.0))
+                            .bg(c.line)
+                            .flex_shrink_0(),
+                    )
+                    // 网关状态指示器（• 运行中 / • 故障转移 / • 未连接，点击展开紧凑状态浮层）
+                    .child(
+                        h_flex()
+                            .id("topbar-gateway-status")
+                            .test_support()
+                            .h(tokens.height.small_control)
+                            .px(tokens.spacing.sm)
+                            .rounded(tokens.radius.md)
                             .flex_shrink_0()
-                            .flex()
-                            .justify_center()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .text_color(gw_text_color)
+                            .zp_text(tokens.typography.control, &fonts)
+                            .when(self.gateway_popover_open, |this| this.bg(c.hover))
+                            .hover(move |s| s.bg(c.hover).text_color(gw_hover_color))
+                            .active(move |s| s.bg(c.pressed))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_gateway_popover(cx);
+                            }))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(gw_tip.clone()).build(window, cx)
+                            })
                             .child(
-                                ZpButton::new("topbar-system-drawer")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Settings)
-                                    .label("系统")
-                                    .tooltip(if system_open {
-                                        "关闭系统抽屉 (Esc)"
+                                div()
+                                    .size(tokens.layout.status_dot_size)
+                                    .rounded(tokens.radius.full)
+                                    .flex_shrink_0()
+                                    .bg(gw_dot_color),
+                            )
+                            .child(gw_label),
+                    )
+                    // 纯图标主题切换（浅色显示月亮切深色，深色显示太阳切浅色）
+                    .child(
+                        ZpButton::new("topbar-theme-toggle")
+                            .icon_only()
+                            .icon(theme_icon)
+                            .tooltip(theme_tip)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.toggle_theme(cx);
+                            })),
+                    )
+                    // 纯图标系统与诊断抽屉入口
+                    .child(
+                        ZpButton::new("topbar-system-drawer")
+                            .icon_only()
+                            .icon(IconName::Settings)
+                            .tooltip("系统与诊断")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.gateway_popover_open = false;
+                                let is_open = this.store.read(cx).model().system_drawer.is_some();
+                                this.store.update(cx, |s, cx| {
+                                    if is_open {
+                                        s.close_system_drawer(cx);
                                     } else {
-                                        "打开系统抽屉（插件、网络、日志、同步、联邦、更新）"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let is_open =
-                                            this.store.read(cx).model().system_drawer.is_some();
-                                        this.store.update(cx, |s, cx| {
-                                            if is_open {
-                                                s.close_system_drawer(cx);
-                                            } else {
-                                                s.open_system_drawer(SystemSection::Plugins, cx);
-                                            }
-                                        });
-                                    })),
+                                        s.open_system_drawer(SystemSection::Plugins, cx);
+                                    }
+                                });
+                            })),
+                    ),
+            )
+    }
+
+    fn render_gateway_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let m = tokens.motion;
+        let reduced_motion = self.effective_reduced_motion(cx);
+        let base_shadows = tokens.shadow.overlay_shadows();
+
+        let (health, rate_limited_keys, gw_status, key_counts) = {
+            let model = self.store.read(cx).model();
+            let (h, rl) = compute_gateway_health(model);
+            (
+                h,
+                rl,
+                model.gateway_status().cloned(),
+                aggregate_key_counts(model),
+            )
+        };
+
+        let (dot_color, title_color, title_label) = match health {
+            GatewayHealth::Running => (c.live, c.ink, "运行中"),
+            GatewayHealth::Failover => (c.warn, c.warn_fg, "故障转移"),
+            GatewayHealth::Disconnected => (c.err, c.err_fg, "未连接"),
+        };
+        let version_label = gw_status
+            .as_ref()
+            .map(|gw| format!("v{}", gw.version))
+            .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
+        let endpoint_label = gw_status
+            .as_ref()
+            .map(|gw| gw.inference_addr.clone())
+            .unwrap_or_else(|| "未连接".to_string());
+        let keys_label = match key_counts {
+            Some((avail, total)) => format!("{avail} / {total}"),
+            None => "—".to_string(),
+        };
+        let uptime_label = gw_status.as_ref().map(|gw| format_uptime(gw.uptime_secs));
+        let enter_duration = if reduced_motion {
+            Duration::ZERO
+        } else {
+            m.popover_enter
+        };
+        let ease = m.gpui_ease_out();
+
+        div()
+            .id("shell-gateway-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_gateway_popover(cx);
+                }),
+            )
+            .child(
+                v_flex()
+                    .id("shell-gateway-popover")
+                    .test_support()
+                    .absolute()
+                    .top(tokens.height.topbar + px_to_rems(4.0))
+                    .right(tokens.spacing.lg)
+                    .w(px_to_rems(248.0))
+                    .bg(c.slab)
+                    .rounded(tokens.radius.lg)
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // 状态头
+                    .child(
+                        h_flex()
+                            .px(tokens.spacing.md)
+                            .py(tokens.spacing.sm)
+                            .border_b_1()
+                            .border_color(c.line)
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .child(
+                                        div()
+                                            .size(tokens.layout.status_dot_size)
+                                            .rounded(tokens.radius.full)
+                                            .bg(dot_color),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(title_color)
+                                            .zp_text(tokens.typography.name, &fonts)
+                                            .child(title_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(version_label),
                             ),
                     )
-                    // 浅色 / 深色主题切换（固定宽度）
+                    // 关键事实行
                     .child(
-                        div()
-                            .w(px_to_rems(58.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
+                        v_flex()
+                            .px(tokens.spacing.md)
+                            .py(tokens.spacing.sm)
+                            .gap(tokens.spacing.xs)
+                            .border_b_1()
+                            .border_color(c.line)
                             .child(
-                                ZpButton::new("topbar-theme-toggle")
-                                    .ghost()
-                                    .small()
-                                    .icon(theme_icon)
-                                    .label(theme_label)
-                                    .tooltip(theme_tip)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let _ = this.toggle_theme(cx);
-                                    })),
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child("推理端点"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(if gw_status.is_some() {
+                                                c.ink_2
+                                            } else {
+                                                c.err_fg
+                                            })
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .child(endpoint_label),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child("可用密钥"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(if rate_limited_keys > 0 {
+                                                c.warn_fg
+                                            } else {
+                                                c.ink_2
+                                            })
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .child(keys_label),
+                                    ),
+                            )
+                            .when(rate_limited_keys > 0, |this| {
+                                this.child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child("限流状态"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(c.warn_fg)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child(format!("{rate_limited_keys} 把密钥冷却中")),
+                                        ),
+                                )
+                            })
+                            .when_some(uptime_label, |this, up| {
+                                this.child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child("运行时长"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_2)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .child(up),
+                                        ),
+                                )
+                            }),
+                    )
+                    // 底部快捷跳转
+                    .child(
+                        h_flex()
+                            .px(tokens.spacing.sm)
+                            .py(tokens.spacing.xs)
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                div()
+                                    .id("gateway-popover-federation-slot")
+                                    .test_support()
+                                    .child(
+                                        ZpButton::new("gateway-popover-federation")
+                                            .ghost()
+                                            .small()
+                                            .label("节点联邦")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.gateway_popover_open = false;
+                                                this.store.update(cx, |s, cx| {
+                                                    s.open_system_drawer(
+                                                        SystemSection::Federation,
+                                                        cx,
+                                                    );
+                                                });
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div().id("gateway-popover-logs-slot").test_support().child(
+                                    ZpButton::new("gateway-popover-logs")
+                                        .ghost()
+                                        .small()
+                                        .label("运行日志")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.gateway_popover_open = false;
+                                            this.store.update(cx, |s, cx| {
+                                                s.open_system_drawer(SystemSection::Logs, cx);
+                                            });
+                                        })),
+                                ),
                             ),
+                    )
+                    .with_animation(
+                        "shell-gateway-popover-enter",
+                        Animation::new(enter_duration).with_easing(move |t| ease.sample(t)),
+                        move |this, delta| {
+                            let opacity = delta.clamp(0.0, 1.0);
+                            let shadows = base_shadows
+                                .iter()
+                                .cloned()
+                                .map(|mut s| {
+                                    s.color.a *= opacity.powi(3);
+                                    s
+                                })
+                                .collect();
+                            this.mt(px(-4.0 * (1.0 - opacity)))
+                                .opacity(opacity)
+                                .shadow(shadows)
+                        },
                     ),
             )
     }
@@ -1076,7 +1905,7 @@ impl Focusable for AppShell {
 }
 
 impl Render for AppShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
 
@@ -1103,7 +1932,10 @@ impl Render for AppShell {
         };
 
         let active_toast = self.active_toast(cx);
+        let toast_gen = self.toast_gen;
+        let toast_closing = self.toast_closing;
         let focus_for_modal = self.focus_handle.clone();
+        let gateway_popover_open = self.gateway_popover_open && !palette_open && !sync_modal_open;
 
         v_flex()
             .id("zenpie-app-shell")
@@ -1165,7 +1997,7 @@ impl Render for AppShell {
                 let _ = this.toggle_theme(cx);
             }))
             // 1. 44px 固定顶栏
-            .child(self.render_topbar(cx))
+            .child(self.render_topbar(window, cx))
             // 2. 主体视口（页面 + 页内抽屉 → 系统抽屉）
             .child(
                 div()
@@ -1193,7 +2025,11 @@ impl Render for AppShell {
                         )
                     }),
             )
-            // 3. 全局 SyncDiffModal（带 scrim 遮罩，叠于抽屉之上）
+            // 3. 顶栏网关状态紧凑浮层
+            .when(gateway_popover_open, |this| {
+                this.child(self.render_gateway_popover(cx))
+            })
+            // 4. 全局 SyncDiffModal（Proof Sheet，带 scrim 遮罩，叠于抽屉之上）
             .when(sync_modal_open, |this| {
                 this.child(
                     SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
@@ -1201,7 +2037,7 @@ impl Render for AppShell {
                     }),
                 )
             })
-            // 4. 全局 ⌘K 命令面板（带 scrim 遮罩，0ms 立即开关）
+            // 5. 全局 ⌘K 命令面板（带 scrim 遮罩，0ms 立即开关）
             .when(palette_open, |this| {
                 this.child(
                     CommandPalette::new(
@@ -1218,7 +2054,7 @@ impl Render for AppShell {
                     })),
                 )
             })
-            // 5. 全局底部居中 28px Toast（最高 Z 层级）
+            // 6. 全局底部居中 28px Toast（最高 Z 层级；非错误 3.5s 悬停暂停自动淡出 + 140ms 退场）
             .when_some(active_toast, |this, (msg, tone)| {
                 this.child(
                     div()
@@ -1233,10 +2069,17 @@ impl Render for AppShell {
                         .child(
                             div()
                                 .id("shell-toast-dismiss")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.dismiss_toast(cx);
+                                .on_hover(cx.listener(|this, &hovered, _, cx| {
+                                    this.set_toast_hovered(hovered, cx);
                                 }))
-                                .child(Toast::new("shell-toast", msg).tone(tone)),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.begin_toast_exit(cx);
+                                }))
+                                .child(
+                                    Toast::new(("shell-toast", toast_gen), msg)
+                                        .tone(tone)
+                                        .closing(toast_closing),
+                                ),
                         ),
                 )
             })
@@ -1249,12 +2092,14 @@ mod tests {
     use gpui_kit::{Bounds, WindowBounds, WindowOptions, point, size};
 
     use super::*;
+    use crate::demo::DemoDataset;
     use crate::matrix::Capability;
     use crate::orrery::HitTarget;
     use crate::session::{Command, Update};
     use crate::theme::register_fonts;
     use crate::ui::capabilities::bind_capabilities_keys;
     use crate::ui::models::bind_models_keys;
+    use crate::ui::workbench::bind_workbench_keys;
 
     #[test]
     fn nav_tab_and_orrery_pose_cli_parsing_cover_all_variants() {
@@ -1274,6 +2119,72 @@ mod tests {
         assert_eq!(parse_orrery_pose("invalid"), None);
     }
 
+    #[test]
+    fn orrery_telemetry_timestamps_gateway_health_and_badge_tooltips_are_accurate() {
+        assert_eq!(format_timestamp_hms(0), "00:00:00");
+        assert_eq!(
+            format_timestamp_hms(crate::demo::DEMO_REFERENCE_NOW_MS - 6_500),
+            "15:59:53"
+        );
+
+        let normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        let calls = build_orrery_call_records(&normal);
+        assert_eq!(calls.len(), 3);
+        for rec in &calls {
+            let ts = rec
+                .timestamp
+                .as_deref()
+                .expect("真实追踪应包含 HH:MM:SS 时间戳");
+            assert_eq!(ts.len(), 8);
+            assert_eq!(&ts[2..3], ":");
+            assert_eq!(&ts[5..6], ":");
+        }
+        assert!(!calls[0].is_tool);
+        assert_eq!(calls[0].pool_label.as_ref(), "opus-4-6");
+        assert!(calls[1].is_tool);
+        assert_eq!(calls[1].pool_label.as_ref(), "context7");
+
+        assert_eq!(latest_ttft_ms(&normal), Some(420));
+        assert_eq!(aggregate_key_counts(&normal), Some((6, 8)));
+
+        let (health, limited) = compute_gateway_health(&normal);
+        assert_eq!(health, GatewayHealth::Failover);
+        assert_eq!(limited, 1);
+
+        let badges = normal.nav_badges();
+        let wb_tone = badges.workbench.expect("Normal 夹具工作台应有待写入提示点");
+        let wb_tip = nav_badge_tooltip(&normal, NavTab::Workbench, wb_tone);
+        assert!(
+            wb_tip.contains("待写入"),
+            "工作台提示点 tooltip 应说明待写入状态，实际：{wb_tip}"
+        );
+        let models_tone = badges.models.expect("Normal 夹具模型页应有告警点");
+        let models_tip = nav_badge_tooltip(&normal, NavTab::Models, models_tone);
+        assert!(
+            models_tip.contains("限流"),
+            "模型页提示点 tooltip 应说明限流原因，实际：{models_tip}"
+        );
+        let caps_tone = badges.capabilities.expect("Normal 夹具能力页应有提示点");
+        let caps_tip = nav_badge_tooltip(&normal, NavTab::Capabilities, caps_tone);
+        assert!(
+            caps_tip.contains("待写入"),
+            "能力页提示点 tooltip 应说明待写入状态，实际：{caps_tip}"
+        );
+
+        let empty = DesktopModel::from_demo_dataset(DemoDataset::empty(), NavTab::Workbench);
+        assert_eq!(latest_ttft_ms(&empty), None);
+        assert_eq!(aggregate_key_counts(&empty), None);
+
+        let single = DesktopModel::from_demo_dataset(DemoDataset::single_item(), NavTab::Workbench);
+        assert_eq!(compute_gateway_health(&single), (GatewayHealth::Running, 0));
+
+        let live_disconnected = DesktopModel::new_live(NavTab::Workbench);
+        assert_eq!(
+            compute_gateway_health(&live_disconnected),
+            (GatewayHealth::Disconnected, 0)
+        );
+    }
+
     #[gpui_kit::test]
     async fn app_shell_boots_normal_and_worst_case_across_sizes_and_themes(
         cx: &mut gpui_kit::TestAppContext,
@@ -1283,6 +2194,7 @@ mod tests {
             register_fonts(cx);
             apply_theme(ThemeMode::Light, cx);
             bind_shell_keys(cx);
+            bind_workbench_keys(cx);
             bind_models_keys(cx);
             bind_capabilities_keys(cx);
         });
@@ -1367,8 +2279,22 @@ mod tests {
                     f32::from(wb_bounds.size.height)
                 );
 
-                // 演示模式下顶栏存在数据集切换入口
+                // 演示模式下顶栏存在品牌标、网关状态指示器与无框数据集切换入口
+                assert!(window.try_find("topbar-brand").is_some());
+                assert!(window.try_find("topbar-gateway-status").is_some());
                 assert!(window.try_find("topbar-demo-mode-slot").is_some());
+                assert!(orrery.read(cx).ttft_ms().is_some());
+                assert!(orrery.read(cx).key_counts().is_some());
+
+                // 点击网关状态指示器应展开紧凑状态浮层，按 Esc 关闭
+                window.click("topbar-gateway-status", cx);
+                window.render_frame(cx);
+                assert!(shell.read(cx).is_gateway_popover_open());
+                assert!(window.try_find("shell-gateway-popover").is_some());
+                assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
+                window.render_frame(cx);
+                assert!(!shell.read(cx).is_gateway_popover_open());
+                assert!(window.try_find("shell-gateway-popover").is_none());
 
                 // 2. 点击顶栏模型页签并渲染
                 window.click("topbar-tab-models", cx);
@@ -1393,6 +2319,7 @@ mod tests {
             register_fonts(cx);
             apply_theme(ThemeMode::Light, cx);
             bind_shell_keys(cx);
+            bind_workbench_keys(cx);
             bind_models_keys(cx);
             bind_capabilities_keys(cx);
         });
@@ -1651,9 +2578,10 @@ mod tests {
             orrery.update(cx, |h, cx| h.set_reduced_motion(Some(true), cx));
             window.render_frame(cx);
 
-            // 实时模式绝不渲染演示数据切换按钮
+            // 实时模式绝不渲染演示数据切换按钮，但展示未连接网关指示器
             assert!(!shell.read(cx).is_demo_mode(cx));
             assert!(window.try_find("topbar-demo-mode-slot").is_none());
+            assert!(window.try_find("topbar-gateway-status").is_some());
 
             // 切换主题后应向实时会话发送 SaveDesktopPrefs
             shell.update(cx, |s, cx| {
@@ -1669,5 +2597,296 @@ mod tests {
             }
         })
         .expect("live mode checks");
+    }
+
+    #[gpui_kit::test]
+    async fn orrery_core_click_toggles_pose_and_workbench_keys_work(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_shell_keys(cx);
+            bind_workbench_keys(cx);
+            bind_models_keys(cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let opts = AppShellOptions::new()
+            .with_initial_tab(NavTab::Workbench)
+            .demo_mode(true);
+        let (handle, shell) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| AppShell::new(opts, window, cx)),
+                )
+            })
+            .await
+            .expect("open AppShell window");
+
+        cx.update_window(handle, |_, window, cx| {
+            let orrery = shell.read(cx).orrery().clone();
+            orrery.update(cx, |h, cx| {
+                h.set_reduced_motion(Some(true), cx);
+                h.complete_startup(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(orrery.read(cx).pose(), CameraPose::Expanded);
+
+            // 点击 ZenPie 点云核心（HitTarget::Core）应切换展开态 ↔ 操作态
+            let hero_origin = window.find("orrery-hero").bounds().origin;
+            let core_region = orrery
+                .read(cx)
+                .last_hit_regions()
+                .into_iter()
+                .find(|r| matches!(r.target, HitTarget::Core))
+                .expect("orrery exposes clickable core region");
+            let core_pt = point(
+                hero_origin.x + px(core_region.center.x as f32),
+                hero_origin.y + px(core_region.center.y as f32),
+            );
+            window.pointer_down(core_pt, MouseButton::Left, cx);
+            window.pointer_up(core_pt, MouseButton::Left, cx);
+            window.render_frame(cx);
+            assert_eq!(orrery.read(cx).pose(), CameraPose::Operational);
+
+            // 再次点击操作态核心应切回展开态
+            let core_region_ops = orrery
+                .read(cx)
+                .last_hit_regions()
+                .into_iter()
+                .find(|r| matches!(r.target, HitTarget::Core))
+                .expect("operational orrery exposes core region");
+            let core_pt_ops = point(
+                hero_origin.x + px(core_region_ops.center.x as f32),
+                hero_origin.y + px(core_region_ops.center.y as f32),
+            );
+            window.pointer_down(core_pt_ops, MouseButton::Left, cx);
+            window.pointer_up(core_pt_ops, MouseButton::Left, cx);
+            window.render_frame(cx);
+            assert_eq!(orrery.read(cx).pose(), CameraPose::Expanded);
+
+            // 点击网关状态浮层中的「节点联邦」应关闭浮层并打开 SystemDrawer::Federation
+            window.click("topbar-gateway-status", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).is_gateway_popover_open());
+            window.click("gateway-popover-federation-slot", cx);
+            window.render_frame(cx);
+            assert!(!shell.read(cx).is_gateway_popover_open());
+            assert_eq!(
+                shell.read(cx).store().read(cx).model().system_drawer,
+                Some(SystemSection::Federation)
+            );
+            assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
+            window.render_frame(cx);
+            assert!(
+                shell
+                    .read(cx)
+                    .store()
+                    .read(cx)
+                    .model()
+                    .system_drawer
+                    .is_none()
+            );
+
+            // 验证工作台键盘导航（bind_workbench_keys）已接通：聚焦工作台后按 ↓ 切换选中 Agent
+            let wb_focus = shell.read(cx).workbench().read(cx).focus_handle(cx);
+            let before_agent = shell
+                .read(cx)
+                .store()
+                .read(cx)
+                .model()
+                .selected_agent_id
+                .clone();
+            window.focus(&wb_focus, cx);
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("down").expect("down key"), cx);
+            window.render_frame(cx);
+            let after_agent = shell
+                .read(cx)
+                .store()
+                .read(cx)
+                .model()
+                .selected_agent_id
+                .clone();
+            assert_ne!(
+                before_agent, after_agent,
+                "工作台键盘 ↓ 应切换到下一个 Agent"
+            );
+        })
+        .expect("core click and workbench key flow");
+    }
+
+    #[gpui_kit::test]
+    async fn toast_auto_dismiss_hover_pause_and_exit_animation_work(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_shell_keys(cx);
+            bind_workbench_keys(cx);
+        });
+
+        let opts = AppShellOptions::new()
+            .with_initial_tab(NavTab::Workbench)
+            .demo_mode(true);
+        let (handle, shell) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| AppShell::new(opts, window, cx)),
+                )
+            })
+            .await
+            .expect("open AppShell toast window");
+
+        // 1. 非错误 Store Toast：3.5s 后进入 140ms 退场态，再过 140ms 清空（含 DesktopStore）
+        cx.update_window(handle, |_, window, cx| {
+            let orrery = shell.read(cx).orrery().clone();
+            orrery.update(cx, |h, cx| h.set_reduced_motion(Some(true), cx));
+            let first_mcp_id = shell
+                .read(cx)
+                .store()
+                .read(cx)
+                .model()
+                .matrix_rows()
+                .iter()
+                .find(|r| r.capability == Capability::Mcp)
+                .expect("demo has mcp row")
+                .assignment
+                .id
+                .clone();
+            shell.update(cx, |s, cx| {
+                s.set_reduced_motion(Some(false), cx);
+                s.store().update(cx, |st, cx| {
+                    let _ = st.toggle_tool_assignment("claude", Capability::Mcp, &first_mcp_id, cx);
+                });
+            });
+            window.render_frame(cx);
+            assert!(shell.read(cx).store().read(cx).model().toast.is_some());
+            assert!(shell.read(cx).active_toast(cx).is_some());
+            assert!(!shell.read(cx).is_toast_closing());
+        })
+        .expect("show store toast");
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(3_500));
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            assert!(shell.read(cx).active_toast(cx).is_some());
+            assert!(
+                shell.read(cx).is_toast_closing(),
+                "3.5s 到期后应先播放 140ms Toast::closing(true) 退场动画"
+            );
+            window.render_frame(cx);
+        })
+        .expect("toast closing frame");
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, _, cx| {
+            assert!(shell.read(cx).active_toast(cx).is_none());
+            assert!(!shell.read(cx).is_toast_closing());
+            assert!(shell.read(cx).store().read(cx).model().toast.is_none());
+        })
+        .expect("toast cleared after 140ms exit");
+
+        // 2. 悬停暂停自动淡出，移开后恢复计时
+        cx.update_window(handle, |_, _, cx| {
+            shell.update(cx, |s, cx| {
+                s.show_toast("悬停测试", StatusTone::Live, cx);
+                s.set_toast_hovered(true, cx);
+            });
+        })
+        .expect("hover toast");
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(5_000));
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, _, cx| {
+            assert!(
+                shell.read(cx).active_toast(cx).is_some(),
+                "悬停期间 Toast 不得自动淡出"
+            );
+            assert!(!shell.read(cx).is_toast_closing());
+            shell.update(cx, |s, cx| s.set_toast_hovered(false, cx));
+        })
+        .expect("unhover toast");
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(3_600));
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, _, cx| {
+            assert!(shell.read(cx).active_toast(cx).is_none());
+        })
+        .expect("toast dismissed after unhover");
+
+        // 3. reduced_motion 下 3.5s 到期直接清空，不等待 140ms 动画
+        cx.update_window(handle, |_, _, cx| {
+            shell.update(cx, |s, cx| {
+                s.set_reduced_motion(Some(true), cx);
+                s.show_toast("直切关闭测试", StatusTone::Neutral, cx);
+            });
+        })
+        .expect("reduced motion toast");
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(3_500));
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, _, cx| {
+            assert!(shell.read(cx).active_toast(cx).is_none());
+            assert!(!shell.read(cx).is_toast_closing());
+        })
+        .expect("reduced motion instant clear");
+
+        // 4. 错误 Toast 永不自动淡出，必须手动关闭
+        cx.update_window(handle, |_, _, cx| {
+            shell.update(cx, |s, cx| {
+                s.set_reduced_motion(Some(false), cx);
+                s.show_toast("写入失败：权限不足", StatusTone::Err, cx);
+            });
+        })
+        .expect("error toast");
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(10_000));
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, _, cx| {
+            assert!(
+                shell.read(cx).active_toast(cx).is_some(),
+                "错误级 Toast 不应自动淡出"
+            );
+            assert!(!shell.read(cx).is_toast_closing());
+            shell.update(cx, |s, cx| s.dismiss_toast(cx));
+            assert!(shell.read(cx).active_toast(cx).is_none());
+        })
+        .expect("error toast manual dismiss");
     }
 }
