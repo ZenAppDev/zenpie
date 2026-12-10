@@ -31,6 +31,7 @@ use super::components::{
     status_pill, text, tonal_section, weight,
 };
 use super::key_sheet::{open_add_key_sheet, open_edit_key_sheet};
+use super::models::{RoutingSection, select_routing_section};
 use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::state::{LiveMatrix, format_synced_ago};
 use super::*;
@@ -155,23 +156,37 @@ const INSPECTOR_SECTION_ORDER: [InspectorSection; 7] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NativeSettingsPage {
     page: PageId,
+    /// Sub-section to open on `PageId::Routing`.
+    routing_section: Option<RoutingSection>,
     title: &'static str,
     button: &'static str,
 }
 
 fn native_settings_page(slots: &[String]) -> Option<NativeSettingsPage> {
     slots.iter().find_map(|slot| {
-        let (page, title, button) = match slot.as_str() {
+        let (page, routing_section, title, button) = match slot.as_str() {
+            "router" => (
+                PageId::Routing,
+                Some(RoutingSection::Routes),
+                "路由与限制",
+                "在路由与限制中编辑",
+            ),
             // The protocol-translation engine and its slot switch live on the routing page.
-            "router" | "protocol" => (PageId::Routing, "路由与限制", "在路由与限制中编辑"),
-            "provider" => (PageId::Providers, "模型供应商", "在模型供应商中管理"),
-            "agent" => (PageId::Agents, "AI 工具", "在 AI 工具中管理"),
-            "mcp" => (PageId::Mcp, "MCP 工具", "在 MCP 工具中管理"),
-            "skills" => (PageId::Skills, "技能库", "在技能库中管理"),
+            "protocol" => (
+                PageId::Routing,
+                Some(RoutingSection::Protocol),
+                "路由与限制",
+                "在路由与限制中管理",
+            ),
+            "provider" => (PageId::Providers, None, "模型供应商", "在模型供应商中管理"),
+            "agent" => (PageId::Agents, None, "AI 工具", "在 AI 工具中管理"),
+            "mcp" => (PageId::Mcp, None, "MCP 工具", "在 MCP 工具中管理"),
+            "skills" => (PageId::Skills, None, "技能库", "在技能库中管理"),
             _ => return None,
         };
         Some(NativeSettingsPage {
             page,
+            routing_section,
             title,
             button,
         })
@@ -3847,6 +3862,9 @@ impl Render for PluginInspectorView {
                     })
                     .child(button.on_click(cx.listener(
                         move |this, _, _, cx| {
+                            if let Some(section) = nav.routing_section {
+                                select_routing_section(section, cx);
+                            }
                             if let Some(shell) = this.shell.upgrade() {
                                 let page = nav.page.clone();
                                 shell.update(cx, |shell, cx| shell.navigate_to(page, cx));
@@ -4633,8 +4651,12 @@ mod tests {
     #[core::prelude::v1::test]
     fn native_settings_page_maps_slots_with_native_pages() {
         let page = |slot: &str| native_settings_page(&[slot.to_string()]).map(|n| n.page);
+        let section =
+            |slot: &str| native_settings_page(&[slot.to_string()]).and_then(|n| n.routing_section);
         assert_eq!(page("router"), Some(PageId::Routing));
+        assert_eq!(section("router"), Some(RoutingSection::Routes));
         assert_eq!(page("protocol"), Some(PageId::Routing));
+        assert_eq!(section("protocol"), Some(RoutingSection::Protocol));
         assert_eq!(page("provider"), Some(PageId::Providers));
         assert_eq!(page("agent"), Some(PageId::Agents));
         assert_eq!(page("mcp"), Some(PageId::Mcp));

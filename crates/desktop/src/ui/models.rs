@@ -49,7 +49,7 @@ use crate::session::{Command, LiveAgentRow};
 
 /// 2nd-level sub-navigation sections inside `PageId::Routing` (`路由与限制`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum RoutingSection {
+pub(super) enum RoutingSection {
     #[default]
     ModelPolicy,
     Routes,
@@ -66,6 +66,14 @@ impl RoutingSection {
             Self::Pipeline => "pipeline",
         }
     }
+}
+
+/// Selects the `路由与限制` sub-section the next render shows (rail clicks and deep links).
+pub(super) fn select_routing_section(section: RoutingSection, cx: &mut App) {
+    if !cx.has_global::<ModelsUiGlobal>() {
+        cx.set_global(ModelsUiGlobal::default());
+    }
+    cx.global_mut::<ModelsUiGlobal>().selected_routing_section = section;
 }
 
 fn resolve_routing_section(selected: RoutingSection, has_middlewares: bool) -> RoutingSection {
@@ -4384,10 +4392,7 @@ impl ShellView {
                         ),
                     )
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        if !cx.has_global::<ModelsUiGlobal>() {
-                            cx.set_global(ModelsUiGlobal::default());
-                        }
-                        cx.global_mut::<ModelsUiGlobal>().selected_routing_section = section;
+                        select_routing_section(section, cx);
                         cx.notify();
                     })),
             );
