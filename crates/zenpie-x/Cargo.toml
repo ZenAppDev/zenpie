@@ -27,9 +27,13 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 toml_edit.workspace = true
 tracing.workspace = true
-tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 webpki-roots.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+zip.workspace = true
+
+[dev-dependencies]
 zip.workspace = true
 
 [lints]
