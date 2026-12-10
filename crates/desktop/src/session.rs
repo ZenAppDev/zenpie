@@ -1,6 +1,5 @@
 //! 窗口与本机双宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
 
-#![allow(dead_code, reason = "UI/UX 重设计期间保留无头桥接模块，待新版界面接入")]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -79,12 +78,6 @@ impl std::fmt::Debug for ZedCredentialUpdate {
 #[derive(Debug, Clone)]
 pub(crate) struct LiveOverview {
     pub(crate) status: GatewayStatus,
-    pub(crate) active_plugins: usize,
-    pub(crate) total_plugins: usize,
-    pub(crate) agent_count: usize,
-    pub(crate) pool_count: usize,
-    pub(crate) key_count: usize,
-    pub(crate) healthy_keys: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -97,10 +90,6 @@ pub(crate) struct OtaSnapshot {
 
 #[derive(Debug)]
 pub(crate) enum Command {
-    Hub {
-        request: Box<crate::hub::Request>,
-        reply: crate::hub::Reply,
-    },
     /// 响应式 Hub 请求：直接将流式与终态结果经 `Update::HubOutcome` 回传给 `DesktopStore`。
     HubRequest {
         tag: String,
@@ -116,11 +105,6 @@ pub(crate) enum Command {
     /// 后台异步同步远端索引（`force = false` 走 30 分钟 Fresh TTL SWR；`force = true` 为用户手动刷新）。
     SyncPlugins {
         force: bool,
-        mark_seen: bool,
-    },
-    /// 纯本地刷新已装插件与缓存目录（零外网请求）。
-    #[allow(dead_code)]
-    RefreshPluginsLocal {
         mark_seen: bool,
     },
     /// 保存桌面端 UI 持久化配置（`config/desktop.json`）。
@@ -228,13 +212,6 @@ pub(crate) enum Command {
     DeleteMcpServer {
         id: String,
     },
-    /// 保存 `mcp-hub` 联网搜索源配置。
-    SaveMcpSearchSources {
-        plugin_id: String,
-        sources: Vec<crate::hub::SearchSourceDraft>,
-    },
-    /// 保存 `router-core` 路由表、默认路由与逻辑别名。
-    SaveRouterSettings(serde_json::Value),
     SavePipeline(PipelineConfig),
     SaveProtocol(ProtocolConfig),
     FlushObserver {
@@ -286,14 +263,6 @@ pub(crate) enum Command {
         choice: SyncResolutionChoice,
     },
     SyncUpdateConfig(SyncConfigDto),
-    SyncExportSnapshot {
-        include_secrets: bool,
-        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
-    },
-    SyncImportSnapshot {
-        json: String,
-        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
-    },
     /// 响应式导出跨设备 JSON 快照（结果经 `Update::SyncSnapshotExported` 返回）。
     SyncExportSnapshotAsync {
         include_secrets: bool,
@@ -303,30 +272,22 @@ pub(crate) enum Command {
         json: String,
     },
     /// Enable or disable the built-in MCP Hub (`PUT /api/v1/mcp/config`).
-    #[allow(dead_code)]
     SetMcpEnabled(bool),
     /// Enable or disable the built-in Skills Hub (`PUT /api/v1/skills/config` + `LocalHost`).
-    #[allow(dead_code)]
     SetSkillsEnabled(bool),
     /// Save built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
-    #[allow(dead_code)]
     SaveMcpSearch(SearchConfigDto),
     /// Save built-in Router configuration (`PUT /api/v1/router`).
-    #[allow(dead_code)]
     SaveRouterConfig(RouterConfigDto),
     /// Update per-provider enabled/disabled model selection (`PUT /api/v1/providers/models/selection`).
-    #[allow(dead_code)]
     UpdateProviderModelsSelection(UpdateProviderModelsSelectionRequest),
     /// Save global and per-agent context cap & reasoning effort policy (`PUT /api/v1/models/policy`).
-    #[allow(dead_code)]
     SaveModelPolicy(ModelPolicyDto),
     /// Reload live network/proxy configuration and effective proxy summary (`GET /api/v1/network`).
     LoadNetworkConfig,
     /// Save network/proxy configuration (`PUT /api/v1/network`) and refresh Desktop OTA HTTP client.
-    #[allow(dead_code)]
     SaveNetworkConfig(NetworkConfigDto),
     /// Probe connectivity through the provided or saved proxy config (`POST /api/v1/network/test`).
-    #[allow(dead_code)]
     TestNetworkProxy {
         config: Option<NetworkConfigDto>,
         test_url: Option<String>,
@@ -339,19 +300,16 @@ pub(crate) enum Command {
         lines: usize,
     },
     /// Open `~/.zenpie/logs/` in the OS file explorer.
-    #[allow(dead_code)]
     OpenLogsDir,
     /// Load a third-party plugin's `zenpie-decl 1.1` describe + render-view payloads.
     LoadPluginUi(String),
     /// Invoke a declared `zenpie-decl 1.1` action on a gateway or local plugin.
-    #[allow(dead_code)]
     InvokePluginAction {
         plugin_id: String,
         action_id: String,
         payload: serde_json::Value,
     },
     /// Recreate Windows Desktop & Start Menu shortcuts pointing to `~/.zenpie/bin/zenpie-desktop.exe`.
-    #[allow(dead_code)]
     RecreateWindowsShortcuts,
     /// Gracefully tear down the main-window session worker when closing to system tray:
     /// leaves local `zenpied` running untouched and cancels any armed exit-only OTA helper
@@ -1308,7 +1266,6 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let peers = admin.peers().await.unwrap_or_default();
     let logs = admin.logs().await.unwrap_or_default();
     let plugins = admin.plugins().await.unwrap_or_default();
-    let local_plugins = host.plugins();
     let mut inference_url: Option<String> = None;
     if let Ok(mut status) = admin.status().await {
         status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
@@ -1321,29 +1278,7 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
                 format!("http://{}", status.inference_addr)
             },
         );
-        let active_gw = plugins
-            .iter()
-            .filter(|p| matches!(p.state, PluginState::Active { .. }))
-            .count();
-        let active_local = local_plugins
-            .iter()
-            .filter(|p| p.state == LocalState::Active)
-            .count();
-        let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
-        let healthy_keys: usize = pools
-            .iter()
-            .flat_map(|p| &p.keys)
-            .filter(|k| k.health == "healthy")
-            .count();
-        let _ = tx.send(Update::Overview(LiveOverview {
-            status,
-            active_plugins: active_gw + active_local,
-            total_plugins: plugins.len() + local_plugins.len(),
-            agent_count: host.agent_ids().len(),
-            pool_count: pools.len(),
-            key_count,
-            healthy_keys,
-        }));
+        let _ = tx.send(Update::Overview(LiveOverview { status }));
     }
     let _ = tx.send(Update::KeyPools(pools));
     if let Ok(caps) = admin.provider_capabilities().await {
@@ -1522,10 +1457,9 @@ async fn push_monitor_views(
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
 ) {
-    let (pools, logs, plugins, status, pipeline, traces) = tokio::join!(
+    let (pools, logs, status, pipeline, traces) = tokio::join!(
         admin.keypools(),
         admin.logs(),
-        admin.plugins(),
         admin.status(),
         admin.pipeline(),
         federated_traces(admin, nodes),
@@ -1533,31 +1467,7 @@ async fn push_monitor_views(
     if let Ok(pools) = pools {
         if let Ok(mut status) = status {
             status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
-            let plugins = plugins.unwrap_or_default();
-            let local_plugins = host.plugins();
-            let active_gw = plugins
-                .iter()
-                .filter(|p| matches!(p.state, PluginState::Active { .. }))
-                .count();
-            let active_local = local_plugins
-                .iter()
-                .filter(|p| p.state == LocalState::Active)
-                .count();
-            let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
-            let healthy_keys: usize = pools
-                .iter()
-                .flat_map(|p| &p.keys)
-                .filter(|k| k.health == "healthy")
-                .count();
-            let _ = tx.send(Update::Overview(LiveOverview {
-                status,
-                active_plugins: active_gw + active_local,
-                total_plugins: plugins.len() + local_plugins.len(),
-                agent_count: host.agent_ids().len(),
-                pool_count: pools.len(),
-                key_count,
-                healthy_keys,
-            }));
+            let _ = tx.send(Update::Overview(LiveOverview { status }));
         }
         let _ = tx.send(Update::KeyPools(pools));
     }
@@ -1882,60 +1792,6 @@ async fn run(
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
                 match cmd {
-                    Command::Hub { request, reply } => {
-                        let is_mut = crate::hub::is_mutating(&request);
-                        let cred_mut = crate::hub::mutates_credentials(&request);
-                        let refresh_target = crate::hub::model_refresh_target(&request);
-                        if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
-                            if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
-                                if let Ok(update) = snapshot(&admin, &host, &matrix).await {
-                                    let _ = tx.send(update);
-                                }
-                                let _ = tx.send(Update::Notice(message));
-                            }
-                        } else {
-                            let (admin, host, matrix, tx) =
-                                (admin.clone(), host.clone(), matrix.clone(), tx.clone());
-                            tokio::spawn(async move {
-                                if let Some(message) =
-                                    crate::hub::run(*request, &admin, &host, reply).await
-                                {
-                                    if is_mut {
-                                        if let Ok(update) = snapshot(&admin, &host, &matrix).await {
-                                            let _ = tx.send(update);
-                                        }
-                                        push_runtime_views(&admin, &host, &tx).await;
-                                        if cred_mut
-                                            && let Ok(quotas) =
-                                                admin.provider_quotas_configured().await
-                                        {
-                                            let _ = tx.send(Update::ProviderQuotas(quotas));
-                                        }
-                                        if let Some((plugin_id, provider_id)) = refresh_target {
-                                            let m_admin = admin.clone();
-                                            let m_host = host.clone();
-                                            let m_tx = tx.clone();
-                                            tokio::spawn(async move {
-                                                let req = RefreshProviderModelsRequest {
-                                                    plugin_id,
-                                                    provider_id,
-                                                    sync_routes: true,
-                                                };
-                                                if let Ok(resp) =
-                                                    m_admin.refresh_provider_models(&req).await
-                                                {
-                                                    let _ = m_tx.send(Update::ProviderModels(resp));
-                                                    push_runtime_views(&m_admin, &m_host, &m_tx)
-                                                        .await;
-                                                }
-                                            });
-                                        }
-                                    }
-                                    let _ = tx.send(Update::Notice(message));
-                                }
-                            });
-                        }
-                    }
                     Command::HubRequest { tag, request } => {
                         let is_mut = crate::hub::is_mutating(&request);
                         let cred_mut = crate::hub::mutates_credentials(&request);
@@ -2095,9 +1951,6 @@ async fn run(
                     }
                     Command::SyncPlugins { force, mark_seen } => {
                         spawn_catalog_sync(plugins.clone(), tx.clone(), force, mark_seen);
-                    }
-                    Command::RefreshPluginsLocal { mark_seen } => {
-                        push_plugins_local(&plugins, mark_seen, tx).await;
                     }
                     Command::SaveDesktopPrefs(prefs) => {
                         current_prefs = prefs.clone();
@@ -2566,52 +2419,6 @@ async fn run(
                             let _ = tx.send(Update::Error(e.to_string()));
                         }
                     },
-                    Command::SaveMcpSearchSources { plugin_id, sources } => {
-                        let custom_hosts = crate::hub::custom_search_hosts(&sources);
-                        match crate::hub::ensure_hosts_granted(&admin, &plugin_id, &custom_hosts)
-                            .await
-                        {
-                            Ok(()) => {
-                                let save_res = if plugin_id == BUILTIN_MCP_HUB_ID {
-                                    let dto = crate::hub::search_sources_to_dto(&sources);
-                                    admin.put_mcp_search(&dto).await
-                                } else {
-                                    let current = admin
-                                        .settings(&plugin_id, "default")
-                                        .await
-                                        .unwrap_or_else(|_| serde_json::json!({}));
-                                    let next = crate::hub::apply_search_sources_to_settings(
-                                        &current, &sources,
-                                    );
-                                    admin.put_settings(&plugin_id, "default", &next).await
-                                };
-                                match save_res {
-                                    Ok(_) => {
-                                        push_runtime_views(&admin, &host, tx).await;
-                                        let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(Update::Error(e.to_string()));
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                let _ = tx.send(Update::Error(e));
-                            }
-                        }
-                    }
-                    Command::SaveRouterSettings(next) => {
-                        match admin.put_settings("router-core", "default", &next).await {
-                            Ok(_) => {
-                                push_runtime_views(&admin, &host, tx).await;
-                                let _ =
-                                    tx.send(Update::Notice("模型路由与默认模型配置已保存".into()));
-                            }
-                            Err(e) => {
-                                let _ = tx.send(Update::Error(e.to_string()));
-                            }
-                        }
-                    }
                     Command::SavePipeline(cfg) => {
                         match admin.put_pipeline(&cfg).await {
                             Ok(status) => {
@@ -3084,44 +2891,6 @@ async fn run(
                             let _ = tx.send(Update::Error(e.to_string()));
                         }
                     },
-                    Command::SyncExportSnapshot {
-                        include_secrets,
-                        reply,
-                    } => {
-                        let out = admin
-                            .sync_export(include_secrets)
-                            .await
-                            .map_err(|e| e.to_string())
-                            .and_then(|snap| {
-                                serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())
-                            });
-                        let _ = reply.send(out);
-                    }
-                    Command::SyncImportSnapshot { json, reply } => {
-                        let parsed = serde_json::from_str::<SyncGatewaySnapshot>(&json)
-                            .map_err(|e| format!("快照 JSON 格式无效：{e}"));
-                        let out = match parsed {
-                            Ok(snap) => match admin.sync_import(&snap).await {
-                                Ok(res) => {
-                                    let msg = format!(
-                                        "已导入 {} 个配置项（重新加密 {} 条凭据）",
-                                        res.applied_files.len(),
-                                        res.imported_secrets
-                                    );
-                                    push_global_rules(&config_dir, tx);
-                                    if let Ok(s) = snapshot(&admin, &host, &matrix).await {
-                                        let _ = tx.send(s);
-                                    }
-                                    push_runtime_views(&admin, &host, tx).await;
-                                    let _ = tx.send(Update::Notice(msg.clone()));
-                                    Ok(msg)
-                                }
-                                Err(e) => Err(e.to_string()),
-                            },
-                            Err(e) => Err(e),
-                        };
-                        let _ = reply.send(out);
-                    }
                     Command::SyncExportSnapshotAsync { include_secrets } => {
                         let out = admin
                             .sync_export(include_secrets)

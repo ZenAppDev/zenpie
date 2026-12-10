@@ -266,48 +266,21 @@ impl DesktopStore {
     pub fn open_trace_drawer_command(&mut self, cx: &mut Context<Self>) {
         self.model.active_tab = NavTab::Workbench;
         self.model.system_drawer = None;
-        self.model.trace_drawer_open = true;
-        cx.notify();
+        self.open_trace_drawer(None, cx);
     }
 
     /// 通过 `⌘K` 命令面板直接打开模型页高级路由抽屉。
     pub fn open_advanced_routing_command(&mut self, cx: &mut Context<Self>) {
         self.model.active_tab = NavTab::Models;
         self.model.system_drawer = None;
-        self.model.models_drawer_pool = None;
-        self.model.custom_provider_drawer = None;
-        self.model.oauth_flow = None;
-        self.model.advanced_routing_drawer_open = true;
-        cx.notify();
+        self.open_advanced_routing_drawer(cx);
     }
 
     /// 通过 `⌘K` 命令面板显式触发本机 Agent 配置目录只读探测。
     pub fn probe_local_agents_command(&mut self, cx: &mut Context<Self>) {
         self.model.active_tab = NavTab::Workbench;
         self.model.system_drawer = None;
-        if self.model.is_demo() {
-            if self.model.agents.is_empty() && !self.model.demo_unprobed_agents.is_empty() {
-                let restored = std::mem::take(&mut self.model.demo_unprobed_agents);
-                self.model.agents = restored;
-                if self.model.selected_agent_id.is_none() {
-                    self.model.selected_agent_id =
-                        self.model.agents.first().map(|a| a.agent_id.clone());
-                }
-            }
-            self.model.agents_probed_override = Some(true);
-            let toast = self
-                .model
-                .show_toast("已检测本机 Agent 配置目录", StatusTone::Live);
-            cx.emit(StoreEvent::ToastShown(toast));
-        } else {
-            self.model.agents_probed_override = Some(true);
-            self.send_command(Command::ProbeLocalAgents);
-            let toast = self
-                .model
-                .show_toast("正在只读检测本机 Agent 配置目录…", StatusTone::Neutral);
-            cx.emit(StoreEvent::ToastShown(toast));
-        }
-        cx.notify();
+        self.probe_local_agents(cx);
     }
 
     /// 显式退出应用时向实时会话下发停止本机网关命令（不经过演示模式）。

@@ -52,10 +52,7 @@ use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
-use crate::session::{
-    self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, Update,
-    ZedCredentialUpdate,
-};
+use crate::session::{self, Command, IssuedKeyBanner, LiveAgentRow, OtaSnapshot, Update};
 use crate::shell::CapabilityPlugin;
 use crate::ui::components::{AgentChip, AgentChipState, KeySegmentState, StatusTone};
 use crate::ui::shell::{NavBadges, NavTab};
@@ -574,7 +571,6 @@ pub struct DesktopModel {
 
     // ---- 核心领域数据 ----
     pub(super) gateway_status: Option<GatewayStatus>,
-    pub(super) overview: Option<LiveOverview>,
     pub(super) agents: Vec<DemoAgent>,
     pub(super) local_agent_ids: Vec<String>,
     pub(super) capability_plugins: Vec<CapabilityPlugin>,
@@ -638,7 +634,6 @@ pub struct DesktopModel {
     pub(super) autostart: bool,
     pub(super) ota: Option<OtaSnapshot>,
     pub(super) install_info: Option<InstallInfo>,
-    pub(super) last_zed_credentials: Option<ZedCredentialUpdate>,
 
     // ---- 离线演示专用夹具与回滚快照 ----
     pub(super) demo_previews: BTreeMap<String, Preview>,
@@ -695,7 +690,6 @@ impl DesktopModel {
             sync_drift_skip_paths: BTreeSet::new(),
             sync_drift_overwrite_paths: BTreeSet::new(),
             gateway_status: None,
-            overview: None,
             agents: Vec::new(),
             local_agent_ids: Vec::new(),
             capability_plugins: Vec::new(),
@@ -754,7 +748,6 @@ impl DesktopModel {
             autostart: false,
             ota: None,
             install_info: None,
-            last_zed_credentials: None,
             demo_previews: BTreeMap::new(),
             demo_rollback_snapshots: BTreeMap::new(),
             demo_snapshot_seq: 1,
@@ -787,7 +780,6 @@ impl DesktopModel {
 
     /// 从任意 [`DemoDataset`]（如 `normal` / `worst_case` / `empty` / `single_item`）初始化离线演示模型。
     pub fn from_demo_dataset(dataset: DemoDataset, initial_tab: NavTab) -> Self {
-        let overview = dataset.to_live_overview();
         let trace_rows = dataset.to_trace_rows();
         let seen_trace_ids: BTreeSet<String> = dataset
             .traces
@@ -846,7 +838,6 @@ impl DesktopModel {
         model.prefs.agents_probed = true;
         model.selected_agent_id = selected_agent_id;
         model.gateway_status = Some(dataset.gateway_status);
-        model.overview = Some(overview);
         model.agents = dataset.agents;
         model.local_agent_ids = local_agent_ids;
         model.provider_capabilities = dataset.providers;
@@ -1047,12 +1038,6 @@ impl DesktopModel {
     /// 网关运行状态。
     pub fn gateway_status(&self) -> Option<&GatewayStatus> {
         self.gateway_status.as_ref()
-    }
-
-    /// 网关总览统计（crate 内部可见）。
-    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
-    pub(crate) fn overview(&self) -> Option<&LiveOverview> {
-        self.overview.as_ref()
     }
 
     /// 全部已安装本机 Agent 列表（顺序稳定，状态变化绝不重排）。
@@ -1343,7 +1328,6 @@ impl DesktopModel {
     }
 
     /// 最近签发的一次性密钥横幅（crate 内部可见）。
-    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
     pub(crate) fn issued_key_banner(&self) -> Option<&IssuedKeyBanner> {
         self.issued_key_banner.as_ref()
     }
@@ -1354,7 +1338,6 @@ impl DesktopModel {
     }
 
     /// OTA 更新状态快照（crate 内部可见）。
-    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
     pub(crate) fn ota(&self) -> Option<&OtaSnapshot> {
         self.ota.as_ref()
     }
@@ -1362,12 +1345,6 @@ impl DesktopModel {
     /// 安装信息（Windows 自安装路径等）。
     pub fn install_info(&self) -> Option<&InstallInfo> {
         self.install_info.as_ref()
-    }
-
-    /// 最近一次同步到 Zed 钥匙串的凭据载荷（crate 内部可见）。
-    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
-    pub(crate) fn last_zed_credentials(&self) -> Option<&ZedCredentialUpdate> {
-        self.last_zed_credentials.as_ref()
     }
 
     // ---------------------------------------------------------------- 领域投影与派生视图
@@ -2532,16 +2509,6 @@ impl DesktopModel {
             };
         }
 
-        // 同步刷新 overview 里的健康密钥计数
-        let healthy_keys = self
-            .keypools
-            .iter()
-            .map(|kp| self.pool_available_key_counts(kp).0)
-            .sum();
-        if let Some(overview) = self.overview.as_mut() {
-            overview.healthy_keys = healthy_keys;
-        }
-
         self.mark_event_lit(format!("pool:{pool_name}"));
         if currently_limited {
             self.show_toast(
@@ -3148,8 +3115,7 @@ impl DesktopModel {
                 self.recompute_pending_assignments();
             }
             Update::Overview(overview) => {
-                self.gateway_status = Some(overview.status.clone());
-                self.overview = Some(overview);
+                self.gateway_status = Some(overview.status);
             }
             Update::KeyPools(pools) => {
                 self.keypools = pools;
@@ -3450,9 +3416,7 @@ impl DesktopModel {
                 );
                 events.push(StoreEvent::ToastShown(toast));
             }
-            Update::ZedCredentials(creds) => {
-                self.last_zed_credentials = Some(creds);
-            }
+            Update::ZedCredentials(_) => {}
             Update::SseConnected(connected) => {
                 self.sse_connected = connected;
             }
@@ -4117,6 +4081,31 @@ impl DesktopStore {
                     .update(cx, |store, cx| {
                         let mut emitted = Vec::new();
                         for update in batch {
+                            if let Update::ZedCredentials(cred) = update {
+                                let task = match cred.api_key {
+                                    Some(secret) => cx.write_credentials(
+                                        &cred.api_url,
+                                        "Bearer",
+                                        secret.as_bytes(),
+                                    ),
+                                    None => cx.delete_credentials(&cred.api_url),
+                                };
+                                cx.spawn(async move |this, cx| {
+                                    if let Err(err) = task.await {
+                                        let _ = this.update(cx, |store, cx| {
+                                            store.emit_toast(
+                                                format!(
+                                                    "同步 Zed 系统钥匙串失败（可在 Zed LLM 设置中手动填入 API Key）：{err}"
+                                                ),
+                                                StatusTone::Warn,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                                continue;
+                            }
                             emitted.extend(store.model.apply_update(update));
                         }
                         for ev in emitted {
@@ -4155,7 +4144,6 @@ impl DesktopStore {
         }
     }
 
-    #[allow(dead_code, reason = "供 Phase B 五路视图状态扩展模块直接调用")]
     pub(super) fn send_hub_request(&self, tag: impl Into<String>, request: crate::hub::Request) {
         self.send_command(Command::HubRequest {
             tag: tag.into(),
@@ -4163,7 +4151,6 @@ impl DesktopStore {
         });
     }
 
-    #[allow(dead_code, reason = "供 Phase B 五路视图状态扩展模块直接调用")]
     pub(super) fn emit_toast(
         &mut self,
         message: impl Into<String>,

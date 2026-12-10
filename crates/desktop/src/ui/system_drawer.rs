@@ -18,7 +18,7 @@ use std::time::Instant;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
@@ -3533,6 +3533,7 @@ impl SystemDrawerView {
             } else {
                 "推理密钥"
             };
+            let banner_id = (!banner.id.trim().is_empty()).then_some(banner.id);
             let secret_copy = banner.secret.clone();
             let store_copy = self.store.clone();
             let store_dismiss = self.store.clone();
@@ -3559,12 +3560,27 @@ impl SystemDrawerView {
                                 .child(format!("新签发{kind_text}（仅展示一次）")),
                         )
                         .child(
-                            div()
+                            h_flex()
                                 .min_w_0()
-                                .truncate()
-                                .text_color(c.ink_2)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child(banner.label),
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(c.ink_2)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(banner.label),
+                                )
+                                .when_some(banner_id, |this, id| {
+                                    this.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .child(id),
+                                    )
+                                }),
                         ),
                 )
                 .child(
@@ -4452,6 +4468,8 @@ impl SystemDrawerView {
             .ota()
             .map(|o| o.state.clone())
             .unwrap_or(UpdateState::Idle);
+        let ota_topbar_hint = model.ota().and_then(|o| o.topbar_hint.clone());
+        let ota_auto_disabled = model.ota().is_some_and(|o| o.auto_disabled);
         let storage = model.storage().cloned();
         let install_info = model.install_info().cloned();
 
@@ -4687,7 +4705,13 @@ impl SystemDrawerView {
                             .gap(tokens.spacing.sm)
                             .child(section_heading("客户端与网关版本", cx))
                             .child(kv_row("当前版本", current_version, true, cx))
-                            .child(kv_row("发布通道", "稳定版（Official）", false, cx)),
+                            .child(kv_row("发布通道", "稳定版（Official）", false, cx))
+                            .when_some(ota_topbar_hint, |this, hint| {
+                                this.child(kv_row("更新提示", hint, false, cx))
+                            })
+                            .when(ota_auto_disabled, |this| {
+                                this.child(kv_row("自动更新策略", "已由环境变量禁用", false, cx))
+                            }),
                     )
                     .child(
                         h_flex()
@@ -4729,6 +4753,7 @@ impl SystemDrawerView {
                                 Switch::new("system-ota-auto-check")
                                     .small()
                                     .checked(update_prefs.auto_check)
+                                    .disabled(ota_auto_disabled)
                                     .accessibility_label("自动检查更新")
                                     .on_change(move |&next, _, cx| {
                                         let mut p: UpdatePreferences = prefs_for_check.clone();
@@ -4759,6 +4784,7 @@ impl SystemDrawerView {
                                 Switch::new("system-ota-auto-download")
                                     .small()
                                     .checked(update_prefs.auto_download)
+                                    .disabled(ota_auto_disabled)
                                     .accessibility_label("自动下载已校验更新包")
                                     .on_change(move |&next, _, cx| {
                                         let mut p: UpdatePreferences = prefs_for_dl.clone();

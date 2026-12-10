@@ -37,6 +37,7 @@ use crate::plugins::{
     ApprovalDialogModel, CatalogPluginRow, ExclusiveSlotRow, InstalledPluginRow,
     LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
 };
+#[cfg(test)]
 use crate::session::{LiveAgentRow, LiveOverview};
 
 /// 默认 TPS 滑动统计窗口（60 秒）。
@@ -461,7 +462,7 @@ impl DemoAgent {
     }
 
     /// 转换为无头会话层的 [`LiveAgentRow`]。
-    #[allow(dead_code, reason = "供 M2/M3 桌面端视图层消费离线演示会话快照")]
+    #[cfg(test)]
     pub(crate) fn to_live_agent_row(&self) -> LiveAgentRow {
         LiveAgentRow {
             plugin_id: self.plugin_id.clone(),
@@ -1014,7 +1015,7 @@ impl DemoDataset {
     }
 
     /// 导出无头会话层 [`LiveAgentRow`] 列表。
-    #[allow(dead_code, reason = "供 M2/M3 桌面端视图层消费离线演示会话快照")]
+    #[cfg(test)]
     pub(crate) fn to_live_agents(&self) -> Vec<LiveAgentRow> {
         self.agents
             .iter()
@@ -1023,31 +1024,10 @@ impl DemoDataset {
     }
 
     /// 导出无头会话层 [`LiveOverview`] 概览。
-    #[allow(dead_code, reason = "供 M2/M3 桌面端视图层消费离线演示会话快照")]
+    #[cfg(test)]
     pub(crate) fn to_live_overview(&self) -> LiveOverview {
-        let mut key_count = 0usize;
-        let mut healthy_keys = 0usize;
-        for kp in &self.keypools {
-            for k in &kp.keys {
-                key_count += 1;
-                let disabled = self
-                    .key_meta
-                    .get(&(kp.plugin.clone(), kp.pool.clone(), k.id))
-                    .is_some_and(|m| m.disabled);
-                if !disabled && k.health == "healthy" {
-                    healthy_keys += 1;
-                }
-            }
-        }
-        let active_agents = self.agents.iter().filter(|a| a.active).count();
         LiveOverview {
             status: self.gateway_status.clone(),
-            active_plugins: active_agents + self.providers.len() + 2,
-            total_plugins: self.agents.len() + self.providers.len() + 2,
-            agent_count: self.agents.len(),
-            pool_count: self.keypools.len(),
-            key_count,
-            healthy_keys,
         }
     }
 
@@ -4240,9 +4220,23 @@ mod tests {
         // 可转换为无头会话结构（9 把密钥中 8 把健康、1 把已停用）
         assert_eq!(ds.to_live_agents().len(), 6);
         let overview = ds.to_live_overview();
-        assert_eq!(overview.agent_count, 6);
-        assert_eq!(overview.pool_count, 4);
-        assert_eq!((overview.healthy_keys, overview.key_count), (8, 9));
+        assert_eq!(overview.status.instance_id, ds.gateway_status.instance_id);
+        assert_eq!(ds.keypools.len(), 4);
+        let total_keys: usize = ds.keypools.iter().map(|kp| kp.keys.len()).sum();
+        let healthy_keys: usize = ds
+            .keypools
+            .iter()
+            .flat_map(|kp| {
+                kp.keys.iter().map(|k| {
+                    let disabled = ds
+                        .key_meta
+                        .get(&(kp.plugin.clone(), kp.pool.clone(), k.id))
+                        .is_some_and(|m| m.disabled);
+                    usize::from(!disabled && k.health == "healthy")
+                })
+            })
+            .sum();
+        assert_eq!((healthy_keys, total_keys), (8, 9));
         assert_eq!(ds.to_trace_rows().len(), ds.traces.len());
     }
 

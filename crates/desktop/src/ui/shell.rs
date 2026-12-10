@@ -1612,6 +1612,23 @@ impl AppShell {
                         action: None,
                     },
                     ShellCommandDef {
+                        id: "open-search-sources",
+                        label: "配置搜索源".into(),
+                        category: "天体仪与视图",
+                        keywords: &[
+                            "open-search-sources",
+                            "search",
+                            "websearch",
+                            "配置搜索源",
+                            "联网搜索",
+                            "搜索源",
+                            "能力",
+                        ],
+                        icon: LucideIcon::Globe,
+                        shortcut: None,
+                        action: None,
+                    },
+                    ShellCommandDef {
                         id: "probe-local-agents",
                         label: "检测本机 Agent".into(),
                         category: "天体仪与视图",
@@ -1832,6 +1849,10 @@ impl AppShell {
             "open-advanced-routing" => {
                 self.store
                     .update(cx, |s, cx| s.open_advanced_routing_command(cx));
+            }
+            "open-search-sources" => {
+                self.set_active_tab(NavTab::Capabilities, cx);
+                self.store.update(cx, |s, cx| s.open_search_drawer(cx));
             }
             "probe-local-agents" => {
                 self.store
@@ -4242,7 +4263,13 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             let items = shell.read(cx).filtered_commands(cx);
             let labels: Vec<&str> = items.iter().map(|i| i.title.as_ref()).collect();
-            for required in ["远程节点", "请求记录", "高级路由", "检测本机 Agent"] {
+            for required in [
+                "远程节点",
+                "请求记录",
+                "高级路由",
+                "配置搜索源",
+                "检测本机 Agent",
+            ] {
                 assert!(
                     labels.contains(&required),
                     "⌘K 命令面板应包含 `{required}`，当前列表：{labels:?}"
@@ -4265,6 +4292,14 @@ mod tests {
             });
             assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
             assert!(store.read(cx).model().is_advanced_routing_drawer_open());
+
+            shell.update(cx, |s, cx| {
+                s.run_command("open-search-sources", window, cx);
+            });
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Capabilities);
+            assert!(store.read(cx).model().is_search_drawer_open());
+            assert!(store.update(cx, |s, cx| s.handle_escape(cx)));
+            assert!(!store.read(cx).model().is_search_drawer_open());
 
             shell.update(cx, |s, cx| s.run_command("probe-local-agents", window, cx));
             assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);

@@ -654,7 +654,6 @@ impl DesktopModel {
         {
             self.custom_provider_drawer = None;
         }
-        self.sync_overview_key_counts();
         self.show_toast(
             format!("已删除自定义供应商「{}」", inst.label),
             StatusTone::Neutral,
@@ -765,7 +764,6 @@ impl DesktopModel {
             meta.disabled = false;
             meta.last_error = None;
             self.recompute_pool_primary_flags(plugin, pool);
-            self.sync_overview_key_counts();
         }
 
         self.mark_event_lit(format!("pool:{pool}"));
@@ -937,7 +935,6 @@ impl DesktopModel {
             },
         );
         self.recompute_pool_primary_flags(plugin, pool);
-        self.sync_overview_key_counts();
         next_id
     }
 
@@ -1038,22 +1035,6 @@ impl DesktopModel {
             } else {
                 !entry.disabled && pool_key_health_node_status(k) == NodeStatus::Neutral
             };
-        }
-    }
-
-    fn sync_overview_key_counts(&mut self) {
-        let mut total_keys = 0usize;
-        let mut healthy_keys = 0usize;
-        for kp in &self.keypools {
-            let (ok, total) = self.pool_available_key_counts(kp);
-            healthy_keys += ok;
-            total_keys += total;
-        }
-        let pool_count = self.keypools.len();
-        if let Some(overview) = self.overview.as_mut() {
-            overview.pool_count = pool_count;
-            overview.key_count = total_keys;
-            overview.healthy_keys = healthy_keys;
         }
     }
 }
