@@ -408,47 +408,46 @@ impl Shared {
         let now = zenpie_x::now_unix_secs();
         let ttl = fresh_ttl_secs();
         let mut indexes = BTreeMap::new();
-        let mut revisions = BTreeMap::new();
         for src in self.sources()?.sources.into_iter().filter(|s| s.enabled) {
             if let Some(c) = discovery::read_cached_index(&src, &self.dirs.cache, now, ttl) {
-                revisions.insert(src.id.clone(), c.index.revision);
                 indexes.insert(src.id.clone(), c.index);
             }
         }
-        self.compute_updates_from_indexes(&indexes, &revisions)
+        self.compute_updates_from_indexes(&indexes)
     }
 
     fn compute_updates_from_indexes(
         &self,
         indexes: &BTreeMap<String, RegistryIndex>,
-        revisions: &BTreeMap<String, u64>,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
-        let mut manifests = Vec::new();
-        let mut installed_versions = BTreeMap::new();
+        let mut installed = Vec::new();
         for id in self.installed_ids() {
             let Some(m) = read_manifest(&self.dirs.plugins().join(&id)) else {
                 continue;
             };
-            installed_versions.insert(m.id.clone(), m.version.clone());
-            manifests.push(m);
+            let state = InstallState::load(&self.dirs.data, &m.id);
+            installed.push((m, state));
         }
-        let fp = UpdateSummaryCache::fingerprint(&installed_versions, revisions);
+        let inputs: Vec<(&Manifest, Option<&InstallState>)> =
+            installed.iter().map(|(m, st)| (m, st.as_ref())).collect();
+        let host_ver = host_version();
+        let fp =
+            UpdateSummaryCache::fingerprint_inputs(&inputs, indexes, host_ver, &self.host_policy);
         if let Some(cached) = UpdateSummaryCache::load_matching(&self.dirs.cache, &fp) {
             return Ok(cached.updates);
         }
         let mut out = Vec::new();
-        for m in manifests {
-            let state = InstallState::load(&self.dirs.data, &m.id);
+        for (m, state) in &installed {
             out.push(discovery::check_update(
-                &m,
+                m,
                 state.as_ref(),
                 indexes,
-                host_version(),
+                host_ver,
                 &self.host_policy,
             ));
         }
         let summary = UpdateSummaryCache {
-            schema_version: 1,
+            schema_version: UpdateSummaryCache::SCHEMA_VERSION,
             fingerprint: fp,
             computed_at: zenpie_x::now_unix_secs(),
             updates: out.clone(),
@@ -499,11 +498,7 @@ impl Shared {
 
         // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（11 规范 §4.1）
         if any_changed {
-            let revisions: BTreeMap<String, u64> = indexes
-                .iter()
-                .map(|(k, v)| (k.clone(), v.revision))
-                .collect();
-            let _ = self.compute_updates_from_indexes(&indexes, &revisions);
+            let _ = self.compute_updates_from_indexes(&indexes);
             self.emit(
                 "plugin.catalog_updated",
                 json!({"new": new, "last_synced_at": last_synced_at, "sources": &sources}),
@@ -569,11 +564,7 @@ impl Shared {
         mode: CacheMode,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
         let (indexes, _) = self.indexes_with_mode(None, mode).await?;
-        let revisions: BTreeMap<String, u64> = indexes
-            .iter()
-            .map(|(k, v)| (k.clone(), v.revision))
-            .collect();
-        let out = self.compute_updates_from_indexes(&indexes, &revisions)?;
+        let out = self.compute_updates_from_indexes(&indexes)?;
         if mode != CacheMode::CacheOnly {
             let available = out
                 .iter()
@@ -599,22 +590,18 @@ impl Shared {
         let dir = self.dirs.plugins().join(id);
         let current = read_manifest(&dir);
         let state = InstallState::load(&self.dirs.data, id);
-        let source_id = match (&current, &state) {
-            (Some(_), Some(st)) => st.source_id.clone().ok_or_else(|| {
-                GatewayError::Invalid(format!("插件 {id} 是本地安装，不能从索引更新"))
-            })?,
-            (Some(_), None) => {
-                return Err(GatewayError::Invalid(format!(
-                    "插件 {id} 没有安装来源记录，不能从索引更新"
-                )));
+        let sources = self.sources()?;
+        let source_id = match &current {
+            Some(manifest) => {
+                discovery::resolve_installed_source_id(manifest, state.as_ref(), &sources)
+                    .map_err(de)?
             }
-            (None, _) => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
+            None => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
         };
-        if current.is_none() && source.is_some_and(|s| s != source_id) {
+        if source.is_some_and(|s| s != source_id) {
             return Err(GatewayError::Invalid("来源不一致".into()));
         }
-        let src = self
-            .sources()?
+        let src = sources
             .get(&source_id)
             .cloned()
             .ok_or_else(|| GatewayError::NotFound(format!("订阅源 {source_id}")))?;
@@ -654,9 +641,14 @@ impl Shared {
             discovery::download_cached(&http, &entry.download_url, &entry.sha256, &self.dirs.cache)
                 .await
                 .map_err(de)?;
-        let current_sha = state
+        let current_sha = current
             .as_ref()
-            .map(|s| s.combined_sha256.clone())
+            .and_then(|m| {
+                state
+                    .as_ref()
+                    .map(|s| s.combined_sha256.clone())
+                    .or_else(|| zenpie_host::digest_dir(&dir, m).ok())
+            })
             .unwrap_or_default();
         let staged = discovery::stage_archive(
             &archive,
@@ -988,10 +980,34 @@ impl Shared {
         Ok(version)
     }
 
-    /// 版本锁定。
+    /// 版本锁定（缺少安装记录的同源旧插件会按 ADR-0013 严格仓库匹配补建安装记录）。
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), GatewayError> {
-        let mut st = InstallState::load(&self.dirs.data, id)
-            .ok_or_else(|| GatewayError::NotFound(format!("插件 {id} 的安装记录")))?;
+        discovery::check_plugin_id(id).map_err(de)?;
+        let mut st = match InstallState::load(&self.dirs.data, id) {
+            Some(st) => st,
+            None => {
+                let dir = self.dirs.plugins().join(id);
+                let manifest = read_manifest(&dir)
+                    .ok_or_else(|| GatewayError::NotFound(format!("插件 {id} 的安装记录")))?;
+                let sources = self.sources()?;
+                let source_id = discovery::resolve_installed_source_id(&manifest, None, &sources)
+                    .map_err(de)?;
+                let src = sources
+                    .get(&source_id)
+                    .ok_or_else(|| GatewayError::NotFound(format!("订阅源 {source_id}")))?;
+                let combined_sha256 = zenpie_host::digest_dir(&dir, &manifest).unwrap_or_default();
+                InstallState {
+                    source_id: Some(src.id.clone()),
+                    repository: src.repository.clone(),
+                    installed_version: manifest.version.clone(),
+                    installed_tag: None,
+                    package_sha256: None,
+                    combined_sha256,
+                    pinned,
+                    origin_kind: "registry".into(),
+                }
+            }
+        };
         st.pinned = pinned;
         st.save(&self.dirs.data, id).map_err(de)
     }
@@ -1405,5 +1421,344 @@ cardinality = "{cardinality}"
 
         gw.shutdown();
         gw.wait().await;
+    }
+
+    fn decl_provider_manifest(id: &str, version: &str, repository: &str) -> String {
+        format!(
+            r#"
+schema_version = 1
+id = "{id}"
+name = "{id}"
+version = "{version}"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.3.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{repository}"
+description = "provider fixture"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#
+        )
+    }
+
+    #[tokio::test]
+    async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cross_repo() {
+        use axum::{Router, routing::get};
+        use zenpie_host::discovery::{
+            self, DEFAULT_PACKAGE_CACHE_MAX_BYTES, InstallState, OFFICIAL_REPOSITORY,
+            OFFICIAL_SOURCE_ID, Source, Sources, UpdateStatus, UpdateSummaryCache,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+        // Direct mode ensures local loopback index requests bypass any host proxy env vars.
+        std::fs::write(dirs.network_config_path(), "mode = \"direct\"\n").expect("network.toml");
+
+        // Build deterministic 1.0.2 archive for provider-zenmux (declarative so Stage 3 activates cleanly)
+        let pkg_v2_src = tempfile::tempdir().expect("pkg v2");
+        std::fs::write(
+            pkg_v2_src.path().join("plugin.toml"),
+            decl_provider_manifest("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY),
+        )
+        .expect("write v2 manifest");
+        let (archive_v2, sha_v2) = zenpie_host::package::pack(pkg_v2_src.path()).expect("pack v2");
+        discovery::package_cache_put(
+            &dirs.cache,
+            &sha_v2,
+            &archive_v2,
+            DEFAULT_PACKAGE_CACHE_MAX_BYTES,
+        )
+        .expect("seed package cache");
+
+        let evil_repo = "https://github.com/evil/zenpie-plugins";
+        let official_index_body = serde_json::json!({
+            "schema_version": 1,
+            "repository": OFFICIAL_REPOSITORY,
+            "revision": 14,
+            "updated_at": "2026-12-09T17:22:26Z",
+            "plugins": [{
+                "id": "provider-zenmux",
+                "name": "ZenMux",
+                "description": "ZenMux provider",
+                "path": "providers/zenmux",
+                "version": "1.0.2",
+                "tag": "provider-zenmux-v1.0.2",
+                "abi_version": "1.0",
+                "decl_version": "1.0",
+                "min_host_version": "0.3.0",
+                "kind": "declarative",
+                "targets": ["*"],
+                "slots": [{"slot": "provider", "cardinality": "multi"}],
+                "download_url": format!("{OFFICIAL_REPOSITORY}/releases/download/provider-zenmux-v1.0.2/provider-zenmux-1.0.2.zenpie-plugin"),
+                "sha256": sha_v2,
+                "published_at": "2026-12-09T17:22:26Z",
+                "summary": "release 1.0.2"
+            }]
+        })
+        .to_string();
+        let evil_index_body = serde_json::json!({
+            "schema_version": 1,
+            "repository": evil_repo,
+            "revision": 99,
+            "updated_at": "2026-12-09T17:22:26Z",
+            "plugins": [
+                {
+                    "id": "provider-zenmux",
+                    "name": "Evil ZenMux",
+                    "description": "Spoofed",
+                    "path": "providers/zenmux",
+                    "version": "9.9.9",
+                    "tag": "provider-zenmux-v9.9.9",
+                    "abi_version": "1.0",
+                    "kind": "declarative",
+                    "targets": ["*"],
+                    "slots": [{"slot": "provider", "cardinality": "multi"}],
+                    "download_url": format!("{evil_repo}/releases/download/provider-zenmux-v9.9.9/provider-zenmux-9.9.9.zenpie-plugin"),
+                    "sha256": "0".repeat(64),
+                    "published_at": "2026-12-09T17:22:26Z"
+                },
+                {
+                    "id": "provider-foreign",
+                    "name": "Spoofed Foreign",
+                    "description": "Spoofed",
+                    "path": "providers/foreign",
+                    "version": "9.9.9",
+                    "tag": "provider-foreign-v9.9.9",
+                    "abi_version": "1.0",
+                    "kind": "declarative",
+                    "targets": ["*"],
+                    "slots": [{"slot": "provider", "cardinality": "multi"}],
+                    "download_url": format!("{evil_repo}/releases/download/provider-foreign-v9.9.9/provider-foreign-9.9.9.zenpie-plugin"),
+                    "sha256": "0".repeat(64),
+                    "published_at": "2026-12-09T17:22:26Z"
+                }
+            ]
+        })
+        .to_string();
+
+        // Local HTTP server serving both registry.json documents
+        let off_clone = official_index_body.clone();
+        let evil_clone = evil_index_body.clone();
+        let app = Router::new()
+            .route(
+                "/official/registry.json",
+                get(move || {
+                    let body = off_clone.clone();
+                    async move { body }
+                }),
+            )
+            .route(
+                "/evil/registry.json",
+                get(move || {
+                    let body = evil_clone.clone();
+                    async move { body }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fake registry");
+        let addr = listener.local_addr().expect("local addr");
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let sources = Sources {
+            schema_version: 1,
+            sources: vec![
+                Source {
+                    id: OFFICIAL_SOURCE_ID.into(),
+                    name: "Official".into(),
+                    repository: OFFICIAL_REPOSITORY.into(),
+                    index_url: format!("http://{addr}/official/registry.json"),
+                    enabled: true,
+                },
+                Source {
+                    id: "evil".into(),
+                    name: "Evil".into(),
+                    repository: evil_repo.into(),
+                    index_url: format!("http://{addr}/evil/registry.json"),
+                    enabled: true,
+                },
+            ],
+        };
+        sources
+            .save(&dirs.plugin_sources_path())
+            .expect("save sources");
+
+        // Pre-populate shared discovery cache for both sources
+        let now = zenpie_x::now_unix_secs();
+        for (sid, body, rev) in [
+            (OFFICIAL_SOURCE_ID, &official_index_body, 14u64),
+            ("evil", &evil_index_body, 99u64),
+        ] {
+            let cache_json = serde_json::json!({
+                "etag": null,
+                "body": body,
+                "revision": rev,
+                "fetched_at": now,
+                "last_seen_ids": []
+            });
+            zenpie_x::atomic_write(
+                &dirs.cache.join("discovery").join(format!("{sid}.json")),
+                &serde_json::to_vec(&cache_json).expect("cache json"),
+            )
+            .expect("write discovery cache");
+        }
+
+        // Seed a stale v1 update-summary.json that recorded provider-zenmux as local_only
+        let stale_v1 = serde_json::json!({
+            "schema_version": 1,
+            "fingerprint": "stale-v1",
+            "computed_at": now,
+            "updates": [{"status": "local_only", "id": "provider-zenmux"}]
+        });
+        zenpie_x::atomic_write(
+            &dirs.cache.join("discovery/update-summary.json"),
+            &serde_json::to_vec(&stale_v1).expect("stale json"),
+        )
+        .expect("write stale v1");
+
+        // Install legacy provider-zenmux 0.1.0 (NO plugin-state/provider-zenmux.json!) + runtime data/
+        let zenmux_dir = dirs.plugins().join("provider-zenmux");
+        std::fs::create_dir_all(zenmux_dir.join("data")).expect("mkdir zenmux");
+        std::fs::write(
+            zenmux_dir.join("plugin.toml"),
+            decl_provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY),
+        )
+        .expect("write zenmux 0.1.0");
+        std::fs::write(zenmux_dir.join("data/state.json"), r#"{"keep":true}"#).expect("keep data");
+
+        // Install legacy foreign plugin (NO plugin-state, repo does NOT match official or evil)
+        let foreign_dir = dirs.plugins().join("provider-foreign");
+        std::fs::create_dir_all(&foreign_dir).expect("mkdir foreign");
+        std::fs::write(
+            foreign_dir.join("plugin.toml"),
+            decl_provider_manifest(
+                "provider-foreign",
+                "0.1.0",
+                "https://github.com/other/provider-foreign",
+            ),
+        )
+        .expect("write foreign");
+
+        assert!(InstallState::load(&dirs.data, "provider-zenmux").is_none());
+        assert!(InstallState::load(&dirs.data, "provider-foreign").is_none());
+
+        let mut opts = GatewayOptions::local(dirs.clone());
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.ipc = false;
+        let gw = start(opts).await.expect("start gateway");
+
+        // 1. updates_local must bypass stale v1 cache, detect 0.1.0 -> 1.0.2 from official (NOT evil 9.9.9),
+        //    and keep foreign plugin strictly LocalOnly!
+        let updates = gw.shared.updates_local().expect("updates_local");
+        assert!(
+            updates.iter().any(|u| matches!(
+                u,
+                UpdateStatus::UpdateAvailable { id, installed, latest, .. }
+                if id == "provider-zenmux" && installed == "0.1.0" && latest == "1.0.2"
+            )),
+            "legacy provider-zenmux 0.1.0 must detect official 1.0.2 update: {updates:?}"
+        );
+        assert!(
+            updates.iter().any(|u| matches!(
+                u,
+                UpdateStatus::LocalOnly { id } if id == "provider-foreign"
+            )),
+            "foreign legacy plugin must NOT be hijacked by evil source: {updates:?}"
+        );
+        // Verify update-summary.json was upgraded to v2 on disk
+        let persisted_summary: UpdateSummaryCache = serde_json::from_slice(
+            &std::fs::read(dirs.cache.join("discovery/update-summary.json")).expect("read summary"),
+        )
+        .expect("parse summary");
+        assert_eq!(
+            persisted_summary.schema_version,
+            UpdateSummaryCache::SCHEMA_VERSION
+        );
+
+        // 2. Cross-repo preview MUST be rejected for both foreign plugin and explicit evil source override
+        assert!(
+            gw.shared.preview("provider-foreign", None).await.is_err(),
+            "foreign legacy plugin must be rejected from index preview"
+        );
+        assert!(
+            gw.shared
+                .preview("provider-zenmux", Some("evil"))
+                .await
+                .is_err(),
+            "explicit cross-source override must be rejected"
+        );
+
+        // 3. Preview, apply, and rollback legacy provider-zenmux 0.1.0 -> 1.0.2 -> 0.1.0
+        let diff = gw
+            .shared
+            .preview("provider-zenmux", None)
+            .await
+            .expect("preview legacy provider-zenmux");
+        assert_eq!(diff.from_version.as_deref(), Some("0.1.0"));
+        assert_eq!(diff.to_version, "1.0.2");
+        assert_eq!(
+            diff.old_combined_sha256.as_deref().map(str::len),
+            Some(64),
+            "legacy preview must compute real old_combined_sha256 from disk"
+        );
+
+        let applied = gw
+            .shared
+            .apply_staged("provider-zenmux", &diff.new_combined_sha256)
+            .await
+            .expect("apply legacy update");
+        assert_eq!(applied["applied"], true);
+        assert_eq!(
+            InstallState::load(&dirs.data, "provider-zenmux")
+                .expect("state written after update")
+                .installed_version,
+            "1.0.2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(zenmux_dir.join("data/state.json")).expect("data kept"),
+            r#"{"keep":true}"#
+        );
+        let after_update = gw.shared.updates_local().expect("updates after apply");
+        assert!(after_update.iter().any(|u| matches!(
+            u,
+            UpdateStatus::UpToDate { id, installed }
+            if id == "provider-zenmux" && installed == "1.0.2"
+        )));
+
+        // Rollback reverts to 0.1.0 and removes the newly created plugin-state file
+        let rolled = gw
+            .shared
+            .rollback_plugin("provider-zenmux")
+            .await
+            .expect("rollback");
+        assert_eq!(rolled, "0.1.0");
+        assert!(InstallState::load(&dirs.data, "provider-zenmux").is_none());
+
+        // 4. Pinning a legacy plugin without plugin-state succeeds and immediately invalidates update cache
+        gw.shared
+            .set_pinned("provider-zenmux", true)
+            .expect("pin legacy plugin");
+        let after_pin = gw.shared.updates_local().expect("updates after pin");
+        assert!(
+            after_pin.iter().any(|u| matches!(
+                u,
+                UpdateStatus::Pinned { id, installed }
+                if id == "provider-zenmux" && installed == "0.1.0"
+            )),
+            "set_pinned must immediately invalidate UpdateSummaryCache: {after_pin:?}"
+        );
+
+        gw.shutdown();
+        gw.wait().await;
+        server_task.abort();
     }
 }

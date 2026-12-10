@@ -104,6 +104,22 @@ pub fn check_plugin_id(id: &str) -> Result<(), DiscoveryError> {
     }
 }
 
+/// Normalize a repository URL for strict equality comparison: trim whitespace,
+/// trailing `/`, and an optional `.git` suffix without relaxing scheme, host, or path.
+pub fn normalize_repository(repo: &str) -> &str {
+    let trimmed = repo.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix(".git")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+}
+
+fn repositories_match(a: &str, b: &str) -> bool {
+    let a = normalize_repository(a);
+    let b = normalize_repository(b);
+    !a.is_empty() && a == b
+}
+
 fn io(e: impl std::fmt::Display) -> DiscoveryError {
     DiscoveryError::Io(e.to_string())
 }
@@ -271,7 +287,7 @@ impl RegistryIndex {
                 index.schema_version
             )));
         }
-        if index.repository.trim_end_matches('/') != source.repository.trim_end_matches('/') {
+        if !repositories_match(&index.repository, &source.repository) {
             return Err(DiscoveryError::Index(format!(
                 "索引声明的仓库 {} 与订阅源 {} 不一致",
                 index.repository, source.repository
@@ -667,10 +683,10 @@ pub fn mark_seen(cache_dir: &Path, source: &str, ids: &[String]) -> Result<(), D
 /// 双宿主更新比对汇总快照（`cache/discovery/update-summary.json`，11 规范 §4.2）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSummaryCache {
-    /// 格式版本。
+    /// 格式版本（v2：纳入宿主版本/策略、安装来源/锁定态与完整索引内容，自动淘汰旧版 v1 缓存）。
     #[serde(default = "seen_schema")]
     pub schema_version: u32,
-    /// 输入指纹：`sha256(已装版本集 + 各源 revision)`。
+    /// 输入指纹：`sha256(宿主版本/策略 + 已装插件清单/来源/锁定态 + 各源索引快照)`。
     pub fingerprint: String,
     /// 计算时间（Unix 秒）。
     pub computed_at: u64,
@@ -684,7 +700,13 @@ fn update_summary_path(cache_dir: &Path) -> PathBuf {
 }
 
 impl UpdateSummaryCache {
-    /// 计算输入指纹。
+    /// Current `update-summary.json` schema version.
+    ///
+    /// Bumping to `2` automatically invalidates stale v1 caches written before legacy
+    /// `plugin.toml` repository fallback and full input fingerprinting.
+    pub const SCHEMA_VERSION: u32 = 2;
+
+    /// 计算输入指纹（旧签名兼容入口）。
     pub fn fingerprint(
         installed: &BTreeMap<String, String>,
         revisions: &BTreeMap<String, u64>,
@@ -707,10 +729,122 @@ impl UpdateSummaryCache {
         format!("{:x}", h.finalize())
     }
 
-    /// 仅当输入指纹一致时命中快照；损坏静默删除。
+    /// Compute a complete deterministic fingerprint covering every input read by [`check_update`]:
+    /// host version, host policy, each installed manifest (`id`, `version`, `repository`, slots),
+    /// its `InstallState` (`origin_kind`, `source_id`, `repository`, `pinned`), and each enabled
+    /// source's repository, revision, and plugin entries.
+    pub fn fingerprint_inputs(
+        installed: &[(&Manifest, Option<&InstallState>)],
+        indexes: &BTreeMap<String, RegistryIndex>,
+        host_version: Version,
+        policy: &HostPolicy,
+    ) -> String {
+        let mut h = Sha256::new();
+        h.update(b"schema:");
+        h.update(Self::SCHEMA_VERSION.to_le_bytes());
+        h.update(b"\nhost:");
+        h.update(host_version.to_string().as_bytes());
+        h.update(if policy.allow_dylib_plugins {
+            b"|dylib:1\n"
+        } else {
+            b"|dylib:0\n"
+        });
+
+        let mut sorted_installed: Vec<(&Manifest, Option<&InstallState>)> = installed.to_vec();
+        sorted_installed.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id).then(a.version.cmp(&b.version)));
+        for (m, state) in sorted_installed {
+            h.update(b"p:");
+            h.update(m.id.as_bytes());
+            h.update(b"|");
+            h.update(m.version.as_bytes());
+            h.update(b"|");
+            h.update(normalize_repository(&m.repository).as_bytes());
+            h.update(b"|slots:");
+            let slots: BTreeSet<(String, String)> = m
+                .modules
+                .iter()
+                .map(|md| {
+                    (
+                        md.slot.as_str().to_string(),
+                        format!("{:?}", md.cardinality).to_lowercase(),
+                    )
+                })
+                .collect();
+            for (slot, card) in slots {
+                h.update(slot.as_bytes());
+                h.update(b":");
+                h.update(card.as_bytes());
+                h.update(b",");
+            }
+            match state {
+                Some(st) => {
+                    h.update(b"|st:");
+                    h.update(st.origin_kind.as_bytes());
+                    h.update(b"|");
+                    h.update(st.source_id.as_deref().unwrap_or("").as_bytes());
+                    h.update(b"|");
+                    h.update(normalize_repository(&st.repository).as_bytes());
+                    h.update(if st.pinned { b"|pin:1\n" } else { b"|pin:0\n" });
+                }
+                None => h.update(b"|st:none\n"),
+            }
+        }
+
+        for (src_id, idx) in indexes {
+            h.update(b"s:");
+            h.update(src_id.as_bytes());
+            h.update(b"|");
+            h.update(normalize_repository(&idx.repository).as_bytes());
+            h.update(b"|");
+            h.update(idx.revision.to_le_bytes());
+            h.update(b"\n");
+            let mut entries: Vec<&RegistryEntry> = idx.plugins.iter().collect();
+            entries.sort_by(|a, b| a.id.cmp(&b.id));
+            for e in entries {
+                h.update(b"e:");
+                h.update(e.id.as_bytes());
+                h.update(b"|");
+                h.update(e.version.as_bytes());
+                h.update(b"|");
+                h.update(e.abi_version.as_bytes());
+                h.update(b"|");
+                h.update(e.min_host_version.as_deref().unwrap_or("").as_bytes());
+                h.update(b"|");
+                h.update(format!("{:?}", e.kind).as_bytes());
+                h.update(b"|t:");
+                let mut targets: Vec<&str> = e.targets.iter().map(String::as_str).collect();
+                targets.sort_unstable();
+                for t in targets {
+                    h.update(t.as_bytes());
+                    h.update(b",");
+                }
+                h.update(b"|sl:");
+                let slots: BTreeSet<(&str, &str)> = e
+                    .slots
+                    .iter()
+                    .map(|s| (s.slot.as_str(), s.cardinality.as_str()))
+                    .collect();
+                for (slot, card) in slots {
+                    h.update(slot.as_bytes());
+                    h.update(b":");
+                    h.update(card.as_bytes());
+                    h.update(b",");
+                }
+                h.update(b"|sum:");
+                h.update(e.summary.as_deref().unwrap_or("").as_bytes());
+                h.update(b"|cl:");
+                h.update(e.changelog_url.as_deref().unwrap_or("").as_bytes());
+                h.update(b"\n");
+            }
+        }
+        format!("{:x}", h.finalize())
+    }
+
+    /// 仅当格式版本与输入指纹均一致时命中快照；损坏静默删除。
     pub fn load_matching(cache_dir: &Path, fingerprint: &str) -> Option<Self> {
         let cached: Self = zenpie_x::load_cache_json(&update_summary_path(cache_dir))?;
-        (cached.schema_version == 1 && cached.fingerprint == fingerprint).then_some(cached)
+        (cached.schema_version == Self::SCHEMA_VERSION && cached.fingerprint == fingerprint)
+            .then_some(cached)
     }
 
     /// 原子写入。
@@ -1186,7 +1320,90 @@ pub enum UpdateStatus {
     },
 }
 
-/// 比对一个已安装插件。**只认它最初安装的来源**：其他源出现同名 id 也不会被当作更新（防跨源劫持）。
+fn find_matching_index<'a>(
+    id: &str,
+    repository: &str,
+    indexes: &'a BTreeMap<String, RegistryIndex>,
+) -> Option<&'a RegistryIndex> {
+    if let Some(official) = indexes.get(OFFICIAL_SOURCE_ID)
+        && repositories_match(&official.repository, repository)
+        && official.get(id).is_some()
+    {
+        return Some(official);
+    }
+    indexes
+        .values()
+        .find(|idx| repositories_match(&idx.repository, repository) && idx.get(id).is_some())
+}
+
+fn find_matching_source<'a>(repository: &str, sources: &'a Sources) -> Option<&'a Source> {
+    if let Some(official) = sources.get(OFFICIAL_SOURCE_ID)
+        && official.enabled
+        && repositories_match(&official.repository, repository)
+    {
+        return Some(official);
+    }
+    sources
+        .sources
+        .iter()
+        .find(|s| s.enabled && repositories_match(&s.repository, repository))
+}
+
+/// Resolve the bound registry `source_id` for an already-installed plugin (ADR-0013 source binding).
+///
+/// - When [`InstallState`] is present: only `origin_kind == "registry"` with a recorded `source_id`
+///   is allowed; if that source still exists in `sources`, its normalized `repository` must also
+///   match `state.repository` so source-id reuse can never hijack updates across repositories.
+///   Explicit local installs (`dev_dir`, `local_archive`, `repo_release`) are always rejected.
+/// - When [`InstallState`] is absent (legacy install without `plugin-state/<id>.json`): fall back
+///   strictly to an enabled subscribed source whose normalized `repository` equals
+///   `manifest.repository`. Empty or non-matching repositories are rejected to block cross-repo
+///   spoofing.
+pub fn resolve_installed_source_id(
+    manifest: &Manifest,
+    state: Option<&InstallState>,
+    sources: &Sources,
+) -> Result<String, DiscoveryError> {
+    match state {
+        Some(st) => {
+            if st.origin_kind != "registry" {
+                return Err(DiscoveryError::State(format!(
+                    "插件 {} 是本地安装，不能从索引更新",
+                    manifest.id
+                )));
+            }
+            let sid = st.source_id.as_deref().ok_or_else(|| {
+                DiscoveryError::State(format!("插件 {} 是本地安装，不能从索引更新", manifest.id))
+            })?;
+            if let Some(src) = sources.get(sid)
+                && !normalize_repository(&st.repository).is_empty()
+                && !repositories_match(&src.repository, &st.repository)
+            {
+                return Err(DiscoveryError::Mismatch(format!(
+                    "订阅源 {sid} 的仓库 {} 与插件 {} 的安装记录 {} 不一致",
+                    src.repository, manifest.id, st.repository
+                )));
+            }
+            Ok(sid.to_string())
+        }
+        None => {
+            let src = find_matching_source(&manifest.repository, sources).ok_or_else(|| {
+                DiscoveryError::State(format!(
+                    "插件 {} 没有安装来源记录，且其声明仓库未匹配任何已启用的订阅源，不能从索引更新",
+                    manifest.id
+                ))
+            })?;
+            Ok(src.id.clone())
+        }
+    }
+}
+
+/// 比对一个已安装插件。**只认它最初安装的来源仓库**：其他源出现同名 id 绝不会被当作更新（ADR-0013 防跨源劫持）。
+///
+/// 若历史旧版安装的插件缺少 `plugin-state/<id>.json`（`state == None`），仅当其 `plugin.toml`
+/// 声明的 `repository` 与某个已启用订阅源的规范化仓库地址完全一致且该索引包含该插件 `id` 时，
+/// 才回落绑定到该同源仓库检查更新；明确记录为 `dev_dir` / `local_archive` / `repo_release`
+/// 或仓库地址不匹配的插件一律保持 [`UpdateStatus::LocalOnly`]。
 pub fn check_update(
     manifest: &Manifest,
     state: Option<&InstallState>,
@@ -1195,26 +1412,48 @@ pub fn check_update(
     policy: &HostPolicy,
 ) -> UpdateStatus {
     let id = manifest.id.clone();
-    let Some(state) = state.filter(|s| s.origin_kind == "registry") else {
-        return UpdateStatus::LocalOnly { id };
-    };
-    if state.pinned {
-        return UpdateStatus::Pinned {
-            id,
-            installed: manifest.version.clone(),
-        };
-    }
-    let Some(index) = state.source_id.as_ref().and_then(|s| indexes.get(s)) else {
-        return UpdateStatus::SourceUnavailable {
-            id,
-            reason: "来源订阅源不可用".into(),
-        };
-    };
-    let Some(entry) = index.get(&id) else {
-        return UpdateStatus::SourceUnavailable {
-            id,
-            reason: "来源索引中已没有该插件".into(),
-        };
+    let entry = match state {
+        Some(st) => {
+            if st.origin_kind != "registry" {
+                return UpdateStatus::LocalOnly { id };
+            }
+            if st.pinned {
+                return UpdateStatus::Pinned {
+                    id,
+                    installed: manifest.version.clone(),
+                };
+            }
+            let Some(index) = st.source_id.as_ref().and_then(|s| indexes.get(s)) else {
+                return UpdateStatus::SourceUnavailable {
+                    id,
+                    reason: "来源订阅源不可用".into(),
+                };
+            };
+            if !normalize_repository(&st.repository).is_empty()
+                && !repositories_match(&index.repository, &st.repository)
+            {
+                return UpdateStatus::SourceUnavailable {
+                    id,
+                    reason: "来源订阅源仓库与安装记录不一致".into(),
+                };
+            }
+            let Some(entry) = index.get(&id) else {
+                return UpdateStatus::SourceUnavailable {
+                    id,
+                    reason: "来源索引中已没有该插件".into(),
+                };
+            };
+            entry
+        }
+        None => {
+            let Some(index) = find_matching_index(&id, &manifest.repository, indexes) else {
+                return UpdateStatus::LocalOnly { id };
+            };
+            let Some(entry) = index.get(&id) else {
+                return UpdateStatus::LocalOnly { id };
+            };
+            entry
+        }
     };
     let installed = manifest.version.clone();
     let (Ok(cur), Ok(latest)) = (
@@ -1391,9 +1630,9 @@ pub fn stage_archive(
     check_plugin_id(&entry.id)?;
     validate_download_url(&source.repository, &entry.tag, &entry.download_url)?;
     let actual = package::sha256_hex(archive);
-    if actual != entry.sha256 {
+    if !actual.eq_ignore_ascii_case(&entry.sha256) {
         return Err(DiscoveryError::PackageDigest {
-            expected: entry.sha256.clone(),
+            expected: entry.sha256.to_ascii_lowercase(),
             actual,
         });
     }
@@ -1411,7 +1650,7 @@ pub fn stage_archive(
             m.id, m.version, entry.id, entry.version
         )));
     }
-    if m.repository.trim_end_matches('/') != source.repository.trim_end_matches('/') {
+    if !repositories_match(&m.repository, &source.repository) {
         return Err(DiscoveryError::Mismatch(format!(
             "包内 repository {} 与来源 {} 不一致",
             m.repository, source.repository
@@ -1630,9 +1869,9 @@ pub fn stage_standalone_archive(
     policy: &HostPolicy,
 ) -> Result<Staged, DiscoveryError> {
     let actual = package::sha256_hex(archive);
-    if actual != expected_sha256 {
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
         return Err(DiscoveryError::PackageDigest {
-            expected: expected_sha256.to_string(),
+            expected: expected_sha256.to_ascii_lowercase(),
             actual,
         });
     }
@@ -1645,7 +1884,7 @@ pub fn stage_standalone_archive(
     let unpacked = package::unpack(archive, &dir, policy)?;
     let m = unpacked.manifest;
     check_plugin_id(&m.id)?;
-    if m.repository.trim_end_matches('/') != repository.trim_end_matches('/') {
+    if !repositories_match(&m.repository, repository) {
         return Err(DiscoveryError::Mismatch(format!(
             "包内 repository {} 与仓库地址 {} 不一致",
             m.repository, repository
@@ -1826,8 +2065,9 @@ pub fn rollback(
     let prev: Option<InstallState> = std::fs::read(root.join("state.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok());
-    if let Some(p) = &prev {
-        p.save(data_dir, id)?;
+    match &prev {
+        Some(p) => p.save(data_dir, id)?,
+        None => InstallState::remove(data_dir, id)?,
     }
     std::fs::remove_dir_all(&root).map_err(io)?;
     Ok((version, prev))
@@ -1977,5 +2217,474 @@ mod tests {
         package_cache_put(&cache, &sha_b, &data_b, 200).expect("put b");
         assert!(package_cache_get(&cache, &sha_b).is_some());
         assert!(package_cache_get(&cache, &sha_a).is_none());
+    }
+
+    fn provider_manifest(id: &str, version: &str, repository: &str) -> Manifest {
+        let toml = format!(
+            r#"
+schema_version = 1
+id = "{id}"
+name = "{id}"
+version = "{version}"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.3.0"
+kind = "wasm"
+activation = "lazy"
+repository = "{repository}"
+description = "provider fixture"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#
+        );
+        Manifest::parse(&toml).expect("parse provider manifest")
+    }
+
+    fn provider_entry(id: &str, version: &str, repo: &str) -> RegistryEntry {
+        RegistryEntry {
+            id: id.into(),
+            name: id.into(),
+            description: "provider fixture".into(),
+            license: Some("MIT".into()),
+            path: format!("providers/{id}"),
+            version: version.into(),
+            tag: format!("{id}-v{version}"),
+            abi_version: "1.0".into(),
+            decl_version: Some("1.0".into()),
+            min_host_version: Some("0.3.0".into()),
+            kind: PluginKind::Wasm,
+            targets: vec!["*".into()],
+            slots: vec![SlotDecl {
+                slot: "provider".into(),
+                cardinality: "multi".into(),
+            }],
+            download_url: format!(
+                "{}/releases/download/{id}-v{version}/{id}-{version}.zenpie-plugin",
+                repo.trim_end_matches('/')
+            ),
+            sha256: "0".repeat(64),
+            published_at: "2026-12-09T17:22:26Z".into(),
+            summary: Some(format!("release {version}")),
+            changelog_url: None,
+            deprecated: None,
+        }
+    }
+
+    #[test]
+    fn check_update_handles_0x_to_1_0_x_and_legacy_missing_install_state() {
+        let mut indexes = BTreeMap::new();
+        indexes.insert(
+            OFFICIAL_SOURCE_ID.to_string(),
+            RegistryIndex {
+                schema_version: 1,
+                repository: OFFICIAL_REPOSITORY.into(),
+                revision: 14,
+                updated_at: "2026-12-09T17:22:26Z".into(),
+                plugins: vec![
+                    provider_entry("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY),
+                    provider_entry("provider-glm", "1.0.1", OFFICIAL_REPOSITORY),
+                ],
+            },
+        );
+        let host_ver = Version::new(0, 4, 5);
+        let policy = HostPolicy::default();
+
+        // 1. Legacy installed 0.1.0 missing plugin-state/<id>.json whose repository matches official
+        let legacy_zenmux = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
+        assert_eq!(
+            check_update(&legacy_zenmux, None, &indexes, host_ver, &policy),
+            UpdateStatus::UpdateAvailable {
+                id: "provider-zenmux".into(),
+                installed: "0.1.0".into(),
+                latest: "1.0.2".into(),
+                summary: Some("release 1.0.2".into()),
+                changelog_url: None,
+            }
+        );
+
+        // 2. Repository normalization (trailing `/` or `.git`) still matches official
+        let legacy_trailing = provider_manifest(
+            "provider-glm",
+            "0.1.0",
+            &format!("{OFFICIAL_REPOSITORY}.git/"),
+        );
+        assert!(matches!(
+            check_update(&legacy_trailing, None, &indexes, host_ver, &policy),
+            UpdateStatus::UpdateAvailable {
+                ref installed,
+                ref latest,
+                ..
+            } if installed == "0.1.0" && latest == "1.0.1"
+        ));
+
+        // 3. Explicit registry InstallState with 0.1.0 -> 1.0.2 and 1.0.0 -> 1.0.2
+        let reg_state = InstallState {
+            source_id: Some(OFFICIAL_SOURCE_ID.into()),
+            repository: OFFICIAL_REPOSITORY.into(),
+            installed_version: "1.0.0".into(),
+            installed_tag: Some("provider-zenmux-v1.0.0".into()),
+            package_sha256: None,
+            combined_sha256: "a".repeat(64),
+            pinned: false,
+            origin_kind: "registry".into(),
+        };
+        let v1_zenmux = provider_manifest("provider-zenmux", "1.0.0", OFFICIAL_REPOSITORY);
+        assert!(matches!(
+            check_update(&v1_zenmux, Some(&reg_state), &indexes, host_ver, &policy),
+            UpdateStatus::UpdateAvailable {
+                ref installed,
+                ref latest,
+                ..
+            } if installed == "1.0.0" && latest == "1.0.2"
+        ));
+
+        // 4. Legacy plugin already at latest 1.0.2 -> UpToDate
+        let current_zenmux = provider_manifest("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY);
+        assert_eq!(
+            check_update(&current_zenmux, None, &indexes, host_ver, &policy),
+            UpdateStatus::UpToDate {
+                id: "provider-zenmux".into(),
+                installed: "1.0.2".into(),
+            }
+        );
+
+        // 5. Retired legacy plugin missing plugin-state and no longer in official index -> LocalOnly
+        let retired_mcp = provider_manifest("mcp-hub", "0.5.0", OFFICIAL_REPOSITORY);
+        assert_eq!(
+            check_update(&retired_mcp, None, &indexes, host_ver, &policy),
+            UpdateStatus::LocalOnly {
+                id: "mcp-hub".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_cross_repo_spoofing_and_preserves_explicit_local_installs() {
+        let evil_repo = "https://github.com/evil/zenpie-plugins";
+        let mut indexes = BTreeMap::new();
+        indexes.insert(
+            OFFICIAL_SOURCE_ID.to_string(),
+            RegistryIndex {
+                schema_version: 1,
+                repository: OFFICIAL_REPOSITORY.into(),
+                revision: 14,
+                updated_at: String::new(),
+                plugins: vec![provider_entry(
+                    "provider-zenmux",
+                    "1.0.2",
+                    OFFICIAL_REPOSITORY,
+                )],
+            },
+        );
+        indexes.insert(
+            "evil".to_string(),
+            RegistryIndex {
+                schema_version: 1,
+                repository: evil_repo.into(),
+                revision: 99,
+                updated_at: String::new(),
+                plugins: vec![
+                    provider_entry("provider-zenmux", "9.9.9", evil_repo),
+                    provider_entry("provider-custom", "9.9.9", evil_repo),
+                ],
+            },
+        );
+        let mut sources = Sources::default();
+        sources.sources.push(Source {
+            id: "evil".into(),
+            name: "Evil".into(),
+            repository: evil_repo.into(),
+            index_url: format!("{evil_repo}/raw/main/registry.json"),
+            enabled: true,
+        });
+        let host_ver = Version::new(0, 4, 5);
+        let policy = HostPolicy::default();
+
+        // 1. Legacy plugin from a third-party unsubscribed repo must NEVER match evil or official
+        let foreign = provider_manifest(
+            "provider-custom",
+            "0.1.0",
+            "https://github.com/other/provider-custom",
+        );
+        assert_eq!(
+            check_update(&foreign, None, &indexes, host_ver, &policy),
+            UpdateStatus::LocalOnly {
+                id: "provider-custom".into(),
+            }
+        );
+        assert!(resolve_installed_source_id(&foreign, None, &sources).is_err());
+
+        // 2. Legacy plugin with empty repository must NEVER match any source
+        let mut empty_repo = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
+        empty_repo.repository.clear();
+        assert_eq!(
+            check_update(&empty_repo, None, &indexes, host_ver, &policy),
+            UpdateStatus::LocalOnly {
+                id: "provider-zenmux".into(),
+            }
+        );
+        assert!(resolve_installed_source_id(&empty_repo, None, &sources).is_err());
+
+        // 3. Explicit dev_dir install stays LocalOnly even when plugin.toml points to official repo
+        let dev_manifest = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
+        let dev_state = InstallState {
+            source_id: None,
+            repository: OFFICIAL_REPOSITORY.into(),
+            installed_version: "0.1.0".into(),
+            installed_tag: None,
+            package_sha256: None,
+            combined_sha256: "b".repeat(64),
+            pinned: false,
+            origin_kind: "dev_dir".into(),
+        };
+        assert_eq!(
+            check_update(&dev_manifest, Some(&dev_state), &indexes, host_ver, &policy),
+            UpdateStatus::LocalOnly {
+                id: "provider-zenmux".into(),
+            }
+        );
+        assert!(resolve_installed_source_id(&dev_manifest, Some(&dev_state), &sources).is_err());
+
+        // 4. Legacy plugin matching official MUST bind to official (1.0.2), NEVER evil (9.9.9)
+        assert_eq!(
+            check_update(&dev_manifest, None, &indexes, host_ver, &policy),
+            UpdateStatus::UpdateAvailable {
+                id: "provider-zenmux".into(),
+                installed: "0.1.0".into(),
+                latest: "1.0.2".into(),
+                summary: Some("release 1.0.2".into()),
+                changelog_url: None,
+            }
+        );
+        assert_eq!(
+            resolve_installed_source_id(&dev_manifest, None, &sources).expect("resolve official"),
+            OFFICIAL_SOURCE_ID
+        );
+
+        // 5. Source-id reuse with a different repository must be rejected
+        let swapped_state = InstallState {
+            source_id: Some("evil".into()),
+            repository: OFFICIAL_REPOSITORY.into(),
+            installed_version: "0.1.0".into(),
+            installed_tag: None,
+            package_sha256: None,
+            combined_sha256: "c".repeat(64),
+            pinned: false,
+            origin_kind: "registry".into(),
+        };
+        assert!(matches!(
+            check_update(
+                &dev_manifest,
+                Some(&swapped_state),
+                &indexes,
+                host_ver,
+                &policy
+            ),
+            UpdateStatus::SourceUnavailable { .. }
+        ));
+        assert!(matches!(
+            resolve_installed_source_id(&dev_manifest, Some(&swapped_state), &sources),
+            Err(DiscoveryError::Mismatch(_))
+        ));
+
+        // 6. Disabled subscribed source must NOT match legacy fallback
+        let mut disabled_sources = Sources::default();
+        disabled_sources.sources[0].enabled = false;
+        assert!(resolve_installed_source_id(&dev_manifest, None, &disabled_sources).is_err());
+    }
+
+    #[test]
+    fn update_summary_cache_invalidates_v1_and_tracks_pin_host_and_entries() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let cache = tmp.path().join("cache");
+        let manifest = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
+        let mut indexes = BTreeMap::new();
+        indexes.insert(
+            OFFICIAL_SOURCE_ID.to_string(),
+            RegistryIndex {
+                schema_version: 1,
+                repository: OFFICIAL_REPOSITORY.into(),
+                revision: 0,
+                updated_at: String::new(),
+                plugins: vec![provider_entry(
+                    "provider-zenmux",
+                    "1.0.2",
+                    OFFICIAL_REPOSITORY,
+                )],
+            },
+        );
+        let policy = HostPolicy::default();
+        let fp_legacy = UpdateSummaryCache::fingerprint_inputs(
+            &[(&manifest, None)],
+            &indexes,
+            Version::new(0, 4, 5),
+            &policy,
+        );
+
+        // Stale v1 cache on disk must NOT hit even if fingerprint matches
+        let stale_v1 = UpdateSummaryCache {
+            schema_version: 1,
+            fingerprint: fp_legacy.clone(),
+            computed_at: 1,
+            updates: vec![UpdateStatus::LocalOnly {
+                id: "provider-zenmux".into(),
+            }],
+        };
+        stale_v1.save(&cache).expect("save v1");
+        assert!(UpdateSummaryCache::load_matching(&cache, &fp_legacy).is_none());
+
+        // v2 cache hits when all inputs match
+        let fresh_v2 = UpdateSummaryCache {
+            schema_version: UpdateSummaryCache::SCHEMA_VERSION,
+            fingerprint: fp_legacy.clone(),
+            computed_at: 2,
+            updates: vec![UpdateStatus::UpdateAvailable {
+                id: "provider-zenmux".into(),
+                installed: "0.1.0".into(),
+                latest: "1.0.2".into(),
+                summary: None,
+                changelog_url: None,
+            }],
+        };
+        fresh_v2.save(&cache).expect("save v2");
+        assert_eq!(
+            UpdateSummaryCache::load_matching(&cache, &fp_legacy),
+            Some(fresh_v2)
+        );
+
+        // Changing host version, pinned flag, or entry version (with revision still 0!) changes fingerprint
+        let fp_host = UpdateSummaryCache::fingerprint_inputs(
+            &[(&manifest, None)],
+            &indexes,
+            Version::new(0, 4, 6),
+            &policy,
+        );
+        assert_ne!(fp_legacy, fp_host);
+
+        let pinned_state = InstallState {
+            source_id: Some(OFFICIAL_SOURCE_ID.into()),
+            repository: OFFICIAL_REPOSITORY.into(),
+            installed_version: "0.1.0".into(),
+            installed_tag: None,
+            package_sha256: None,
+            combined_sha256: "d".repeat(64),
+            pinned: true,
+            origin_kind: "registry".into(),
+        };
+        let fp_pinned = UpdateSummaryCache::fingerprint_inputs(
+            &[(&manifest, Some(&pinned_state))],
+            &indexes,
+            Version::new(0, 4, 5),
+            &policy,
+        );
+        assert_ne!(fp_legacy, fp_pinned);
+
+        indexes
+            .get_mut(OFFICIAL_SOURCE_ID)
+            .expect("official")
+            .plugins[0]
+            .version = "1.0.3".into();
+        let fp_entry = UpdateSummaryCache::fingerprint_inputs(
+            &[(&manifest, None)],
+            &indexes,
+            Version::new(0, 4, 5),
+            &policy,
+        );
+        assert_ne!(fp_legacy, fp_entry);
+    }
+
+    #[test]
+    fn rollback_removes_install_state_when_upgraded_from_legacy_install() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let plugins_dir = tmp.path().join("plugins");
+        let data_dir = tmp.path().join("data");
+        let src_v2 = tmp.path().join("src-v2");
+        let installed_dir = plugins_dir.join("provider-zenmux");
+        std::fs::create_dir_all(installed_dir.join("data")).expect("mkdir old");
+        std::fs::write(installed_dir.join("data/keep.txt"), "user-data").expect("user data");
+
+        let write_pkg = |dir: &Path, version: &str| {
+            std::fs::create_dir_all(dir).expect("mkdir");
+            std::fs::write(
+                dir.join("plugin.toml"),
+                format!(
+                    r#"
+schema_version = 1
+id = "provider-zenmux"
+name = "ZenMux"
+version = "{version}"
+abi_version = "1.0"
+kind = "wasm"
+activation = "lazy"
+repository = "{OFFICIAL_REPOSITORY}"
+description = "zenmux fixture"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#
+                ),
+            )
+            .expect("write toml");
+            std::fs::write(dir.join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("write wasm");
+        };
+
+        // Legacy 0.1.0 installed without plugin-state/provider-zenmux.json
+        write_pkg(&installed_dir, "0.1.0");
+        assert!(InstallState::load(&data_dir, "provider-zenmux").is_none());
+
+        // Pack 1.0.2 and stage -> apply -> rollback
+        write_pkg(&src_v2, "1.0.2");
+        let (archive, pkg_sha) = package::pack(&src_v2).expect("pack v2");
+        let mut entry = provider_entry("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY);
+        entry.sha256 = pkg_sha;
+        let old_manifest = Manifest::parse(
+            &std::fs::read_to_string(installed_dir.join("plugin.toml")).expect("read old"),
+        )
+        .expect("parse old");
+        let old_sha = digest_dir(&installed_dir, &old_manifest).expect("old digest");
+        let src = Sources::default().sources[0].clone();
+        let staged = stage_archive(
+            &archive,
+            &entry,
+            &src,
+            &plugins_dir,
+            Some((&old_manifest, old_sha.as_str())),
+            &HostPolicy::default(),
+        )
+        .expect("stage archive");
+        assert_eq!(staged.diff.from_version.as_deref(), Some("0.1.0"));
+        assert_eq!(staged.diff.to_version, "1.0.2");
+        assert_eq!(
+            staged.diff.old_combined_sha256.as_deref(),
+            Some(old_sha.as_str())
+        );
+
+        let prev = apply(
+            &plugins_dir,
+            &data_dir,
+            &staged,
+            &staged.diff.new_combined_sha256,
+        )
+        .expect("apply");
+        assert!(prev.is_none());
+        assert!(InstallState::load(&data_dir, "provider-zenmux").is_some());
+
+        let (rolled_ver, rolled_state) =
+            rollback(&plugins_dir, &data_dir, "provider-zenmux").expect("rollback");
+        assert_eq!(rolled_ver, "0.1.0");
+        assert!(rolled_state.is_none());
+        assert!(
+            InstallState::load(&data_dir, "provider-zenmux").is_none(),
+            "rolling back a legacy install must remove the new version's plugin-state file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(installed_dir.join("data/keep.txt")).expect("keep data"),
+            "user-data"
+        );
     }
 }
