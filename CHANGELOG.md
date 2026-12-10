@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-10
+
 - **12 套主题、10 种强调色、7 套字体方案与按需开源字体下载**：主题预设从 6 套扩展至 12 套（新增暖纸书卷、暮咖暖黑、北欧冰蓝、午夜深蓝、晚霞渐变与樱雾渐变，渐变主题保留当前明暗极性），强调色扩展至 10 种（160 组配色全量通过 WCAG AA 校验）；新增 7 套精选字体方案（5 套系统预装组合 + `Inter`/`JetBrains Mono`/`LXGW WenKai` 等按需下载的 SIL OFL 开源字体，实时检测本机已装字体并热加载至 `~/.zenpie/data/fonts/`，无需重启）；顶栏 `已更新到 vX.Y.Z` 提示在 8 秒后或点击后自动收起，不覆盖新版本下载/重启提示。
 - **插件安全自动更新、旧版 `0.x -> 1.0.x` 更新识别与详情抽屉换行**：严格遵循 ADR-0013 来源绑定与 Stage 0 权限审查，支持仅依赖 `plugin.toml` 的 `repository` 字段识别缺失 `plugin-state/<id>.json` 的旧版插件更新（`0.x -> 1.0.x`）并升级更新摘要缓存至 v2；新增「自动更新安全插件」开关与一键安全更新，无权限扩张且非 `rust-dylib` 升级时直接应用，权限扩张或新装插件仍强制弹窗确认；修复插件详情抽屉 `DeclNode::KeyValue` 长文本横向溢出裁剪。
 - **ZenMux 管理密钥配额提示、百余模型无截断滚动与路由二级导航**：修复 `GET /api/v1/providers/quota?configured_only=true` 在仅配置主推理池时隐藏独立管理密钥池提示的问题（兼容声明式 `quota_pool` 与旧版错误提示池名提取），用量页按 `(plugin_id, quota_pool)` 去重展示；系统性修复 Taffy Flexbox 下的滚动折叠并移除路由候选/别名与模型列表的硬编码截断，支持 100+ 供应商模型流畅滚动；重构「路由与限制」为内部二级左侧导航栏，区分自定义路线与默认折叠的自动同步路线。
@@ -93,7 +95,7 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.6...HEAD
 [0.4.4]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...v0.4.4
 [0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
@@ -104,3 +106,4 @@
 [0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0
 [0.4.3]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...v0.4.3
 [0.4.5]: https://github.com/ZenAppDev/zenpie/compare/v0.4.4...v0.4.5
+[0.4.6]: https://github.com/ZenAppDev/zenpie/compare/v0.4.5...v0.4.6
