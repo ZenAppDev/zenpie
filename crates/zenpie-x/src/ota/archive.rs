@@ -9,9 +9,10 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use crate::archive::{
-    ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, copy_limited_with_sha256,
-    extract_tar_gz_with, validate_dir_path, validate_relative_path,
+    ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, extract_tar_gz_with,
 };
+#[cfg(any(windows, test))]
+use crate::archive::{copy_limited_with_sha256, validate_dir_path, validate_relative_path};
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError};
 
@@ -97,6 +98,7 @@ fn map_archive_error(err: ArchiveError) -> OtaError {
 }
 
 /// 校验归档条目路径安全，并返回末级文件名（用于白名单匹配）。
+#[cfg(any(windows, test))]
 fn validate_entry_path(raw: &str) -> Result<String, OtaError> {
     let rel = validate_relative_path(raw).map_err(map_archive_error)?;
     rel.file_name()
@@ -120,7 +122,16 @@ pub fn extract_verified_binaries(
         .map_err(|e| OtaError::Io(format!("{}: {e}", dest_dir.display())))?;
 
     let mut extracted = if is_zip {
-        extract_zip(archive_path, &expected_set, dest_dir, max_binary_bytes)?
+        #[cfg(any(windows, test))]
+        {
+            extract_zip(archive_path, &expected_set, dest_dir, max_binary_bytes)?
+        }
+        #[cfg(not(any(windows, test)))]
+        {
+            return Err(OtaError::UnsafeArchive(
+                "当前平台仅支持 .tar.gz 更新归档".into(),
+            ));
+        }
     } else {
         extract_tar_gz(archive_path, &expected_set, dest_dir, max_binary_bytes)?
     };
@@ -201,6 +212,7 @@ fn extract_tar_gz(
         .collect()
 }
 
+#[cfg(any(windows, test))]
 fn extract_zip(
     archive_path: &Path,
     expected: &BTreeSet<&str>,
@@ -250,10 +262,4 @@ fn extract_zip(
         });
     }
     Ok(out)
-}
-
-/// 辅助：检查读取并哈希内存字节（仅用于内部校验与测试）。
-#[cfg(test)]
-pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
-    crate::crypto::sha256_hex(bytes)
 }

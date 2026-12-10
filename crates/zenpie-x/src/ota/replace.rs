@@ -736,7 +736,10 @@ pub(crate) fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
 
 /// Windows 上清除只读文件属性（Unix 上为空操作，绝不放宽 `o+w` 权限位）。
 #[cfg(windows)]
-#[allow(clippy::permissions_set_readonly_false)]
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows-only FILE_ATTRIBUTE_READONLY clear; Unix branch is a no-op"
+)]
 fn clear_windows_readonly(path: &Path) {
     if let Ok(meta) = fs::metadata(path) {
         let mut perms = meta.permissions();
@@ -750,19 +753,18 @@ fn clear_windows_readonly(path: &Path) {
 #[cfg(not(windows))]
 fn clear_windows_readonly(_path: &Path) {}
 
-pub(crate) fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
+fn remove_file_backoff(path: &Path, max_retries: u32, delay_ms: u64) -> io::Result<()> {
     let mut last_err = None;
     for attempt in 0..=max_retries {
         match fs::remove_file(path) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) if is_retryable_windows_lock(&e) && attempt < max_retries => {
-                // Windows 上只读属性也会触发 PermissionDenied，首次重试前先清只读标记
                 if attempt == 0 {
                     clear_windows_readonly(path);
                 }
                 last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(delay_ms));
             }
             Err(e) => return Err(e),
         }
@@ -770,21 +772,13 @@ pub(crate) fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Resul
     Err(last_err.unwrap_or_else(|| io::Error::other("删除重试耗尽")))
 }
 
+pub(crate) fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
+    remove_file_backoff(path, max_retries, 200)
+}
+
 /// 启动期短促重试删除（最多 250ms），覆盖刚完成重启拉起、正处于最后退出收尾的 Windows helper。
 pub(crate) fn remove_file_brief_retry(path: &Path) {
-    for attempt in 0..=BRIEF_CLEANUP_RETRIES {
-        match fs::remove_file(path) {
-            Ok(()) => return,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(e) if is_retryable_windows_lock(&e) && attempt < BRIEF_CLEANUP_RETRIES => {
-                if attempt == 0 {
-                    clear_windows_readonly(path);
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(_) => return,
-        }
-    }
+    let _ = remove_file_backoff(path, BRIEF_CLEANUP_RETRIES, 50);
 }
 
 fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {

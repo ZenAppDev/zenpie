@@ -1,7 +1,12 @@
-use std::fs::OpenOptions;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use crate::crypto::sha256_hex as sha256_bytes;
 
 use super::*;
-use archive::{extract_verified_binaries, parse_checksum_sidecar, sha256_bytes};
+use archive::{extract_verified_binaries, parse_checksum_sidecar};
 use replace::{
     apply_manifest_atomic, lock_path_for, parse_apply_args, render_unix_script, shell_quote,
 };

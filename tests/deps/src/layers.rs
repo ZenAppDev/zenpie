@@ -78,7 +78,7 @@ pub const LAYERS: &[Layer] = &[
     Layer {
         name: "zenpie-client",
         role: "管理 API 客户端",
-        allows: &["zenpie-api"],
+        allows: &["zenpie-api", "zenpie-x"],
     },
     // ---------- L3 外壳与进程 ----------
     Layer {
