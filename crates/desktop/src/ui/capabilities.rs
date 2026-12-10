@@ -4,32 +4,33 @@
 //! - 86px 实材质 `PageHead`：分子 24px Geist Pixel Square 读数 + 11px `ink-3` 分母/单位（`/ N 已启用`），
 //!   两组键值（`接管的 Agent X / Y`、`待写入 N 处`），右侧 4 档无计数下划线分段（`全部` / `MCP` / `联网搜索` / `Skills`）
 //!   与紧凑 24px `FilterInput`；
-//! - 页头正下方 44px 无边框行内导入条（`ZpInputVariant::Inline` + `添加服务` 小按钮 + 底部 1px `line` 发丝线）；
-//! - 分组列表（`MCP` / `联网搜索` / `Skills`）：30px 分组头 + 56px `ListRow`，左侧采用 LobeHub 单色 SVG 图标，
-//!   副标题展示真实命令 / URL / 紧凑相对技能路径，名称右侧为无框单色 SVG `AgentStrip`（抽屉打开时仍可见），
-//!   行尾右对齐 `常驻` / `按需` 与延迟读数（1.4s `event_lit_intensity()` 平滑褪色）；
-//! - 原生桌面多选：单击、`⌘+单击`、`Shift+单击`、方向键 `↑↓`、`Enter` 开抽屉、`Esc` 关抽屉；
-//! - 468px 右侧动画 `DetailDrawer`（无遮罩，列表保持可点，原地淡入切换，180ms 退场）：
-//!   - 单选态：顶部横向 `cp-meta` 条（类型 | 延迟 + 测活 | 加载方式 `常驻`/`按需` 切换）、可点击 36px Agent 行
-//!     （无框单色 SVG + 悬停显现 `分配`/`移除`）、独立 `写入位置`（精准配置文件与 JSON/TOML 键路径 + `预览 Diff`）、
+//! - 页头正下方 44px `bench` 底无边框行内导入条（统一单条底部 `line` 发丝线 + `添加服务` 小按钮；反馈通过非挤动悬浮药丸呈递）；
+//! - 虚拟化分组列表（`v_virtual_list` + `Scrollbar::vertical`，`MCP` / `联网搜索` / `Skills`）：32px 分组头 + 56px `ListRow`，
+//!   左侧采用 LobeHub / Simple Icons 单色 SVG 图标，副标题展示真实命令 / URL / 紧凑相对技能路径，
+//!   名称右侧为无框单色 SVG `AgentStrip`（抽屉打开时仍可见），行尾右对齐 `常驻` / `按需` 与紧凑延迟读数；
+//! - 原生桌面多选：单击、`⌘+单击`、`Shift+单击`、方向键 `↑↓`、`Enter` 开抽屉、`Esc` 或点击列表下方兄弟空白区关抽屉；
+//! - 468px 右侧动画 `DetailDrawer`（由 `gpui_kit::base::Presence` 驱动可打断进出场，静止零后台计时器，无遮罩列表保持可点）：
+//!   - 单选态：顶部横向 3 列 `cp-meta`（24px 等高对齐：类型 | 延迟 + 测试连通 | 加载方式 `常驻`/`按需` 切换）、可点击 36px Agent 行
+//!     （无框单色 SVG + 预留 6×6px 透明状态槽 + 悬停显现 `分配`/`移除`）、独立 `写入位置`（智能中部截断路径/尾键 + 固定 76px `已写入`/`预览变更` 槽位）、
 //!     内凹 `bench` 底栏固定宽度二次确认 `移除服务`（未武装为幽灵按钮，武装后切换 `err-soft`）；
-//!   - 多选批量态（`Interaction Convention #2` 绝不预选）：副标题列出实际选中工具名、可点击 36px Agent 行
+//!   - 多选批量态（`Interaction Convention #2` 绝不预选）：副标题以顿号列出实际选中工具名、可点击 36px Agent 行
 //!     （无框单色 SVG + 等宽 `2 / 4` + 悬停显现 `全部分配`/`全部移除`），明确列出全部跳过原因。
 
 use std::collections::HashMap;
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::Instant;
 
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::base::{Presence, Transition};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Sizable as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, actions,
-    div, px, svg,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Render, ScrollStrategy,
+    SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window, actions,
+    div, px, size, svg,
 };
 use zenpie_api::McpServerInfo;
 use zenpie_decl::LoadMode;
@@ -41,15 +42,15 @@ use crate::matrix::{Capability, MatrixRow, PEER_PREFIX, SEARCH_TOOLS};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    AgentStrip, DetailDrawer, FilterInput, ListRow, PageHead, PageHeadKv, SegmentItem,
-    SegmentedUnderline, StatusTone, ZpButton, ZpButtonVariant, ZpInput,
+    AgentStrip, DetailDrawer, FilterInput, ListRow, OverflowTooltipText, PageHead, PageHeadKv,
+    SegmentItem, SegmentedUnderline, StatusTone, ZpButton, ZpButtonVariant, compact_latency_ms,
+    smart_truncate_path,
 };
-use crate::ui::state::{
-    DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS, SystemSection,
-};
+use crate::ui::state::{DangerAction, DesktopModel, DesktopStore, SystemSection};
 
 const CAPABILITIES_KEY_CONTEXT: &str = "ZenPieCapabilities";
-const LIVE_FADE_TICK_MS: u64 = 33;
+const GROUP_HEADER_HEIGHT_PX: f32 = 32.0;
+const LIST_BLANK_TAIL_HEIGHT_PX: f32 = 32.0;
 
 actions!(
     zenpie_capabilities,
@@ -169,10 +170,33 @@ impl CapabilityFilter {
     }
 }
 
+#[cfg(test)]
+fn register_test_target<E: gpui_kit::test::TestSupportExt + IntoElement>(
+    el: E,
+) -> gpui_kit::AnyElement {
+    el.test_support().into_any_element()
+}
+
+#[cfg(not(test))]
+#[inline]
+fn register_test_target<E: IntoElement>(el: E) -> gpui_kit::AnyElement {
+    el.into_any_element()
+}
+
 #[derive(Debug, Clone)]
 enum DrawerSnapshot {
     Single(MatrixRow),
     Batch,
+}
+
+#[derive(Debug, Clone)]
+enum CapListItem {
+    GroupHeader {
+        group: CapabilityGroup,
+        count: usize,
+    },
+    Row(MatrixRow),
+    BlankTail,
 }
 
 /// 能力页主视图（观察 `Entity<DesktopStore>`，与工作台共享同一份分配真源）。
@@ -184,11 +208,8 @@ pub struct CapabilitiesView {
     intake_feedback: Option<(SharedString, StatusTone)>,
     load_mode_overrides: HashMap<String, LoadMode>,
     lit_started_at: HashMap<String, Instant>,
-    live_fade_task: Option<Task<()>>,
-    was_drawer_open: bool,
     last_drawer_snapshot: Option<DrawerSnapshot>,
-    closing_drawer: Option<DrawerSnapshot>,
-    drawer_close_task: Option<Task<()>>,
+    list_scroll_handle: VirtualListScrollHandle,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -239,7 +260,6 @@ impl CapabilitiesView {
             },
         );
 
-        let initial_open = store.read(cx).model().capabilities_drawer_open;
         let initial_snapshot = current_drawer_snapshot(store.read(cx).model());
 
         let mut view = Self {
@@ -250,11 +270,8 @@ impl CapabilitiesView {
             intake_feedback: None,
             load_mode_overrides: HashMap::new(),
             lit_started_at: HashMap::new(),
-            live_fade_task: None,
-            was_drawer_open: initial_open,
             last_drawer_snapshot: initial_snapshot,
-            closing_drawer: None,
-            drawer_close_task: None,
+            list_scroll_handle: VirtualListScrollHandle::new(),
             focus_handle,
             _subscriptions: vec![store_sub, search_sub, intake_sub],
         };
@@ -322,15 +339,19 @@ impl CapabilitiesView {
                     SharedString::from(format!("已识别：{}{suffix}", names.join("、"))),
                     StatusTone::Live,
                 ));
-                self.lit_started_at
-                    .insert("intake:ok".to_string(), Instant::now());
-                self.ensure_live_fade_loop(cx);
                 cx.notify();
             }
             Err(err) => {
                 self.intake_feedback = Some((SharedString::from(err), StatusTone::Err));
                 cx.notify();
             }
+        }
+    }
+
+    /// 主动关闭行内导入反馈悬浮提示。
+    pub fn clear_intake_feedback(&mut self, cx: &mut Context<Self>) {
+        if self.intake_feedback.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -348,13 +369,12 @@ impl CapabilitiesView {
         cx.notify();
     }
 
-    /// 触发指定 MCP 服务的连通性测活，并立即启动 1.4s `live` 平滑褪色循环。
+    /// 触发指定 MCP 服务的连通性测试，并记录 1.4s `live` 褪色起点（由渲染帧驱动，无后台轮询计时器）。
     pub fn trigger_mcp_test(&mut self, server_id: &str, cx: &mut Context<Self>) {
         self.lit_started_at
             .insert(format!("mcp:{server_id}"), Instant::now());
         self.store
             .update(cx, |s, cx| s.test_mcp_server(server_id, cx));
-        self.ensure_live_fade_loop(cx);
         cx.notify();
     }
 
@@ -386,11 +406,31 @@ impl CapabilitiesView {
             .collect()
     }
 
-    /// 使用方向键按当前显示顺序移动选择（仅移动选择，不主动打开抽屉）。
+    /// 使用方向键按当前显示顺序移动选择（仅移动选择，不主动打开抽屉），并自动滚动目标行入视野。
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) -> Option<String> {
-        let visible = self.visible_ids(cx);
-        self.store
-            .update(cx, |s, cx| s.move_selection(delta, &visible, cx))
+        let query = self.search_input.read(cx).value();
+        let groups = {
+            let model = self.store.read(cx).model();
+            let filtered = filter_capability_rows(model, self.filter, query.as_ref());
+            grouped_capability_rows(&filtered)
+        };
+        let visible: Vec<String> = groups
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
+            .collect();
+        let moved = self
+            .store
+            .update(cx, |s, cx| s.move_selection(delta, &visible, cx));
+        if let Some(ref target_id) = moved {
+            let flat = flatten_capability_items(&groups);
+            if let Some(ix) = flat.iter().position(
+                |item| matches!(item, CapListItem::Row(row) if row.assignment.id == *target_id),
+            ) {
+                self.list_scroll_handle
+                    .scroll_to_item(ix, ScrollStrategy::Top);
+            }
+        }
+        moved
     }
 
     /// 打开能力详情 / 批量抽屉（回车触发）。
@@ -399,7 +439,7 @@ impl CapabilitiesView {
             .update(cx, |s, cx| s.open_capabilities_drawer(cx));
     }
 
-    /// 关闭能力详情 / 批量抽屉并归还焦点。
+    /// 按 `Topmost First` 响应 `Esc`（优先解除二次确认，否则关闭抽屉并归还焦点）。
     pub fn close_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handled = self.store.update(cx, |s, cx| s.handle_escape(cx));
         if handled {
@@ -407,14 +447,18 @@ impl CapabilitiesView {
         }
     }
 
+    /// 直接关闭能力详情 / 批量抽屉并归还焦点（用于点击空白区与抽屉关闭按钮）。
+    pub fn close_drawer_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_open = self.store.read(cx).model().capabilities_drawer_open;
+        if is_open {
+            self.store
+                .update(cx, |s, cx| s.close_capabilities_drawer(cx));
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
     /// 计算指定事件键当前的 1.4s 褪色强度（`1.0` 刚亮起 → `0.0` 褪回中性色）。
     pub fn event_lit_intensity_for(&self, model: &DesktopModel, key: &str) -> f32 {
-        if key == "intake:ok" {
-            return self
-                .lit_started_at
-                .get(key)
-                .map_or(0.0, |started| local_instant_intensity(*started));
-        }
         if !model.is_demo() {
             return model.event_lit_intensity(key, model.now_ms());
         }
@@ -433,34 +477,9 @@ impl CapabilitiesView {
                 current_drawer_snapshot(model),
             )
         };
-
-        if is_open {
-            self.closing_drawer = None;
-            self.drawer_close_task = None;
-            if snapshot.is_some() {
-                self.last_drawer_snapshot = snapshot;
-            }
-        } else if self.was_drawer_open {
-            if !cx.reduce_motion()
-                && let Some(prev) = self.last_drawer_snapshot.clone()
-            {
-                let exit_dur = zp_tokens(cx).motion.drawer_exit;
-                self.closing_drawer = Some(prev);
-                self.drawer_close_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-                    cx.background_executor().timer(exit_dur).await;
-                    let _ = this.update(cx, |view, cx| {
-                        view.closing_drawer = None;
-                        view.drawer_close_task = None;
-                        cx.notify();
-                    });
-                }));
-            } else {
-                self.closing_drawer = None;
-                self.drawer_close_task = None;
-            }
+        if is_open && snapshot.is_some() {
+            self.last_drawer_snapshot = snapshot;
         }
-        self.was_drawer_open = is_open;
-
         self.sync_lit_events(store, cx);
     }
 
@@ -480,17 +499,10 @@ impl CapabilitiesView {
         for key in lit_keys {
             self.lit_started_at.entry(key).or_insert(now_instant);
         }
-
-        if self.has_any_active_lit(cx) {
-            self.ensure_live_fade_loop(cx);
-        }
     }
 
     fn has_any_active_lit(&self, cx: &App) -> bool {
         let model = self.store.read(cx).model();
-        if self.event_lit_intensity_for(model, "intake:ok") > 0.0 {
-            return true;
-        }
         model
             .mcp_servers()
             .iter()
@@ -498,49 +510,19 @@ impl CapabilitiesView {
     }
 
     fn prune_finished_lit(&mut self, cx: &App) {
-        let model = self.store.read(cx).model();
-        let expired: Vec<String> = self
-            .lit_started_at
-            .keys()
-            .filter(|k| self.event_lit_intensity_for(model, k) <= 0.0)
-            .cloned()
-            .collect();
-        for key in expired {
-            self.lit_started_at.remove(&key);
-        }
-    }
-
-    fn ensure_live_fade_loop(&mut self, cx: &mut Context<Self>) {
-        if self.live_fade_task.is_some() || !self.has_any_active_lit(cx) {
+        if self.lit_started_at.is_empty() {
             return;
         }
-        let step_ms = if cx.reduce_motion() {
-            EVENT_LIT_DURATION_MS + 16
+        let model = self.store.read(cx).model();
+        let now_ms = model.now_ms();
+        if model.is_demo() {
+            // 演示模式下模型时钟静止：保留已褪完的本地起始时间戳以维持 0.0，仅清理已移除的服务键
+            self.lit_started_at
+                .retain(|key, _| model.is_event_lit(key, now_ms));
         } else {
-            LIVE_FADE_TICK_MS
-        };
-        self.live_fade_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(step_ms))
-                    .await;
-                let keep_going = this
-                    .update(cx, |view, cx| {
-                        view.prune_finished_lit(cx);
-                        cx.notify();
-                        if view.has_any_active_lit(cx) {
-                            true
-                        } else {
-                            view.live_fade_task = None;
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
+            self.lit_started_at
+                .retain(|key, _| model.event_lit_intensity(key, now_ms) > 0.0);
+        }
     }
 
     // ---------------------------------------------------------------- 1. PageHead (86px)
@@ -602,74 +584,104 @@ impl CapabilitiesView {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let model = self.store.read(cx).model();
-        let intake_lit = self.event_lit_intensity_for(model, "intake:ok");
-
-        let feedback_el = self.intake_feedback.as_ref().map(|(msg, tone)| {
-            let fg = match tone {
-                StatusTone::Err => c.err_fg,
-                StatusTone::Warn => c.warn_fg,
-                StatusTone::Live => {
-                    let alpha = ease_out_cubic(intake_lit);
-                    if alpha > 0.01 {
-                        c.ink_3.blend(c.live_fg.opacity(alpha))
-                    } else {
-                        c.ink_3
-                    }
-                }
-                StatusTone::Neutral => c.ink_3,
-            };
-            let tip = msg.clone();
-            div()
-                .id("capabilities-intake-feedback")
-                .max_w(px_to_rems(280.0))
-                .truncate()
-                .text_color(fg)
-                .zp_text(tokens.typography.label, &fonts)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(msg.clone())
-        });
 
         h_flex()
             .id("capabilities-intake-bar")
             .w_full()
             .h(tokens.height.topbar)
             .flex_shrink_0()
-            .bg(c.slab)
+            .px(tokens.spacing.xl)
+            .bg(c.bench)
+            .border_b_1()
+            .border_color(c.line)
             .items_center()
-            // 左侧 8px 补齐 ZpInput::inline 内置 16px 内边距，使文字严格对齐全局 24px 边距线
-            .child(
+            .gap(tokens.spacing.sm)
+            .child(register_test_target(
                 div()
-                    .w(tokens.spacing.sm)
-                    .h_full()
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(c.line),
-            )
-            .child(div().flex_1().min_w_0().child(
-                ZpInput::inline("capabilities-intake-input", &self.intake_input).prefix_icon(None),
+                    .id("capabilities-intake-input-wrap")
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(c.ink)
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child(Input::new(&self.intake_input).xsmall().appearance(false)),
             ))
-            .child(
-                h_flex()
-                    .h_full()
+            .child(register_test_target(
+                div()
+                    .id("capabilities-intake-submit-wrap")
                     .flex_shrink_0()
-                    .pr(tokens.spacing.xl)
-                    .bg(c.slab)
-                    .border_b_1()
-                    .border_color(c.line)
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .when_some(feedback_el, |this, el| this.child(el))
                     .child(
                         ZpButton::new("capabilities-intake-submit")
                             .primary()
                             .small()
                             .label("添加服务")
                             .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.submit_intake(window, cx);
                             })),
                     ),
-            )
+            ))
+    }
+
+    fn render_intake_feedback_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let (msg, tone) = self.intake_feedback.as_ref()?;
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let (dot_color, text_color, border_color) = match tone {
+            StatusTone::Err => (Some(c.err), c.err_fg, c.err_line),
+            StatusTone::Warn => (Some(c.warn), c.warn_fg, c.warn_line),
+            StatusTone::Live => (Some(c.live), c.live_fg, c.line_strong),
+            StatusTone::Neutral => (None, c.ink_2, c.line_strong),
+        };
+
+        Some(register_test_target(
+            h_flex()
+                .id("capabilities-intake-feedback")
+                .absolute()
+                .top(tokens.height.page_head + tokens.height.topbar + tokens.spacing.xs)
+                .right(tokens.spacing.xl)
+                .max_w(px_to_rems(420.0))
+                .h(tokens.height.control)
+                .px(tokens.spacing.md)
+                .rounded(tokens.radius.md)
+                .bg(c.slab)
+                .border_1()
+                .border_color(border_color)
+                .shadow(tokens.shadow.overlay_shadows())
+                .items_center()
+                .gap(tokens.spacing.sm)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.clear_intake_feedback(cx);
+                }))
+                .when_some(dot_color, |this, dc| {
+                    this.child(
+                        div()
+                            .size(tokens.layout.status_dot_size)
+                            .flex_shrink_0()
+                            .rounded(tokens.radius.full)
+                            .bg(dc),
+                    )
+                })
+                .child(
+                    OverflowTooltipText::new("capabilities-intake-feedback-text", msg.clone())
+                        .role(tokens.typography.control)
+                        .color(text_color)
+                        .flex_1(),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("关闭"),
+                ),
+        ))
     }
 
     // ---------------------------------------------------------------- 3. Grouped List & Rows
@@ -684,30 +696,32 @@ impl CapabilitiesView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        h_flex()
-            .id(SharedString::from(format!("cap-group-{}", group.id())))
-            .w_full()
-            .h(px_to_rems(30.0))
-            .flex_shrink_0()
-            .px(tokens.spacing.xl)
-            .bg(c.bench)
-            .border_b_1()
-            .border_color(c.line)
-            .items_center()
-            .gap(tokens.spacing.sm)
-            .child(
-                div()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child(group.label()),
-            )
-            .child(
-                div()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .zp_tabular_nums()
-                    .child(count.to_string()),
-            )
+        register_test_target(
+            h_flex()
+                .id(SharedString::from(format!("cap-group-{}", group.id())))
+                .w_full()
+                .h(px_to_rems(GROUP_HEADER_HEIGHT_PX))
+                .flex_shrink_0()
+                .px(tokens.spacing.xl)
+                .bg(c.bench)
+                .border_b_1()
+                .border_color(c.line)
+                .items_center()
+                .gap(tokens.spacing.sm)
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child(group.label()),
+                )
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .zp_tabular_nums()
+                        .child(count.to_string()),
+                ),
+        )
     }
 
     fn render_list_row(
@@ -715,7 +729,7 @@ impl CapabilitiesView {
         row: &MatrixRow,
         visible_order: &[String],
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui_kit::AnyElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
@@ -762,7 +776,7 @@ impl CapabilitiesView {
                 },
             ));
 
-        // 行尾：固定列宽加载方式（常驻 / 按需）+ 延迟读数（1.4s 平滑褪色）
+        // 行尾：固定列宽加载方式（常驻 / 按需）+ 紧凑延迟读数（固定左侧圆点预留位，零横向挤动，永不截断数字）
         let load_mode_text = load_mode_short_label(self.effective_load_mode(row));
         let test_result = if capability == Capability::Mcp {
             model.mcp_test_result(&tool_id)
@@ -781,64 +795,102 @@ impl CapabilitiesView {
         };
         let lit_alpha = ease_out_cubic(lit_intensity);
 
-        let latency_slot = h_flex()
-            .w(px_to_rems(64.0))
-            .flex_shrink_0()
-            .items_center()
-            .justify_end()
-            .gap(tokens.spacing.xs)
-            .map(|slot| {
-                if let Some(res) = test_result {
-                    if res.ok {
-                        let fg = if lit_alpha > 0.01 {
-                            c.ink_3.blend(c.live_fg.opacity(lit_alpha))
-                        } else {
-                            c.ink_3
-                        };
-                        slot.when(lit_alpha > 0.01, |el| {
-                            el.child(
+        let latency_slot = {
+            let base = h_flex()
+                .w(px_to_rems(68.0))
+                .flex_shrink_0()
+                .items_baseline()
+                .justify_end();
+            if let Some(res) = test_result {
+                if res.ok {
+                    let fg = if lit_alpha > 0.01 {
+                        c.ink_3.blend(c.live_fg.opacity(lit_alpha))
+                    } else {
+                        c.ink_3
+                    };
+                    let formatted =
+                        compact_latency_ms(u32::try_from(res.latency_ms).unwrap_or(u32::MAX));
+                    base.child(
+                        div()
+                            .relative()
+                            .pl(px(9.0))
+                            .flex_shrink_0()
+                            .child(
                                 div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(6.0))
                                     .size(tokens.layout.status_dot_size)
                                     .rounded(tokens.radius.full)
-                                    .bg(c.live.opacity(lit_alpha)),
+                                    .bg(c.live)
+                                    .opacity(lit_alpha),
                             )
-                        })
-                        .child(
-                            div()
-                                .text_color(fg)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("{}ms", res.latency_ms)),
-                        )
-                    } else {
-                        slot.child(
-                            div()
-                                .size(tokens.layout.status_dot_size)
-                                .rounded(tokens.radius.full)
-                                .bg(c.err),
-                        )
-                        .child(
-                            div()
-                                .text_color(c.err_fg)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("失败"),
-                        )
-                    }
-                } else if let Some(ms) = trace_latency {
-                    slot.child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.mono, &fonts)
-                            .zp_tabular_nums()
-                            .child(format!("{ms}ms")),
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(fg)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(formatted),
+                            ),
                     )
                 } else {
-                    slot
+                    base.child(
+                        div()
+                            .relative()
+                            .pl(px(9.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(5.0))
+                                    .size(tokens.layout.status_dot_size)
+                                    .rounded(tokens.radius.full)
+                                    .bg(c.err),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(c.err_fg)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child("失败"),
+                            ),
+                    )
                 }
-            });
+            } else if let Some(ms) = trace_latency {
+                let formatted = compact_latency_ms(u32::try_from(ms).unwrap_or(u32::MAX));
+                base.child(
+                    div()
+                        .relative()
+                        .pl(px(9.0))
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(6.0))
+                                .size(tokens.layout.status_dot_size)
+                                .rounded(tokens.radius.full)
+                                .bg(c.live)
+                                .opacity(0.0),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
+                                .child(formatted),
+                        ),
+                )
+            } else {
+                base
+            }
+        };
 
         let trailing = h_flex()
-            .items_center()
+            .items_baseline()
             .gap(tokens.spacing.lg)
             .child(
                 div()
@@ -852,13 +904,15 @@ impl CapabilitiesView {
             )
             .child(latency_slot);
 
-        let row_id = SharedString::from(format!("cap-row-{}-{}", capability.slot(), tool_id));
+        let row_test_id = SharedString::from(format!("cap-row-{}-{}", capability.slot(), tool_id));
+        let list_row_id =
+            SharedString::from(format!("cap-list-row-{}-{}", capability.slot(), tool_id));
         let click_tool_id = tool_id;
         let visible_for_click = visible_order.to_vec();
         let store_for_row = self.store.clone();
         let focus_for_row = self.focus_handle.clone();
 
-        ListRow::new(row_id, display_name)
+        let list_row = ListRow::new(list_row_id, display_name)
             .subtitle(subtitle)
             .leading_icon_path(icon_path)
             .selected(is_selected)
@@ -866,6 +920,7 @@ impl CapabilitiesView {
             .middle(agent_strip)
             .trailing(trailing)
             .on_click(move |ev, window, cx| {
+                cx.stop_propagation();
                 window.focus(&focus_for_row, cx);
                 let mods = ev.modifiers();
                 store_for_row.update(cx, |s, cx| {
@@ -877,7 +932,15 @@ impl CapabilitiesView {
                         s.click_capability_row(&click_tool_id, cx);
                     }
                 });
-            })
+            });
+
+        register_test_target(
+            div()
+                .id(row_test_id)
+                .w_full()
+                .h(tokens.height.list_row)
+                .child(list_row),
+        )
     }
 
     fn render_empty_state(&self, has_any_rows: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -906,6 +969,9 @@ impl CapabilitiesView {
                 .items_center()
                 .justify_center()
                 .gap(tokens.spacing.md)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_drawer_direct(window, cx);
+                }))
                 .child(
                     div()
                         .text_color(c.ink_2)
@@ -922,6 +988,7 @@ impl CapabilitiesView {
                     ZpButton::new("capabilities-clear-filter")
                         .label("清除筛选")
                         .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
                             this.clear_filters(window, cx);
                         })),
                 )
@@ -936,6 +1003,9 @@ impl CapabilitiesView {
                 .items_center()
                 .justify_center()
                 .gap(tokens.spacing.md)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_drawer_direct(window, cx);
+                }))
                 .child(
                     div()
                         .text_color(c.ink_2)
@@ -946,14 +1016,13 @@ impl CapabilitiesView {
                     div()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child(
-                            "新增能力默认对已有 Agent 不可见，可在上方粘贴配置或前往插件中枢接入",
-                        ),
+                        .child("新增能力默认不自动分配，可在上方粘贴配置或通过插件添加"),
                 )
                 .child(
                     ZpButton::new("capabilities-open-plugins")
-                        .label("管理内置中枢与插件")
+                        .label("管理插件")
                         .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
                             store_for_plugins.update(cx, |s, cx| {
                                 s.open_system_drawer(SystemSection::Plugins, cx);
                             });
@@ -997,7 +1066,7 @@ impl CapabilitiesView {
         let lit_alpha = ease_out_cubic(lit_intensity);
         let load_mode = self.effective_load_mode(row);
 
-        // ---- A. 横向 cp-meta 条（类型 | 延迟 + 测活 | 加载方式: 常驻/按需） ----
+        // ---- A. 横向 cp-meta 条（统一 24px 值行对齐：类型 | 延迟 + 测试连通 | 加载方式: 常驻/按需） ----
         let type_col = v_flex()
             .gap(tokens.spacing.xs)
             .child(
@@ -1007,10 +1076,12 @@ impl CapabilitiesView {
                     .child("类型"),
             )
             .child(
-                div()
-                    .text_color(c.ink)
-                    .zp_text(tokens.typography.control, &fonts)
-                    .child(capability_group(row).label()),
+                h_flex().h(px_to_rems(24.0)).items_center().child(
+                    div()
+                        .text_color(c.ink)
+                        .zp_text(tokens.typography.control, &fonts)
+                        .child(capability_group(row).label()),
+                ),
             );
 
         let latency_col = if capability == Capability::Mcp {
@@ -1021,11 +1092,19 @@ impl CapabilitiesView {
                     } else {
                         c.ink
                     };
-                    (format!("{}ms", res.latency_ms), fg, false)
+                    (
+                        compact_latency_ms(u32::try_from(res.latency_ms).unwrap_or(u32::MAX)),
+                        fg,
+                        false,
+                    )
                 }
                 Some(_) => ("失败".to_string(), c.err_fg, true),
                 None => match trace_latency {
-                    Some(ms) => (format!("{ms}ms"), c.ink_2, false),
+                    Some(ms) => (
+                        compact_latency_ms(u32::try_from(ms).unwrap_or(u32::MAX)),
+                        c.ink_2,
+                        false,
+                    ),
                     None => ("—".to_string(), c.ink_3, false),
                 },
             };
@@ -1034,8 +1113,9 @@ impl CapabilitiesView {
                 ZpButton::new(SharedString::from(format!("cap-meta-probe-{server_id}")))
                     .ghost()
                     .small()
-                    .label("测活")
+                    .label("测试连通")
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.trigger_mcp_test(&server_id, cx);
                     }))
             });
@@ -1050,26 +1130,21 @@ impl CapabilitiesView {
                 )
                 .child(
                     h_flex()
+                        .h(px_to_rems(24.0))
                         .items_center()
                         .gap(tokens.spacing.xs)
-                        .when(lit_alpha > 0.01 && !show_err_dot, |el| {
-                            el.child(
-                                div()
-                                    .size(tokens.layout.status_dot_size)
-                                    .rounded(tokens.radius.full)
-                                    .bg(c.live.opacity(lit_alpha)),
-                            )
-                        })
-                        .when(show_err_dot, |el| {
-                            el.child(
-                                div()
-                                    .size(tokens.layout.status_dot_size)
-                                    .rounded(tokens.radius.full)
-                                    .bg(c.err),
-                            )
-                        })
+                        // 遵循 The Fixed Position Rule：5×5px 状态点永久挂载，仅驱动透明度显隐，零 9px 位移
                         .child(
                             div()
+                                .size(tokens.layout.status_dot_size)
+                                .flex_shrink_0()
+                                .rounded(tokens.radius.full)
+                                .bg(if show_err_dot { c.err } else { c.live })
+                                .opacity(if show_err_dot { 1.0 } else { lit_alpha }),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
                                 .text_color(value_color)
                                 .zp_text(tokens.typography.mono, &fonts)
                                 .zp_tabular_nums()
@@ -1087,10 +1162,12 @@ impl CapabilitiesView {
                         .child("来源"),
                 )
                 .child(
-                    div()
-                        .text_color(c.ink_2)
-                        .zp_text(tokens.typography.control, &fonts)
-                        .child("本机技能库"),
+                    h_flex().h(px_to_rems(24.0)).items_center().child(
+                        div()
+                            .text_color(c.ink_2)
+                            .zp_text(tokens.typography.control, &fonts)
+                            .child("本机技能库"),
+                    ),
                 )
         };
 
@@ -1108,6 +1185,7 @@ impl CapabilitiesView {
             )
             .child(
                 h_flex()
+                    .h(px_to_rems(24.0))
                     .items_center()
                     .gap(tokens.spacing.xs)
                     .child(
@@ -1123,6 +1201,7 @@ impl CapabilitiesView {
                                 el.hover(move |s| s.bg(c.hover).text_color(c.ink_2))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.set_load_mode(&tool_id_static, LoadMode::Static, cx);
                             }))
                             .child("常驻"),
@@ -1140,6 +1219,7 @@ impl CapabilitiesView {
                                 el.hover(move |s| s.bg(c.hover).text_color(c.ink_2))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.set_load_mode(&tool_id_dynamic, LoadMode::Dynamic, cx);
                             }))
                             .child("按需"),
@@ -1216,7 +1296,7 @@ impl CapabilitiesView {
                 .px(tokens.spacing.xl)
                 .pt(tokens.spacing.lg)
                 .pb(tokens.spacing.sm)
-                .items_center()
+                .items_baseline()
                 .justify_between()
                 .child(
                     div()
@@ -1273,21 +1353,17 @@ impl CapabilitiesView {
                 let right_el = if is_unsupported {
                     let reason_text =
                         unsupported_reason.unwrap_or_else(|| "当前 Agent 不支持该能力".to_string());
-                    let reason_tip = reason_text.clone();
-                    div()
-                        .id(SharedString::from(format!(
+                    OverflowTooltipText::new(
+                        SharedString::from(format!(
                             "cap-drawer-unsupported-{}-{}",
                             tool_id, agent.agent_id
-                        )))
-                        .max_w(px_to_rems(220.0))
-                        .truncate()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(reason_tip.clone()).build(window, cx)
-                        })
-                        .child(reason_text)
-                        .into_any_element()
+                        )),
+                        reason_text,
+                    )
+                    .role(tokens.typography.label)
+                    .color(c.ink_3)
+                    .max_w(px_to_rems(220.0))
+                    .into_any_element()
                 } else {
                     let (status_label, status_color, has_warn_dot, hover_action) = match sync_state
                     {
@@ -1306,7 +1382,21 @@ impl CapabilitiesView {
                             h_flex()
                                 .items_center()
                                 .gap(tokens.spacing.xs)
-                                .when(has_warn_dot, |el| el.child(div().size(px(4.0)).bg(c.warn)))
+                                // 预留永久 6×6px 透明圆点槽位，切换同步态零条件插入偏移
+                                .child(
+                                    div()
+                                        .size(px(6.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .size(px(4.0))
+                                                .bg(c.warn)
+                                                .opacity(if has_warn_dot { 1.0 } else { 0.0 }),
+                                        ),
+                                )
                                 .child(
                                     div()
                                         .text_color(status_color)
@@ -1348,6 +1438,7 @@ impl CapabilitiesView {
                             el.hover(move |s| s.bg(c.hover_on(c.slab)))
                                 .active(move |s| s.bg(c.pressed_on(c.slab)))
                                 .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
                                     store_click.update(cx, |s, cx| {
                                         s.toggle_tool_assignment(
                                             &agent_id_click,
@@ -1372,11 +1463,16 @@ impl CapabilitiesView {
                                         .flex_shrink_0(),
                                 )
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_color(name_color)
-                                        .zp_text(tokens.typography.control, &fonts)
-                                        .child(agent.name.clone()),
+                                    OverflowTooltipText::new(
+                                        SharedString::from(format!(
+                                            "cap-drawer-agent-name-{}-{}",
+                                            tool_id, agent.agent_id
+                                        )),
+                                        agent.name.clone(),
+                                    )
+                                    .role(tokens.typography.control)
+                                    .color(name_color)
+                                    .flex_1(),
                                 ),
                         )
                         .child(right_el),
@@ -1385,7 +1481,7 @@ impl CapabilitiesView {
             assignment_section = assignment_section.child(rows_box);
         }
 
-        // ---- C. 写入位置（精准配置文件 + JSON/TOML 键路径 + 内联 warn_fg 预览 Diff） ----
+        // ---- C. 写入位置（智能保留文件名与末级键名 + 固定 76px 右对齐 已写入/预览变更 槽位） ----
         let write_targets: Vec<(&DemoAgent, AssignmentSyncState)> = managed_agents
             .iter()
             .filter_map(|agent| {
@@ -1416,20 +1512,55 @@ impl CapabilitiesView {
                 div()
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.control, &fonts)
-                    .child("尚未分配给任何 Agent，新增能力默认对已有 Agent 不可见"),
+                    .child("尚未分配给任何 Agent"),
             );
         } else {
             let mut locations = v_flex().w_full().gap(tokens.spacing.sm);
             for (agent, state) in write_targets {
                 let (file_path, key_path) = agent_write_location(agent, row);
+                let display_file = smart_truncate_path(&file_path, 38);
+                let display_key = smart_truncate_key_path(&key_path, 36);
                 let is_pending = matches!(
                     state,
                     AssignmentSyncState::PendingWrite | AssignmentSyncState::PendingRemove
                 );
-                let file_tip = file_path.clone();
-                let key_tip = key_path.clone();
                 let agent_id_diff = agent.agent_id.clone();
                 let store_diff = self.store.clone();
+
+                let trailing_status = div()
+                    .w(px_to_rems(76.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(if is_pending {
+                        div()
+                            .id(SharedString::from(format!(
+                                "cap-write-diff-{}-{}",
+                                tool_id, agent.agent_id
+                            )))
+                            .px(tokens.spacing.xs)
+                            .py(tokens.spacing.xxs)
+                            .rounded(tokens.radius.sm)
+                            .text_color(c.warn_fg)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .hover(move |s| s.bg(c.warn_soft))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                store_diff
+                                    .update(cx, |s, cx| s.open_agent_diff(&agent_id_diff, cx));
+                            })
+                            .child("预览变更")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .px(tokens.spacing.xs)
+                            .py(tokens.spacing.xxs)
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("已写入")
+                            .into_any_element()
+                    });
 
                 locations = locations.child(
                     h_flex()
@@ -1459,59 +1590,35 @@ impl CapabilitiesView {
                                                 .flex_shrink_0(),
                                         )
                                         .child(
-                                            div()
-                                                .id(SharedString::from(format!(
+                                            OverflowTooltipText::new(
+                                                SharedString::from(format!(
                                                     "cap-write-file-{}-{}",
                                                     tool_id, agent.agent_id
-                                                )))
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(c.ink_2)
-                                                .zp_text(tokens.typography.mono, &fonts)
-                                                .tooltip(move |window, cx| {
-                                                    Tooltip::new(file_tip.clone()).build(window, cx)
-                                                })
-                                                .child(file_path),
+                                                )),
+                                                display_file,
+                                            )
+                                            .full_text(file_path)
+                                            .role(tokens.typography.mono)
+                                            .color(c.ink_2)
+                                            .flex_1(),
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!(
+                                    OverflowTooltipText::new(
+                                        SharedString::from(format!(
                                             "cap-write-key-{}-{}",
                                             tool_id, agent.agent_id
-                                        )))
-                                        .pl(px_to_rems(16.0))
-                                        .truncate()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.mono, &fonts)
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(key_tip.clone()).build(window, cx)
-                                        })
-                                        .child(key_path),
+                                        )),
+                                        display_key,
+                                    )
+                                    .full_text(key_path)
+                                    .role(tokens.typography.mono)
+                                    .color(c.ink_3)
+                                    .pl(px_to_rems(16.0))
+                                    .w_full(),
                                 ),
                         )
-                        .when(is_pending, |el| {
-                            el.child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "cap-write-diff-{}-{}",
-                                        tool_id, agent.agent_id
-                                    )))
-                                    .flex_shrink_0()
-                                    .px(tokens.spacing.xs)
-                                    .py(tokens.spacing.xxs)
-                                    .rounded(tokens.radius.sm)
-                                    .text_color(c.warn_fg)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .hover(move |s| s.bg(c.warn_soft))
-                                    .on_click(move |_, _, cx| {
-                                        store_diff.update(cx, |s, cx| {
-                                            s.open_agent_diff(&agent_id_diff, cx)
-                                        });
-                                    })
-                                    .child("预览 Diff"),
-                            )
-                        }),
+                        .child(trailing_status),
                 );
             }
             write_section = write_section.child(locations);
@@ -1524,7 +1631,7 @@ impl CapabilitiesView {
             .content_key(SharedString::from(format!("single:{tool_id}")))
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
-                this.close_drawer(window, cx);
+                this.close_drawer_direct(window, cx);
             }))
             .child(meta_section)
             .child(assignment_section)
@@ -1543,7 +1650,7 @@ impl CapabilitiesView {
             let footer_note = if armed {
                 "再次点击将从网关配置中移除该服务"
             } else if !server.auth_headers.is_empty() || server.auth_pool.is_some() {
-                "凭据由本机密钥池保管"
+                "密钥由本机密钥池保管"
             } else {
                 "由内置 MCP Hub 托管"
             };
@@ -1557,13 +1664,13 @@ impl CapabilitiesView {
                 .justify_between()
                 .gap(tokens.spacing.sm)
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(note_color)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .child(footer_note),
+                    OverflowTooltipText::new(
+                        SharedString::from(format!("cap-footer-note-{server_id}")),
+                        footer_note,
+                    )
+                    .role(tokens.typography.label)
+                    .color(note_color)
+                    .flex_1(),
                 )
                 .child(
                     ZpButton::new(SharedString::from(format!("cap-delete-mcp-{server_id}")))
@@ -1575,6 +1682,7 @@ impl CapabilitiesView {
                         .fixed_width(px(84.0))
                         .label(delete_label)
                         .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
                             store_delete.update(cx, |s, cx| {
                                 s.trigger_danger_action(danger_action.clone(), cx);
                             });
@@ -1672,6 +1780,7 @@ impl CapabilitiesView {
                             el.hover(move |s| s.bg(c.hover_on(c.slab)))
                                 .active(move |s| s.bg(c.pressed_on(c.slab)))
                                 .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
                                     store_click.update(cx, |s, cx| {
                                         s.batch_assign_selected_to_agent(
                                             &agent_id_click,
@@ -1695,17 +1804,21 @@ impl CapabilitiesView {
                                         .flex_shrink_0(),
                                 )
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_color(name_color)
-                                        .zp_text(tokens.typography.control, &fonts)
-                                        .child(summary.agent_name),
+                                    OverflowTooltipText::new(
+                                        SharedString::from(format!(
+                                            "cap-batch-agent-name-{agent_id}"
+                                        )),
+                                        summary.agent_name,
+                                    )
+                                    .role(tokens.typography.control)
+                                    .color(name_color)
+                                    .flex_1(),
                                 ),
                         )
                         .child(
                             h_flex()
                                 .flex_shrink_0()
-                                .items_center()
+                                .items_baseline()
                                 .gap(tokens.spacing.md)
                                 .child(
                                     div()
@@ -1757,6 +1870,7 @@ impl CapabilitiesView {
                         .child(
                             div()
                                 .size(tokens.layout.status_dot_size)
+                                .flex_shrink_0()
                                 .rounded(tokens.radius.full)
                                 .bg(c.warn),
                         )
@@ -1765,11 +1879,13 @@ impl CapabilitiesView {
                                 .text_color(c.ink)
                                 .zp_text(tokens.typography.headline, &fonts)
                                 .zp_tabular_nums()
-                                .child(format!("跳过的不兼容项（{}）", all_skipped.len())),
+                                .child(format!("已跳过（{} 项不支持）", all_skipped.len())),
                         ),
                 );
             let mut list = v_flex().w_full().gap(tokens.spacing.sm);
-            for (agent_id, agent_name, tool_label, reason) in all_skipped {
+            for (ix, (agent_id, agent_name, tool_label, reason)) in
+                all_skipped.into_iter().enumerate()
+            {
                 list = list.child(
                     v_flex()
                         .w_full()
@@ -1777,11 +1893,12 @@ impl CapabilitiesView {
                         .child(
                             h_flex()
                                 .w_full()
-                                .items_center()
+                                .items_baseline()
                                 .justify_between()
                                 .gap(tokens.spacing.sm)
                                 .child(
                                     h_flex()
+                                        .flex_1()
                                         .min_w_0()
                                         .items_center()
                                         .gap(tokens.spacing.xs)
@@ -1793,19 +1910,27 @@ impl CapabilitiesView {
                                                 .flex_shrink_0(),
                                         )
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(c.ink_2)
-                                                .zp_text(tokens.typography.control, &fonts)
-                                                .child(agent_name),
+                                            OverflowTooltipText::new(
+                                                SharedString::from(format!(
+                                                    "cap-batch-skip-agent-{ix}-{agent_id}"
+                                                )),
+                                                agent_name,
+                                            )
+                                            .role(tokens.typography.control)
+                                            .color(c.ink_2)
+                                            .flex_1(),
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.mono, &fonts)
-                                        .child(tool_label),
+                                    OverflowTooltipText::new(
+                                        SharedString::from(format!(
+                                            "cap-batch-skip-tool-{ix}-{agent_id}"
+                                        )),
+                                        tool_label,
+                                    )
+                                    .role(tokens.typography.mono)
+                                    .color(c.ink_3)
+                                    .max_w(px_to_rems(180.0)),
                                 ),
                         )
                         .child(
@@ -1836,6 +1961,7 @@ impl CapabilitiesView {
                     .ghost()
                     .label("取消多选")
                     .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
                         store_clear.update(cx, |s, cx| s.clear_capabilities_selection(cx));
                     }),
             )
@@ -1850,9 +1976,10 @@ impl CapabilitiesView {
                     .child(
                         ZpButton::new("cap-batch-preview-diff")
                             .primary()
-                            .label("预览 Diff")
+                            .label("预览变更")
                             .disabled(!has_pending)
                             .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
                                 if let Some(ref agent_id) = pending_agent {
                                     store_diff.update(cx, |s, cx| s.open_agent_diff(agent_id, cx));
                                 }
@@ -1867,7 +1994,7 @@ impl CapabilitiesView {
                 .content_key(content_key)
                 .closing(closing)
                 .on_close(cx.listener(|this, _, window, cx| {
-                    this.close_drawer(window, cx);
+                    this.close_drawer_direct(window, cx);
                 }))
                 .child(agent_section)
                 .footer(footer);
@@ -1880,9 +2007,16 @@ impl CapabilitiesView {
 }
 
 impl Render for CapabilitiesView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
+        let rem_size = window.rem_size();
+
+        // 仅在 1.4s 事件褪色窗口内由渲染帧平滑驱动，静止零后台计时器
+        self.prune_finished_lit(cx);
+        if self.has_any_active_lit(cx) && !cx.reduce_motion() {
+            window.request_animation_frame();
+        }
 
         let query = self.search_input.read(cx).value();
         let (total_rows, filtered_rows, drawer_open, active_snapshot) = {
@@ -1894,31 +2028,120 @@ impl Render for CapabilitiesView {
         };
 
         let groups = grouped_capability_rows(&filtered_rows);
-        let visible_ids: Vec<String> = groups
-            .iter()
-            .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
-            .collect();
+        let visible_ids = Rc::new(
+            groups
+                .iter()
+                .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
+                .collect::<Vec<_>>(),
+        );
 
         let list_body = if groups.is_empty() {
             self.render_empty_state(total_rows > 0, cx)
                 .into_any_element()
         } else {
-            let mut list_scroll = v_flex()
-                .id("capabilities-list-scroll")
+            let mut flat_items = flatten_capability_items(&groups);
+            flat_items.push(CapListItem::BlankTail);
+
+            let header_h = px_to_rems(GROUP_HEADER_HEIGHT_PX).to_pixels(rem_size);
+            let row_h = tokens.height.list_row.to_pixels(rem_size);
+            let tail_h = px_to_rems(LIST_BLANK_TAIL_HEIGHT_PX).to_pixels(rem_size);
+
+            let mut total_list_height = px(0.0);
+            let item_sizes: Vec<Size<Pixels>> = flat_items
+                .iter()
+                .map(|item| {
+                    let h = match item {
+                        CapListItem::GroupHeader { .. } => header_h,
+                        CapListItem::Row(_) => row_h,
+                        CapListItem::BlankTail => tail_h,
+                    };
+                    total_list_height += h;
+                    size(px(0.0), h)
+                })
+                .collect();
+
+            let items_rc = Rc::new(flat_items);
+            let visible_ids_rc = visible_ids.clone();
+            let item_sizes_rc = Rc::new(item_sizes);
+
+            v_flex()
+                .id("capabilities-list-host")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scrollbar();
-            for (group, rows) in &groups {
-                list_scroll = list_scroll.child(self.render_group_header(*group, rows.len(), cx));
-                for row in rows {
-                    list_scroll = list_scroll.child(self.render_list_row(row, &visible_ids, cx));
-                }
-            }
-            list_scroll.into_any_element()
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(total_list_height)
+                        .flex_shrink(1.0)
+                        .min_h_0()
+                        .child(
+                            v_virtual_list(
+                                cx.entity(),
+                                "capabilities-list",
+                                item_sizes_rc,
+                                move |this, range, _window, cx| {
+                                    range
+                                        .filter_map(|ix| items_rc.get(ix))
+                                        .map(|item| match item {
+                                            CapListItem::GroupHeader { group, count } => this
+                                                .render_group_header(*group, *count, cx)
+                                                .into_any_element(),
+                                            CapListItem::Row(row) => {
+                                                this.render_list_row(row, &visible_ids_rc, cx)
+                                            }
+                                            CapListItem::BlankTail => register_test_target(
+                                                div()
+                                                    .id("capabilities-list-tail-blank")
+                                                    .w_full()
+                                                    .h(px_to_rems(LIST_BLANK_TAIL_HEIGHT_PX))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.close_drawer_direct(window, cx);
+                                                        },
+                                                    )),
+                                            ),
+                                        })
+                                        .collect::<Vec<_>>()
+                                },
+                            )
+                            .track_scroll(&self.list_scroll_handle)
+                            .size_full(),
+                        )
+                        .child(div().absolute().inset_0().child(
+                            Scrollbar::vertical(&self.list_scroll_handle).viewport_from_layout(),
+                        )),
+                )
+                // 列表下方兄弟空白区：点击关闭抽屉（绝不作为行的祖先，彻底杜绝冒泡吞并）
+                .child(register_test_target(
+                    div()
+                        .id("capabilities-list-blank-area")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_drawer_direct(window, cx);
+                        })),
+                ))
+                .into_any_element()
         };
 
-        let drawer_overlay = if drawer_open {
+        // 由 gpui_kit::base::Presence 驱动抽屉进出场生命周期，彻底移除手动 background_executor timer
+        let drawer_present = drawer_open && active_snapshot.is_some();
+        if drawer_present {
+            self.last_drawer_snapshot = active_snapshot.clone();
+        }
+        let drawer_dur = if drawer_present {
+            tokens.motion.drawer_enter
+        } else {
+            tokens.motion.drawer_exit
+        };
+        let drawer_presence = Presence::new("cap-detail-drawer-host", drawer_present)
+            .transition(Transition::new(drawer_dur).easing(tokens.motion.gpui_ease_drawer()))
+            .sample(window, cx);
+
+        let drawer_overlay = if drawer_present {
             match active_snapshot {
                 Some(DrawerSnapshot::Batch) => {
                     Some(self.render_batch_drawer(false, cx).into_any_element())
@@ -1929,21 +2152,26 @@ impl Render for CapabilitiesView {
                 ),
                 None => None,
             }
-        } else if let Some(closing_snap) = self.closing_drawer.clone() {
-            match closing_snap {
-                DrawerSnapshot::Batch => {
+        } else if drawer_presence.should_render() {
+            match self.last_drawer_snapshot.clone() {
+                Some(DrawerSnapshot::Batch) => {
                     Some(self.render_batch_drawer(true, cx).into_any_element())
                 }
-                DrawerSnapshot::Single(row) => {
+                Some(DrawerSnapshot::Single(row)) => {
                     Some(self.render_single_drawer(&row, true, cx).into_any_element())
                 }
+                None => None,
             }
         } else {
+            self.last_drawer_snapshot = None;
             None
         };
 
+        let intake_feedback_overlay = self.render_intake_feedback_overlay(cx);
+
         v_flex()
             .id("zenpie-capabilities-page")
+            .relative()
             .key_context(CAPABILITIES_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1972,29 +2200,22 @@ impl Render for CapabilitiesView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // 点击列表空白处关闭详情抽屉（DESIGN.md Detail Drawer 规范）
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let is_open = this.store.read(cx).model().capabilities_drawer_open;
-                        if is_open {
-                            this.store
-                                .update(cx, |s, cx| s.close_capabilities_drawer(cx));
-                            window.focus(&this.focus_handle, cx);
-                        }
-                    }))
                     .child(list_body)
                     // 468px 右侧详情/批量抽屉叠在列表右侧，无遮罩，列表保持可点击
                     .when_some(drawer_overlay, |this, drawer| {
-                        this.child(
+                        this.child(register_test_target(
                             div()
+                                .id("cap-drawer-host")
                                 .absolute()
                                 .top_0()
                                 .right_0()
                                 .bottom_0()
                                 .flex()
                                 .child(drawer),
-                        )
+                        ))
                     }),
             )
+            .when_some(intake_feedback_overlay, |this, pill| this.child(pill))
     }
 }
 
@@ -2128,6 +2349,66 @@ pub fn compact_skill_path(raw: &str) -> String {
     without_manifest.to_string()
 }
 
+/// 智能截断 JSON / TOML 键路径：优先完整保留末级键名（如 `….my-unique-server`），
+/// 极端超长单段则中部截断并保留可区分的尾部字符，绝不从末尾硬切掉末级键名。
+#[must_use]
+pub fn smart_truncate_key_path(key_path: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if key_path.chars().count() <= max_chars {
+        return key_path.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+
+    if let Some((prefix, tail)) = key_path.rsplit_once('.')
+        && !tail.is_empty()
+    {
+        let tail_chars = tail.chars().count();
+        // 优先保留尽量多的前缀字符 + `….` + 完整末级键
+        if tail_chars + 2 <= max_chars {
+            let head_budget = max_chars - tail_chars - 2;
+            if head_budget >= 3 {
+                let head: String = prefix.chars().take(head_budget).collect();
+                return format!("{head}….{tail}");
+            }
+            return format!("….{tail}");
+        }
+    }
+
+    // 单段超长或末级键本身超过预算：保留约 2/3 尾部区分后缀
+    let chars: Vec<char> = key_path.chars().collect();
+    let budget = max_chars - 1;
+    let head_len = if budget >= 4 { budget / 3 } else { 0 };
+    let tail_len = budget - head_len;
+    let mut out = String::with_capacity(key_path.len());
+    for &ch in &chars[..head_len] {
+        out.push(ch);
+    }
+    out.push('…');
+    for &ch in &chars[chars.len() - tail_len..] {
+        out.push(ch);
+    }
+    out
+}
+
+fn flatten_capability_items(groups: &[(CapabilityGroup, Vec<MatrixRow>)]) -> Vec<CapListItem> {
+    let cap = groups.iter().map(|(_, rows)| 1 + rows.len()).sum();
+    let mut out = Vec::with_capacity(cap);
+    for (group, rows) in groups {
+        out.push(CapListItem::GroupHeader {
+            group: *group,
+            count: rows.len(),
+        });
+        for row in rows {
+            out.push(CapListItem::Row(row.clone()));
+        }
+    }
+    out
+}
+
 fn current_drawer_snapshot(model: &DesktopModel) -> Option<DrawerSnapshot> {
     if !model.capabilities_drawer_open {
         return None;
@@ -2142,14 +2423,6 @@ fn current_drawer_snapshot(model: &DesktopModel) -> Option<DrawerSnapshot> {
     } else {
         None
     }
-}
-
-fn local_instant_intensity(started: Instant) -> f32 {
-    let elapsed = started.elapsed().as_millis() as u64;
-    if elapsed >= EVENT_LIT_DURATION_MS {
-        return 0.0;
-    }
-    1.0 - (elapsed as f32 / EVENT_LIT_DURATION_MS as f32)
 }
 
 #[inline]
@@ -2169,9 +2442,9 @@ fn load_mode_short_label(mode: LoadMode) -> &'static str {
 fn format_batch_subtitle(selected_ids: &[String]) -> String {
     const MAX_LISTED: usize = 5;
     if selected_ids.len() <= MAX_LISTED {
-        selected_ids.join(" · ")
+        selected_ids.join("、")
     } else {
-        let head = selected_ids[..MAX_LISTED].join(" · ");
+        let head = selected_ids[..MAX_LISTED].join("、");
         format!("{head} 等 {} 项", selected_ids.len())
     }
 }
@@ -2309,11 +2582,12 @@ fn strip_url_scheme(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Pixels, size};
+    use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+    use gpui_kit::{Bounds, Modifiers, Pixels, WindowBounds, WindowOptions, point, size};
 
     use super::*;
     use crate::demo::{DemoDataset, DemoMode};
-    use crate::theme::apply_theme;
+    use crate::theme::{apply_theme, register_fonts};
     use crate::tokens::{ThemeMode, size as win_size};
     use crate::ui::components::AgentChipState;
     use crate::ui::shell::NavTab;
@@ -2395,6 +2669,41 @@ mod tests {
 
         let miss = filter_capability_rows(&model, CapabilityFilter::All, "__no_such_tool__");
         assert!(miss.is_empty());
+
+        // 批量副标题使用顿号分隔（绝不出现 `·` 中点拼接）
+        let sub_short = format_batch_subtitle(&["context7".into(), "github".into()]);
+        assert_eq!(sub_short, "context7、github");
+        assert!(!sub_short.contains('·'));
+        let sub_long = format_batch_subtitle(&[
+            "a".into(),
+            "b".into(),
+            "c".into(),
+            "d".into(),
+            "e".into(),
+            "f".into(),
+        ]);
+        assert_eq!(sub_long, "a、b、c、d、e 等 6 项");
+        assert!(!sub_long.contains('·'));
+
+        // 键路径智能截断：保留完整末级键名，绝不截掉尾部标识
+        assert_eq!(
+            smart_truncate_key_path("mcpServers.context7", 36),
+            "mcpServers.context7"
+        );
+        let long_key = "context_servers.acme-enterprise-observability-server-042";
+        let truncated_key = smart_truncate_key_path(long_key, 36);
+        assert!(truncated_key.chars().count() <= 36);
+        assert!(
+            truncated_key.ends_with("-042"),
+            "截断后应保留尾部区分标识，实际: {truncated_key}"
+        );
+        let dotted_key = "very_long_section_namespace.my-target-mcp";
+        let truncated_dotted = smart_truncate_key_path(dotted_key, 24);
+        assert!(truncated_dotted.chars().count() <= 24);
+        assert!(
+            truncated_dotted.ends_with(".my-target-mcp"),
+            "点分键路径应保留完整末级键名，实际: {truncated_dotted}"
+        );
     }
 
     #[gpui_kit::test]
@@ -2503,7 +2812,7 @@ mod tests {
                 LoadMode::Dynamic
             );
 
-            // 3. 测活点亮 1.4s 褪色强度读数
+            // 3. 测试连通点亮 1.4s 褪色强度读数
             store.update(cx, |s, cx| s.click_capability_row("context7", cx));
             view.update(cx, |v, cx| v.trigger_mcp_test("context7", cx));
             let initial_intensity = {
@@ -2512,7 +2821,7 @@ mod tests {
             };
             assert!(
                 initial_intensity > 0.8,
-                "刚测活时亮起强度应接近 1.0，实际 {initial_intensity}"
+                "刚测试连通时亮起强度应接近 1.0，实际 {initial_intensity}"
             );
             window.draw(cx).clear(cx);
         });
@@ -2669,7 +2978,7 @@ mod tests {
             assert!(!report.skipped.is_empty());
             window.draw(cx).clear(cx);
 
-            // 点击预览 Diff 跨页跳转至工作台并打开对应 Agent 的 Sync Diff 模态
+            // 点击预览变更跨页跳转至工作台并打开对应 Agent 的 Sync Diff 模态
             let target_agent =
                 primary_pending_agent_id(store.read(cx).model()).expect("应存在待写入 Agent");
             store.update(cx, |s, cx| s.open_agent_diff(&target_agent, cx));
@@ -2722,5 +3031,209 @@ mod tests {
             window.draw(cx).clear(cx);
             assert!(empty_view.read(cx).visible_rows(cx).is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    async fn capabilities_real_click_opens_drawer_supports_multiselect_and_blank_area_closes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+        let store_clone = store.clone();
+        let (handle, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| CapabilitiesView::new(store_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open capabilities real-click test window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!store.read(cx).model().capabilities_drawer_open);
+            assert!(window.try_find("cap-drawer-host").is_none());
+            // 静止态零活跃褪色事件，不会请求持续动画帧或后台计时器
+            assert!(!view.read(cx).has_any_active_lit(cx));
+
+            // 1. 真实鼠标点击渲染出的 cap-row-mcp-context7：必须打开 468px 详情抽屉，严禁冒泡到空白区自杀关闭
+            window.click_at("cap-row-mcp-context7", point(px(80.0), px(28.0)), cx);
+            {
+                let model = store.read(cx).model();
+                assert!(
+                    model.capabilities_drawer_open,
+                    "真实点击能力行后抽屉必须保持打开（不得被父容器冒泡关闭）"
+                );
+                assert_eq!(model.capabilities_selected_ids, vec!["context7"]);
+            }
+            assert!(
+                window.try_find("cap-drawer-host").is_some(),
+                "468px 抽屉宿主元素应在点击后渲染"
+            );
+
+            // 2. 抽屉打开状态下真实点击另一行：原地切换且抽屉继续保持打开
+            window.click_at("cap-row-mcp-github", point(px(80.0), px(28.0)), cx);
+            {
+                let model = store.read(cx).model();
+                assert!(model.capabilities_drawer_open);
+                assert_eq!(model.capabilities_selected_ids, vec!["github"]);
+            }
+
+            // 3. Shift + 真实点击第三行：进入多选批量抽屉，抽屉仍保持打开
+            window.click_with_options(
+                "cap-row-mcp-postgres-ro",
+                ClickOptions::new()
+                    .with_offset(point(px(80.0), px(28.0)))
+                    .with_modifiers(Modifiers::shift()),
+                cx,
+            );
+            {
+                let model = store.read(cx).model();
+                assert!(
+                    model.capabilities_drawer_open,
+                    "Shift 多选真实点击后批量抽屉必须保持打开"
+                );
+                assert!(model.is_capabilities_batch_mode());
+                assert!(model.capabilities_selected_ids.len() >= 2);
+            }
+
+            // 4. 真实点击列表下方兄弟空白区：干净关闭抽屉并将焦点归还视图
+            window.click_at(
+                "capabilities-list-blank-area",
+                point(px(80.0), px(20.0)),
+                cx,
+            );
+            assert!(
+                !store.read(cx).model().capabilities_drawer_open,
+                "点击列表空白区后抽屉应关闭"
+            );
+            assert!(view.read(cx).focus_handle(cx).is_focused(window));
+
+            // 5. 再次单击打开，再单击同一行可原地切换关闭
+            window.click_at("cap-row-mcp-context7", point(px(80.0), px(28.0)), cx);
+            assert!(store.read(cx).model().capabilities_drawer_open);
+            window.click_at("cap-row-mcp-context7", point(px(80.0), px(28.0)), cx);
+            assert!(!store.read(cx).model().capabilities_drawer_open);
+
+            // 6. 分组头严格对齐 4px 网格 32px，且行内导入反馈悬浮药丸绝不挤动输入框宽度（Fixed Position P10）
+            let mcp_group_bounds = window.find("cap-group-mcp").bounds();
+            assert_eq!(
+                mcp_group_bounds.size.height,
+                px(GROUP_HEADER_HEIGHT_PX),
+                "分组头高度应对齐 4px 网格 32px"
+            );
+            let input_width_before = window
+                .find("capabilities-intake-input-wrap")
+                .bounds()
+                .size
+                .width;
+            window.click("capabilities-intake-submit-wrap", cx);
+            assert!(view.read(cx).intake_feedback().is_some());
+            assert!(window.try_find("capabilities-intake-feedback").is_some());
+            let input_width_after = window
+                .find("capabilities-intake-input-wrap")
+                .bounds()
+                .size
+                .width;
+            assert_eq!(
+                input_width_before, input_width_after,
+                "展示导入反馈悬浮药丸前后输入框宽度不得变化"
+            );
+            window.click("capabilities-intake-feedback", cx);
+            assert!(view.read(cx).intake_feedback().is_none());
+            assert!(window.try_find("capabilities-intake-feedback").is_none());
+
+            // 7. Cmd/Ctrl + 真实点击多选增减，批量抽屉保持打开
+            window.click_at("cap-row-mcp-context7", point(px(80.0), px(28.0)), cx);
+            assert!(store.read(cx).model().capabilities_drawer_open);
+            window.click_with_options(
+                "cap-row-mcp-linear-docs",
+                ClickOptions::new()
+                    .with_offset(point(px(80.0), px(28.0)))
+                    .with_modifiers(Modifiers::secondary_key(cx)),
+                cx,
+            );
+            {
+                let model = store.read(cx).model();
+                assert!(model.capabilities_drawer_open);
+                assert!(model.is_capabilities_batch_mode());
+                assert_eq!(model.capabilities_selected_ids.len(), 2);
+            }
+            window.click_at(
+                "capabilities-list-blank-area",
+                point(px(80.0), px(20.0)),
+                cx,
+            );
+            assert!(!store.read(cx).model().capabilities_drawer_open);
+        })
+        .expect("run capabilities real-click integration test");
+
+        // 8. WorstCase（210+ 项）虚拟化验证：仅挂载可见视口行，尾部离屏行不渲染，且首行真实点击打开抽屉
+        let worst_store =
+            cx.new(|cx| DesktopStore::new_demo(DemoMode::WorstCase, NavTab::Capabilities, cx));
+        let worst_store_clone = worst_store.clone();
+        let (worst_handle, worst_view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1200.0), px(720.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        cx.new(|cx| CapabilitiesView::new(worst_store_clone, window, cx))
+                    },
+                )
+            })
+            .await
+            .expect("open worst-case virtualized capabilities window");
+
+        cx.update_window(worst_handle, |_, window, cx| {
+            window.render_frame(cx);
+            let rows = worst_view.read(cx).visible_rows(cx);
+            assert!(rows.len() > 100, "WorstCase 应包含 100+ 项能力以验证虚拟化");
+            let first = &rows[0];
+            let last = rows.last().expect("non-empty worst-case rows");
+            let first_id = format!(
+                "cap-row-{}-{}",
+                first.capability.slot(),
+                first.assignment.id
+            );
+            let last_id = format!("cap-row-{}-{}", last.capability.slot(), last.assignment.id);
+            assert!(
+                window
+                    .try_find(SharedString::from(first_id.clone()))
+                    .is_some(),
+                "可见首行应挂载在虚拟列表中"
+            );
+            assert!(
+                window.try_find(SharedString::from(last_id)).is_none(),
+                "离屏尾行不应被虚拟列表提前渲染"
+            );
+
+            window.click_at(SharedString::from(first_id), point(px(80.0), px(28.0)), cx);
+            assert!(
+                worst_store.read(cx).model().capabilities_drawer_open,
+                "虚拟化列表真实点击首行后抽屉应打开"
+            );
+        })
+        .expect("run worst-case virtualization real-click test");
     }
 }
