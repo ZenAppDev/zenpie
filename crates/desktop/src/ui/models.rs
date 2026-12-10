@@ -1,36 +1,42 @@
-//! ZenPie 桌面端模型与密钥池页面（`ModelsView`）。
+//! ZenPie 桌面端模型与供应商页面（`ModelsView`）。
 //!
 //! 严格遵循 `DESIGN.md` 规范：
-//! - **86px `PageHead`**：全页唯一一处 `24px` Geist Pixel Square 分子读数（如 `13`，任一密钥 429 限流时转 `warn`）+
-//!   `11px ink-3` 分母与单位（`/ 16 可用密钥`）、2 组键值（`首字延迟`、`在用供应商`）与右侧无边框全局路由策略
+//! - **86px `PageHead`**：全页唯一一处 `24px` Geist Pixel Square 分子读数（如 `8`，任一密钥 429 限流时转 `warn`）+
+//!   `11px ink-3` 分母与单位（`/ 9 可用密钥`）、2 组键值（`首字延迟`、`在用供应商`）与右侧无边框全局路由策略
 //!   `SegmentedUnderline`（`故障转移` / `均衡轮询`）+ 紧凑 `FilterInput`；
-//! - **44px 无边框页面内输入条**（`ZpInputVariant::Inline`）：承接粘贴 API Key、`curl` 或 `.env` 片段并触发接入反馈；
-//! - **铺满全宽的 6 列 `56px` `ListRow` 列表**（绝不做左右分栏主从视图）：
+//! - **44px 无边框页面内输入条**（`bench` 底 + 统一单条底线）：承接粘贴 API Key、`curl` 或 `.env` 片段，
+//!   提交反馈以非挤压浮动提示浮层呈现，零输入宽压缩、零纵向位移；
+//! - **虚拟化全宽 6 列 `56px` `ListRow` 列表**（`gpui_kit::uniform_list` + `Scrollbar::vertical`，绝不做左右分栏主从视图）：
 //!   1. `17px` 单色品牌 SVG + 名称与 `mono` Host 副标题；
-//!   2. 固定宽度大号 `8×16px` `MeterSegments`（最多渲染 8 格，超 8 把 Key 显示 `+N` 角标，零列偏移）+ AA 摘要；
+//!   2. 固定宽度大号 `8×16px` `MeterSegments`（最多渲染 8 格，超 8 把 Key 显示 6 格 + `+N` 角标，零列偏移）+ 永不截断的 `avail/total` 与固定槽状态点；
 //!   3. 只读无边框单色 SVG `AgentStrip`（仅渲染路由到此池的 Agent，未使用时以 `ink-3` 文字显示“未使用”）；
-//!   4. 20 格居中对称 `VernierScaleView`（由各池独立 `VernierSpring` 驱动，`reduced_motion` 下直接吸附）+ 配额读数；
-//!   5. 右对齐延迟读数（测活 / 刷新后经 `event_lit_intensity` 在 1.4s 内平滑褪色）；
-//!   6. 启用模型预览（完整清单见悬停提示）与悬停微弱箭头；
-//! - **`468px` 右侧动画 `DetailDrawer`（无遮罩，列表保持可点击、点另一行原地 160ms 切换、关闭 180ms 滑出）**：
-//!   - 顶部横向三列 `cp-meta`（`协议 | 首字延迟 + 测活 | 剩余配额 + 刷新`），零状态重复；
-//!   - 全宽边到边发丝线分区，标题统一 `15px Headline ink`：`密钥列表`（`40px` 单行密集行 + 悬停显隐 `上移` / `停用` / 固定宽两段确认 `移除`）、
-//!     `路由到这里`（模型、备援池与单色 Agent SVG）、`模型可见性`（复用共享 `ZpCheckbox`）；
+//!   4. 居中对称 `VernierScaleView`（窄窗 `< 1040px` 自动收紧至 16 格，由各池独立 `VernierSpring` 帧同步驱动，`reduced_motion` 下直接吸附）+ 永不截断的配额读数；
+//!   5. 右对齐紧凑延迟读数（`compact_latency_ms`，测试连通 / 刷新后经 `event_lit_intensity` 在 1.4s 内平滑褪色）；
+//!   6. 去噪模型预览（`strip_model_display_noise`，窄列 `< 96px` 降级为 `"{n} 模型"`，`OverflowTooltipText` 仅溢出或精简时提示）与悬停微弱箭头；
+//! - **`468px` 右侧动画 `DetailDrawer`（基于 `base::Presence` 无遮罩进出场，零手动后台定时任务；列表保持可点击、点另一行原地 160ms 切换、关闭 180ms 滑出）**：
+//!   - 顶部单行不换行三列 `cp-meta`（`协议 | 首字延迟 + 测试 | 剩余配额 + 刷新`，三列值行统一 `24px` 居中基线）；
+//!   - 全宽边到边发丝线分区，标题统一 `15px Headline ink` + `items_baseline()`：`密钥列表`（`40px` 单行密集行 + 悬停显隐 `上移` / `停用` / 固定宽两段确认 `移除`）、
+//!     `路由到这里`（去噪模型 ID、备援供应商与单色 Agent SVG）、`模型可见性`（复用共享 `ZpCheckbox`）；
 //!   - 底部内凹 `bench` 底栏：钥匙串安全说明（武装时切换为实时影响提示）+ 幽灵两段确认 `移除供应商`。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::base::{Presence, Transition};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, actions, div, px, svg,
+    InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, MouseButton,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Task, UniformListScrollHandle, Window, actions, deferred, div, px, svg,
+    uniform_list,
 };
 use zenpie_api::{
     PoolKeyStatus, PoolStatus, ProtocolStatus, ProviderModelFetchStatus, ProviderModelsEntry,
@@ -44,8 +50,9 @@ use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::{MotionTokens, px_to_rems};
 use crate::ui::components::{
     AgentChip, AgentChipState, AgentStrip, DetailDrawer, FilterInput, KeySegmentState, ListRow,
-    MeterSegments, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline, StatusTone,
-    VernierScaleView, VernierTone, ZpButton, ZpCheckbox, ZpInput,
+    MeterSegments, OverflowTooltipText, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline,
+    StatusTone, VernierScaleView, VernierTone, ZpButton, ZpCheckbox, compact_latency_ms,
+    strip_model_display_noise,
 };
 use crate::ui::state::{
     DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS, QUOTA_WARN_REMAINING_PCT,
@@ -57,17 +64,101 @@ const MODELS_KEY_CONTEXT: &str = "ZenPieModels";
 /// 列表行大号计量竖条单行最大段数，防止 16 把 Key 极限场景挤偏右侧列。
 const MAX_VISIBLE_METER_SEGMENTS: usize = 8;
 
-/// 列表行 Agent 条单行最大图标数，超出时追加 `+N` 避免挤偏右侧配额列。
+/// 列表行 Agent 条单行最大图标数，超出时改为 3 图标 + `+N` 避免挤偏右侧配额列。
 const MAX_VISIBLE_AGENT_ICONS: usize = 4;
 
 /// 游标刻度尺标准刻度数（与 `DESIGN.md` 与 HTML Demo 对齐）。
 const QUOTA_VERNIER_TICKS: usize = 20;
 
+/// 窄视口（`< 1040px`）游标刻度尺紧凑刻度数，为右侧精确读数保留充裕水平余量。
+const QUOTA_VERNIER_COMPACT_TICKS: usize = 16;
+
+/// 窄视口切换紧凑游标刻度的阈值（像素）。
+const COMPACT_VERNIER_VIEWPORT_THRESHOLD_PX: f32 = 1040.0;
+
+/// 模型预览列降级为 `"{n} 模型"` 紧凑计数的宽度阈值（像素）。
+const MODELS_COL_COMPACT_THRESHOLD_PX: f32 = 96.0;
+
+/// `ListRow` 固定壳体开销：左右 `24px` 边距 + `17px` 图标 + `16px` 间距 + `220px` 名称列 + `16px` 间距 + `16px` 行尾间距。
+const LIST_ROW_FIXED_OVERHEAD_PX: f32 = 48.0 + 17.0 + 16.0 + 220.0 + 16.0 + 16.0;
+
+/// 列表行各列固定宽度与间距预算（像素），确保 `960px` 最小窗口总行宽 `<= 960px` 零裁切。
+const METER_COL_WIDTH_PX: f32 = 152.0;
+const AGENTS_COL_WIDTH_PX: f32 = 108.0;
+const QUOTA_COL_WIDTH_PX: f32 = 148.0;
+const LATENCY_COL_WIDTH_PX: f32 = 60.0;
+const CHEVRON_COL_WIDTH_PX: f32 = 16.0;
+const ROW_COL_GAP_PX: f32 = 12.0;
+const ROW_RIGHT_SAFETY_MARGIN_PX: f32 = 4.0;
+
 /// 移除供应商二次确认自动解除时长（毫秒）。
 const REMOVE_PROVIDER_ARM_TIMEOUT_MS: u64 = 4_000;
 
-/// 动画轮询步进间隔（约 60fps，仅在弹簧运动或 1.4s 褪色期间运行，静止自动停止）。
-const ANIMATION_TICK_MS: u64 = 16;
+/// 单帧步进最大 `dt`（秒），防止窗口长期切到后台恢复后弹簧瞬跳。
+const MAX_FRAME_DT_SECS: f64 = 0.05;
+
+/// 列表行响应式列宽预算（`960px` 零裁切、`1400px` 铺满，永不截断精确数字）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PoolRowColumnBudget {
+    pub meter_col_px: f32,
+    pub agents_col_px: f32,
+    pub quota_col_px: f32,
+    pub latency_col_px: f32,
+    pub models_col_px: f32,
+    pub vernier_ticks: usize,
+    pub vernier_major_every: usize,
+    pub compact_models_count: bool,
+}
+
+impl PoolRowColumnBudget {
+    /// 根据当前视口宽度计算列表行各列预算。
+    pub(crate) fn for_viewport(viewport_w_px: f32) -> Self {
+        let fixed_without_models = LIST_ROW_FIXED_OVERHEAD_PX
+            + METER_COL_WIDTH_PX
+            + ROW_COL_GAP_PX
+            + AGENTS_COL_WIDTH_PX
+            + ROW_COL_GAP_PX
+            + QUOTA_COL_WIDTH_PX
+            + LATENCY_COL_WIDTH_PX
+            + ROW_COL_GAP_PX
+            + ROW_COL_GAP_PX
+            + CHEVRON_COL_WIDTH_PX;
+        let models_col_px =
+            (viewport_w_px - fixed_without_models - ROW_RIGHT_SAFETY_MARGIN_PX).clamp(64.0, 440.0);
+        let (vernier_ticks, vernier_major_every) =
+            if viewport_w_px < COMPACT_VERNIER_VIEWPORT_THRESHOLD_PX {
+                (QUOTA_VERNIER_COMPACT_TICKS, 4)
+            } else {
+                (QUOTA_VERNIER_TICKS, 5)
+            };
+        Self {
+            meter_col_px: METER_COL_WIDTH_PX,
+            agents_col_px: AGENTS_COL_WIDTH_PX,
+            quota_col_px: QUOTA_COL_WIDTH_PX,
+            latency_col_px: LATENCY_COL_WIDTH_PX,
+            models_col_px,
+            vernier_ticks,
+            vernier_major_every,
+            compact_models_count: models_col_px < MODELS_COL_COMPACT_THRESHOLD_PX,
+        }
+    }
+
+    /// 计算该预算下整行实际占用宽度（像素，含 `ListRow` 左右 `24px` 边距与全部列间距）。
+    #[cfg(test)]
+    pub(crate) fn total_row_width_px(&self) -> f32 {
+        LIST_ROW_FIXED_OVERHEAD_PX
+            + self.meter_col_px
+            + ROW_COL_GAP_PX
+            + self.agents_col_px
+            + ROW_COL_GAP_PX
+            + self.quota_col_px
+            + self.latency_col_px
+            + ROW_COL_GAP_PX
+            + self.models_col_px
+            + ROW_COL_GAP_PX
+            + CHEVRON_COL_WIDTH_PX
+    }
+}
 
 actions!(
     zenpie_models,
@@ -121,7 +212,7 @@ pub enum PoolQuotaDisplay {
         is_low: bool,
         /// 是否已超过 100% 额度上限。
         is_over_limit: bool,
-        /// 列表行紧凑数值读数（如 `"68%"`、`"41%"`、`"剩余 0% (超限 142%)"`）。
+        /// 列表行 / 抽屉配额数值读数（如 `"66%"`、`"32%"`、`"已用 142%（超限）"`）。
         readout: String,
         /// 主受限窗口名称（如 `"5 小时"`）。
         primary_window_name: Option<String>,
@@ -134,7 +225,7 @@ pub enum PoolQuotaDisplay {
     },
     /// 供应商不支持配额查询。
     Unsupported(String),
-    /// 尚未配置配额查询凭据。
+    /// 尚未配置配额查询密钥。
     Unconfigured(String),
     /// 上游配额查询失败。
     Error(String),
@@ -429,7 +520,7 @@ pub fn pool_latency_ms(
         return Some(avg);
     }
 
-    // 2. 启用密钥的平均测活延迟
+    // 2. 启用密钥的平均连通测试延迟
     let mut key_sum = 0u64;
     let mut key_cnt = 0u64;
     for key in &pool.keys {
@@ -493,8 +584,40 @@ pub fn aggregate_first_token_latency_ms(
     sum.saturating_add(count / 2).checked_div(count)
 }
 
-/// 为列表行第 6 列生成紧凑模型预览与完整悬停提示（零 `·` 拼接）。
+/// 紧凑格式化毫秒延迟（`< 10_000ms` 显示 `"{ms}ms"`，`>= 10_000ms` 转为 `"{:.1}s"`，永不截断精确数字）。
+#[inline]
+fn format_latency_compact(ms: u64) -> String {
+    compact_latency_ms(ms.min(u64::from(u32::MAX)) as u32)
+}
+
+/// 紧凑格式化单把密钥的今日请求次数（大数自动转为 `K` / `M`，永不截断或溢出固定列）。
+#[inline]
+fn format_request_count(requests: u64) -> String {
+    if requests == 0 {
+        "—".to_string()
+    } else if requests >= 1_000_000 {
+        format!("{:.1}M 次", requests as f64 / 1_000_000.0)
+    } else if requests >= 10_000 {
+        format!("{:.1}K 次", requests as f64 / 1_000.0)
+    } else {
+        format!("{requests} 次")
+    }
+}
+
+/// 为列表行第 6 列生成去噪模型预览与完整悬停提示（零 `·` 拼接）。
 pub fn pool_models_preview(model: &DesktopModel, pool: &PoolStatus) -> (String, Option<String>) {
+    pool_models_preview_for_budget(model, pool, false)
+}
+
+/// 按列宽预算生成第 6 列模型展示文本：
+/// - `compact_count == true`（列宽 `< 96px`）时降级为紧凑计数 `"{n} 模型"`，避免半词截断（如 `"son…"`）；
+/// - 否则使用 `strip_model_display_noise` 去除共享供应商前缀与日期后缀；
+/// - 返回的第二个元素为完整原始模型清单，供 `OverflowTooltipText` 仅在溢出或精简时提示。
+pub(crate) fn pool_models_preview_for_budget(
+    model: &DesktopModel,
+    pool: &PoolStatus,
+    compact_count: bool,
+) -> (String, Option<String>) {
     let Some(entry) = find_pool_models_entry(model, pool) else {
         return (String::new(), None);
     };
@@ -515,24 +638,19 @@ pub fn pool_models_preview(model: &DesktopModel, pool: &PoolStatus) -> (String, 
     };
 
     let full_tooltip = list.join(", ");
+    if compact_count {
+        return (format!("{} 模型", list.len()), Some(full_tooltip));
+    }
+
     let mut parts: Vec<String> = list
         .iter()
         .take(3)
-        .map(|id| short_model_token(id))
+        .map(|id| strip_model_display_noise(id, Some(&pool.pool)))
         .collect();
     if list.len() > 3 {
         parts.push(format!("+{}", list.len() - 3));
     }
     (parts.join("  "), Some(full_tooltip))
-}
-
-fn short_model_token(model_id: &str) -> String {
-    let trimmed = model_id.trim();
-    if let Some(rest) = trimmed.strip_prefix("claude-") {
-        rest.to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 /// 派生抽屉「路由到这里」分区的模型、备援供应商及使用中的 Agent 列表。
@@ -868,7 +986,7 @@ pub fn derive_pool_quota(model: &DesktopModel, pool: &PoolStatus) -> PoolQuotaDi
             entry
                 .message
                 .clone()
-                .unwrap_or_else(|| "未配置配额凭据".to_string()),
+                .unwrap_or_else(|| "未配置配额密钥".to_string()),
         ),
         ProviderQuotaStatus::Error => PoolQuotaDisplay::Error(
             entry
@@ -888,7 +1006,7 @@ pub fn derive_pool_quota(model: &DesktopModel, pool: &PoolStatus) -> PoolQuotaDi
                 let is_over_limit = used_pct > 100.0;
                 let is_low = remaining_pct < QUOTA_WARN_REMAINING_PCT || is_over_limit;
                 let readout = if is_over_limit {
-                    format!("剩余 0% (超限 {:.0}%)", used_pct)
+                    format!("已用 {:.0}%（超限）", used_pct)
                 } else {
                     format!("{:.0}%", remaining_pct)
                 };
@@ -1023,27 +1141,27 @@ pub fn format_token_limit(tokens: u64) -> String {
 // ModelsView：GPUI 响应式页面视图
 // ============================================================================
 
-/// ZenPie 桌面端模型与密钥池页面视图。
+/// ZenPie 桌面端模型与供应商页面视图。
 ///
-/// 观察 [`DesktopStore`]，持有筛选框与页面内输入条 [`InputState`]、各池独立的 [`VernierSpring`] 物理指针、
-/// 1.4s `event_lit_intensity` 平滑褪色时钟与抽屉 180ms 退场态；业务状态归属 [`DesktopStore`]。
+/// 观察 [`DesktopStore`]，持有筛选框与页面内输入条 [`InputState`]、虚拟列表滚动句柄 [`UniformListScrollHandle`]、
+/// 各池独立的 [`VernierSpring`] 物理指针与帧同步 `event_lit_intensity` 平滑褪色时钟；
+/// 抽屉退场由 `base::Presence` 原生驱动，空闲态零后台定时任务；业务状态归属 [`DesktopStore`]。
 pub struct ModelsView {
     store: Entity<DesktopStore>,
     focus_handle: FocusHandle,
     filter_input: Entity<InputState>,
     intake_input: Entity<InputState>,
-    /// 页面内输入条提交后的短暂反馈消息。
+    pool_list_scroll_handle: UniformListScrollHandle,
+    /// 页面内输入条提交后的非挤压浮动反馈消息（点击浮层或继续输入时自动清除）。
     intake_feedback: Option<(String, StatusTone)>,
     /// 键盘 `↑`/`↓` 聚焦行标识（仅在抽屉打开或用户显式键盘导航时高亮，杜绝关闭态误高亮）。
     selected_pool: Option<String>,
     keyboard_nav_active: bool,
-    /// 记录上一帧打开的抽屉池，以便关闭时驱动 180ms `DetailDrawer::closing(true)` 滑出动画。
+    /// 记录最近一次打开的抽屉池，供 `base::Presence` 在 180ms 滑出退场期间渲染退场内容。
     last_open_drawer_pool: Option<String>,
-    closing_drawer_pool: Option<String>,
-    drawer_close_task: Option<Task<()>>,
-    /// 各密钥池配额游标刻度尺的二阶阻尼振子指针（范围 `0.0..=100.0`）。
+    /// 各供应商配额游标刻度尺的二阶阻尼振子指针（范围 `0.0..=100.0`）。
     quota_springs: BTreeMap<String, VernierSpring>,
-    /// 测活覆盖延迟（毫秒）。
+    /// 连通测试覆盖延迟（毫秒）。
     probed_latencies: BTreeMap<String, u64>,
     /// 本地密钥优先级上移顺序覆盖（按 `pool_id -> Vec<key_id>`）。
     key_order_overrides: BTreeMap<String, Vec<u64>>,
@@ -1054,11 +1172,10 @@ pub struct ModelsView {
     removed_pools: BTreeSet<String>,
     /// 演示模式下的真实壁钟起点映射（驱动 `model.event_lit_intensity` 在 `--demo` 下同样 1.4s 平滑褪色）。
     demo_lit_wall_starts: BTreeMap<String, Instant>,
-    /// 本地瞬时事件亮起时钟（例如抽屉内「测活」反馈）。
+    /// 本地瞬时事件亮起时钟（例如抽屉内「测试连通」反馈）。
     local_lit_starts: BTreeMap<String, Instant>,
     last_observed_toast_id: Option<u64>,
-    /// 统一 60fps 动画循环任务（弹簧运动或 1.4s 褪色结束自动停止，0% 空闲 CPU）。
-    animation_task: Option<Task<()>>,
+    /// 上一动画帧时间戳（仅在弹簧运动或 1.4s 褪色期间通过 `window.request_animation_frame()` 帧同步推进，空闲态零定时器）。
     last_animation_tick: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1074,7 +1191,7 @@ impl fmt::Debug for ModelsView {
 }
 
 impl ModelsView {
-    /// 创建模型与密钥池页面视图，并订阅 [`DesktopStore`] 与筛选输入变化。
+    /// 创建模型与供应商页面视图，并订阅 [`DesktopStore`] 与输入框变化。
     pub fn new(store: Entity<DesktopStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选供应商或模型"));
@@ -1105,18 +1222,33 @@ impl ModelsView {
             this.ensure_valid_selection(cx);
             cx.notify();
         });
+        let intake_sub = cx.subscribe_in(
+            &intake_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if this.intake_feedback.is_some() {
+                        this.intake_feedback = None;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit_intake(window, cx);
+                }
+                _ => {}
+            },
+        );
 
         Self {
             store,
             focus_handle,
             filter_input,
             intake_input,
+            pool_list_scroll_handle: UniformListScrollHandle::new(),
             intake_feedback: None,
             selected_pool: initial_drawer.clone(),
             keyboard_nav_active: false,
             last_open_drawer_pool: initial_drawer,
-            closing_drawer_pool: None,
-            drawer_close_task: None,
             quota_springs: initial_springs,
             probed_latencies: BTreeMap::new(),
             key_order_overrides: BTreeMap::new(),
@@ -1126,9 +1258,8 @@ impl ModelsView {
             demo_lit_wall_starts: BTreeMap::new(),
             local_lit_starts: BTreeMap::new(),
             last_observed_toast_id: initial_toast_id,
-            animation_task: None,
             last_animation_tick: None,
-            _subscriptions: vec![store_sub, filter_sub],
+            _subscriptions: vec![store_sub, filter_sub, intake_sub],
         }
     }
 
@@ -1196,18 +1327,17 @@ impl ModelsView {
 
         if let Some((pool_id, label)) = matched_pool {
             self.intake_feedback = Some((
-                format!("已识别 {label} 密钥 {}，已打开详情", parsed.masked_key),
+                format!("已识别 {label} 密钥 {}", parsed.masked_key),
                 StatusTone::Live,
             ));
             self.trigger_local_lit("intake", cx);
             self.selected_pool = Some(pool_id.clone());
-            self.closing_drawer_pool = None;
-            self.drawer_close_task = None;
+            self.last_open_drawer_pool = Some(pool_id.clone());
             self.store
                 .update(cx, |s, cx| s.open_pool_in_models(&pool_id, cx));
         } else {
             self.intake_feedback = Some((
-                format!("已解析密钥 {}，可从供应商详情接入", parsed.masked_key),
+                format!("已识别密钥 {}，请选择供应商添加", parsed.masked_key),
                 StatusTone::Live,
             ));
             self.trigger_local_lit("intake", cx);
@@ -1215,7 +1345,7 @@ impl ModelsView {
         cx.notify();
     }
 
-    /// 单击某个密钥池行：点同一行关闭抽屉，点另一行原地切换抽屉内容。
+    /// 单击某个供应商行：点同一行关闭抽屉，点另一行原地切换抽屉内容。
     pub fn click_pool_row(&mut self, pool_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let already_open =
@@ -1226,9 +1356,8 @@ impl ModelsView {
             self.store.update(cx, |s, cx| s.close_models_drawer(cx));
         } else {
             self.selected_pool = Some(pool_id.to_string());
+            self.last_open_drawer_pool = Some(pool_id.to_string());
             self.keyboard_nav_active = false;
-            self.closing_drawer_pool = None;
-            self.drawer_close_task = None;
             self.store
                 .update(cx, |s, cx| s.open_pool_in_models(pool_id, cx));
         }
@@ -1269,9 +1398,12 @@ impl ModelsView {
         let next_pool = visible_ids[next_ix].clone();
         self.selected_pool = Some(next_pool.clone());
         self.keyboard_nav_active = true;
+        self.pool_list_scroll_handle
+            .scroll_to_item(next_ix, ScrollStrategy::Nearest);
         self.clear_remove_provider_arm();
         let drawer_open = self.store.read(cx).model().models_drawer_pool.is_some();
         if drawer_open {
+            self.last_open_drawer_pool = Some(next_pool.clone());
             self.store
                 .update(cx, |s, cx| s.open_pool_in_models(&next_pool, cx));
         }
@@ -1279,7 +1411,7 @@ impl ModelsView {
         Some(next_pool)
     }
 
-    /// 回车键打开当前选中密钥池的详情抽屉。
+    /// 回车键打开当前选中供应商的详情抽屉。
     pub fn open_selected_drawer(&mut self, cx: &mut Context<Self>) {
         let target = {
             let query = self.filter_input.read(cx).value();
@@ -1298,8 +1430,7 @@ impl ModelsView {
         };
         if let Some(pool_id) = target {
             self.selected_pool = Some(pool_id.clone());
-            self.closing_drawer_pool = None;
-            self.drawer_close_task = None;
+            self.last_open_drawer_pool = Some(pool_id.clone());
             self.store
                 .update(cx, |s, cx| s.open_pool_in_models(&pool_id, cx));
             cx.notify();
@@ -1365,7 +1496,7 @@ impl ModelsView {
         }
     }
 
-    /// 抽屉 `cp-meta`「测活」动作：刷新延迟并以 1.4s `live_fg` 平滑亮起。
+    /// 抽屉 `cp-meta`「测试连通」动作：刷新延迟并以 1.4s `live_fg` 平滑亮起。
     fn probe_pool_latency(&mut self, pool_id: &str, cx: &mut Context<Self>) {
         let (is_demo, plugin, current_ms) = {
             let model = self.store.read(cx).model();
@@ -1514,34 +1645,12 @@ impl ModelsView {
             )
         };
 
-        // 1. 抽屉开关状态与 180ms 退场滑出
+        // 1. 同步抽屉状态（退场由 `base::Presence` 原生驱动，零后台定时任务）
         if drawer_pool != self.last_open_drawer_pool {
-            if let Some(prev) = self.last_open_drawer_pool.clone()
-                && drawer_pool.is_none()
-            {
-                self.clear_remove_provider_arm();
-                if reduced_motion {
-                    self.closing_drawer_pool = None;
-                    self.drawer_close_task = None;
-                } else {
-                    self.closing_drawer_pool = Some(prev);
-                    let exit_dur = zp_tokens(cx).motion.drawer_exit;
-                    self.drawer_close_task =
-                        Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-                            cx.background_executor().timer(exit_dur).await;
-                            let _ = this.update(cx, |view, cx| {
-                                view.closing_drawer_pool = None;
-                                view.drawer_close_task = None;
-                                cx.notify();
-                            });
-                        }));
-                }
-            } else if drawer_pool.is_some() {
-                self.closing_drawer_pool = None;
-                self.drawer_close_task = None;
-                self.clear_remove_provider_arm();
+            self.clear_remove_provider_arm();
+            if let Some(ref next_open) = drawer_pool {
+                self.last_open_drawer_pool = Some(next_open.clone());
             }
-            self.last_open_drawer_pool = drawer_pool.clone();
         }
 
         if let Some(pool) = drawer_pool {
@@ -1572,22 +1681,19 @@ impl ModelsView {
         // 3. 记录 --demo 模式下新触发的 event_lit 壁钟起点，确保 1.4s 平滑褪色同样生效
         let toast_bumped = toast_id != self.last_observed_toast_id;
         self.last_observed_toast_id = toast_id;
-        if is_demo {
+        if is_demo && !reduced_motion {
             for key in lit_keys {
                 if toast_bumped || !self.demo_lit_wall_starts.contains_key(&key) {
                     self.demo_lit_wall_starts.insert(key, now);
                 }
             }
         }
-
-        self.ensure_animation_loop(cx);
     }
 
     fn trigger_local_lit(&mut self, key: &str, cx: &mut Context<Self>) {
         if !cx.reduce_motion() {
             self.local_lit_starts
                 .insert(key.to_string(), Instant::now());
-            self.ensure_animation_loop(cx);
         }
     }
 
@@ -1599,7 +1705,7 @@ impl ModelsView {
         for key in keys {
             self.demo_lit_wall_starts.insert(key.clone(), now);
         }
-        self.ensure_animation_loop(cx);
+        cx.notify();
     }
 
     /// 计算指定业务键当前的 `live` 亮起强度（`1.0 -> 0.0`），统一复用 `DesktopModel::event_lit_intensity`。
@@ -1668,7 +1774,8 @@ impl ModelsView {
         false
     }
 
-    fn ensure_animation_loop(&mut self, cx: &mut Context<Self>) {
+    /// 帧同步推进配额游标弹簧与 1.4s 事件亮起褪色：仅在有活跃动画时请求下一帧，空闲态零后台定时任务。
+    fn step_animations_for_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cx.reduce_motion() {
             for spring in self.quota_springs.values_mut() {
                 if !spring.is_settled() {
@@ -1677,63 +1784,48 @@ impl ModelsView {
                 }
             }
             self.local_lit_starts.clear();
-            self.animation_task = None;
+            self.demo_lit_wall_starts.clear();
             self.last_animation_tick = None;
             return;
         }
 
         if !self.needs_animation_tick(cx) {
-            self.animation_task = None;
             self.last_animation_tick = None;
             return;
         }
 
-        if self.animation_task.is_some() {
-            return;
-        }
-
-        self.last_animation_tick = Some(Instant::now());
-        self.animation_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(ANIMATION_TICK_MS))
-                    .await;
-                let keep_going = this
-                    .update(cx, |view, cx| view.advance_animations(cx))
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
+        let now = Instant::now();
+        if let Some(prev) = self.last_animation_tick {
+            let dt_secs = now
+                .saturating_duration_since(prev)
+                .as_secs_f64()
+                .min(MAX_FRAME_DT_SECS);
+            for spring in self.quota_springs.values_mut() {
+                if !spring.is_settled() {
+                    spring.step(dt_secs, false);
                 }
             }
-        }));
-    }
-
-    fn advance_animations(&mut self, cx: &mut Context<Self>) -> bool {
-        let reduced_motion = cx.reduce_motion();
-        let now = Instant::now();
-        let dt_secs = self
-            .last_animation_tick
-            .map_or(ANIMATION_TICK_MS as f64 / 1000.0, |prev| {
-                now.saturating_duration_since(prev).as_secs_f64()
-            });
-        self.last_animation_tick = Some(now);
-
-        for spring in self.quota_springs.values_mut() {
-            if !spring.is_settled() {
-                spring.step(dt_secs, reduced_motion);
-            }
         }
+        self.last_animation_tick = Some(now);
 
         self.local_lit_starts
             .retain(|_, started| (started.elapsed().as_millis() as u64) < EVENT_LIT_DURATION_MS);
+        let is_demo = self.store.read(cx).model().is_demo();
+        if is_demo {
+            let model = self.store.read(cx).model();
+            self.demo_lit_wall_starts.retain(|k, started| {
+                let effective_now = model
+                    .now_ms()
+                    .saturating_add(started.elapsed().as_millis() as u64);
+                model.event_lit_intensity(k, effective_now) > 0.0
+            });
+        }
 
-        let keep_going = self.needs_animation_tick(cx);
-        if !keep_going {
-            self.animation_task = None;
+        if self.needs_animation_tick(cx) {
+            window.request_animation_frame();
+        } else {
             self.last_animation_tick = None;
         }
-        cx.notify();
-        keep_going
     }
 
     fn ensure_valid_selection(&mut self, cx: &App) {
@@ -1773,7 +1865,7 @@ impl ModelsView {
             &self.probed_latencies,
             &self.removed_pools,
         ) {
-            Some(ms) => format!("{ms} ms"),
+            Some(ms) => format_latency_compact(ms),
             None => "—".to_string(),
         };
         let active_strategy = derive_global_strategy(model, &self.removed_pools);
@@ -1826,76 +1918,103 @@ impl ModelsView {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let reduced_motion = cx.reduce_motion();
-        let intake_lit = self.watched_lit_intensity("intake", cx);
 
-        let feedback_el = self.intake_feedback.as_ref().map(|(msg, tone)| {
-            let color = match tone {
-                StatusTone::Live => blend_event_lit_color(
-                    c.ink_3,
-                    c.live_fg,
-                    intake_lit,
-                    &tokens.motion,
-                    reduced_motion,
-                ),
-                StatusTone::Warn => c.warn_fg,
-                StatusTone::Err => c.err_fg,
-                StatusTone::Neutral => c.ink_3,
-            };
-            div()
-                .flex_shrink_0()
-                .max_w(px_to_rems(280.0))
-                .truncate()
-                .text_color(color)
-                .zp_text(tokens.typography.label, &fonts)
-                .child(msg.clone())
-        });
+        let intake_input_el = Input::new(&self.intake_input).xsmall().appearance(false);
 
         h_flex()
             .id("models-intake-bar")
             .w_full()
             .h(tokens.height.topbar)
             .flex_shrink_0()
-            .bg(c.slab)
-            .items_stretch()
-            // 左侧 8px 补齐 + ZpInput::inline 内部 16px = 严格对齐 24px 页边距
-            .child(
+            .px(tokens.spacing.xl)
+            .bg(c.bench)
+            .border_b_1()
+            .border_color(c.line)
+            .items_center()
+            .gap(tokens.spacing.md)
+            .child(register_test_target(
                 div()
-                    .w(tokens.spacing.sm)
-                    .flex_shrink_0()
-                    .bg(c.slab)
-                    .border_b_1()
-                    .border_color(c.line),
-            )
-            .child(div().flex_1().min_w_0().child(
-                ZpInput::inline("models-intake-input", &self.intake_input).prefix_icon(None),
+                    .id("models-intake-input")
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(c.ink)
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child(intake_input_el),
             ))
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .h_full()
-                    .pr(tokens.spacing.xl)
-                    .bg(c.slab)
-                    .border_b_1()
-                    .border_color(c.line)
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .when_some(feedback_el, |this, el| this.child(el))
-                    .child(register_test_target(
-                        div().id("models-intake-submit-wrap").child(
-                            ZpButton::new("models-intake-submit")
-                                .primary()
-                                .small()
-                                .label("接入密钥")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submit_intake(window, cx);
-                                })),
-                        ),
-                    )),
-            )
+            .child(register_test_target(
+                div().id("models-intake-submit-wrap").child(
+                    ZpButton::new("models-intake-submit")
+                        .primary()
+                        .small()
+                        .label("接入密钥")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_intake(window, cx);
+                        })),
+                ),
+            ))
     }
 
-    // ---------------------------------------------------------------- 3. Full-width 6-column 56px ListRow List
+    /// 锚定于输入条右下方的高层级浮动反馈胶囊：零输入宽挤压、零纵向布局位移，点击或继续输入即关闭。
+    fn render_intake_feedback_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (msg, tone) = self.intake_feedback.as_ref()?;
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let dot_color = match tone {
+            StatusTone::Neutral => None,
+            StatusTone::Live => Some(c.live),
+            StatusTone::Warn => Some(c.warn),
+            StatusTone::Err => Some(c.err),
+        };
+
+        let pill = register_test_target(
+            h_flex()
+                .id("models-intake-feedback-pill")
+                .h(tokens.height.control)
+                .max_w(px_to_rems(420.0))
+                .px(tokens.spacing.md)
+                .rounded(tokens.radius.md)
+                .bg(c.ink)
+                .text_color(c.ink_inv)
+                .zp_text(tokens.typography.control, &fonts)
+                .shadow(tokens.shadow.overlay_shadows())
+                .items_center()
+                .gap(tokens.spacing.sm)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.intake_feedback = None;
+                    cx.notify();
+                }))
+                .when_some(dot_color, |this, dc| {
+                    this.child(
+                        div()
+                            .size(tokens.layout.status_dot_size)
+                            .flex_shrink_0()
+                            .rounded(tokens.radius.full)
+                            .bg(dc),
+                    )
+                })
+                .child(div().min_w_0().truncate().child(msg.clone())),
+        );
+
+        Some(
+            deferred(
+                div()
+                    .id("models-intake-feedback-host")
+                    .absolute()
+                    .top(tokens.spacing.sm)
+                    .right(tokens.spacing.xl)
+                    .child(pill),
+            )
+            .with_priority(1),
+        )
+    }
+
+    // ---------------------------------------------------------------- 3. Virtualized Full-width 6-column 56px ListRow List
 
     fn render_pool_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -1914,7 +2033,6 @@ impl ModelsView {
             .filter(|p| !self.removed_pools.contains(&p.pool))
             .cloned()
             .collect();
-        let drawer_pool = model.models_drawer_pool.clone();
 
         // 空状态分支：遵循 Interaction Convention #5（说明原因并给出出路）
         if filtered.is_empty() {
@@ -1933,9 +2051,9 @@ impl ModelsView {
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.body, &fonts)
                         .child(if total_pools == 0 {
-                            SharedString::from("当前尚未配置任何供应商密钥池")
+                            SharedString::from("尚未添加任何供应商")
                         } else {
-                            SharedString::from(format!("没有匹配“{trimmed}”的密钥池或模型"))
+                            SharedString::from(format!("没有匹配“{trimmed}”的供应商或模型"))
                         }),
                 )
                 .child(if total_pools == 0 {
@@ -1966,27 +2084,56 @@ impl ModelsView {
                 .into_any_element();
         }
 
-        // 计算所有行共享的第 6 列宽度，保证 960px 总行宽严格 <= 960px 零重叠，1400px 铺满无大片留白
+        // 计算所有行共享的响应式列宽预算，保证 960px 总行宽严格 <= 960px 零裁切，1400px 铺满无留白
         let viewport_w_px: f32 = window.viewport_size().width.into();
-        let models_col_px = (viewport_w_px - 896.0).clamp(52.0, 440.0);
+        let budget = PoolRowColumnBudget::for_viewport(viewport_w_px);
+        let filtered_rc = Rc::new(filtered);
+        let item_count = filtered_rc.len();
 
-        let mut rows = Vec::with_capacity(filtered.len());
-        for pool in &filtered {
-            rows.push(self.render_pool_row(pool, drawer_pool.as_deref(), models_col_px, cx));
-        }
+        let list_el = uniform_list(
+            "models-pool-list",
+            item_count,
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                let drawer_pool = this.store.read(cx).model().models_drawer_pool.clone();
+                let mut rows = Vec::with_capacity(range.len());
+                for ix in range {
+                    if let Some(pool) = filtered_rc.get(ix) {
+                        rows.push(
+                            this.render_pool_row(pool, drawer_pool.as_deref(), budget, cx)
+                                .into_any_element(),
+                        );
+                    }
+                }
+                rows
+            }),
+        )
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .track_scroll(&self.pool_list_scroll_handle)
+        .w_full()
+        .max_h_full();
 
         v_flex()
             .id("models-list-scroll")
             .size_full()
+            .overflow_hidden()
             .bg(c.bench)
-            .overflow_y_scrollbar()
-            .children(rows)
-            // 列表下方空白区：点击关闭抽屉（不干扰任意行的点击事件）
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_h_full()
+                    .flex_shrink_1()
+                    .min_h_0()
+                    .child(list_el)
+                    .child(div().absolute().inset_0().child(
+                        Scrollbar::vertical(&self.pool_list_scroll_handle).viewport_from_layout(),
+                    )),
+            )
+            // 列表下方兄弟空白区：点击关闭抽屉（绝不作为行祖先包裹，杜绝冒泡吞并）
             .child(register_test_target(
                 div()
                     .id("models-list-blank-area")
                     .flex_1()
-                    .min_h(tokens.spacing.xxl)
                     .w_full()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_drawer_direct(window, cx);
@@ -1999,7 +2146,7 @@ impl ModelsView {
         &self,
         pool: &PoolStatus,
         drawer_pool: Option<&str>,
-        models_col_px: f32,
+        budget: PoolRowColumnBudget,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tokens = zp_tokens(cx);
@@ -2013,13 +2160,13 @@ impl ModelsView {
         let host = pool_host(model, pool);
         let is_used = model.is_pool_used(&pool.pool);
 
-        // 修复 F3 / P1-1：仅当抽屉在此行打开或用户显式键盘 ↑/↓ 导航至此行时才高亮
+        // 仅当抽屉在此行打开或用户显式键盘 ↑/↓ 导航至此行时才高亮
         let is_selected = drawer_pool == Some(pool.pool.as_str())
             || (drawer_pool.is_none()
                 && self.keyboard_nav_active
                 && self.selected_pool.as_deref() == Some(pool.pool.as_str()));
 
-        // Column 2：固定宽度大号 8×16px MeterSegments（无超量最多 8 段；超量 >8 把 Key 时最多渲染 6 段 + +N，确保「限流」不被截断）
+        // Column 2：固定宽度大号 8×16px MeterSegments + 永不截断的 avail/total 读数 + 固定槽状态点
         let ordered = ordered_keys_and_segments(
             model,
             pool,
@@ -2036,19 +2183,17 @@ impl ModelsView {
         let overflow_keys = all_segments.len().saturating_sub(segment_cap);
 
         let (avail, total) = model.pool_available_key_counts(pool);
-        let has_rate_limit = all_segments
+        let rate_limited_count = all_segments
             .iter()
-            .any(|s| matches!(s, KeySegmentState::RateLimited));
-        let has_error = all_segments
+            .filter(|s| matches!(s, KeySegmentState::RateLimited))
+            .count();
+        let error_count = all_segments
             .iter()
-            .any(|s| matches!(s, KeySegmentState::Error));
-        let meter_summary = if has_rate_limit {
-            format!("{avail}/{total} 限流")
-        } else if has_error {
-            format!("{avail}/{total} 异常")
-        } else {
-            format!("{avail}/{total}")
-        };
+            .filter(|s| matches!(s, KeySegmentState::Error))
+            .count();
+        let has_rate_limit = rate_limited_count > 0;
+        let has_error = error_count > 0;
+        let meter_summary = format!("{avail}/{total}");
         let meter_summary_color = if has_error {
             c.err_fg
         } else if has_rate_limit {
@@ -2056,13 +2201,32 @@ impl ModelsView {
         } else {
             c.ink_2
         };
+        let meter_status_tip: Option<SharedString> = if has_error && has_rate_limit {
+            Some(SharedString::from(format!(
+                "{avail}/{total} 可用，{error_count} 把异常，{rate_limited_count} 把 429 限流"
+            )))
+        } else if has_error {
+            Some(SharedString::from(format!(
+                "{avail}/{total} 可用，{error_count} 把密钥异常"
+            )))
+        } else if has_rate_limit {
+            Some(SharedString::from(format!(
+                "{avail}/{total} 可用，{rate_limited_count} 把 429 限流"
+            )))
+        } else {
+            None
+        };
+        let meter_dot_color = if has_error { c.err } else { c.warn };
 
         let meter_col = h_flex()
-            .w(px_to_rems(168.0))
+            .id(SharedString::from(format!("models-meter-col-{pool_id}")))
+            .w(px_to_rems(budget.meter_col_px))
             .flex_shrink_0()
-            .overflow_hidden()
             .items_center()
             .gap(tokens.spacing.xs)
+            .when_some(meter_status_tip, |this, tip| {
+                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             .child(
                 MeterSegments::new(
                     SharedString::from(format!("models-meter-{pool_id}")),
@@ -2074,6 +2238,7 @@ impl ModelsView {
                 this.child(
                     div()
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.mono, &fonts)
                         .zp_tabular_nums()
@@ -2082,25 +2247,39 @@ impl ModelsView {
             })
             .child(
                 div()
-                    .min_w_0()
-                    .truncate()
+                    .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_color(meter_summary_color)
                     .zp_text(tokens.typography.mono, &fonts)
                     .zp_tabular_nums()
                     .child(meter_summary),
+            )
+            // 固定占位 5px 状态圆点（仅异常/限流时显形，零行内文字追加与零位移）
+            .child(
+                div()
+                    .size(tokens.layout.status_dot_size)
+                    .flex_shrink_0()
+                    .rounded(tokens.radius.full)
+                    .bg(meter_dot_color)
+                    .opacity(if has_error || has_rate_limit {
+                        1.0
+                    } else {
+                        0.0
+                    }),
             );
 
-        // Column 3：只读无框单色 SVG AgentStrip（仅渲染路由到此池的 Agent，未使用时显示纯文本「未使用」）
+        // Column 3：只读无框单色 SVG AgentStrip（超出 4 个时改为 3 图标 + `+N`，永不裁切角标）
         let routed_chips = pool_routed_agent_chips(model, &pool.pool);
-        let overflow_agents = routed_chips.len().saturating_sub(MAX_VISIBLE_AGENT_ICONS);
-        let visible_chips: Vec<AgentChip> = routed_chips
-            .into_iter()
-            .take(MAX_VISIBLE_AGENT_ICONS)
-            .collect();
+        let chip_cap = if routed_chips.len() > MAX_VISIBLE_AGENT_ICONS {
+            MAX_VISIBLE_AGENT_ICONS.saturating_sub(1)
+        } else {
+            MAX_VISIBLE_AGENT_ICONS
+        };
+        let overflow_agents = routed_chips.len().saturating_sub(chip_cap);
+        let visible_chips: Vec<AgentChip> = routed_chips.into_iter().take(chip_cap).collect();
 
         let agents_col = h_flex()
-            .w(px_to_rems(108.0))
+            .w(px_to_rems(budget.agents_col_px))
             .flex_shrink_0()
             .overflow_hidden()
             .items_center()
@@ -2122,6 +2301,7 @@ impl ModelsView {
                         this.child(
                             div()
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.mono, &fonts)
                                 .zp_tabular_nums()
@@ -2131,7 +2311,7 @@ impl ModelsView {
                 }
             });
 
-        // Column 4：20 格居中对称 VernierScaleView（由每池独立 VernierSpring 驱动）+ 1.4s 平滑褪色
+        // Column 4：居中对称 VernierScaleView（窄窗自动收紧至 16 格）+ 永不截断的配额读数
         let quota_display = derive_pool_quota(model, pool);
         let quota_lit = self
             .watched_lit_intensity(&format!("quota:{}", pool.pool), cx)
@@ -2148,8 +2328,9 @@ impl ModelsView {
                 balance_display,
                 ..
             } => {
+                // 窄列表行超限时以紧凑 `"142%"` 配合 `err_fg` 呈现，完整 `"已用 142%（超限）"` 见悬停与抽屉
                 let row_readout = if is_over_limit {
-                    format!("超限 {:.0}%", used_pct)
+                    format!("{:.0}%", used_pct)
                 } else {
                     readout.clone()
                 };
@@ -2179,7 +2360,7 @@ impl ModelsView {
                     reduced_motion,
                 );
                 let quota_tip = if is_over_limit {
-                    SharedString::from(format!("剩余 0% (超限 {:.0}%)", used_pct))
+                    SharedString::from(format!("已用 {:.0}%（超限）", used_pct))
                 } else if let Some(bal) = balance_display {
                     SharedString::from(format!("剩余 {:.0}%  余额 {bal}", remaining_pct))
                 } else {
@@ -2188,9 +2369,8 @@ impl ModelsView {
 
                 h_flex()
                     .id(SharedString::from(format!("models-quota-col-{pool_id}")))
-                    .w(px_to_rems(180.0))
+                    .w(px_to_rems(budget.quota_col_px))
                     .flex_shrink_0()
-                    .overflow_hidden()
                     .items_center()
                     .gap(tokens.spacing.sm)
                     .tooltip(move |window, cx| Tooltip::new(quota_tip.clone()).build(window, cx))
@@ -2199,8 +2379,8 @@ impl ModelsView {
                             SharedString::from(format!("models-vernier-{pool_id}")),
                             animated_norm,
                         )
-                        .tick_count(QUOTA_VERNIER_TICKS)
-                        .major_every(5)
+                        .tick_count(budget.vernier_ticks)
+                        .major_every(budget.vernier_major_every)
                         .tone(if is_low {
                             VernierTone::Warn
                         } else {
@@ -2209,9 +2389,7 @@ impl ModelsView {
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
+                            .flex_shrink_0()
                             .whitespace_nowrap()
                             .text_color(readout_color)
                             .zp_text(tokens.typography.mono, &fonts)
@@ -2221,31 +2399,31 @@ impl ModelsView {
                     .into_any_element()
             }
             PoolQuotaDisplay::Unsupported(_) => div()
-                .w(px_to_rems(180.0))
+                .w(px_to_rems(budget.quota_col_px))
                 .flex_shrink_0()
-                .truncate()
+                .whitespace_nowrap()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.label, &fonts)
                 .child("无配额接口")
                 .into_any_element(),
             PoolQuotaDisplay::Unconfigured(_) => div()
-                .w(px_to_rems(180.0))
+                .w(px_to_rems(budget.quota_col_px))
                 .flex_shrink_0()
-                .truncate()
+                .whitespace_nowrap()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.label, &fonts)
                 .child("未配置配额")
                 .into_any_element(),
             PoolQuotaDisplay::Error(_) => div()
-                .w(px_to_rems(180.0))
+                .w(px_to_rems(budget.quota_col_px))
                 .flex_shrink_0()
-                .truncate()
+                .whitespace_nowrap()
                 .text_color(c.err_fg)
                 .zp_text(tokens.typography.label, &fonts)
                 .child("查询失败")
                 .into_any_element(),
             PoolQuotaDisplay::Missing => div()
-                .w(px_to_rems(180.0))
+                .w(px_to_rems(budget.quota_col_px))
                 .flex_shrink_0()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.label, &fonts)
@@ -2255,18 +2433,17 @@ impl ModelsView {
 
         let middle = h_flex()
             .flex_shrink_0()
-            .overflow_hidden()
             .items_center()
             .gap(tokens.spacing.md)
             .child(meter_col)
             .child(agents_col)
             .child(quota_col);
 
-        // Column 5 & 6（行尾）：延迟读数（1.4s 平滑褪色，紧凑 `{ms}ms` 不换行）+ 简洁模型预览 + 悬停微弱箭头（零常驻“详情”文字）
+        // Column 5 & 6（行尾）：紧凑延迟读数（永不截断）+ 去噪模型预览（<96px 降级为 "{n} 模型"）+ 悬停微弱箭头
         let latency_ms =
             pool_latency_ms(model, pool, self.probed_latencies.get(&pool.pool).copied());
         let latency_text = match latency_ms {
-            Some(ms) => format!("{ms}ms"),
+            Some(ms) => format_latency_compact(ms),
             None => "—".to_string(),
         };
         let latency_lit = self
@@ -2280,12 +2457,29 @@ impl ModelsView {
             reduced_motion,
         );
 
-        let (models_preview, models_tip) = pool_models_preview(model, pool);
+        let (models_preview, models_tip) =
+            pool_models_preview_for_budget(model, pool, budget.compact_models_count);
         let models_preview_text = if models_preview.is_empty() {
             "—".to_string()
         } else {
             models_preview
         };
+        let mut models_preview_el = OverflowTooltipText::new(
+            SharedString::from(format!("models-preview-{pool_id}")),
+            models_preview_text,
+        )
+        .role(if budget.compact_models_count {
+            tokens.typography.label
+        } else {
+            tokens.typography.mono
+        })
+        .color(c.ink_3)
+        .available_width_hint(px(budget.models_col_px))
+        .w(px_to_rems(budget.models_col_px))
+        .flex_shrink_0();
+        if let Some(tip) = models_tip {
+            models_preview_el = models_preview_el.full_text(tip);
+        }
 
         let trailing = h_flex()
             .flex_shrink_0()
@@ -2293,7 +2487,7 @@ impl ModelsView {
             .gap(tokens.spacing.md)
             .child(
                 div()
-                    .w(px_to_rems(60.0))
+                    .w(px_to_rems(budget.latency_col_px))
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_right()
@@ -2302,25 +2496,10 @@ impl ModelsView {
                     .zp_tabular_nums()
                     .child(latency_text),
             )
+            .child(models_preview_el)
             .child(
                 div()
-                    .id(SharedString::from(format!("models-preview-{pool_id}")))
-                    .w(px_to_rems(models_col_px))
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.mono, &fonts)
-                    .when_some(models_tip, |this, tip| {
-                        let tip_str = SharedString::from(tip);
-                        this.tooltip(move |window, cx| {
-                            Tooltip::new(tip_str.clone()).build(window, cx)
-                        })
-                    })
-                    .child(models_preview_text),
-            )
-            .child(
-                div()
-                    .w(px_to_rems(16.0))
+                    .w(px_to_rems(CHEVRON_COL_WIDTH_PX))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -2351,7 +2530,13 @@ impl ModelsView {
             this.click_pool_row(&click_pool_id, window, cx);
         }));
 
-        register_test_target(div().id(row_test_id).w_full().child(list_row))
+        register_test_target(
+            div()
+                .id(row_test_id)
+                .w_full()
+                .h(tokens.height.list_row)
+                .child(list_row),
+        )
     }
 
     // ---------------------------------------------------------------- 4. 468px Right DetailDrawer
@@ -2370,7 +2555,7 @@ impl ModelsView {
 
         let meta_strip = self.render_drawer_meta_strip(&pool, cx);
         let section_keys = self.render_drawer_keys_section(&pool, cx);
-        let section_routes = self.render_drawer_routes_section(&routes, cx);
+        let section_routes = self.render_drawer_routes_section(&pool.pool, &routes, cx);
         let section_models = self.render_drawer_models_section(&pool, cx);
         let footer = self.render_drawer_footer(&pool, &routes, cx);
 
@@ -2399,7 +2584,7 @@ impl ModelsView {
         ))
     }
 
-    /// 抽屉顶部横向 3 列 `cp-meta`（协议 | 首字延迟 + 测活 | 剩余配额 + 刷新），零重复状态块。
+    /// 抽屉顶部单行固定三列 `cp-meta`（协议 | 首字延迟 + 测试 | 剩余配额 + 刷新），统一 `24px` 居中基线，永不折行。
     fn render_drawer_meta_strip(
         &self,
         pool: &PoolStatus,
@@ -2415,7 +2600,7 @@ impl ModelsView {
         let latency_ms =
             pool_latency_ms(model, pool, self.probed_latencies.get(&pool.pool).copied());
         let latency_text = match latency_ms {
-            Some(ms) => format!("{ms} ms"),
+            Some(ms) => format_latency_compact(ms),
             None => "—".to_string(),
         };
         let quotas_loading = model.is_provider_quotas_loading();
@@ -2468,7 +2653,13 @@ impl ModelsView {
                     &tokens.motion,
                     reduced_motion,
                 );
+                let drawer_ticks = if is_over_limit {
+                    12
+                } else {
+                    QUOTA_VERNIER_COMPACT_TICKS
+                };
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(tokens.spacing.xs)
                     .child(
@@ -2476,8 +2667,8 @@ impl ModelsView {
                             SharedString::from(format!("models-drawer-vernier-{}", pool.pool)),
                             anim_norm,
                         )
-                        .tick_count(QUOTA_VERNIER_TICKS)
-                        .major_every(5)
+                        .tick_count(drawer_ticks)
+                        .major_every(4)
                         .tone(if is_low {
                             VernierTone::Warn
                         } else {
@@ -2486,6 +2677,8 @@ impl ModelsView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_color(val_color)
                             .zp_text(tokens.typography.mono, &fonts)
                             .zp_tabular_nums()
@@ -2494,139 +2687,164 @@ impl ModelsView {
                     .into_any_element()
             }
             PoolQuotaDisplay::Unsupported(_) => div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.control, &fonts)
                 .child("无配额接口")
                 .into_any_element(),
             PoolQuotaDisplay::Unconfigured(_) => div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.control, &fonts)
                 .child("未配置")
                 .into_any_element(),
             PoolQuotaDisplay::Error(_) => div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_color(c.err_fg)
                 .zp_text(tokens.typography.control, &fonts)
                 .child("查询失败")
                 .into_any_element(),
             PoolQuotaDisplay::Missing => div()
+                .flex_shrink_0()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.control, &fonts)
                 .child("—")
                 .into_any_element(),
         };
 
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.md)
-            .border_b_1()
-            .border_color(c.line)
-            .items_end()
-            .justify_between()
-            .gap_x(tokens.spacing.md)
-            .gap_y(tokens.spacing.sm)
-            // 1. 协议
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .gap(tokens.spacing.xxs)
-                    .child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("协议"),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(c.ink)
-                            .zp_text(tokens.typography.name, &fonts)
-                            .child(protocol_text),
-                    ),
-            )
-            // 2. 首字延迟 + 测活
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .gap(tokens.spacing.xxs)
-                    .child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("首字延迟"),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(tokens.spacing.xs)
-                            .child(
-                                div()
-                                    .text_color(latency_color)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(latency_text),
-                            )
-                            .child(register_test_target(
-                                div().id("models-drawer-probe-wrap").child(
-                                    ZpButton::new("models-drawer-probe")
-                                        .small()
-                                        .ghost()
-                                        .label("测活")
-                                        .on_click(move |_, _, cx| {
-                                            view_for_probe.update(cx, |this, cx| {
-                                                this.probe_pool_latency(&probe_pool_id, cx);
-                                            });
-                                        }),
-                                ),
-                            )),
-                    ),
-            )
-            // 3. 剩余配额 + 刷新
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .gap(tokens.spacing.xxs)
-                    .child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("剩余配额"),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(tokens.spacing.xs)
-                            .child(quota_value_el)
-                            .child(register_test_target(
-                                div().id("models-drawer-refresh-quotas-wrap").child(
-                                    ZpButton::new("models-drawer-refresh-quotas")
-                                        .small()
-                                        .ghost()
-                                        .fixed_width(px(44.0))
-                                        .disabled(quotas_loading)
-                                        .label(if quotas_loading {
-                                            "刷新中"
-                                        } else {
-                                            "刷新"
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            store_for_quotas
-                                                .update(cx, |s, cx| s.refresh_provider_quotas(cx));
-                                            view_for_quotas.update(cx, |this, cx| {
-                                                this.restart_store_lit_in_demo(
-                                                    &[
-                                                        "quotas".to_string(),
-                                                        refresh_lit_key.clone(),
-                                                    ],
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                ),
-                            )),
-                    ),
-            )
+        let meta_value_row_h = tokens.height.small_control;
+
+        register_test_target(
+            h_flex()
+                .id("models-drawer-meta-strip")
+                .w_full()
+                .flex_nowrap()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.md)
+                .border_b_1()
+                .border_color(c.line)
+                .items_start()
+                .justify_between()
+                .gap(tokens.spacing.md)
+                // 1. 协议（固定 3 列首列，多协议极端文本通过溢出感知提示单行截断，绝不换行推低抽屉正文）
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(tokens.spacing.xxs)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("协议"),
+                        )
+                        .child(
+                            h_flex().h(meta_value_row_h).min_w_0().items_center().child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!(
+                                        "models-drawer-protocol-{}",
+                                        pool.pool
+                                    )),
+                                    protocol_text,
+                                )
+                                .role(tokens.typography.name)
+                                .color(c.ink)
+                                .w_full(),
+                            ),
+                        ),
+                )
+                // 2. 首字延迟 + 测试连通
+                .child(
+                    v_flex()
+                        .flex_shrink_0()
+                        .gap(tokens.spacing.xxs)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("首字延迟"),
+                        )
+                        .child(
+                            h_flex()
+                                .h(meta_value_row_h)
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_color(latency_color)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .zp_tabular_nums()
+                                        .child(latency_text),
+                                )
+                                .child(register_test_target(
+                                    div().id("models-drawer-probe-wrap").child(
+                                        ZpButton::new("models-drawer-probe")
+                                            .small()
+                                            .ghost()
+                                            .label("测试")
+                                            .tooltip("测试连通")
+                                            .on_click(move |_, _, cx| {
+                                                view_for_probe.update(cx, |this, cx| {
+                                                    this.probe_pool_latency(&probe_pool_id, cx);
+                                                });
+                                            }),
+                                    ),
+                                )),
+                        ),
+                )
+                // 3. 剩余配额 + 刷新
+                .child(
+                    v_flex()
+                        .flex_shrink_0()
+                        .gap(tokens.spacing.xxs)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("剩余配额"),
+                        )
+                        .child(
+                            h_flex()
+                                .h(meta_value_row_h)
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .child(quota_value_el)
+                                .child(register_test_target(
+                                    div().id("models-drawer-refresh-quotas-wrap").child(
+                                        ZpButton::new("models-drawer-refresh-quotas")
+                                            .small()
+                                            .ghost()
+                                            .fixed_width(px(56.0))
+                                            .disabled(quotas_loading)
+                                            .label(if quotas_loading {
+                                                "刷新中"
+                                            } else {
+                                                "刷新"
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                store_for_quotas.update(cx, |s, cx| {
+                                                    s.refresh_provider_quotas(cx)
+                                                });
+                                                view_for_quotas.update(cx, |this, cx| {
+                                                    this.restart_store_lit_in_demo(
+                                                        &[
+                                                            "quotas".to_string(),
+                                                            refresh_lit_key.clone(),
+                                                        ],
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    ),
+                                )),
+                        ),
+                ),
+        )
     }
 
     /// 抽屉分区 1：密钥列表（`15px Headline ink` 标题 + 单行 `40px` 密集行 + 悬停显隐操作，零常驻红按钮）。
@@ -2653,11 +2871,7 @@ impl ModelsView {
             let meta = model.key_meta(&pool.plugin, &pool.pool, key.id);
             let is_disabled = meta.is_some_and(|m| m.disabled);
             let requests = meta.map_or(0, |m| m.requests);
-            let req_text = if requests > 0 {
-                format!("{requests} 次")
-            } else {
-                "—".to_string()
-            };
+            let req_text = format_request_count(requests);
 
             let (cue_text, cue_tone) = key_segment_cue(seg_state, key.cooldown_secs);
             let cue_color = match cue_tone {
@@ -2775,18 +2989,14 @@ impl ModelsView {
                                     .child(masked_text),
                             )
                             .when_some(inline_error, |this, err| {
-                                let err_tip = SharedString::from(err.clone());
                                 this.child(
-                                    div()
-                                        .id(SharedString::from(format!("models-key-err-{key_uid}")))
-                                        .w_full()
-                                        .truncate()
-                                        .text_color(error_color)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(err_tip.clone()).build(window, cx)
-                                        })
-                                        .child(err),
+                                    OverflowTooltipText::new(
+                                        SharedString::from(format!("models-key-err-{key_uid}")),
+                                        err,
+                                    )
+                                    .role(tokens.typography.label)
+                                    .color(error_color)
+                                    .w_full(),
                                 )
                             }),
                     )
@@ -2807,8 +3017,9 @@ impl ModelsView {
                             )
                             .child(
                                 div()
-                                    .w(px_to_rems(52.0))
+                                    .min_w(px_to_rems(56.0))
                                     .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_right()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.mono, &fonts)
@@ -2908,11 +3119,9 @@ impl ModelsView {
             );
         }
 
-        let strategy_hint = if is_failover {
-            "按顺序承接，限流时顺延"
-        } else {
-            "均衡轮询，顺序不影响"
-        };
+        let show_demo_429_toggle = model.is_demo() && pool.pool == "anthropic";
+        let demo_429_active = model.is_demo_429_simulated();
+        let store_for_demo_429 = self.store.clone();
 
         v_flex()
             .w_full()
@@ -2936,14 +3145,33 @@ impl ModelsView {
                     )
                     .child(
                         h_flex()
-                            .items_center()
+                            .items_baseline()
                             .gap(tokens.spacing.sm)
-                            .child(
-                                div()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child(strategy_hint),
-                            )
+                            .when(show_demo_429_toggle, |this| {
+                                this.child(register_test_target(
+                                    div().id("models-drawer-demo-429-wrap").child(
+                                        ZpButton::new("models-drawer-demo-429")
+                                            .small()
+                                            .ghost()
+                                            .fixed_width(px(68.0))
+                                            .label(if demo_429_active {
+                                                "恢复正常"
+                                            } else {
+                                                "模拟限流"
+                                            })
+                                            .tooltip(if demo_429_active {
+                                                "结束演示 429 限流并恢复主密钥"
+                                            } else {
+                                                "模拟主密钥触发 429 限流并切换备援"
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                store_for_demo_429.update(cx, |s, cx| {
+                                                    s.toggle_demo_429_simulation(cx);
+                                                });
+                                            }),
+                                    ),
+                                ))
+                            })
                             .child(
                                 div()
                                     .text_color(c.ink_3)
@@ -2959,15 +3187,16 @@ impl ModelsView {
                         .py(tokens.spacing.sm)
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child("该密钥池尚未配置 API Key"),
+                        .child("暂无密钥"),
                 )
             })
             .children(key_rows)
     }
 
-    /// 抽屉分区 2：「路由到这里」（展示路由模型、备援供应商与单色 Agent SVG 图标）。
+    /// 抽屉分区 2：「路由到这里」（展示去噪模型 ID、备援供应商与单色 Agent SVG 图标）。
     fn render_drawer_routes_section(
         &self,
+        pool_id: &str,
         routes: &[PoolRouteEntry],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -2991,7 +3220,7 @@ impl ModelsView {
                     Some(fb) => format!("备援 {fb}"),
                     None => "无备援".to_string(),
                 };
-                let model_tip = SharedString::from(route.model_id.clone());
+                let short_model_id = strip_model_display_noise(&route.model_id, Some(pool_id));
 
                 v_flex()
                     .w_full()
@@ -3005,20 +3234,17 @@ impl ModelsView {
                             .justify_between()
                             .gap(tokens.spacing.md)
                             .child(
-                                div()
-                                    .id(SharedString::from(format!(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!(
                                         "models-route-model-{}",
                                         route.model_id
-                                    )))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(if is_idle { c.ink_3 } else { c.ink })
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(model_tip.clone()).build(window, cx)
-                                    })
-                                    .child(route.model_id.clone()),
+                                    )),
+                                    short_model_id,
+                                )
+                                .full_text(route.model_id.clone())
+                                .role(tokens.typography.mono)
+                                .color(if is_idle { c.ink_3 } else { c.ink })
+                                .flex_1(),
                             )
                             .child(
                                 div()
@@ -3154,19 +3380,20 @@ impl ModelsView {
                 let provider_id = e.provider_id.clone();
                 let model_id = item.id.clone();
                 let row_uid = SharedString::from(format!("{}:{}", provider_id, item.id));
-                let display_name = if item.name.trim().is_empty() {
-                    item.id.clone()
+                let short_id = strip_model_display_noise(&item.id, Some(&pool.pool));
+                let raw_name = item.name.trim();
+                let name_uses_id = raw_name.is_empty() || raw_name == item.id;
+                let (display_name, display_name_full) = if name_uses_id {
+                    (short_id.clone(), item.id.clone())
                 } else {
-                    item.name.clone()
+                    (raw_name.to_string(), raw_name.to_string())
                 };
-                let show_id_sub = display_name != item.id;
+                let show_id_sub = !name_uses_id && display_name != short_id;
                 let limit_summary = item
                     .limit
                     .as_ref()
                     .and_then(|l| l.context)
                     .map(format_token_limit);
-                let name_tip = SharedString::from(display_name.clone());
-                let id_tip = SharedString::from(item.id.clone());
 
                 let checkbox = ZpCheckbox::new(
                     SharedString::from(format!("models-visibility-cb-{row_uid}")),
@@ -3213,32 +3440,33 @@ impl ModelsView {
                                         .min_w_0()
                                         .gap(tokens.spacing.xxs)
                                         .child(
-                                            div()
-                                                .id(SharedString::from(format!(
+                                            OverflowTooltipText::new(
+                                                SharedString::from(format!(
                                                     "models-vis-name-{row_uid}"
-                                                )))
-                                                .truncate()
-                                                .text_color(if checked { c.ink } else { c.ink_3 })
-                                                .zp_text(tokens.typography.name, &fonts)
-                                                .tooltip(move |window, cx| {
-                                                    Tooltip::new(name_tip.clone()).build(window, cx)
-                                                })
-                                                .child(display_name),
+                                                )),
+                                                display_name,
+                                            )
+                                            .full_text(display_name_full)
+                                            .role(if name_uses_id {
+                                                tokens.typography.mono
+                                            } else {
+                                                tokens.typography.name
+                                            })
+                                            .color(if checked { c.ink } else { c.ink_3 })
+                                            .w_full(),
                                         )
                                         .when(show_id_sub, |this| {
                                             this.child(
-                                                div()
-                                                    .id(SharedString::from(format!(
+                                                OverflowTooltipText::new(
+                                                    SharedString::from(format!(
                                                         "models-vis-id-{row_uid}"
-                                                    )))
-                                                    .truncate()
-                                                    .text_color(c.ink_3)
-                                                    .zp_text(tokens.typography.mono, &fonts)
-                                                    .tooltip(move |window, cx| {
-                                                        Tooltip::new(id_tip.clone())
-                                                            .build(window, cx)
-                                                    })
-                                                    .child(item.id.clone()),
+                                                    )),
+                                                    short_id,
+                                                )
+                                                .full_text(item.id.clone())
+                                                .role(tokens.typography.mono)
+                                                .color(c.ink_3)
+                                                .w_full(),
                                             )
                                         }),
                                 ),
@@ -3247,6 +3475,7 @@ impl ModelsView {
                             this.child(
                                 div()
                                     .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.mono, &fonts)
                                     .zp_tabular_nums()
@@ -3271,7 +3500,7 @@ impl ModelsView {
                     .w_full()
                     .px(tokens.spacing.xl)
                     .pb(tokens.spacing.xs)
-                    .items_center()
+                    .items_baseline()
                     .justify_between()
                     .gap(tokens.spacing.sm)
                     .child(
@@ -3339,7 +3568,7 @@ impl ModelsView {
                         .py(tokens.spacing.xs)
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child("当前供应商暂无已拉取的模型目录"),
+                        .child("暂未获取模型列表"),
                 )
             })
             .children(model_rows)
@@ -3413,12 +3642,36 @@ impl Focusable for ModelsView {
 
 impl Render for ModelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = zp_tokens(cx).colors;
+        self.step_animations_for_frame(window, cx);
+
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let m = tokens.motion;
+
         let open_pool = self.store.read(cx).model().models_drawer_pool.clone();
-        let drawer_render = match (&open_pool, &self.closing_drawer_pool) {
-            (Some(pool_id), _) => Some((pool_id.clone(), false)),
-            (None, Some(closing_id)) => Some((closing_id.clone(), true)),
-            (None, None) => None,
+        if let Some(ref pool_id) = open_pool {
+            self.last_open_drawer_pool = Some(pool_id.clone());
+        }
+
+        // 基于 base::Presence 驱动抽屉退场卸载（零手动后台定时任务，支持中途可打断反转）
+        let drawer_is_open = open_pool.is_some();
+        let presence_dur = if drawer_is_open {
+            m.drawer_enter
+        } else {
+            m.drawer_exit
+        };
+        let drawer_presence =
+            Presence::new(("models-detail-drawer", "presence-gate"), drawer_is_open)
+                .transition(Transition::new(presence_dur).easing(m.gpui_ease_drawer()))
+                .sample(window, cx);
+        let drawer_render = if drawer_is_open {
+            open_pool.map(|pool_id| (pool_id, false))
+        } else if drawer_presence.should_render() {
+            self.last_open_drawer_pool
+                .clone()
+                .map(|pool_id| (pool_id, true))
+        } else {
+            None
         };
 
         v_flex()
@@ -3442,7 +3695,7 @@ impl Render for ModelsView {
             }))
             .child(self.render_page_head(cx))
             .child(self.render_intake_bar(cx))
-            // 下方内容区：铺满全宽 6 列列表 + 右侧 468px 悬浮详情抽屉（无遮罩，左侧保持可点击）
+            // 下方内容区：虚拟化全宽 6 列列表 + 右侧 468px 悬浮详情抽屉（无遮罩，左侧保持可点击）+ 非挤压浮动输入反馈胶囊
             .child(
                 div()
                     .relative()
@@ -3456,6 +3709,9 @@ impl Render for ModelsView {
                             self.render_detail_drawer(&pool_id, closing, cx),
                             |this, drawer| this.child(drawer),
                         )
+                    })
+                    .when_some(self.render_intake_feedback_overlay(cx), |this, overlay| {
+                        this.child(overlay)
                     }),
             )
     }
@@ -3479,9 +3735,10 @@ mod tests {
 
     #[test]
     fn aggregate_key_counts_rate_limit_and_protocol_summary_cover_all_datasets() {
-        let normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Models);
-        assert_eq!(aggregate_key_counts(&normal), (7, 9));
-        assert!(has_any_rate_limited_key(&normal));
+        let mut normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Models);
+        // 平静基线：默认零 429 限流、8/9 密钥可用
+        assert_eq!(aggregate_key_counts(&normal), (8, 9));
+        assert!(!has_any_rate_limited_key(&normal));
         assert_eq!(normal.active_pools().len(), 3);
         assert_eq!(normal.keypools().len(), 4);
         assert_eq!(
@@ -3491,6 +3748,18 @@ mod tests {
         assert!(
             aggregate_first_token_latency_ms(&normal, &BTreeMap::new(), &BTreeSet::new()).is_some()
         );
+
+        // 按需触发演示 429 限流模拟后再恢复，验证冷静基线与限流态双向切换
+        assert!(normal.toggle_demo_429_simulation());
+        assert_eq!(aggregate_key_counts(&normal), (7, 9));
+        assert!(has_any_rate_limited_key(&normal));
+        assert!(normal.toggle_demo_429_simulation());
+        assert_eq!(aggregate_key_counts(&normal), (8, 9));
+        assert!(!has_any_rate_limited_key(&normal));
+
+        // WorstCase 极限压测数据集仍完整覆盖限流与退化状态
+        let worst = DesktopModel::from_demo(DemoMode::WorstCase, NavTab::Models);
+        assert!(has_any_rate_limited_key(&worst));
 
         let mut external_proto = normal.protocol_status().clone();
         external_proto.active_plugin = Some("protocol-acme-custom".to_string());
@@ -3516,6 +3785,7 @@ mod tests {
     fn derive_pool_quota_handles_normal_low_overlimit_and_unsupported() {
         let normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Models);
 
+        // 平静基线：ZenMux 5 小时窗口剩余 66%、本月窗口剩余 58%，均为健康充裕态（>= 45%）
         let zenmux = normal
             .find_pool("zenmux-builder")
             .expect("normal 数据集应含 zenmux-builder");
@@ -3527,13 +3797,46 @@ mod tests {
                 readout,
                 ..
             } => {
+                assert!(remaining_pct >= QUOTA_WARN_REMAINING_PCT);
+                assert!((remaining_pct - 58.0).abs() < 0.1);
+                assert!(!is_low);
+                assert!(!is_over_limit);
+                assert_eq!(readout, "58%");
+                assert!(!readout.contains('·'));
+            }
+            other => panic!("期望 zenmux-builder 健康充裕配额 Ok，实际得到：{other:?}"),
+        }
+
+        // 低配额边界（< 45%）仍正确标为 is_low
+        let mut low_ds = DemoDataset::for_mode(DemoMode::Normal);
+        if let Some(entry) = low_ds
+            .provider_quotas
+            .entries
+            .iter_mut()
+            .find(|e| e.provider_id == "zenmux-builder")
+            && let Some(quota) = entry.quota.as_mut()
+            && let Some(win) = quota.windows.first_mut()
+        {
+            win.usage_percent = Some(68.0);
+        }
+        let low_model = DesktopModel::from_demo_dataset(low_ds, NavTab::Models);
+        let low_zenmux = low_model
+            .find_pool("zenmux-builder")
+            .expect("low 数据集应含 zenmux-builder");
+        match derive_pool_quota(&low_model, low_zenmux) {
+            PoolQuotaDisplay::Ok {
+                remaining_pct,
+                is_low,
+                is_over_limit,
+                readout,
+                ..
+            } => {
                 assert!((remaining_pct - 32.0).abs() < 0.1);
                 assert!(is_low);
                 assert!(!is_over_limit);
                 assert_eq!(readout, "32%");
-                assert!(!readout.contains('·'));
             }
-            other => panic!("期望 zenmux-builder 低配额 Ok，实际得到：{other:?}"),
+            other => panic!("期望低配额场景 Ok，实际得到：{other:?}"),
         }
 
         let openai = normal
@@ -3581,7 +3884,7 @@ mod tests {
                 assert_eq!(remaining_pct, 0.0);
                 assert!(is_low);
                 assert!(is_over_limit);
-                assert_eq!(readout, "剩余 0% (超限 142%)");
+                assert_eq!(readout, "已用 142%（超限）");
             }
             other => panic!("期望 enterprise-primary 超限 Ok，实际得到：{other:?}"),
         }
@@ -3593,6 +3896,46 @@ mod tests {
             derive_pool_quota(&worst, empty_pool),
             PoolQuotaDisplay::Unconfigured(_)
         ));
+    }
+
+    #[test]
+    fn pool_row_column_budget_fits_960px_and_1400px_without_overflow() {
+        let narrow = PoolRowColumnBudget::for_viewport(960.0);
+        assert!(
+            narrow.total_row_width_px() <= 960.0,
+            "960px 最小窗口总行宽应 <= 960px，实际为 {}",
+            narrow.total_row_width_px()
+        );
+        assert_eq!(narrow.quota_col_px, 148.0);
+        assert_eq!(narrow.vernier_ticks, QUOTA_VERNIER_COMPACT_TICKS);
+        assert!(narrow.compact_models_count);
+
+        let wide = PoolRowColumnBudget::for_viewport(1400.0);
+        assert!(wide.total_row_width_px() <= 1400.0);
+        assert_eq!(wide.vernier_ticks, QUOTA_VERNIER_TICKS);
+        assert!(!wide.compact_models_count);
+
+        // 验证去噪模型预览与窄列计数降级
+        let normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Models);
+        let anthropic = normal.find_pool("anthropic").expect("anthropic 池应存在");
+        let (wide_preview, wide_tip) = pool_models_preview_for_budget(&normal, anthropic, false);
+        assert_eq!(wide_preview, "opus-4-6  sonnet-4-6");
+        assert_eq!(
+            wide_tip.as_deref(),
+            Some("claude-opus-4-6, claude-sonnet-4-6")
+        );
+
+        let (narrow_preview, narrow_tip) = pool_models_preview_for_budget(&normal, anthropic, true);
+        assert_eq!(narrow_preview, "2 模型");
+        assert_eq!(
+            narrow_tip.as_deref(),
+            Some("claude-opus-4-6, claude-sonnet-4-6")
+        );
+
+        // 验证紧凑延迟与大请求数格式化永不截断
+        assert_eq!(format_latency_compact(340), "340ms");
+        assert_eq!(format_latency_compact(12_500), "12.5s");
+        assert_eq!(format_request_count(9_999_999), "10.0M 次");
     }
 
     #[test]
@@ -3698,6 +4041,10 @@ mod tests {
             assert!(window.try_find("models-row-anthropic").is_some());
             assert!(window.try_find("models-row-zenmux-builder").is_some());
             assert!(window.try_find("models-row-minimax-cn").is_some());
+            // 960px 最小窗口下每行宽度严格不溢出 960px 且统一 56px 行高
+            let row_bounds = window.find("models-row-anthropic").bounds();
+            assert!(row_bounds.size.width <= px(960.0));
+            assert!((f32::from(row_bounds.size.height) - 56.0).abs() < 1.0);
 
             // 每池 VernierSpring 已按真实配额初始化
             assert!(view.read(cx).quota_spring("zenmux-builder").is_some());
@@ -3746,6 +4093,13 @@ mod tests {
             worst_store.update(cx, |s, cx| s.open_pool_in_models("enterprise-primary", cx));
             window.render_frame(cx);
             assert!(window.try_find("models-drawer-host").is_some());
+            // 多协议 + 超限 WorstCase 下顶部三列 meta_strip 绝不折行推低正文
+            let meta_bounds = window.find("models-drawer-meta-strip").bounds();
+            assert!(
+                meta_bounds.size.height < px(76.0),
+                "meta_strip 不应折行，实际高度 {:?}",
+                meta_bounds.size.height
+            );
             assert!(
                 worst_store
                     .read(cx)
@@ -3790,6 +4144,61 @@ mod tests {
             assert!(window.try_find("models-empty-refresh-wrap").is_some());
         })
         .expect("update empty dataset window");
+
+        // 4. 虚拟化压力验证（60 个供应商行在 960x640 uniform_list 中只挂载可见窗口子集，不溢出且无 panic）
+        let mut large_ds = DemoDataset::for_mode(DemoMode::Normal);
+        for i in 0..60usize {
+            large_ds.keypools.push(PoolStatus {
+                plugin: "provider-std".into(),
+                pool: format!("virtual-pool-{i:03}"),
+                strategy: "failover".into(),
+                keys: vec![PoolKeyStatus {
+                    id: 1,
+                    label: format!("Key {i}"),
+                    masked: format!("sk-v••••{i:04}"),
+                    health: "healthy".into(),
+                    cooldown_secs: None,
+                    weight: 1,
+                    priority: 0,
+                }],
+            });
+        }
+        let large_store =
+            cx.new(|cx| DesktopStore::from_demo_dataset(large_ds, NavTab::Models, cx));
+        let large_clone = large_store.clone();
+        let (large_handle, large_view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| ModelsView::new(large_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open large virtualized models window");
+
+        cx.update_window(large_handle, |_, window, cx| {
+            window.render_frame(cx);
+            // 首屏前几行可见，尾部第 59 行被 uniform_list 延迟虚拟化未挂载
+            assert!(window.try_find("models-row-anthropic").is_some());
+            assert!(window.try_find("models-row-virtual-pool-059").is_none());
+            // 滚到底部后仅挂载底部可见行，首行被回收卸载
+            large_view.update(cx, |v, cx| {
+                v.pool_list_scroll_handle
+                    .scroll_to_item(63, ScrollStrategy::Bottom);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("models-row-virtual-pool-059").is_some());
+            assert!(window.try_find("models-row-anthropic").is_none());
+        })
+        .expect("update large virtualized window");
     }
 
     #[gpui_kit::test]
@@ -3883,7 +4292,7 @@ mod tests {
             );
             assert!(!view.read(cx).is_drawer_open(cx));
 
-            // 7. 打开后按 Esc 关闭抽屉并将焦点归还列表
+            // 7. 打开后按 Esc 关闭抽屉并将焦点归还列表；Presence 退场完成后自动卸载抽屉节点
             window.click_at(
                 "models-row-anthropic",
                 gpui_kit::point(px(80.0), px(28.0)),
@@ -3893,6 +4302,10 @@ mod tests {
             window.press("escape", cx);
             assert!(!view.read(cx).is_drawer_open(cx));
             assert!(view.read(cx).focus_handle(cx).is_focused(window));
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(250));
+            window.render_frame(cx);
+            assert!(window.try_find("models-drawer-host").is_none());
         })
         .expect("run drawer navigation interactions");
     }
@@ -3930,7 +4343,8 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. 44px 页面内输入条提交 Anthropic 密钥 -> 自动识别并打开 anthropic 抽屉
+            // 1. 44px 页面内输入条提交 Anthropic 密钥 -> 自动识别并打开 anthropic 抽屉，且浮动提示胶囊不挤压输入框
+            let intake_w_before = window.find("models-intake-input").bounds().size.width;
             view.update(cx, |v, cx| {
                 v.intake_input.update(cx, |input, cx| {
                     input.set_value("sk-ant-api03-demokey1234", window, cx);
@@ -3943,6 +4357,28 @@ mod tests {
                 Some("anthropic")
             );
             assert!(view.read(cx).intake_feedback.is_some());
+            assert!(window.try_find("models-intake-feedback-pill").is_some());
+            let intake_w_after = window.find("models-intake-input").bounds().size.width;
+            assert_eq!(
+                intake_w_before, intake_w_after,
+                "提交输入后反馈浮层不得挤压输入框宽度（The Fixed Position Rule）"
+            );
+            // 点击浮动提示胶囊可主动关闭且不关闭抽屉
+            window.click("models-intake-feedback-pill", cx);
+            assert!(view.read(cx).intake_feedback.is_none());
+            assert!(view.read(cx).is_drawer_open(cx));
+
+            // 等待抽屉 240ms 滑入动画停稳，保证右侧操作按钮完整落入窗口视口
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+
+            // 验证演示模式 Anthropic 抽屉内置「模拟限流」幽灵按钮可按需切换 429 与恢复
+            assert!(!store.read(cx).model().is_demo_429_simulated());
+            window.click("models-drawer-demo-429-wrap", cx);
+            assert!(store.read(cx).model().is_demo_429_simulated());
+            window.click("models-drawer-demo-429-wrap", cx);
+            assert!(!store.read(cx).model().is_demo_429_simulated());
 
             // 验证 failover 初始计量竖条：[Active, Standby, Disabled]
             {
@@ -3968,7 +4404,7 @@ mod tests {
                 Some(&[2, 1, 3][..])
             );
 
-            // 3. 点击抽屉「测活」触发 1.4s live 亮起强度
+            // 3. 点击抽屉「测试连通」触发 1.4s live 亮起强度
             window.click("models-drawer-probe-wrap", cx);
             assert!(view.read(cx).watched_lit_intensity("probe:anthropic", cx) > 0.5);
 
@@ -4117,6 +4553,8 @@ mod tests {
             );
 
             store.update(cx, |s, cx| s.open_pool_in_models("minimax-cn", cx));
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
             window.render_frame(cx);
             window.click("models-drawer-remove-provider-wrap", cx);
             assert_eq!(
