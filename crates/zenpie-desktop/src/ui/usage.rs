@@ -7,11 +7,11 @@
 //! - `PageId::Logs` (`运行日志`): connected switch between live gateway logs (level filter + search)
 //!   and persistent rolling log files under `~/.zenpie/logs/` (`LoadLogTail` + `OpenLogsDir`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use gpui_kit::base::Disableable;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
@@ -34,7 +34,6 @@ use crate::session::Command;
 
 thread_local! {
     static REQUEST_FILTER: Cell<usize> = const { Cell::new(0) };
-    static LOGS_VIEW_CACHE: RefCell<Option<WeakEntity<LogsWorkspaceView>>> = const { RefCell::new(None) };
 }
 
 /// Pure telemetry summary aggregated from live request traces (unit-tested).
@@ -2338,19 +2337,21 @@ impl ShellView {
     #[inline(never)]
     fn live_logs_page(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
-        let view = LOGS_VIEW_CACHE.with(|slot| {
-            if let Some(weak) = slot.borrow().as_ref()
-                && let Some(entity) = weak.upgrade()
-            {
-                return entity;
+        let view = {
+            let mut slot = self.logs_view.borrow_mut();
+            if let Some(existing) = slot.as_ref() {
+                existing.clone()
+            } else {
+                let created = cx.new(|_| LogsWorkspaceView::new(p, live));
+                *slot = Some(created.clone());
+                created
             }
-            let created = cx.new(|_| LogsWorkspaceView::new(p, live));
-            *slot.borrow_mut() = Some(created.downgrade());
-            created
-        });
+        };
 
-        view.update(cx, |v, _cx| {
-            v.sync(p, live);
+        view.update(cx, |v, cx| {
+            if v.sync(p, live) {
+                cx.notify();
+            }
         });
 
         self.padded()
@@ -2361,18 +2362,310 @@ impl ShellView {
     }
 }
 
+// ------------------------------------------------------------------ Structured & Plain Log Parsing
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ParsedLogLevel {
+    Info,
+    Warn,
+    Error,
+    Other,
+}
+
+impl ParsedLogLevel {
+    pub(super) fn matches_filter(self, level_filter: usize) -> bool {
+        match level_filter {
+            1 => self == Self::Info,
+            2 => self == Self::Warn,
+            3 => self == Self::Error,
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParsedLogLine {
+    pub(super) ts_hms: Option<String>,
+    pub(super) level: ParsedLogLevel,
+    pub(super) level_badge: Option<String>,
+    pub(super) source: Option<String>,
+    pub(super) message: String,
+}
+
+impl ParsedLogLine {
+    pub(super) fn matches_query(&self, query_lower: &str) -> bool {
+        if query_lower.is_empty() {
+            return true;
+        }
+        self.message.to_lowercase().contains(query_lower)
+            || self
+                .source
+                .as_deref()
+                .is_some_and(|s| s.to_lowercase().contains(query_lower))
+            || self
+                .level_badge
+                .as_deref()
+                .is_some_and(|l| l.to_lowercase().contains(query_lower))
+            || self
+                .ts_hms
+                .as_deref()
+                .is_some_and(|t| t.to_lowercase().contains(query_lower))
+    }
+}
+
+pub(super) fn format_log_ts_hms(ts: u64) -> Option<String> {
+    if ts == 0 {
+        return None;
+    }
+    let secs = if ts >= 1_000_000_000_000 {
+        ts / 1_000
+    } else {
+        ts
+    };
+    let (_, _, _, h, m, s) = civil_from_unix_secs(secs);
+    Some(format!("{h:02}:{m:02}:{s:02}"))
+}
+
+fn extract_hms_slice(raw: &str) -> Option<String> {
+    let bytes = raw.trim().as_bytes();
+    if bytes.len() >= 8
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b':'
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+        && bytes[5] == b':'
+        && bytes[6].is_ascii_digit()
+        && bytes[7].is_ascii_digit()
+    {
+        return Some(raw.trim()[..8].to_string());
+    }
+    None
+}
+
+fn parse_level_token(raw: &str) -> Option<(ParsedLogLevel, &'static str)> {
+    let cleaned = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, ':' | '[' | ']'));
+    if cleaned.eq_ignore_ascii_case("error")
+        || cleaned.eq_ignore_ascii_case("err")
+        || cleaned.eq_ignore_ascii_case("fatal")
+    {
+        Some((ParsedLogLevel::Error, "ERROR"))
+    } else if cleaned.eq_ignore_ascii_case("warn") || cleaned.eq_ignore_ascii_case("warning") {
+        Some((ParsedLogLevel::Warn, "WARN"))
+    } else if cleaned.eq_ignore_ascii_case("info") {
+        Some((ParsedLogLevel::Info, "INFO"))
+    } else if cleaned.eq_ignore_ascii_case("debug") {
+        Some((ParsedLogLevel::Other, "DEBUG"))
+    } else if cleaned.eq_ignore_ascii_case("trace") {
+        Some((ParsedLogLevel::Other, "TRACE"))
+    } else {
+        None
+    }
+}
+
+fn combine_plugin_and_target(plugin: Option<&str>, target: Option<&str>) -> Option<String> {
+    let p = plugin.map(str::trim).filter(|s| !s.is_empty());
+    let t = target.map(str::trim).filter(|s| !s.is_empty());
+    match (p, t) {
+        (Some(p), Some(t)) if p != t => Some(format!("{p} · {t}")),
+        (Some(p), _) => Some(p.to_string()),
+        (None, Some(t)) => Some(t.to_string()),
+        (None, None) => None,
+    }
+}
+
+fn parse_jsonl_log_line(trimmed: &str) -> Option<ParsedLogLine> {
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let obj = val.as_object()?;
+
+    let ts_hms = obj
+        .get("ts")
+        .or_else(|| obj.get("timestamp"))
+        .and_then(|v| match v {
+            serde_json::Value::Number(n) => n.as_u64().and_then(format_log_ts_hms),
+            serde_json::Value::String(s) => parse_iso8601_unix_secs(s)
+                .and_then(format_log_ts_hms)
+                .or_else(|| extract_hms_slice(s)),
+            _ => None,
+        });
+
+    let (level, level_badge) = obj
+        .get("level")
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_level_token)
+        .map_or((ParsedLogLevel::Other, None), |(lvl, badge)| {
+            (lvl, Some(badge.to_string()))
+        });
+
+    let source = combine_plugin_and_target(
+        obj.get("plugin").and_then(serde_json::Value::as_str),
+        obj.get("target").and_then(serde_json::Value::as_str),
+    );
+
+    let message = obj
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            obj.get("fields")
+                .and_then(|f| f.get("message"))
+                .and_then(serde_json::Value::as_str)
+        })
+        .map(ToString::to_string)
+        .unwrap_or_else(|| trimmed.to_string());
+
+    Some(ParsedLogLine {
+        ts_hms,
+        level,
+        level_badge,
+        source,
+        message,
+    })
+}
+
+fn split_first_ws_token(s: &str) -> Option<(&str, &str)> {
+    let trimmed = s.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.find(char::is_whitespace) {
+        Some(idx) => Some((&trimmed[..idx], trimmed[idx..].trim_start())),
+        None => Some((trimmed, "")),
+    }
+}
+
+pub(super) fn parse_single_log_line(
+    raw: &str,
+    inherited_level: Option<ParsedLogLevel>,
+) -> ParsedLogLine {
+    let trimmed = raw.trim();
+    if let Some(jsonl) = parse_jsonl_log_line(trimmed) {
+        return jsonl;
+    }
+
+    // Boot log prefix: `[boot 1700000000] message`
+    if let Some(after_boot) = trimmed.strip_prefix("[boot ")
+        && let Some((secs_str, rest)) = after_boot.split_once(']')
+        && let Ok(secs) = secs_str.trim().parse::<u64>()
+    {
+        let msg = rest.trim();
+        let lower = msg.to_ascii_lowercase();
+        let (level, badge) = if lower.contains("error") || lower.contains("failed") {
+            (ParsedLogLevel::Error, "ERROR")
+        } else if lower.contains("warn") {
+            (ParsedLogLevel::Warn, "WARN")
+        } else {
+            (ParsedLogLevel::Info, "INFO")
+        };
+        return ParsedLogLine {
+            ts_hms: format_log_ts_hms(secs),
+            level,
+            level_badge: Some(badge.to_string()),
+            source: Some("boot".to_string()),
+            message: msg.to_string(),
+        };
+    }
+
+    // Plain tracing line: `<ISO-8601> <LEVEL> <target>: <message>`
+    // or `<YYYY-MM-DD> <HH:MM:SS...> <LEVEL> <target>: <message>`
+    if let Some((tok1, rest1)) = split_first_ws_token(trimmed) {
+        let mut ts_hms: Option<String> = None;
+        let mut after_ts = trimmed;
+
+        if let Some(secs) = parse_iso8601_unix_secs(tok1) {
+            ts_hms = format_log_ts_hms(secs);
+            after_ts = rest1;
+        } else if let Some((tok2, rest2)) = split_first_ws_token(rest1) {
+            let combined = format!("{tok1}T{tok2}");
+            if let Some(secs) = parse_iso8601_unix_secs(&combined) {
+                ts_hms = format_log_ts_hms(secs);
+                after_ts = rest2;
+            }
+        }
+
+        if let Some((lvl_tok, after_lvl)) = split_first_ws_token(after_ts)
+            && let Some((level, badge)) = parse_level_token(lvl_tok)
+        {
+            let (source, message) = match after_lvl.split_once(": ") {
+                Some((target, msg))
+                    if !target.is_empty() && !target.contains(char::is_whitespace) =>
+                {
+                    (Some(target.to_string()), msg.to_string())
+                }
+                _ => (None, after_lvl.to_string()),
+            };
+            return ParsedLogLine {
+                ts_hms,
+                level,
+                level_badge: Some(badge.to_string()),
+                source,
+                message,
+            };
+        }
+    }
+
+    // Indented continuation line (e.g. multi-line error detail / stack trace)
+    let is_indented = raw.starts_with(' ') || raw.starts_with('\t');
+    let fallback_level = if raw.contains(" ERROR ") || raw.contains("ERROR:") {
+        ParsedLogLevel::Error
+    } else if raw.contains(" WARN ") || raw.contains("WARN:") {
+        ParsedLogLevel::Warn
+    } else if raw.contains(" INFO ") || raw.contains("INFO:") {
+        ParsedLogLevel::Info
+    } else if is_indented {
+        inherited_level.unwrap_or(ParsedLogLevel::Other)
+    } else {
+        ParsedLogLevel::Other
+    };
+
+    ParsedLogLine {
+        ts_hms: None,
+        level: fallback_level,
+        level_badge: None,
+        source: None,
+        message: raw.to_string(),
+    }
+}
+
+pub(super) fn parse_and_filter_log_tail(
+    content: &str,
+    level_filter: usize,
+    query: &str,
+) -> Vec<ParsedLogLine> {
+    let q = query.trim().to_lowercase();
+    let mut last_level: Option<ParsedLogLevel> = None;
+    let mut out = Vec::new();
+    for raw_line in content.lines() {
+        let parsed = parse_single_log_line(raw_line, last_level);
+        if parsed.level_badge.is_some() {
+            last_level = Some(parsed.level);
+        }
+        if parsed.level.matches_filter(level_filter) && parsed.matches_query(&q) {
+            out.push(parsed);
+        }
+    }
+    out
+}
+
 // ------------------------------------------------------------------ Stateful Logs Workspace View
 
-struct LogsWorkspaceView {
+pub(super) struct LogsWorkspaceView {
     palette: Palette,
     tx: UnboundedSender<Command>,
     mode: usize,
     level_filter: usize,
     search_input: Option<Entity<InputState>>,
+    _search_sub: Option<Subscription>,
     sse_connected: bool,
     logs: Vec<LogEntry>,
     log_files: Vec<LogFileInfo>,
     selected_log_file: Option<String>,
+    pending_tail_file: Option<String>,
+    prev_live_tail_loading: bool,
     log_tail_content: String,
     log_tail_loading: bool,
     copied_tail: bool,
@@ -2386,32 +2679,83 @@ impl LogsWorkspaceView {
             mode: 0,
             level_filter: live.log_filter,
             search_input: None,
+            _search_sub: None,
             sse_connected: live.sse_connected,
             logs: live.logs.clone(),
             log_files: live.log_files.clone(),
             selected_log_file: live.selected_log_file.clone(),
+            pending_tail_file: None,
+            prev_live_tail_loading: live.log_tail_loading,
             log_tail_content: live.log_tail_content.clone(),
             log_tail_loading: live.log_tail_loading,
             copied_tail: false,
         }
     }
 
-    fn sync(&mut self, palette: Palette, live: &LiveMatrix) {
-        self.palette = palette;
+    fn sync(&mut self, palette: Palette, live: &LiveMatrix) -> bool {
         self.tx = live.tx.clone();
-        self.sse_connected = live.sse_connected;
-        self.logs = live.logs.clone();
-        self.log_files = live.log_files.clone();
-        self.selected_log_file = live.selected_log_file.clone();
-        self.log_tail_content = live.log_tail_content.clone();
-        self.log_tail_loading = live.log_tail_loading;
+        let mut changed = false;
+        if self.palette != palette {
+            self.palette = palette;
+            changed = true;
+        }
+        if self.sse_connected != live.sse_connected {
+            self.sse_connected = live.sse_connected;
+            changed = true;
+        }
+        if self.logs != live.logs {
+            self.logs = live.logs.clone();
+            changed = true;
+        }
+        if self.log_files != live.log_files {
+            self.log_files = live.log_files.clone();
+            changed = true;
+        }
+
+        if self.selected_log_file.is_none() && live.selected_log_file.is_some() {
+            self.selected_log_file = live.selected_log_file.clone();
+            self.log_tail_content = live.log_tail_content.clone();
+            self.log_tail_loading = live.log_tail_loading;
+            changed = true;
+        } else if self.selected_log_file.is_some()
+            && self.selected_log_file == live.selected_log_file
+        {
+            self.pending_tail_file = None;
+            if self.log_tail_content != live.log_tail_content {
+                self.log_tail_content = live.log_tail_content.clone();
+                changed = true;
+            }
+            if self.log_tail_loading != live.log_tail_loading {
+                self.log_tail_loading = live.log_tail_loading;
+                changed = true;
+            }
+        } else if self.pending_tail_file.is_some()
+            && self.prev_live_tail_loading
+            && !live.log_tail_loading
+        {
+            // Tail request finished with an error before changing `live.selected_log_file`;
+            // preserve local file selection while clearing the in-flight spinner.
+            self.pending_tail_file = None;
+            if self.log_tail_loading {
+                self.log_tail_loading = false;
+                changed = true;
+            }
+        }
+        self.prev_live_tail_loading = live.log_tail_loading;
+        changed
     }
 
     fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_input.is_none() {
             let input =
                 cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块、关键词或错误信息…"));
+            let sub = cx.subscribe_in(&input, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
             self.search_input = Some(input);
+            self._search_sub = Some(sub);
         }
     }
 
@@ -2442,6 +2786,7 @@ impl LogsWorkspaceView {
             };
             track = track.child(
                 div()
+                    .debug_selector(move || format!("logs-mode-{i}"))
                     .id(SharedString::from(format!("logs-mode-{i}")))
                     .h(px(28.))
                     .px(px(14.))
@@ -2465,6 +2810,9 @@ impl LogsWorkspaceView {
                                 .clone()
                                 .or_else(|| this.log_files.first().map(|f| f.name.clone()))
                             {
+                                this.selected_log_file = Some(file.clone());
+                                this.pending_tail_file = Some(file.clone());
+                                this.log_tail_loading = true;
                                 let _ = this.tx.send(Command::LoadLogTail { file, lines: 300 });
                             }
                         }
@@ -2495,6 +2843,7 @@ impl LogsWorkspaceView {
             };
             track = track.child(
                 div()
+                    .debug_selector(move || format!("logs-level-{i}"))
                     .id(SharedString::from(format!("logs-level-{i}")))
                     .h(px(28.))
                     .px(px(12.))
@@ -2520,23 +2869,27 @@ impl LogsWorkspaceView {
 
     fn render_live_stream(&self, query: &str, cx: &App) -> AnyElement {
         let p = &self.palette;
-        let q = query.trim().to_ascii_lowercase();
+        let q = query.trim().to_lowercase();
         let filtered: Vec<&LogEntry> = self
             .logs
             .iter()
             .filter(|l| match self.level_filter {
                 1 => l.level.eq_ignore_ascii_case("info"),
-                2 => l.level.eq_ignore_ascii_case("warn"),
-                3 => l.level.eq_ignore_ascii_case("error"),
+                2 => {
+                    l.level.eq_ignore_ascii_case("warn") || l.level.eq_ignore_ascii_case("warning")
+                }
+                3 => l.level.eq_ignore_ascii_case("error") || l.level.eq_ignore_ascii_case("err"),
                 _ => true,
             })
             .filter(|l| {
                 if q.is_empty() {
                     return true;
                 }
-                l.plugin.to_ascii_lowercase().contains(&q)
-                    || l.target.to_ascii_lowercase().contains(&q)
-                    || l.message.to_ascii_lowercase().contains(&q)
+                let ts_str = format_log_ts_hms(l.ts).unwrap_or_default();
+                l.plugin.to_lowercase().contains(&q)
+                    || l.target.to_lowercase().contains(&q)
+                    || l.message.to_lowercase().contains(&q)
+                    || ts_str.contains(&q)
             })
             .take(200)
             .collect();
@@ -2561,17 +2914,23 @@ impl LogsWorkspaceView {
         for (idx, entry) in filtered.into_iter().enumerate() {
             let level_upper = entry.level.to_ascii_uppercase();
             let st = match level_upper.as_str() {
-                "ERROR" => Status::Error,
-                "WARN" => Status::Warn,
+                "ERROR" | "ERR" => Status::Error,
+                "WARN" | "WARNING" => Status::Warn,
                 "INFO" => Status::Ok,
                 _ => Status::Idle,
             };
             let level_label = match level_upper.as_str() {
-                "ERROR" => "Error",
-                "WARN" => "Warn",
+                "ERROR" | "ERR" => "Error",
+                "WARN" | "WARNING" => "Warn",
                 "INFO" => "Info",
                 other => other,
             };
+            let msg_color = match st {
+                Status::Error => p.error,
+                Status::Warn => p.warn,
+                _ => p.text_primary,
+            };
+            let ts_label = format_log_ts_hms(entry.ts).unwrap_or_else(|| "--:--:--".into());
             let source_tag = if entry.target.trim().is_empty() || entry.target == entry.plugin {
                 entry.plugin.clone()
             } else {
@@ -2592,6 +2951,13 @@ impl LogsWorkspaceView {
                         div()
                             .w(px(64.))
                             .flex_none()
+                            .pt(px(2.))
+                            .child(mono(p.text_tertiary(), ts_label, cx).whitespace_nowrap()),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_none()
                             .child(status_pill(p, st, level_label)),
                     )
                     .child(
@@ -2603,7 +2969,7 @@ impl LogsWorkspaceView {
                         ),
                     )
                     .child(div().flex_1().min_w_0().child(mono(
-                        p.text_primary,
+                        msg_color,
                         entry.message.clone(),
                         cx,
                     ))),
@@ -2618,7 +2984,6 @@ impl LogsWorkspaceView {
     fn render_file_browser(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
         let hover_bg = state_layer_hover(p, false);
-        let q = query.trim().to_ascii_lowercase();
 
         let mut file_list = tonal_section(p)
             .w(px(272.))
@@ -2662,6 +3027,7 @@ impl LogsWorkspaceView {
                 let fname = file.name.clone();
                 files_scroll = files_scroll.child(
                     div()
+                        .debug_selector(move || format!("log-file-{idx}"))
                         .id(SharedString::from(format!("log-file-{idx}")))
                         .flex_shrink_0()
                         .px(px(14.))
@@ -2704,7 +3070,9 @@ impl LogsWorkspaceView {
                         ))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.selected_log_file = Some(fname.clone());
+                            this.pending_tail_file = Some(fname.clone());
                             this.log_tail_loading = true;
+                            this.log_tail_content.clear();
                             this.copied_tail = false;
                             let _ = this.tx.send(Command::LoadLogTail {
                                 file: fname.clone(),
@@ -2719,15 +3087,8 @@ impl LogsWorkspaceView {
 
         // Right tail pane
         let selected_name = self.selected_log_file.clone();
-        let all_lines: Vec<&str> = self.log_tail_content.lines().collect();
-        let visible_lines: Vec<&str> = if q.is_empty() {
-            all_lines
-        } else {
-            all_lines
-                .into_iter()
-                .filter(|line| line.to_ascii_lowercase().contains(&q))
-                .collect()
-        };
+        let visible_lines =
+            parse_and_filter_log_tail(&self.log_tail_content, self.level_filter, query);
 
         let tail_header = div()
             .flex_shrink_0()
@@ -2785,6 +3146,7 @@ impl LogsWorkspaceView {
                                 .compact()
                                 .disabled(self.log_tail_loading)
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pending_tail_file = Some(fname.clone());
                                     this.log_tail_loading = true;
                                     let _ = this.tx.send(Command::LoadLogTail {
                                         file: fname.clone(),
@@ -2823,7 +3185,7 @@ impl LogsWorkspaceView {
         let mut tail_body = requests_scroll_column("logs-tail-content-scroll")
             .px(px(16.))
             .py(px(12.))
-            .gap(px(3.));
+            .gap(px(4.));
 
         if self.log_tail_loading {
             tail_body = tail_body.child(text(
@@ -2841,22 +3203,58 @@ impl LogsWorkspaceView {
             tail_body = tail_body.child(text(
                 type_scale::SUB,
                 p.text_secondary,
-                if q.is_empty() {
+                if self.log_tail_content.trim().is_empty() {
                     "该日志文件当前为空。"
                 } else {
-                    "未找到包含搜索关键词的日志行。"
+                    "没有符合当前级别或搜索关键词的日志行。"
                 },
             ));
         } else {
             for line in visible_lines {
-                let color = if line.contains(" ERROR ") || line.contains("ERROR:") {
-                    p.error
-                } else if line.contains(" WARN ") || line.contains("WARN:") {
-                    p.warn
-                } else {
-                    p.text_primary
+                let (badge_color, msg_color) = match line.level {
+                    ParsedLogLevel::Error => (p.error, p.error),
+                    ParsedLogLevel::Warn => (p.warn, p.warn),
+                    ParsedLogLevel::Info => (p.accent_text(), p.text_primary),
+                    ParsedLogLevel::Other => (p.text_tertiary(), p.text_primary),
                 };
-                tail_body = tail_body.child(mono(color, line.to_string(), cx).flex_shrink_0());
+                if line.ts_hms.is_some() || line.level_badge.is_some() || line.source.is_some() {
+                    let mut row = div().flex_shrink_0().flex().items_start().gap(px(8.));
+                    if let Some(ts) = line.ts_hms {
+                        row = row.child(
+                            div()
+                                .w(px(62.))
+                                .flex_none()
+                                .child(mono(p.text_tertiary(), ts, cx).whitespace_nowrap()),
+                        );
+                    }
+                    if let Some(badge) = line.level_badge {
+                        row = row.child(
+                            div().w(px(46.)).flex_none().child(
+                                mono(badge_color, badge, cx)
+                                    .font_weight(weight(600))
+                                    .whitespace_nowrap(),
+                            ),
+                        );
+                    }
+                    if let Some(src) = line.source {
+                        row = row.child(
+                            div().max_w(px(180.)).flex_none().overflow_hidden().child(
+                                mono(p.text_secondary, src, cx)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            ),
+                        );
+                    }
+                    row = row.child(div().flex_1().min_w_0().child(mono(
+                        msg_color,
+                        line.message,
+                        cx,
+                    )));
+                    tail_body = tail_body.child(row);
+                } else {
+                    tail_body = tail_body.child(mono(msg_color, line.message, cx).flex_shrink_0());
+                }
             }
         }
 
@@ -2908,15 +3306,17 @@ impl Render for LogsWorkspaceView {
                     .gap(px(8.))
                     .child(status_el)
                     .child(
-                        Button::new("logs-open-dir")
-                            .label("打开日志文件夹")
-                            .icon(IconName::HardDrive)
-                            .outline()
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.tx.send(Command::OpenLogsDir);
-                                cx.notify();
-                            })),
+                        div().debug_selector(|| "logs-open-dir".to_string()).child(
+                            Button::new("logs-open-dir")
+                                .label("打开日志文件夹")
+                                .icon(IconName::HardDrive)
+                                .outline()
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.tx.send(Command::OpenLogsDir);
+                                    cx.notify();
+                                })),
+                        ),
                     )
                     .into_any_element(),
             ),
@@ -2931,12 +3331,18 @@ impl Render for LogsWorkspaceView {
             .gap(px(12.))
             .child(self.mode_segment(cx));
 
-        let mut right_tools = div().flex().items_center().gap(px(10.));
-        if self.mode == 0 {
-            right_tools = right_tools.child(self.level_segment(cx));
-        }
+        let mut right_tools = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(self.level_segment(cx));
         if let Some(search) = &self.search_input {
-            right_tools = right_tools.child(div().w(px(240.)).child(Input::new(search)));
+            right_tools = right_tools.child(
+                div()
+                    .debug_selector(|| "logs-search-bar".to_string())
+                    .w(px(240.))
+                    .child(Input::new(search)),
+            );
         }
         toolbar = toolbar.child(right_tools);
 
@@ -3205,5 +3611,213 @@ mod tests {
         let style = section.style();
         assert_eq!(style.flex_shrink, Some(0.0));
         assert_eq!(style.overflow.y, Some(Overflow::Hidden));
+    }
+
+    #[core::prelude::v1::test]
+    fn jsonl_and_plain_tracing_log_parser_filters_by_level_and_search() {
+        let sample = [
+            r#"{"ts":1700000000,"plugin":"gateway","level":"info","target":"zenpie_gateway::server","message":"服务启动完成"}"#,
+            r#"{"ts":1700000065,"plugin":"provider-std","level":"warn","target":"","message":"upstream rate limited 429"}"#,
+            r#"{"ts":1700000125,"plugin":"gateway","level":"error","target":"gateway","message":"proxy 502 bad gateway"}"#,
+            "2026-12-10T14:28:12.345678Z  INFO zenpie_desktop::session: connected to local gateway",
+            "2026-12-10 14:29:05 ERROR zenpie_desktop::daemonctl: failed to spawn daemon",
+            "  caused by: port 3625 already in use",
+            "[boot 1700000200] retrying local daemon startup",
+        ]
+        .join("\n");
+
+        let all = parse_and_filter_log_tail(&sample, 0, "");
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[0].ts_hms.as_deref(), Some("22:13:20"));
+        assert_eq!(all[0].level, ParsedLogLevel::Info);
+        assert_eq!(
+            all[0].source.as_deref(),
+            Some("gateway · zenpie_gateway::server")
+        );
+        assert_eq!(all[0].message, "服务启动完成");
+
+        assert_eq!(all[1].level, ParsedLogLevel::Warn);
+        assert_eq!(all[1].source.as_deref(), Some("provider-std"));
+
+        assert_eq!(all[2].level, ParsedLogLevel::Error);
+        assert_eq!(all[2].source.as_deref(), Some("gateway"));
+
+        assert_eq!(all[3].ts_hms.as_deref(), Some("14:28:12"));
+        assert_eq!(all[3].level, ParsedLogLevel::Info);
+        assert_eq!(all[3].source.as_deref(), Some("zenpie_desktop::session"));
+        assert_eq!(all[3].message, "connected to local gateway");
+
+        assert_eq!(all[4].ts_hms.as_deref(), Some("14:29:05"));
+        assert_eq!(all[4].level, ParsedLogLevel::Error);
+        assert_eq!(all[5].level, ParsedLogLevel::Error);
+
+        assert_eq!(all[6].source.as_deref(), Some("boot"));
+        assert_eq!(all[6].level, ParsedLogLevel::Info);
+
+        // Level filter: Info (1), Warn (2), Error (3, including indented continuation line!)
+        let infos = parse_and_filter_log_tail(&sample, 1, "");
+        assert_eq!(infos.len(), 3);
+        let warns = parse_and_filter_log_tail(&sample, 2, "");
+        assert_eq!(warns.len(), 1);
+        assert_eq!(warns[0].message, "upstream rate limited 429");
+        let errors = parse_and_filter_log_tail(&sample, 3, "");
+        assert_eq!(errors.len(), 3);
+        assert!(errors.iter().any(|l| l.message.contains("proxy 502")));
+        assert!(errors.iter().any(|l| l.message.contains("port 3625")));
+
+        // Search filter: Unicode Chinese + target module matching
+        let zh_hits = parse_and_filter_log_tail(&sample, 0, "启动完成");
+        assert_eq!(zh_hits.len(), 1);
+        assert_eq!(zh_hits[0].message, "服务启动完成");
+
+        let mod_hits = parse_and_filter_log_tail(&sample, 3, "daemonctl");
+        assert_eq!(mod_hits.len(), 1);
+        assert_eq!(mod_hits[0].message, "failed to spawn daemon");
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_logs_workspace_clicks_and_retention_inside_shell_scroll() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                let mut emitted = Vec::<Command>::new();
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let (mut live, mut cmd_rx) = LiveMatrix::new_for_test();
+                live.sse_connected = true;
+                live.logs = vec![
+                    LogEntry {
+                        ts: 1_700_000_000,
+                        plugin: "gateway".into(),
+                        level: "info".into(),
+                        target: "server".into(),
+                        message: "listening on 127.0.0.1:3625".into(),
+                    },
+                    LogEntry {
+                        ts: 1_700_000_010,
+                        plugin: "gateway".into(),
+                        level: "error".into(),
+                        target: "upstream".into(),
+                        message: "upstream timeout".into(),
+                    },
+                ];
+                live.log_files = vec![
+                    LogFileInfo {
+                        name: "zenpie-gateway.2026-12-10.log".into(),
+                        path: "~/.zenpie/logs/zenpie-gateway.2026-12-10.log".into(),
+                        size_bytes: 2048,
+                        modified_at: 1_700_000_100,
+                    },
+                    LogFileInfo {
+                        name: "zenpie-2026-12-10.jsonl".into(),
+                        path: "~/.zenpie/logs/zenpie-2026-12-10.jsonl".into(),
+                        size_bytes: 4096,
+                        modified_at: 1_700_000_050,
+                    },
+                ];
+                live.selected_log_file = Some("zenpie-gateway.2026-12-10.log".into());
+
+                let (shell, cx) = cx.add_window_view(|_, _| {
+                    let mut s = ShellView::new(PageId::Logs, ThemeMode::Light, false);
+                    s.reduce_motion = true;
+                    s.live = Some(live);
+                    s
+                });
+                let cx: &mut VisualTestContext = cx;
+                let draw = |cx: &mut VisualTestContext| {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| {
+                        _ = window.draw(cx);
+                    });
+                };
+                // Draw multiple frames so any WeakEntity regression would drop LogsWorkspaceView.
+                draw(cx);
+                draw(cx);
+
+                // Click Info, Warn, Error level pills in Live Stream mode.
+                for (sel, expected) in [
+                    ("logs-level-1", 1usize),
+                    ("logs-level-2", 2),
+                    ("logs-level-3", 3),
+                ] {
+                    let b = cx.debug_bounds(sel).expect("level pill bounds");
+                    cx.simulate_click(b.center(), gpui_kit::Modifiers::none());
+                    draw(cx);
+                    let cur = shell.read_with(cx, |s, cx| {
+                        s.logs_view
+                            .borrow()
+                            .as_ref()
+                            .expect("strong logs_view")
+                            .read(cx)
+                            .level_filter
+                    });
+                    assert_eq!(cur, expected);
+                }
+
+                // Switch to Local Log Files (`logs-mode-1`) -> emits LoadLogFiles & LoadLogTail,
+                // and keeps level filter pills visible in file browser mode!
+                let mode1 = cx
+                    .debug_bounds("logs-mode-1")
+                    .expect("local log files mode button");
+                cx.simulate_click(mode1.center(), gpui_kit::Modifiers::none());
+                draw(cx);
+                assert!(
+                    cx.debug_bounds("logs-level-0").is_some()
+                        && cx.debug_bounds("logs-level-3").is_some(),
+                    "level filter must remain visible in Local Log Files mode"
+                );
+
+                // Click 2nd file row (`log-file-1`) -> updates selection & preserves it across sync().
+                let file1 = cx.debug_bounds("log-file-1").expect("second log file row");
+                cx.simulate_click(file1.center(), gpui_kit::Modifiers::none());
+                draw(cx);
+                // Force a parent ShellView notify (simulating unrelated SSE update before LogTail arrives)
+                shell.update(cx, |_, cx| cx.notify());
+                draw(cx);
+                let (sel_file, loading) = shell.read_with(cx, |s, cx| {
+                    let v = s
+                        .logs_view
+                        .borrow()
+                        .as_ref()
+                        .expect("strong logs_view")
+                        .read(cx);
+                    (v.selected_log_file.clone(), v.log_tail_loading)
+                });
+                assert_eq!(sel_file.as_deref(), Some("zenpie-2026-12-10.jsonl"));
+                assert!(loading, "log_tail_loading must not be clobbered by sync()");
+
+                // Click `打开日志文件夹` (`logs-open-dir`) -> emits Command::OpenLogsDir.
+                let open_btn = cx
+                    .debug_bounds("logs-open-dir")
+                    .expect("open logs dir button");
+                cx.simulate_click(open_btn.center(), gpui_kit::Modifiers::none());
+                draw(cx);
+
+                while let Ok(cmd) = cmd_rx.try_recv() {
+                    emitted.push(cmd);
+                }
+
+                assert!(
+                    emitted.iter().any(|c| matches!(c, Command::LoadLogFiles)),
+                    "expected Command::LoadLogFiles, got: {emitted:?}"
+                );
+                assert!(
+                    emitted.iter().any(|c| matches!(
+                        c,
+                        Command::LoadLogTail { file, lines: 300 } if file == "zenpie-2026-12-10.jsonl"
+                    )),
+                    "expected Command::LoadLogTail for zenpie-2026-12-10.jsonl, got: {emitted:?}"
+                );
+                assert!(
+                    emitted.iter().any(|c| matches!(c, Command::OpenLogsDir)),
+                    "expected Command::OpenLogsDir, got: {emitted:?}"
+                );
+            },
+            None,
+        );
     }
 }

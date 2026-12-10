@@ -4382,6 +4382,7 @@ impl Render for ProviderStdInstanceSheetView {
                             this._task = Some(send_hub_request(
                                 this.tx.clone(),
                                 Request::SaveProviderStdInstance {
+                                    plugin_id: this.target_plugin_id.clone(),
                                     id,
                                     label,
                                     protocol,

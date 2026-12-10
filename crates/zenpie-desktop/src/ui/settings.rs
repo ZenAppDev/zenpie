@@ -9,7 +9,7 @@
 //! - `SettingsSection::Sync` (`多设备同步`): cross-device Git sync + multi-node collaboration.
 //! - `SettingsSection::Storage` (`存储与更新`): disk breakdown, open logs directory, and software updates.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::Disableable;
@@ -35,8 +35,9 @@ use crate::session::{Command, IssuedKeyBanner};
 
 thread_local! {
     static GATEWAY_SNIPPET_TAB: Cell<usize> = const { Cell::new(0) };
-    static NETWORK_VIEW_CACHE: RefCell<Option<WeakEntity<NetworkSettingsView>>> = const { RefCell::new(None) };
 }
+
+const DEFAULT_PROXY_TEST_URL: &str = "https://api.github.com";
 
 fn truncating_mono_chip(p: &Palette, label: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -144,6 +145,7 @@ fn friendly_proxy_source(source: &str) -> &'static str {
         "env" => "环境变量代理",
         "windows-wininet" => "Windows 系统代理",
         "macos-scutil" => "macOS 系统代理",
+        "fallback" => "配置文件默认代理",
         "none" => "无代理（直连）",
         _ => "系统默认",
     }
@@ -516,9 +518,12 @@ impl ShellView {
             SettingsSection::General => {
                 centered = centered
                     .child(self.settings_startup_tray_card(live, cx))
-                    .child(self.settings_websearch_mode_card(live, cx))
-                    .child(self.settings_windows_install_card(live, cx))
-                    .child(self.settings_local_service_card(live, cx));
+                    .child(self.settings_websearch_mode_card(live, cx));
+                #[cfg(target_os = "windows")]
+                {
+                    centered = centered.child(self.settings_windows_install_card(live, cx));
+                }
+                centered = centered.child(self.settings_local_service_card(live, cx));
             }
             SettingsSection::Sync => {
                 centered = centered
@@ -547,19 +552,21 @@ impl ShellView {
     #[inline(never)]
     fn live_network_settings_page(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
-        let view = NETWORK_VIEW_CACHE.with(|slot| {
-            if let Some(weak) = slot.borrow().as_ref()
-                && let Some(entity) = weak.upgrade()
-            {
-                return entity;
+        let view = {
+            let mut slot = self.network_view.borrow_mut();
+            if let Some(existing) = slot.as_ref() {
+                existing.clone()
+            } else {
+                let created = cx.new(|_| NetworkSettingsView::new(p, live));
+                *slot = Some(created.clone());
+                created
             }
-            let created = cx.new(|_| NetworkSettingsView::new(p, live));
-            *slot.borrow_mut() = Some(created.downgrade());
-            created
-        });
+        };
 
-        view.update(cx, |v, _cx| {
-            v.sync(p, live);
+        view.update(cx, |v, cx| {
+            if v.sync(p, live) {
+                cx.notify();
+            }
         });
 
         self.padded()
@@ -760,6 +767,7 @@ impl ShellView {
         card.into_any_element()
     }
 
+    #[cfg(target_os = "windows")]
     #[inline(never)]
     fn settings_windows_install_card(
         &self,
@@ -2939,16 +2947,20 @@ struct NetworkInputs {
     https_proxy: Entity<InputState>,
     all_proxy: Entity<InputState>,
     no_proxy: Entity<InputState>,
+    test_url: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
-struct NetworkSettingsView {
+pub(super) struct NetworkSettingsView {
     palette: Palette,
     tx: UnboundedSender<Command>,
     saved_config: NetworkConfigDto,
     mode_idx: usize,
+    saved_test_url: String,
     inputs: Option<NetworkInputs>,
     dirty: bool,
+    seen_config_seq: u64,
+    save_requested_at_seq: Option<u64>,
     testing: bool,
     test_result: Option<Result<NetworkTestResultDto, String>>,
 }
@@ -2960,28 +2972,62 @@ impl NetworkSettingsView {
             tx: live.tx.clone(),
             mode_idx: network_mode_to_index(&live.network_config.mode),
             saved_config: live.network_config.clone(),
+            saved_test_url: DEFAULT_PROXY_TEST_URL.to_string(),
             inputs: None,
             dirty: false,
+            seen_config_seq: live.network_config_seq,
+            save_requested_at_seq: None,
             testing: live.network_testing,
             test_result: live.network_test_result.clone(),
         }
     }
 
-    fn sync(&mut self, palette: Palette, live: &LiveMatrix) {
-        self.palette = palette;
+    fn sync(&mut self, palette: Palette, live: &LiveMatrix) -> bool {
         self.tx = live.tx.clone();
-        self.testing = live.network_testing;
-        self.test_result = live.network_test_result.clone();
-        if !self.dirty && self.saved_config != live.network_config {
+        let mut changed = false;
+        if self.palette != palette {
+            self.palette = palette;
+            changed = true;
+        }
+        if self.testing != live.network_testing {
+            self.testing = live.network_testing;
+            changed = true;
+        }
+        if self.test_result != live.network_test_result {
+            self.test_result = live.network_test_result.clone();
+            changed = true;
+        }
+
+        let confirmed_save = self
+            .save_requested_at_seq
+            .is_some_and(|req_seq| live.network_config_seq > req_seq);
+        if confirmed_save {
+            self.save_requested_at_seq = None;
+            if self.dirty {
+                self.dirty = false;
+                changed = true;
+            }
+            if self.saved_config != live.network_config {
+                self.saved_config = live.network_config.clone();
+                self.mode_idx = network_mode_to_index(&self.saved_config.mode);
+                changed = true;
+            }
+        } else if !self.dirty && self.saved_config != live.network_config {
             self.saved_config = live.network_config.clone();
             self.mode_idx = network_mode_to_index(&self.saved_config.mode);
-            // Force refresh of inputs on next render if not dirty.
+            // Force refresh of proxy inputs on next render if not dirty (preserving `saved_test_url`).
             self.inputs = None;
-        } else {
+            changed = true;
+        } else if self.saved_config.effective_source != live.network_config.effective_source
+            || self.saved_config.effective_proxy != live.network_config.effective_proxy
+        {
             // Always keep read-only effective proxy summary fresh even while editing.
             self.saved_config.effective_source = live.network_config.effective_source.clone();
             self.saved_config.effective_proxy = live.network_config.effective_proxy.clone();
+            changed = true;
         }
+        self.seen_config_seq = live.network_config_seq;
+        changed
     }
 
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3009,24 +3055,55 @@ impl NetworkSettingsView {
                 .default_value(cfg.no_proxy.clone())
                 .placeholder("localhost,127.0.0.1,::1,.local")
         });
-        let subs = [&http_proxy, &https_proxy, &all_proxy, &no_proxy]
+        let initial_test_url = self.saved_test_url.clone();
+        let test_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(initial_test_url)
+                .placeholder(DEFAULT_PROXY_TEST_URL)
+        });
+        let mut subs: Vec<Subscription> = [&http_proxy, &https_proxy, &all_proxy, &no_proxy]
             .into_iter()
             .map(|input| {
                 cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) && !this.dirty {
-                        this.dirty = true;
-                        cx.notify();
+                    if matches!(event, InputEvent::Change) {
+                        this.save_requested_at_seq = None;
+                        if !this.dirty {
+                            this.dirty = true;
+                            cx.notify();
+                        }
                     }
                 })
             })
             .collect();
+        subs.push(cx.subscribe_in(
+            &test_url,
+            window,
+            |this, state, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.saved_test_url = state.read(cx).value().to_string();
+                }
+            },
+        ));
         self.inputs = Some(NetworkInputs {
             http_proxy,
             https_proxy,
             all_proxy,
             no_proxy,
+            test_url,
             _subs: subs,
         });
+    }
+
+    fn current_test_url(&self, cx: &App) -> Option<String> {
+        let raw = match &self.inputs {
+            Some(inp) => inp.test_url.read(cx).value().trim().to_string(),
+            None => self.saved_test_url.trim().to_string(),
+        };
+        if raw.is_empty() {
+            Some(DEFAULT_PROXY_TEST_URL.to_string())
+        } else {
+            Some(raw)
+        }
     }
 
     fn build_draft_config(&self, cx: &App) -> NetworkConfigDto {
@@ -3082,6 +3159,7 @@ impl Render for NetworkSettingsView {
             };
             mode_track = mode_track.child(
                 div()
+                    .debug_selector(move || format!("net-mode-{i}"))
                     .id(SharedString::from(format!("net-mode-{i}")))
                     .h(px(30.))
                     .px(px(14.))
@@ -3097,9 +3175,12 @@ impl Render for NetworkSettingsView {
                             .whitespace_nowrap(),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.mode_idx = i;
-                        this.dirty = true;
-                        cx.notify();
+                        if this.mode_idx != i {
+                            this.mode_idx = i;
+                            this.dirty = true;
+                            this.save_requested_at_seq = None;
+                            cx.notify();
+                        }
                     })),
             );
         }
@@ -3147,6 +3228,7 @@ impl Render for NetworkSettingsView {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .debug_selector(|| "net-http-proxy-input".to_string())
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
@@ -3157,6 +3239,7 @@ impl Render for NetworkSettingsView {
                             )
                             .child(
                                 div()
+                                    .debug_selector(|| "net-https-proxy-input".to_string())
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
@@ -3172,6 +3255,7 @@ impl Render for NetworkSettingsView {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .debug_selector(|| "net-all-proxy-input".to_string())
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
@@ -3186,6 +3270,7 @@ impl Render for NetworkSettingsView {
                             )
                             .child(
                                 div()
+                                    .debug_selector(|| "net-no-proxy-input".to_string())
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
@@ -3214,7 +3299,30 @@ impl Render for NetworkSettingsView {
             ));
         }
 
-        // Action bar: primary save + secondary test.
+        if let Some(inp) = &self.inputs {
+            proxy_card = proxy_card.child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_primary,
+                        "连通性测试地址（支持 http:// 与 https://）",
+                    ))
+                    .child(
+                        div()
+                            .debug_selector(|| "net-test-url-input".to_string())
+                            .w_full()
+                            .child(Input::new(&inp.test_url)),
+                    ),
+            );
+        }
+
+        // Action bar: primary save + secondary test + dirty status hint.
         proxy_card = proxy_card.child(
             div()
                 .pt(px(12.))
@@ -3230,40 +3338,59 @@ impl Render for NetworkSettingsView {
                         .items_center()
                         .gap(px(8.))
                         .child(
-                            Button::new("net-save-apply")
-                                .label("保存并立即生效")
-                                .primary()
-                                .compact()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let cfg = this.build_draft_config(cx);
-                                    this.dirty = false;
-                                    this.saved_config = cfg.clone();
-                                    let _ = this.tx.send(Command::SaveNetworkConfig(cfg));
-                                    cx.notify();
-                                })),
+                            div().debug_selector(|| "net-save-apply".to_string()).child(
+                                Button::new("net-save-apply")
+                                    .label("保存并立即生效")
+                                    .primary()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let cfg = this.build_draft_config(cx);
+                                        this.save_requested_at_seq = Some(this.seen_config_seq);
+                                        let _ = this.tx.send(Command::SaveNetworkConfig(cfg));
+                                        cx.notify();
+                                    })),
+                            ),
                         )
                         .child(
-                            Button::new("net-test-proxy")
-                                .label(if self.testing {
-                                    "正在测试连通性…"
-                                } else {
-                                    "测试代理连通性"
-                                })
-                                .icon(IconName::RefreshCw)
-                                .outline()
-                                .compact()
-                                .disabled(self.testing)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let cfg = this.build_draft_config(cx);
-                                    this.testing = true;
-                                    let _ = this.tx.send(Command::TestNetworkProxy {
-                                        config: Some(cfg),
-                                        test_url: None,
-                                    });
-                                    cx.notify();
-                                })),
+                            div().debug_selector(|| "net-test-proxy".to_string()).child(
+                                Button::new("net-test-proxy")
+                                    .label(if self.testing {
+                                        "正在测试连通性…"
+                                    } else {
+                                        "测试代理连通性"
+                                    })
+                                    .icon(IconName::RefreshCw)
+                                    .outline()
+                                    .compact()
+                                    .disabled(self.testing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let cfg = this.build_draft_config(cx);
+                                        let test_url = this.current_test_url(cx);
+                                        this.testing = true;
+                                        let _ = this.tx.send(Command::TestNetworkProxy {
+                                            config: Some(cfg),
+                                            test_url,
+                                        });
+                                        cx.notify();
+                                    })),
+                            ),
                         ),
-                ),
+                )
+                .when(self.dirty, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "net-dirty-hint".to_string())
+                            .child(text(
+                                type_scale::SUB,
+                                p.warn,
+                                if self.save_requested_at_seq.is_some() {
+                                    "正在保存代理更改…"
+                                } else {
+                                    "有未保存的代理更改"
+                                },
+                            )),
+                    )
+                }),
         );
 
         // Live connectivity test result banner.
@@ -3277,6 +3404,7 @@ impl Render for NetworkSettingsView {
                         .map(|pr| format!(" · 经由 {pr}"))
                         .unwrap_or_default();
                     div()
+                        .debug_selector(|| "net-test-result-ok".to_string())
                         .p(px(12.))
                         .rounded(px(10.))
                         .bg(c(p.ok).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
@@ -3308,6 +3436,7 @@ impl Render for NetworkSettingsView {
                         .child(mono(p.text_secondary, ok.test_url.clone(), cx))
                 }
                 Err(err) => div()
+                    .debug_selector(|| "net-test-result-err".to_string())
                     .p(px(12.))
                     .rounded(px(10.))
                     .bg(c(p.error).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
@@ -4940,6 +5069,7 @@ mod tests {
         assert_eq!(network_index_to_mode(1), "custom");
         assert_eq!(network_index_to_mode(2), "direct");
         assert_eq!(friendly_proxy_source("windows-wininet"), "Windows 系统代理");
+        assert_eq!(friendly_proxy_source("fallback"), "配置文件默认代理");
         assert_eq!(friendly_proxy_source("direct"), "直连网络");
 
         let url = normalize_http_url("127.0.0.1:3625");
@@ -4967,5 +5097,168 @@ mod tests {
             assert!(!web_search_mode_description(mode).is_empty());
         }
         assert_eq!(web_search_index_to_mode(99), WebSearchMode::Auto);
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_network_settings_clicks_probe_url_and_confirmed_save_inside_scroll_column() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                let mut emitted = Vec::<Command>::new();
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let (live, mut cmd_rx) = LiveMatrix::new_for_test();
+                let (shell, cx) = cx.add_window_view(|_, _| {
+                    let mut s = ShellView::new(
+                        PageId::Settings(SettingsSection::Network),
+                        ThemeMode::Light,
+                        false,
+                    );
+                    s.reduce_motion = true;
+                    s.live = Some(live);
+                    s
+                });
+                let cx: &mut VisualTestContext = cx;
+                let draw = |cx: &mut VisualTestContext| {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| {
+                        _ = window.draw(cx);
+                    });
+                };
+                // Draw multiple frames inside `scroll_column` (`inside_layer == true`).
+                draw(cx);
+                draw(cx);
+
+                // Click `自定义代理` (`net-mode-1`) inside scroll_column.
+                let custom_btn = cx
+                    .debug_bounds("net-mode-1")
+                    .expect("custom proxy mode pill");
+                cx.simulate_click(custom_btn.center(), gpui_kit::Modifiers::none());
+                draw(cx);
+                assert!(
+                    cx.debug_bounds("net-dirty-hint").is_some()
+                        && cx.debug_bounds("net-http-proxy-input").is_some(),
+                    "switching to custom mode inside scroll_column must mark dirty & reveal proxy inputs"
+                );
+
+                // Enter custom proxy + custom test_url in the window-bound InputStates.
+                let net_view = shell.read_with(cx, |s, _| {
+                    s.network_view
+                        .borrow()
+                        .clone()
+                        .expect("strong network_view")
+                });
+                cx.update(|window, cx| {
+                    net_view.update(cx, |v, cx| {
+                        let inp = v.inputs.as_ref().expect("network inputs initialized");
+                        inp.http_proxy.update(cx, |s, cx| {
+                            s.set_value("http://127.0.0.1:7897".to_string(), window, cx);
+                        });
+                        inp.https_proxy.update(cx, |s, cx| {
+                            s.set_value("http://127.0.0.1:7897".to_string(), window, cx);
+                        });
+                        inp.test_url.update(cx, |s, cx| {
+                            s.set_value("https://example.com/healthz".to_string(), window, cx);
+                        });
+                    });
+                });
+                draw(cx);
+
+                // Click `测试代理连通性` (`net-test-proxy`) inside scroll_column.
+                let test_btn = cx
+                    .debug_bounds("net-test-proxy")
+                    .expect("test proxy button");
+                cx.simulate_click(test_btn.center(), gpui_kit::Modifiers::none());
+                draw(cx);
+
+                // Click `保存并立即生效` (`net-save-apply`) inside scroll_column.
+                let save_btn = cx
+                    .debug_bounds("net-save-apply")
+                    .expect("save network button");
+                cx.simulate_click(save_btn.center(), gpui_kit::Modifiers::none());
+                draw(cx);
+
+                // `dirty` MUST remain true before `Update::NetworkConfig` confirms backend save!
+                let dirty_before_confirm = net_view.read_with(cx, |v, _| v.dirty);
+                assert!(
+                    dirty_before_confirm && cx.debug_bounds("net-dirty-hint").is_some(),
+                    "dirty must not clear optimistically before Update::NetworkConfig arrives"
+                );
+
+                // Deliver `Update::NetworkTestResult(Ok(...))` -> child view re-renders green banner!
+                shell.update(cx, |s, cx| {
+                    let live = s.live.as_mut().expect("live");
+                    live.network_testing = false;
+                    live.network_test_result = Some(Ok(NetworkTestResultDto {
+                        test_url: "https://example.com/healthz".into(),
+                        status: 200,
+                        latency_ms: 42,
+                        mode: "custom".into(),
+                        source: "custom".into(),
+                        effective_proxy: Some("http://127.0.0.1:7897".into()),
+                    }));
+                    cx.notify();
+                });
+                draw(cx);
+                assert!(
+                    cx.debug_bounds("net-test-result-ok").is_some(),
+                    "Update::NetworkTestResult must invalidate retained NetworkSettingsView"
+                );
+
+                // Deliver confirmed `Update::NetworkConfig` -> `dirty` clears cleanly!
+                shell.update(cx, |s, cx| {
+                    let live = s.live.as_mut().expect("live");
+                    live.network_config = NetworkConfigDto {
+                        mode: "custom".into(),
+                        http_proxy: Some("http://127.0.0.1:7897".into()),
+                        https_proxy: Some("http://127.0.0.1:7897".into()),
+                        all_proxy: None,
+                        no_proxy: String::new(),
+                        effective_source: Some("custom".into()),
+                        effective_proxy: Some("http://127.0.0.1:7897".into()),
+                    };
+                    live.network_config_seq = live.network_config_seq.wrapping_add(1);
+                    cx.notify();
+                });
+                draw(cx);
+                assert!(
+                    !net_view.read_with(cx, |v, _| v.dirty)
+                        && cx.debug_bounds("net-dirty-hint").is_none(),
+                    "dirty must clear once Update::NetworkConfig confirms save"
+                );
+
+                while let Ok(cmd) = cmd_rx.try_recv() {
+                    emitted.push(cmd);
+                }
+
+                assert!(
+                    emitted.iter().any(|c| matches!(
+                        c,
+                        Command::TestNetworkProxy {
+                            config: Some(cfg),
+                            test_url: Some(url),
+                        } if cfg.mode == "custom"
+                            && cfg.http_proxy.as_deref() == Some("http://127.0.0.1:7897")
+                            && url == "https://example.com/healthz"
+                    )),
+                    "expected Command::TestNetworkProxy with custom config & test_url, got: {emitted:?}"
+                );
+                assert!(
+                    emitted.iter().any(|c| matches!(
+                        c,
+                        Command::SaveNetworkConfig(cfg)
+                            if cfg.mode == "custom"
+                                && cfg.http_proxy.as_deref() == Some("http://127.0.0.1:7897")
+                                && cfg.https_proxy.as_deref() == Some("http://127.0.0.1:7897")
+                    )),
+                    "expected Command::SaveNetworkConfig with custom config, got: {emitted:?}"
+                );
+            },
+            None,
+        );
     }
 }

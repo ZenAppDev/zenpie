@@ -125,7 +125,7 @@ impl ShellView {
             },
             PaletteItem {
                 title: "设置 · 网络与代理".into(),
-                subtitle: "设置网络代理、服务端口与局域网访问权限".into(),
+                subtitle: "配置系统、自定义或直连代理并测试连通性".into(),
                 keywords: "settings network proxy http socks gateway".into(),
                 action: PaletteAction::Goto(PageId::Settings(SettingsSection::Network)),
             },
@@ -289,7 +289,7 @@ impl ShellView {
             PaletteAction::CheckUpdates => {
                 if let Some(live) = &mut self.live {
                     let _ = live.tx.send(Command::OtaCheck);
-                    live.message = Some("正在检查软件更新…".into());
+                    live.message = Some(super::state::OTA_CHECKING_MESSAGE.into());
                 }
             }
         }
@@ -833,82 +833,19 @@ impl ShellView {
             ))
     }
 
-    /// Remote federation peer notice banner inside the workspace sheet.
-    pub(super) fn remote_scope_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let InstanceScope::Node(id) = &self.scope else {
-            return None;
-        };
-        if id == "local" {
-            return None;
-        }
-        let p = self.palette();
-        let label = self
-            .live
-            .as_ref()
-            .and_then(|l| l.peers.iter().find(|pr| &pr.id == id))
-            .map(|pr| format!("{}（{}）", pr.name, zone_label(pr.zone)))
-            .unwrap_or_else(|| id.clone());
-        Some(
-            div()
-                .w_full()
-                .h(px(size::BANNER_H))
-                .px(px(16.))
-                .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.10 }))
-                .border_b_1()
-                .border_color(c(p.warn).opacity(0.28))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(IconName::Globe)
-                                .size(px(14.))
-                                .text_color(c(p.warn)),
-                        )
-                        .child(
-                            text(
-                                type_scale::SUB,
-                                p.warn,
-                                format!("当前视图已聚焦远端节点：{label}，操作将作用于该节点"),
-                            )
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                        ),
-                )
-                .child(
-                    Button::new("scope-return-all")
-                        .label("返回联邦视图")
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.scope = InstanceScope::FederationAll;
-                            cx.notify();
-                        })),
-                ),
-        )
-    }
-
-    /// TopBar multi-node federation scope dropdown.
-    pub(super) fn scope_dropdown_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// TopBar honest read-only federation node status popover + quick jump to Settings → Sync.
+    pub(super) fn federation_status_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let peers = self
             .live
             .as_ref()
             .map(|l| l.peers.clone())
             .unwrap_or_default();
-        let hover_bg = state_layer_hover(p, false);
+        let (local_url, local_status) = self.gateway_endpoint_and_status();
         let mut menu = div()
             .occlude()
-            .w(px(310.))
-            .p(px(8.))
+            .w(px(320.))
+            .p(px(10.))
             .rounded(px(14.))
             .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_1()
@@ -916,73 +853,39 @@ impl ShellView {
             .shadow_lg()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .id("scope-opt-all")
-                    .px(px(12.))
-                    .py(px(7.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .when(self.scope == InstanceScope::FederationAll, |d| {
-                        d.bg(c(p.primary_container))
-                    })
-                    .hover(move |d| d.bg(hover_bg))
-                    .child(text(
-                        type_scale::BODY,
-                        if self.scope == InstanceScope::FederationAll {
-                            p.on_primary_container
-                        } else {
-                            p.text_primary
-                        },
-                        "全部节点（联邦汇总）",
-                    ))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.scope = InstanceScope::FederationAll;
-                        this.scope_menu_open = false;
-                        cx.notify();
-                    })),
-            )
-            .child(hairline_h(p))
-            .child(div().px(px(12.)).pt(px(4.)).child(text(
+            .gap(px(6.))
+            .child(div().px(px(10.)).pt(px(2.)).child(text(
                 type_scale::SUB,
                 p.text_secondary,
-                "本机",
+                "当前连接设备",
             )))
             .child(
                 div()
-                    .id("scope-opt-local")
-                    .px(px(12.))
-                    .py(px(7.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .when(self.scope == InstanceScope::Node("local".into()), |d| {
-                        d.bg(c(p.primary_container))
-                    })
-                    .hover(move |d| d.bg(hover_bg))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(c(p.primary_container))
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(px(8.))
-                    .child(dot(p, Status::Ok))
-                    .child(text(
-                        type_scale::BODY,
-                        if self.scope == InstanceScope::Node("local".into()) {
-                            p.on_primary_container
-                        } else {
-                            p.text_primary
-                        },
-                        "本机网关 (local)",
-                    ))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.scope = InstanceScope::Node("local".into());
-                        this.scope_menu_open = false;
-                        cx.notify();
-                    })),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(dot(p, local_status))
+                            .child(
+                                text(type_scale::BODY, p.on_primary_container, "本机服务")
+                                    .font_weight(weight(600)),
+                            ),
+                    )
+                    .child(mono(p.on_primary_container, local_url, cx)),
             );
 
         for (zone, heading) in [
-            (NetworkZone::Intranet, "内网"),
-            (NetworkZone::External, "远端"),
+            (NetworkZone::Intranet, "内网服务器"),
+            (NetworkZone::External, "远程服务器"),
         ] {
             let group: Vec<&PeerInfo> = peers.iter().filter(|pr| pr.zone == zone).collect();
             if group.is_empty() {
@@ -990,14 +893,12 @@ impl ShellView {
             }
             menu = menu
                 .child(hairline_h(p))
-                .child(div().px(px(12.)).pt(px(4.)).child(text(
+                .child(div().px(px(10.)).pt(px(2.)).child(text(
                     type_scale::SUB,
                     p.text_secondary,
                     heading,
                 )));
             for pr in group {
-                let pid = pr.id.clone();
-                let is_sel = matches!(&self.scope, InstanceScope::Node(cur) if cur == &pr.id);
                 let st = match pr.health {
                     PeerHealth::Online => Status::Ok,
                     PeerHealth::Degraded => Status::Warn,
@@ -1005,13 +906,8 @@ impl ShellView {
                 };
                 menu = menu.child(
                     div()
-                        .id(SharedString::from(format!("scope-opt-{}", pr.id)))
-                        .px(px(12.))
-                        .py(px(7.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .when(is_sel, |d| d.bg(c(p.primary_container)))
-                        .hover(move |d| d.bg(hover_bg))
+                        .px(px(10.))
+                        .py(px(6.))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1025,32 +921,41 @@ impl ShellView {
                                 .gap(px(8.))
                                 .child(dot(p, st))
                                 .child(
-                                    text(
-                                        type_scale::BODY,
-                                        if is_sel {
-                                            p.on_primary_container
-                                        } else {
-                                            p.text_primary
-                                        },
-                                        pr.name.clone(),
-                                    )
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis(),
+                                    text(type_scale::BODY, p.text_primary, pr.name.clone())
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
                                 ),
                         )
-                        .child(mono(p.text_secondary, pr.id.clone(), cx).flex_none())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.scope = InstanceScope::Node(pid.clone());
-                            this.scope_menu_open = false;
-                            cx.notify();
-                        })),
+                        .child(
+                            mono(
+                                p.text_secondary,
+                                format!("{} · {}", pr.id, zone_label(pr.zone)),
+                                cx,
+                            )
+                            .flex_none(),
+                        ),
                 );
             }
         }
 
+        menu = menu.child(hairline_h(p)).child(
+            div().pt(px(2.)).flex().justify_end().child(
+                Button::new("topbar-goto-federation")
+                    .label("管理多设备同步与远程服务器")
+                    .icon(IconName::Settings2)
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.federation_menu_open = false;
+                        this.goto(PageId::Settings(SettingsSection::Sync));
+                        cx.notify();
+                    })),
+            ),
+        );
+
         div()
-            .id("scope-overlay-backdrop")
+            .id("federation-overlay-backdrop")
             .occlude()
             .absolute()
             .inset_0()
@@ -1061,12 +966,12 @@ impl ShellView {
                 16.
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.scope_menu_open = false;
+                this.federation_menu_open = false;
                 cx.notify();
             }))
             .child(animate_popover_enter(
                 menu,
-                SharedString::from(format!("scope-card-{}", self.overlay_epoch)),
+                SharedString::from(format!("federation-card-{}", self.overlay_epoch)),
                 self.reduce_motion,
             ))
     }
@@ -1245,6 +1150,203 @@ mod visual_tests {
                 );
 
                 drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_tray_close_and_reopen_keeps_search_inputs_and_retained_subviews_responsive() {
+        use crate::matrix::{Capability, MatrixRow};
+        use zenpie_api::ProviderCapabilityInfo;
+        use zenpie_decl::Assignment;
+
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let make_live = || {
+                    let (mut live, rx) = LiveMatrix::new_for_test();
+                    live.mcp_enabled = true;
+                    live.skills_enabled = true;
+                    live.provider_capabilities = vec![ProviderCapabilityInfo {
+                        plugin_id: "provider-zenmux".into(),
+                        provider_id: "zenmux".into(),
+                        name: "ZenMux".into(),
+                        auth: vec!["api_key".into()],
+                        protocols: vec!["openai".into()],
+                        ..ProviderCapabilityInfo::default()
+                    }];
+                    live.rows = vec![MatrixRow {
+                        plugin_id: "mcp-hub".into(),
+                        capability: Capability::Mcp,
+                        assignment: Assignment {
+                            id: "context7".into(),
+                            label: "Context7".into(),
+                            enabled: true,
+                            targets: zenpie_decl::Targets::Global,
+                            load_mode: LoadMode::Static,
+                        },
+                    }];
+                    (live, rx)
+                };
+
+                // 1. First main window: mount ShellView, verify Command Palette text/OTA message,
+                //    activate search inputs, then hide/destroy window to simulate close-to-tray.
+                let (live1, _rx1) = make_live();
+                let win1 = cx.open_window(
+                    gpui_kit::size(px(size::DEFAULT_WINDOW.0), px(size::DEFAULT_WINDOW.1)),
+                    move |_, _| {
+                        let mut s = ShellView::new(PageId::Providers, ThemeMode::Light, false);
+                        s.reduce_motion = true;
+                        s.live = Some(live1);
+                        s
+                    },
+                );
+                {
+                    let mut vcx1 = VisualTestContext::from_window(win1.into(), cx);
+                    draw(&mut vcx1);
+
+                    // Verify Command Palette subtitle & unified OTA_CHECKING_MESSAGE
+                    win1.update(&mut vcx1, |shell, window, cx| {
+                        let items = shell.command_palette_items();
+                        let net_item = items
+                            .iter()
+                            .find(|i| {
+                                i.action
+                                    == state::PaletteAction::Goto(PageId::Settings(
+                                        SettingsSection::Network,
+                                    ))
+                            })
+                            .expect("network palette item");
+                        assert_eq!(net_item.subtitle, "配置系统、自定义或直连代理并测试连通性");
+
+                        shell.execute_palette_action(
+                            state::PaletteAction::CheckUpdates,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(
+                            shell.live.as_ref().and_then(|l| l.message.as_deref()),
+                            Some(state::OTA_CHECKING_MESSAGE)
+                        );
+                    })
+                    .expect("win1 palette check");
+
+                    // Type into Providers search in Window 1
+                    let psearch1 = vcx1
+                        .debug_bounds("provider-search-bar")
+                        .expect("win1 provider search bar");
+                    vcx1.simulate_click(psearch1.center(), gpui_kit::Modifiers::none());
+                    draw(&mut vcx1);
+                    vcx1.simulate_keystrokes("oldwin");
+                    draw(&mut vcx1);
+
+                    // Navigate to MCP and activate MCP search in Window 1
+                    let _ = win1.update(&mut vcx1, |shell, _, cx| {
+                        shell.navigate_to(PageId::Mcp, cx);
+                    });
+                    draw(&mut vcx1);
+                    let mtrig1 = vcx1
+                        .debug_bounds("matrix-search-trigger")
+                        .expect("win1 mcp search trigger");
+                    vcx1.simulate_click(mtrig1.center(), gpui_kit::Modifiers::none());
+                    draw(&mut vcx1);
+                    vcx1.simulate_keystrokes("oldmcp");
+                    draw(&mut vcx1);
+
+                    // Simulate close-to-tray: flush & tear down Window 1 completely.
+                    let _ = win1.update(&mut vcx1, |shell, window, cx| {
+                        let _ = shell.prepare_hide_to_tray(window);
+                        window.remove_window();
+                        let _ = cx;
+                    });
+                    vcx1.run_until_parked();
+                }
+
+                // 2. Reopen a brand-new main window in the SAME App (`TestAppContext`)!
+                let (live2, _rx2) = make_live();
+                let win2 = cx.open_window(
+                    gpui_kit::size(px(size::DEFAULT_WINDOW.0), px(size::DEFAULT_WINDOW.1)),
+                    move |_, _| {
+                        let mut s = ShellView::new(PageId::Providers, ThemeMode::Light, false);
+                        s.reduce_motion = true;
+                        s.live = Some(live2);
+                        s
+                    },
+                );
+                let mut vcx2 = VisualTestContext::from_window(win2.into(), cx);
+                draw(&mut vcx2);
+
+                // Providers search in reopened Window 2 starts clean and responds to keystrokes!
+                let initial_q = win2
+                    .read_with(&vcx2, |s, _| {
+                        s.models_ui.borrow().provider_search_query.clone()
+                    })
+                    .expect("read win2 initial query");
+                assert_eq!(initial_q, "");
+                let psearch2 = vcx2
+                    .debug_bounds("provider-search-bar")
+                    .expect("win2 provider search bar");
+                vcx2.simulate_click(psearch2.center(), gpui_kit::Modifiers::none());
+                draw(&mut vcx2);
+                vcx2.simulate_keystrokes("zenmux");
+                draw(&mut vcx2);
+                let updated_q = win2
+                    .read_with(&vcx2, |s, _| {
+                        s.models_ui.borrow().provider_search_query.clone()
+                    })
+                    .expect("read win2 updated query");
+                assert_eq!(
+                    updated_q, "zenmux",
+                    "reopened main window must bind Providers InputState to new Window/ShellView"
+                );
+
+                // MCP search in reopened Window 2 also responds to click + keystrokes!
+                let _ = win2.update(&mut vcx2, |shell, _, cx| {
+                    shell.navigate_to(PageId::Mcp, cx);
+                });
+                draw(&mut vcx2);
+                let mtrig2 = vcx2
+                    .debug_bounds("matrix-search-trigger")
+                    .expect("win2 mcp search trigger");
+                vcx2.simulate_click(mtrig2.center(), gpui_kit::Modifiers::none());
+                draw(&mut vcx2);
+                assert!(vcx2.debug_bounds("matrix-search-active").is_some());
+                vcx2.simulate_keystrokes("context7");
+                draw(&mut vcx2);
+                let mcp_q = win2
+                    .read_with(&vcx2, |s, _| s.matrix_search_query(Capability::Mcp))
+                    .expect("read win2 mcp query");
+                assert_eq!(
+                    mcp_q, "context7",
+                    "reopened main window must bind MCP search InputState to new Window"
+                );
+
+                // Verify FlowCanvasView mounts strongly on Requests and drops to None on page exit (0% idle GPU/CPU).
+                let _ = win2.update(&mut vcx2, |shell, _, cx| {
+                    shell.navigate_to(PageId::Requests, cx);
+                });
+                draw(&mut vcx2);
+                assert!(
+                    win2.read_with(&vcx2, |s, _| s.flow_canvas_view.borrow().is_some())
+                        .expect("read flow_canvas_view on Requests"),
+                    "FlowCanvasView must be held strongly while on PageId::Requests"
+                );
+                let _ = win2.update(&mut vcx2, |shell, _, cx| {
+                    shell.navigate_to(PageId::Overview, cx);
+                });
+                draw(&mut vcx2);
+                assert!(
+                    win2.read_with(&vcx2, |s, _| s.flow_canvas_view.borrow().is_none())
+                        .expect("read flow_canvas_view after leaving Requests"),
+                    "FlowCanvasView must drop immediately upon leaving PageId::Requests"
+                );
             },
             None,
         );
