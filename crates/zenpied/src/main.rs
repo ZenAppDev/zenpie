@@ -900,7 +900,10 @@ fn serve(
     runtime().block_on(async move {
         let running = match zenpied::gateway::start(opts).await {
             Ok(r) => r,
-            Err(e) => return fail(e),
+            Err(e) => {
+                tracing::error!("zenpied 启动失败：{e}");
+                return fail(e);
+            }
         };
         // 机器可读的就绪行：daemonctl / e2e 读取实际端口与不可变节点身份
         println!(
@@ -912,6 +915,7 @@ fn serve(
                 "admin": running.admin_addr.to_string(),
             })
         );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         let shared = std::sync::Arc::clone(&running.shared);
         tokio::spawn(async move {
             let _ = tokio::signal::ctrl_c().await;
@@ -1099,12 +1103,14 @@ struct RunningDaemonAddresses {
     admin_addr: Option<String>,
 }
 
-/// 经本机 IPC 读取运行中 `zenpied` 的监听地址、下发 `stop` 排空并轮询等待进程退出收尾。
+/// 经本机 IPC 读取运行中 `zenpied` 的监听地址、下发 `stop` 排空并轮询等待 IPC 端点与回环端口完全释放。
 /// 返回 `Some` 表示此前确有运行中的守护进程并已下发停机。
 fn stop_running_daemon_and_wait(
     home: Option<&PathBuf>,
     deadline: std::time::Duration,
 ) -> Option<RunningDaemonAddresses> {
+    let d = dirs(home).ok()?;
+    let endpoint = zenpie_x::ipc::Endpoint::for_runtime(&d.runtime);
     let status = ipc(home, serde_json::json!({"cmd": "status"})).ok()?;
     let addrs = RunningDaemonAddresses {
         inference_addr: status
@@ -1118,16 +1124,48 @@ fn stop_running_daemon_and_wait(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
     };
+    let loopback_addrs: Vec<std::net::SocketAddr> = addrs
+        .inference_addr
+        .iter()
+        .chain(addrs.admin_addr.iter())
+        .filter_map(|raw| raw.trim().parse::<std::net::SocketAddr>().ok())
+        .filter(|addr| addr.ip().is_loopback() && addr.port() != 0)
+        .collect();
     let _ = ipc(home, serde_json::json!({"cmd": "stop"}));
-    let started = std::time::Instant::now();
-    while started.elapsed() < deadline {
-        if ipc(home, serde_json::json!({"cmd": "status"})).is_err() {
-            // 等待 RunningGateway::wait() 完成观察者刷盘与 OS 进程句柄回收
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            return Some(addrs);
+
+    let rt = runtime();
+    rt.block_on(async move {
+        let started = tokio::time::Instant::now();
+        while started.elapsed() < deadline {
+            // 排空期间网关仍持有 IPC 端点并返回 `{"err":"zenpied 正在排空停止"}`；
+            // 只有传输层本身不可达（端点已关闭）且回环端口可重新绑定，才算彻底退出。
+            let ipc_alive = zenpie_x::ipc::call_with_timeout(
+                &endpoint,
+                br#"{"cmd":"status"}"#,
+                std::time::Duration::from_secs(2),
+            )
+            .await
+            .is_ok();
+            let mut ports_busy = false;
+            if !ipc_alive {
+                for addr in &loopback_addrs {
+                    match tokio::net::TcpListener::bind(*addr).await {
+                        Ok(l) => drop(l),
+                        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                            ports_busy = true;
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            if !ipc_alive && !ports_busy {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    });
     Some(addrs)
 }
 

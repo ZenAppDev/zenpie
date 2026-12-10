@@ -28,7 +28,8 @@ pub(crate) mod sync;
 pub(crate) mod trace;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use thiserror::Error;
@@ -112,6 +113,28 @@ impl GatewayOptions {
     }
 }
 
+/// 优雅停机等待 HTTP 与后台任务排空的上限；超时后中止滞留任务以尽快释放监听端口。
+const SHUTDOWN_TASK_DRAIN_BUDGET: Duration = Duration::from_secs(3);
+
+/// 停机最后阶段关闭 IPC 监听任务的等待上限。
+const IPC_SHUTDOWN_BUDGET: Duration = Duration::from_secs(1);
+
+/// 持有单实例锁后遇到瞬态端口占用（如旧进程刚释放）时的短暂重试预算。
+const BIND_RETRY_BUDGET: Duration = Duration::from_secs(2);
+
+/// IPC 在网关尚未完成启动时返回的状态错误（供 daemonctl 识别并等待就绪，而非重复拉起）。
+pub const IPC_ERR_STARTING: &str = "zenpied 正在启动中";
+
+/// IPC 在网关正在排空停机时返回的状态错误（供 daemonctl 识别并等待退出，避免误接管濒死进程）。
+pub const IPC_ERR_STOPPING: &str = "zenpied 正在排空停止";
+
+#[derive(Debug)]
+enum IpcPhase {
+    Starting,
+    Ready(Arc<Shared>),
+    Stopping,
+}
+
 /// 运行中的网关。
 #[derive(Debug)]
 pub struct RunningGateway {
@@ -124,26 +147,120 @@ pub struct RunningGateway {
     /// IPC 端点。
     pub endpoint: Option<Endpoint>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    ipc_phase: Option<Arc<Mutex<IpcPhase>>>,
+    ipc_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    ipc_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RunningGateway {
     /// 触发优雅停机。
     pub fn shutdown(&self) {
+        if let Some(phase) = &self.ipc_phase {
+            *phase.lock().unwrap_or_else(PoisonError::into_inner) = IpcPhase::Stopping;
+        }
         self.shared.request_shutdown();
     }
 
-    /// 等待全部服务任务退出，排空全部观察者队列并触发最终 `flush()`，完成运行态刷盘并记录正常退出（Stage 7 的运行标记）。
-    pub async fn wait(self) {
-        for t in self.tasks {
-            let _ = t.await;
+    /// 等待停机信号，排空全部 HTTP / 后台服务与观察者队列、刷盘并清除运行标记，最后释放本机 IPC 单实例端点。
+    pub async fn wait(mut self) {
+        shutdown_signal(Arc::clone(&self.shared)).await;
+        if let Some(phase) = &self.ipc_phase {
+            *phase.lock().unwrap_or_else(PoisonError::into_inner) = IpcPhase::Stopping;
         }
+        tracing::info!("zenpied 收到停机信号，开始排空退出");
+
+        let tasks = std::mem::take(&mut self.tasks);
+        let abort_handles: Vec<_> = tasks
+            .iter()
+            .map(tokio::task::JoinHandle::abort_handle)
+            .collect();
+        if tokio::time::timeout(
+            SHUTDOWN_TASK_DRAIN_BUDGET,
+            futures_util::future::join_all(tasks),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                budget_ms = SHUTDOWN_TASK_DRAIN_BUDGET.as_millis() as u64,
+                "网关停机排空超时，强制中止滞留任务以释放监听端口"
+            );
+            for handle in abort_handles {
+                handle.abort();
+            }
+            tokio::task::yield_now().await;
+        }
+
         self.shared
             .pipeline
             .drain_all_observers(pipeline::OBSERVER_DRAIN_BUDGET)
             .await;
         self.shared.flush_on_shutdown();
         let _ = self.shared.guard.clean_shutdown();
+
+        if let Some(tx) = self.ipc_stop.take() {
+            let _ = tx.send(());
+        }
+        if let Some(mut ipc_task) = self.ipc_task.take()
+            && tokio::time::timeout(IPC_SHUTDOWN_BUDGET, &mut ipc_task)
+                .await
+                .is_err()
+        {
+            ipc_task.abort();
+            let _ = ipc_task.await;
+        }
+        tracing::info!("zenpied 已优雅退出");
     }
+}
+
+struct StartupCleanup {
+    guard: Option<Arc<CrashGuard>>,
+    ipc_phase: Option<Arc<Mutex<IpcPhase>>>,
+    ipc_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    ipc_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl StartupCleanup {
+    async fn abort_startup(mut self) {
+        if let Some(phase) = self.ipc_phase.take() {
+            *phase.lock().unwrap_or_else(PoisonError::into_inner) = IpcPhase::Stopping;
+        }
+        if let Some(guard) = self.guard.take() {
+            let _ = guard.clean_shutdown();
+        }
+        if let Some(tx) = self.ipc_stop.take() {
+            let _ = tx.send(());
+        }
+        if let Some(mut task) = self.ipc_task.take()
+            && tokio::time::timeout(IPC_SHUTDOWN_BUDGET, &mut task)
+                .await
+                .is_err()
+        {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for StartupCleanup {
+    fn drop(&mut self) {
+        if let Some(phase) = self.ipc_phase.take() {
+            *phase.lock().unwrap_or_else(PoisonError::into_inner) = IpcPhase::Stopping;
+        }
+        if let Some(guard) = self.guard.take() {
+            let _ = guard.clean_shutdown();
+        }
+        if let Some(tx) = self.ipc_stop.take() {
+            let _ = tx.send(());
+        }
+        if let Some(task) = self.ipc_task.take() {
+            task.abort();
+        }
+    }
+}
+
+fn ipc_err_payload(msg: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "err": msg })).unwrap_or_default()
 }
 
 fn now_secs() -> u64 {
@@ -159,24 +276,91 @@ pub(crate) async fn shutdown_signal(shared: Arc<Shared>) {
 
 /// 启动网关。
 pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError> {
+    let mut cleanup = StartupCleanup {
+        guard: None,
+        ipc_phase: None,
+        ipc_stop: None,
+        ipc_task: None,
+    };
+    match start_inner(opts, &mut cleanup).await {
+        Ok(gw) => Ok(gw),
+        Err(err) => {
+            cleanup.abort_startup().await;
+            Err(err)
+        }
+    }
+}
+
+async fn start_inner(
+    opts: GatewayOptions,
+    cleanup: &mut StartupCleanup,
+) -> Result<RunningGateway, GatewayError> {
     let cfg_err = |e: std::io::Error| GatewayError::Config(e.to_string());
     opts.dirs.ensure().map_err(cfg_err)?;
 
     let endpoint = Endpoint::for_runtime(&opts.dirs.runtime);
-    let ipc_server = if opts.ipc {
-        Some(IpcServer::bind(&endpoint).await.map_err(|e| {
+    let boot_cancelled = Arc::new(AtomicBool::new(false));
+    if opts.ipc {
+        let server = IpcServer::bind(&endpoint).await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::AddrInUse {
                 GatewayError::AlreadyRunning(endpoint.display())
             } else {
                 GatewayError::Config(format!("IPC 绑定失败：{e}"))
             }
-        })?)
-    } else {
-        None
-    };
+        })?;
+        // 绑定单实例端点后立即启动 IPC 受理循环（初始为 Starting 状态），
+        // 避免 Windows 命名管道在加载 Wasm 插件期间无人调用 ConnectNamedPipe 导致探测方挂起或 ERROR_PIPE_BUSY。
+        let ipc_phase = Arc::new(Mutex::new(IpcPhase::Starting));
+        let (ipc_stop_tx, ipc_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let phase_for_task = Arc::clone(&ipc_phase);
+        let cancel_for_task = Arc::clone(&boot_cancelled);
+        let ipc_task = tokio::spawn(async move {
+            let _ = server
+                .serve(
+                    move |req| {
+                        let phase = Arc::clone(&phase_for_task);
+                        let cancelled = Arc::clone(&cancel_for_task);
+                        async move {
+                            let snapshot = {
+                                let guard = phase.lock().unwrap_or_else(PoisonError::into_inner);
+                                match &*guard {
+                                    IpcPhase::Starting => None,
+                                    IpcPhase::Ready(s) => Some(Arc::clone(s)),
+                                    IpcPhase::Stopping => {
+                                        return ipc_err_payload(IPC_ERR_STOPPING);
+                                    }
+                                }
+                            };
+                            let Some(shared) = snapshot else {
+                                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req)
+                                    && v.get("cmd").and_then(serde_json::Value::as_str)
+                                        == Some("stop")
+                                {
+                                    cancelled.store(true, Ordering::SeqCst);
+                                    return br#"{"ok":"stopping"}"#.to_vec();
+                                }
+                                return ipc_err_payload(IPC_ERR_STARTING);
+                            };
+                            if *shared.shutdown.borrow() {
+                                return ipc_err_payload(IPC_ERR_STOPPING);
+                            }
+                            ipc::handle(shared, req).await
+                        }
+                    },
+                    async move {
+                        let _ = ipc_stop_rx.await;
+                    },
+                )
+                .await;
+        });
+        cleanup.ipc_phase = Some(ipc_phase);
+        cleanup.ipc_stop = Some(ipc_stop_tx);
+        cleanup.ipc_task = Some(ipc_task);
+    }
 
     let guard = Arc::new(CrashGuard::open(&opts.dirs.state).map_err(cfg_err)?);
     let startup = guard.startup(SystemTime::now()).map_err(cfg_err)?;
+    cleanup.guard = Some(Arc::clone(&guard));
     if let Some(q) = &startup.newly_quarantined {
         tracing::warn!(plugin = %q.plugin_id, "上次初始化崩溃，已隔离");
     }
@@ -236,14 +420,32 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
         safe_mode,
     )?;
     shared.refresh_plugins().await?;
+    if boot_cancelled.load(Ordering::SeqCst) {
+        return Err(GatewayError::Invalid("启动过程中收到停机请求".into()));
+    }
 
+    let retry_bind = opts.ipc;
     let bind = |addr: SocketAddr| async move {
-        tokio::net::TcpListener::bind(addr)
-            .await
-            .map_err(|e| GatewayError::Bind {
-                addr: addr.to_string(),
-                reason: e.to_string(),
-            })
+        let started = tokio::time::Instant::now();
+        loop {
+            match tokio::net::TcpListener::bind(addr).await {
+                Ok(listener) => return Ok(listener),
+                Err(e)
+                    if retry_bind
+                        && addr.port() != 0
+                        && e.kind() == std::io::ErrorKind::AddrInUse
+                        && started.elapsed() < BIND_RETRY_BUDGET =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => {
+                    return Err(GatewayError::Bind {
+                        addr: addr.to_string(),
+                        reason: e.to_string(),
+                    });
+                }
+            }
+        }
     };
     let inference = bind(opts.inference_addr).await?;
     let admin = bind(opts.admin_addr).await?;
@@ -291,21 +493,6 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
                 .await;
         }));
     }
-    if let Some(server) = ipc_server {
-        let s = Arc::clone(&shared);
-        let handler_shared = Arc::clone(&shared);
-        tasks.push(tokio::spawn(async move {
-            let _ = server
-                .serve(
-                    move |req| {
-                        let shared = Arc::clone(&handler_shared);
-                        async move { ipc::handle(shared, req).await }
-                    },
-                    shutdown_signal(s),
-                )
-                .await;
-        }));
-    }
     // Stage 5 闲置回收
     let s = Arc::clone(&shared);
     tasks.push(tokio::spawn(async move {
@@ -346,6 +533,23 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
         format!("zenpied 已启动（inference={inference_addr}, admin={admin_addr}）"),
     );
 
+    if boot_cancelled.load(Ordering::SeqCst) {
+        shared.request_shutdown();
+        for t in tasks {
+            t.abort();
+        }
+        return Err(GatewayError::Invalid("启动过程中收到停机请求".into()));
+    }
+
+    if let Some(phase) = &cleanup.ipc_phase {
+        *phase.lock().unwrap_or_else(PoisonError::into_inner) =
+            IpcPhase::Ready(Arc::clone(&shared));
+    }
+    cleanup.guard = None;
+    let ipc_phase = cleanup.ipc_phase.take();
+    let ipc_stop = cleanup.ipc_stop.take();
+    let ipc_task = cleanup.ipc_task.take();
+
     tracing::info!(%inference_addr, %admin_addr, "zenpied 已启动");
     Ok(RunningGateway {
         shared,
@@ -353,6 +557,9 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
         admin_addr,
         endpoint: opts.ipc.then_some(endpoint),
         tasks,
+        ipc_phase,
+        ipc_stop,
+        ipc_task,
     })
 }
 
@@ -1748,6 +1955,146 @@ cardinality = "exclusive"
         assert_eq!(got_search.sources[0].pool, None);
         assert_eq!(got_search.sources[1].id, "tavily");
 
+        gw.shutdown();
+        gw.wait().await;
+    }
+
+    #[tokio::test]
+    async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse() {
+        use std::time::Instant;
+        use zenpie_api::{ADMIN_HEADER, paths};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        let mut opts = GatewayOptions::local(dirs.clone());
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.bootstrap_admin_key = Some("zpa_test_shutdown_sse".into());
+        opts.ipc = true;
+
+        let gw = start(opts).await.expect("start gateway with ipc");
+        let endpoint = gw.endpoint.clone().expect("ipc endpoint");
+        let inf_addr = gw.inference_addr;
+        let adm_addr = gw.admin_addr;
+        assert!(
+            dirs.state.join("running.json").is_file(),
+            "running.json must exist while gateway is running"
+        );
+
+        // Open a real SSE stream against `/api/v1/events` and keep it open across shutdown.
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+        let sse_resp = client
+            .get(format!("http://{adm_addr}{}", paths::EVENTS))
+            .header(ADMIN_HEADER, "zpa_test_shutdown_sse")
+            .send()
+            .await
+            .expect("open sse");
+        assert_eq!(sse_resp.status(), 200);
+
+        // Verify IPC status works while running.
+        let raw_ok = zenpie_x::ipc::call_with_timeout(
+            &endpoint,
+            br#"{"cmd":"status"}"#,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("ipc status ok");
+        let ok_json: serde_json::Value = serde_json::from_slice(&raw_ok).expect("json");
+        assert!(ok_json.get("ok").is_some(), "expected ok status: {ok_json}");
+
+        // Trigger shutdown via IPC while SSE client stays held, then ensure wait() finishes promptly.
+        let stop_raw = zenpie_x::ipc::call_with_timeout(
+            &endpoint,
+            br#"{"cmd":"stop"}"#,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("ipc stop");
+        let stop_json: serde_json::Value = serde_json::from_slice(&stop_raw).expect("stop json");
+        assert_eq!(stop_json["ok"], "stopping");
+
+        // Immediately after stop (before wait() completes), status must report stopping error rather than ok.
+        let stopping_raw = zenpie_x::ipc::call_with_timeout(
+            &endpoint,
+            br#"{"cmd":"status"}"#,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("ipc responds while draining");
+        let stopping_json: serde_json::Value =
+            serde_json::from_slice(&stopping_raw).expect("stopping json");
+        assert_eq!(
+            stopping_json["err"].as_str(),
+            Some(IPC_ERR_STOPPING),
+            "IPC must report stopping during drain: {stopping_json}"
+        );
+
+        let started = Instant::now();
+        gw.wait().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "shutdown must stay bounded even with open SSE connection"
+        );
+        drop(sse_resp);
+
+        // After wait() completes: running.json removed, IPC endpoint released, and TCP ports bindable.
+        assert!(
+            !dirs.state.join("running.json").exists(),
+            "clean shutdown must remove running.json"
+        );
+        let rebound_ipc = IpcServer::bind(&endpoint)
+            .await
+            .expect("IPC endpoint must be released after wait()");
+        drop(rebound_ipc);
+        let rebound_inf = tokio::net::TcpListener::bind(inf_addr)
+            .await
+            .expect("inference port must be released after wait()");
+        drop(rebound_inf);
+        let rebound_adm = tokio::net::TcpListener::bind(adm_addr)
+            .await
+            .expect("admin port must be released after wait()");
+        drop(rebound_adm);
+    }
+
+    #[tokio::test]
+    async fn failed_bind_cleans_up_running_json_and_ipc_without_false_crash_history() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        let occupied = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("occupy port");
+        let busy_addr = occupied.local_addr().expect("busy addr");
+
+        let mut opts = GatewayOptions::local(dirs.clone());
+        opts.inference_addr = busy_addr;
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.ipc = false;
+
+        let err = start(opts)
+            .await
+            .expect_err("must fail with Bind on occupied port");
+        assert!(matches!(err, GatewayError::Bind { .. }), "got: {err}");
+        assert!(
+            !dirs.state.join("running.json").exists(),
+            "clean startup bind failure must remove running.json so CrashGuard never trips Safe Mode"
+        );
+
+        // A subsequent clean startup must NOT record an abnormal exit or safe mode.
+        drop(occupied);
+        let mut opts2 = GatewayOptions::local(dirs.clone());
+        opts2.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts2.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts2.ipc = true;
+        let gw = start(opts2).await.expect("second start succeeds");
+        assert!(!gw.shared.safe_mode);
+        assert!(
+            !dirs.state.join("crash-history.json").exists(),
+            "previous bind error must not create crash-history.json"
+        );
         gw.shutdown();
         gw.wait().await;
     }

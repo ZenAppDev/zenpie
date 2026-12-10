@@ -14,11 +14,11 @@
 //!
 //! 纯 Rust、无 GUI 依赖，可在 e2e 中无头驱动。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -45,9 +45,26 @@ const WINDOWS_IMAGE_UNMAP_BUDGET: Duration = Duration::from_secs(3);
 /// Settle delay for an attached daemon to finish `flush_on_shutdown()` and `clean_shutdown()`.
 const ATTACHED_EXIT_SETTLE: Duration = Duration::from_millis(200);
 
+/// Bounded timeout for standard local IPC control calls (`status`, `stop`, `admin-key.add`).
+const IPC_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bounded timeout for fast local IPC readiness probes.
+const IPC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Bounded wait before spawning a new `zenpied` when target loopback TCP ports are still draining.
+const PRE_SPAWN_PORT_WAIT_BUDGET: Duration = Duration::from_secs(5);
+
+/// Maximum outer attach/spawn state transitions & recovery attempts in [`DaemonCtl::start`].
+const MAX_START_ATTEMPTS: usize = 6;
+
 /// Session-scoped guard preventing infinite auto-upgrade restart loops for the same
 /// `(ipc_endpoint, expected_version)` pair.
 static UPGRADE_ATTEMPTS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
+
+/// Per-endpoint in-process single-flight locks serializing concurrent `DaemonCtl::start` calls
+/// (e.g. system tray worker and main-window session worker booting simultaneously).
+static START_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
 
 /// daemonctl 失败。
 #[derive(Debug, Error)]
@@ -112,7 +129,7 @@ impl DaemonOptions {
             admin_addr: format!("127.0.0.1:{}", zenpie_api::DEFAULT_ADMIN_PORT),
             extra_args: Vec::new(),
             env: Vec::new(),
-            ready_timeout: Duration::from_secs(20),
+            ready_timeout: Duration::from_secs(30),
             kill_on_drop: false,
             expected_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         }
@@ -286,6 +303,94 @@ fn mark_upgrade_attempted(endpoint: &Endpoint, expected_version: &str) {
         .insert(key);
 }
 
+fn start_lock_for(endpoint: &Endpoint) -> Arc<tokio::sync::Mutex<()>> {
+    let map = START_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        guard
+            .entry(endpoint.display())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+#[derive(Debug)]
+enum IpcProbe {
+    Ready(Value),
+    Starting,
+    Stopping,
+    Busy,
+    NotRunning,
+}
+
+fn classify_ipc_err_message(msg: &str) -> IpcProbe {
+    let lower = msg.to_ascii_lowercase();
+    if msg.contains("正在启动") || lower.contains("starting") {
+        IpcProbe::Starting
+    } else if msg.contains("正在排空") || msg.contains("正在停止") || lower.contains("stopping")
+    {
+        IpcProbe::Stopping
+    } else {
+        IpcProbe::Busy
+    }
+}
+
+async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
+    let raw =
+        match zenpie_x::ipc::call_with_timeout(endpoint, br#"{"cmd":"status"}"#, IPC_PROBE_TIMEOUT)
+            .await
+        {
+            Ok(raw) => raw,
+            Err(e) => {
+                return match e.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                        IpcProbe::NotRunning
+                    }
+                    std::io::ErrorKind::TimedOut => IpcProbe::Busy,
+                    std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::UnexpectedEof => IpcProbe::Stopping,
+                    _ => IpcProbe::NotRunning,
+                };
+            }
+        };
+    let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
+        return IpcProbe::Stopping;
+    };
+    match (v.get("ok"), v.get("err")) {
+        (Some(ok), _) => IpcProbe::Ready(ok.clone()),
+        (_, Some(e)) => classify_ipc_err_message(e.as_str().unwrap_or("未知错误")),
+        _ => IpcProbe::Busy,
+    }
+}
+
+fn parse_configured_loopback_addrs(inference_addr: &str, admin_addr: &str) -> Vec<SocketAddr> {
+    let mut addrs = Vec::with_capacity(2);
+    for raw in [inference_addr, admin_addr] {
+        if let Ok(addr) = raw.trim().parse::<SocketAddr>()
+            && addr.ip().is_loopback()
+            && addr.port() != 0
+            && !addrs.contains(&addr)
+        {
+            addrs.push(addr);
+        }
+    }
+    addrs
+}
+
+fn is_transient_spawn_failure(log_tail: &str) -> bool {
+    let lower = log_tail.to_ascii_lowercase();
+    log_tail.contains("已有 zenpied 实例")
+        || log_tail.contains("正在启动中")
+        || log_tail.contains("正在排空停止")
+        || lower.contains("10048")
+        || lower.contains("addrinuse")
+        || lower.contains("address already in use")
+        || lower.contains("only one usage of each socket address")
+        || log_tail.contains("只允许使用一次")
+}
+
 /// Probe the version reported by a local `zenpied` binary on disk via `<bin> --version`.
 ///
 /// Uses `CREATE_NO_WINDOW` on Windows so GUI desktop processes never flash a console window.
@@ -364,8 +469,11 @@ async fn is_loopback_port_in_use(addr: SocketAddr) -> bool {
 }
 
 async fn is_ipc_endpoint_still_bound(endpoint: &Endpoint) -> bool {
-    if ipc(endpoint, json!({"cmd": "status"})).await.is_ok() {
-        return true;
+    match probe_ipc_state(endpoint).await {
+        IpcProbe::Ready(_) | IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
+            return true;
+        }
+        IpcProbe::NotRunning => {}
     }
     #[cfg(windows)]
     {
@@ -453,28 +561,41 @@ pub async fn stop_running_daemon(
     deadline: Duration,
 ) -> Result<bool, DaemonError> {
     let endpoint = Endpoint::for_runtime(runtime_dir);
-    let Ok(status) = ipc(&endpoint, json!({"cmd": "status"})).await else {
-        // Even if IPC already dropped (e.g. daemon is mid-exit), briefly wait for Windows image
-        // unmap if a target binary path was supplied.
-        if let Some(bin) = bin_path
-            && is_windows_image_locked(bin)
-        {
-            let unmap_started = tokio::time::Instant::now();
-            let budget = deadline.min(WINDOWS_IMAGE_UNMAP_BUDGET);
-            while is_windows_image_locked(bin) && unmap_started.elapsed() < budget {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+    match probe_ipc_state(&endpoint).await {
+        IpcProbe::Ready(status) => {
+            let prev_addrs = extract_status_addrs(&status);
+            if let Err(err) = ipc(&endpoint, json!({"cmd": "stop"})).await
+                && matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_))
+            {
+                return Err(err);
             }
+            wait_for_endpoint_released(&endpoint, &prev_addrs, bin_path, deadline, false).await?;
+            Ok(true)
         }
-        return Ok(false);
-    };
-    let prev_addrs = extract_status_addrs(&status);
-    if let Err(err) = ipc(&endpoint, json!({"cmd": "stop"})).await
-        && ipc(&endpoint, json!({"cmd": "status"})).await.is_ok()
-    {
-        return Err(err);
+        IpcProbe::Starting => {
+            let _ = ipc(&endpoint, json!({"cmd": "stop"})).await;
+            wait_for_endpoint_released(&endpoint, &[], bin_path, deadline, false).await?;
+            Ok(true)
+        }
+        IpcProbe::Stopping | IpcProbe::Busy => {
+            wait_for_endpoint_released(&endpoint, &[], bin_path, deadline, false).await?;
+            Ok(true)
+        }
+        IpcProbe::NotRunning => {
+            // Even if IPC already dropped (e.g. daemon is mid-exit), briefly wait for Windows image
+            // unmap if a target binary path was supplied.
+            if let Some(bin) = bin_path
+                && is_windows_image_locked(bin)
+            {
+                let unmap_started = tokio::time::Instant::now();
+                let budget = deadline.min(WINDOWS_IMAGE_UNMAP_BUDGET);
+                while is_windows_image_locked(bin) && unmap_started.elapsed() < budget {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            Ok(false)
+        }
     }
-    wait_for_endpoint_released(&endpoint, &prev_addrs, bin_path, deadline, false).await?;
-    Ok(true)
 }
 
 /// Blocking wrapper around [`stop_running_daemon`] for synchronous startup/quit/install hooks.
@@ -526,8 +647,20 @@ pub async fn align_running_daemon_version(
     deadline: Duration,
 ) -> Result<AlignOutcome, DaemonError> {
     let endpoint = Endpoint::for_runtime(&dirs.runtime);
-    let Ok(running_status) = ipc(&endpoint, json!({"cmd": "status"})).await else {
-        return Ok(AlignOutcome::NotRunning);
+    let running_status = match probe_ipc_state(&endpoint).await {
+        IpcProbe::Ready(status) => status,
+        IpcProbe::Stopping | IpcProbe::Busy => {
+            let _ = wait_for_endpoint_released(
+                &endpoint,
+                &[],
+                Some(bin),
+                deadline.min(Duration::from_secs(5)),
+                false,
+            )
+            .await;
+            return Ok(AlignOutcome::NotRunning);
+        }
+        IpcProbe::Starting | IpcProbe::NotRunning => return Ok(AlignOutcome::NotRunning),
     };
     match evaluate_version_alignment(&endpoint, &running_status, Some(expected_version), bin).await
     {
@@ -607,7 +740,7 @@ fn dirs_of(home: Option<&Path>) -> Result<Dirs, DaemonError> {
 
 async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> {
     let bytes = serde_json::to_vec(&req).map_err(io)?;
-    let raw = zenpie_x::ipc::call(endpoint, &bytes)
+    let raw = zenpie_x::ipc::call_with_timeout(endpoint, &bytes, IPC_CALL_TIMEOUT)
         .await
         .map_err(|e| DaemonError::Ipc(format!("{}：{e}", endpoint.display())))?;
     let v: Value = serde_json::from_slice(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))?;
@@ -640,7 +773,17 @@ fn open_boot_log(logs_dir: &Path) -> Result<(PathBuf, std::fs::File), DaemonErro
     Ok((log_path, log))
 }
 
-async fn spawn(opts: &DaemonOptions, dirs: &Dirs) -> Result<Child, DaemonError> {
+enum SpawnOutcome {
+    Ready(Box<Child>),
+    ExitedEarly(String),
+    TimedOut(String),
+}
+
+async fn spawn(
+    opts: &DaemonOptions,
+    dirs: &Dirs,
+    endpoint: &Endpoint,
+) -> Result<SpawnOutcome, DaemonError> {
     let (log_path, log) = open_boot_log(&dirs.logs)?;
     let mut cmd = Command::new(&opts.bin);
     // Windows 上桌面端为 GUI 子系统，拉起控制台形态的 zenpied 必须带 CREATE_NO_WINDOW，
@@ -687,13 +830,82 @@ async fn spawn(opts: &DaemonOptions, dirs: &Dirs) -> Result<Child, DaemonError> 
         }
     })
     .await;
-    if ready == Ok(true) {
-        // 继续读走 stdout，避免管道写满阻塞网关
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        Ok(child)
-    } else {
-        let _ = child.start_kill();
-        Err(DaemonError::NotReady(log_tail(&log_path)))
+    match ready {
+        Ok(true) => {
+            // 继续读走 stdout，避免管道写满阻塞网关
+            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+            Ok(SpawnOutcome::Ready(Box::new(child)))
+        }
+        Ok(false) => {
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            Ok(SpawnOutcome::ExitedEarly(log_tail(&log_path)))
+        }
+        Err(_) => {
+            // If the daemon actually became ready right as the stdout timer expired, attach cleanly
+            // instead of killing a healthy process.
+            if matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)) {
+                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                return Ok(SpawnOutcome::Ready(Box::new(child)));
+            }
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            Ok(SpawnOutcome::TimedOut(log_tail(&log_path)))
+        }
+    }
+}
+
+enum StartingWait {
+    Ready,
+    Cleared,
+    TimedOut,
+}
+
+async fn wait_for_starting_daemon(endpoint: &Endpoint, budget: Duration) -> StartingWait {
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < budget {
+        match probe_ipc_state(endpoint).await {
+            IpcProbe::Ready(_) => return StartingWait::Ready,
+            IpcProbe::NotRunning => return StartingWait::Cleared,
+            IpcProbe::Stopping => {
+                let remaining = budget.saturating_sub(started.elapsed());
+                let _ = wait_for_endpoint_released(endpoint, &[], None, remaining, false).await;
+                return StartingWait::Cleared;
+            }
+            IpcProbe::Starting | IpcProbe::Busy => {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        }
+    }
+    StartingWait::TimedOut
+}
+
+async fn wait_for_ports_or_daemon_before_spawn(
+    endpoint: &Endpoint,
+    addrs: &[SocketAddr],
+    budget: Duration,
+) -> bool {
+    if addrs.is_empty() || budget.is_zero() {
+        return false;
+    }
+    let started = tokio::time::Instant::now();
+    loop {
+        let mut any_busy = false;
+        for addr in addrs {
+            if is_loopback_port_in_use(*addr).await {
+                any_busy = true;
+                break;
+            }
+        }
+        if !any_busy {
+            return false;
+        }
+        if !matches!(probe_ipc_state(endpoint).await, IpcProbe::NotRunning) {
+            return true;
+        }
+        if started.elapsed() >= budget {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -723,74 +935,38 @@ impl DaemonCtl {
     /// 某个实例的网关是否在运行（经 IPC 探测）。
     pub async fn probe(home: Option<&Path>) -> bool {
         match dirs_of(home) {
-            Ok(d) => ipc(&Endpoint::for_runtime(&d.runtime), json!({"cmd": "status"}))
-                .await
-                .is_ok(),
+            Ok(d) => matches!(
+                probe_ipc_state(&Endpoint::for_runtime(&d.runtime)).await,
+                IpcProbe::Ready(_)
+            ),
             Err(_) => false,
         }
     }
 
-    /// 接管运行中的网关，或拉起一个新的；随后确保桌面端持有有效的管理 Key。
-    ///
-    /// 若接管到的本机 `zenpied` 版本与 `opts.expected_version` 不一致（例如 OTA 后旧进程仍驻留），
-    /// 且磁盘上的 `opts.bin` 经 `--version` 确认匹配期望版本，则自动排空旧进程、等待端口释放并拉起新版本。
-    pub async fn start(opts: &DaemonOptions) -> Result<Self, DaemonError> {
-        let dirs = dirs_of(opts.home.as_deref())?;
-        let endpoint = Endpoint::for_runtime(&dirs.runtime);
-        let (child, attached, upgraded_from) = match ipc(&endpoint, json!({"cmd": "status"})).await
-        {
-            Ok(running_status) => {
-                match evaluate_version_alignment(
-                    &endpoint,
-                    &running_status,
-                    opts.expected_version.as_deref(),
-                    &opts.bin,
-                )
-                .await
-                {
-                    VersionAlignmentDecision::RestartToUpgrade { running, expected } => {
-                        mark_upgrade_attempted(&endpoint, &expected);
-                        tracing::info!(
-                            running_version = %running,
-                            expected_version = %expected,
-                            bin = %opts.bin.display(),
-                            "local zenpied version mismatch detected; draining stale daemon and spawning updated binary"
-                        );
-                        let prev_addrs = extract_status_addrs(&running_status);
-                        if let Err(err) = ipc(&endpoint, json!({"cmd": "stop"})).await
-                            && ipc(&endpoint, json!({"cmd": "status"})).await.is_ok()
-                        {
-                            return Err(err);
+    async fn finalize_connected(
+        dirs: &Dirs,
+        bin: &Path,
+        endpoint: &Endpoint,
+        child: Option<Child>,
+        attached: bool,
+        upgraded_from: Option<String>,
+        initial_status: Option<Value>,
+    ) -> Result<Self, DaemonError> {
+        let status = match initial_status {
+            Some(s) => s,
+            None => {
+                let started = tokio::time::Instant::now();
+                loop {
+                    match probe_ipc_state(endpoint).await {
+                        IpcProbe::Ready(s) => break s,
+                        IpcProbe::Starting if started.elapsed() < Duration::from_secs(3) => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
                         }
-                        wait_for_endpoint_released(
-                            &endpoint,
-                            &prev_addrs,
-                            Some(&opts.bin),
-                            DEFAULT_STOP_TIMEOUT,
-                            false,
-                        )
-                        .await?;
-                        zenpie_x::ota::cleanup_previous_binaries(
-                            &dirs.data,
-                            std::slice::from_ref(&opts.bin),
-                        );
-                        (Some(spawn(opts, &dirs).await?), false, Some(running))
-                    }
-                    VersionAlignmentDecision::SkipCheck
-                    | VersionAlignmentDecision::AttachMatches => (None, true, None),
-                    other => {
-                        tracing::warn!(
-                            decision = ?other,
-                            bin = %opts.bin.display(),
-                            "attaching to running local zenpied without auto-restart"
-                        );
-                        (None, true, None)
+                        _ => break ipc(endpoint, json!({"cmd": "status"})).await?,
                     }
                 }
             }
-            Err(_) => (Some(spawn(opts, &dirs).await?), false, None),
         };
-        let status = ipc(&endpoint, json!({"cmd": "status"})).await?;
         let addr = |k: &str| {
             status[k]
                 .as_str()
@@ -799,17 +975,217 @@ impl DaemonCtl {
         };
         let admin_base = format!("http://{}", addr("admin_addr")?);
         let inference = format!("http://{}", addr("inference_addr")?);
-        let admin = Self::admin_client(&dirs, &endpoint, &admin_base).await?;
+        let admin = Self::admin_client(dirs, endpoint, &admin_base).await?;
         Ok(Self {
-            dirs,
-            bin: opts.bin.clone(),
-            endpoint,
+            dirs: dirs.clone(),
+            bin: bin.to_path_buf(),
+            endpoint: endpoint.clone(),
             child,
             admin,
             inference,
             attached,
             upgraded_from,
         })
+    }
+
+    /// 接管运行中的网关，或拉起一个新的；随后确保桌面端持有有效的管理 Key。
+    ///
+    /// - 同进程内按 IPC 端点串行化（防止托盘后台与主窗口会话并发抢起 `zenpied`）；
+    /// - 若旧进程仍在启动或排空释放端口，自动等待就绪或释放后再接管/拉起，并在退出重开瞬态竞态下有限重试；
+    /// - 若接管到的本机 `zenpied` 版本与 `opts.expected_version` 不一致（例如 OTA 后旧进程仍驻留），
+    ///   且磁盘上的 `opts.bin` 经 `--version` 确认匹配期望版本，则自动排空旧进程、等待端口释放并拉起新版本。
+    pub async fn start(opts: &DaemonOptions) -> Result<Self, DaemonError> {
+        let dirs = dirs_of(opts.home.as_deref())?;
+        let endpoint = Endpoint::for_runtime(&dirs.runtime);
+        let start_lock = start_lock_for(&endpoint);
+        let _serial = start_lock.lock().await;
+
+        let configured_addrs =
+            parse_configured_loopback_addrs(&opts.inference_addr, &opts.admin_addr);
+        let mut upgraded_from: Option<String> = None;
+
+        for attempt in 0..MAX_START_ATTEMPTS {
+            match probe_ipc_state(&endpoint).await {
+                IpcProbe::Ready(running_status) => {
+                    match evaluate_version_alignment(
+                        &endpoint,
+                        &running_status,
+                        opts.expected_version.as_deref(),
+                        &opts.bin,
+                    )
+                    .await
+                    {
+                        VersionAlignmentDecision::RestartToUpgrade { running, expected } => {
+                            mark_upgrade_attempted(&endpoint, &expected);
+                            tracing::info!(
+                                running_version = %running,
+                                expected_version = %expected,
+                                bin = %opts.bin.display(),
+                                "local zenpied version mismatch detected; draining stale daemon and spawning updated binary"
+                            );
+                            let prev_addrs = extract_status_addrs(&running_status);
+                            if let Err(err) = ipc(&endpoint, json!({"cmd": "stop"})).await
+                                && matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_))
+                            {
+                                return Err(err);
+                            }
+                            wait_for_endpoint_released(
+                                &endpoint,
+                                &prev_addrs,
+                                Some(&opts.bin),
+                                DEFAULT_STOP_TIMEOUT,
+                                false,
+                            )
+                            .await?;
+                            zenpie_x::ota::cleanup_previous_binaries(
+                                &dirs.data,
+                                std::slice::from_ref(&opts.bin),
+                            );
+                            upgraded_from = Some(running);
+                            continue;
+                        }
+                        VersionAlignmentDecision::SkipCheck
+                        | VersionAlignmentDecision::AttachMatches => {}
+                        other => {
+                            tracing::warn!(
+                                decision = ?other,
+                                bin = %opts.bin.display(),
+                                "attaching to running local zenpied without auto-restart"
+                            );
+                        }
+                    }
+
+                    match Self::finalize_connected(
+                        &dirs,
+                        &opts.bin,
+                        &endpoint,
+                        None,
+                        true,
+                        None,
+                        Some(running_status),
+                    )
+                    .await
+                    {
+                        Ok(ctl) => return Ok(ctl),
+                        Err(err) if attempt + 1 < MAX_START_ATTEMPTS => {
+                            if !matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_)) {
+                                tracing::warn!(
+                                    attempt = attempt + 1,
+                                    "attached zenpied exited mid-handshake; retrying startup: {err}"
+                                );
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                                continue;
+                            }
+                            return Err(err);
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                IpcProbe::Starting => {
+                    tracing::info!(
+                        endpoint = %endpoint.display(),
+                        "local zenpied is already booting; waiting for ready state"
+                    );
+                    match wait_for_starting_daemon(&endpoint, opts.ready_timeout).await {
+                        StartingWait::Ready | StartingWait::Cleared => continue,
+                        StartingWait::TimedOut => {
+                            return Err(DaemonError::NotReady("等待已有 zenpied 启动超时".into()));
+                        }
+                    }
+                }
+                IpcProbe::Stopping | IpcProbe::Busy => {
+                    tracing::info!(
+                        endpoint = %endpoint.display(),
+                        "previous local zenpied is still draining; waiting for release before startup"
+                    );
+                    let wait_budget =
+                        DEFAULT_STOP_TIMEOUT.min(opts.ready_timeout.max(Duration::from_secs(5)));
+                    let wait_started = tokio::time::Instant::now();
+                    while wait_started.elapsed() < wait_budget {
+                        match probe_ipc_state(&endpoint).await {
+                            IpcProbe::Ready(_) => break,
+                            IpcProbe::NotRunning => {
+                                let remaining = wait_budget.saturating_sub(wait_started.elapsed());
+                                let _ = wait_for_endpoint_released(
+                                    &endpoint,
+                                    &configured_addrs,
+                                    Some(&opts.bin),
+                                    remaining,
+                                    false,
+                                )
+                                .await;
+                                break;
+                            }
+                            IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
+                                tokio::time::sleep(Duration::from_millis(120)).await;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                IpcProbe::NotRunning => {
+                    let port_wait = PRE_SPAWN_PORT_WAIT_BUDGET.min(opts.ready_timeout);
+                    if wait_for_ports_or_daemon_before_spawn(
+                        &endpoint,
+                        &configured_addrs,
+                        port_wait,
+                    )
+                    .await
+                    {
+                        continue;
+                    }
+                    match spawn(opts, &dirs, &endpoint).await? {
+                        SpawnOutcome::Ready(child) => {
+                            return Self::finalize_connected(
+                                &dirs,
+                                &opts.bin,
+                                &endpoint,
+                                Some(*child),
+                                false,
+                                upgraded_from,
+                                None,
+                            )
+                            .await;
+                        }
+                        SpawnOutcome::ExitedEarly(tail) => {
+                            let post_probe = probe_ipc_state(&endpoint).await;
+                            if !matches!(post_probe, IpcProbe::NotRunning)
+                                && attempt + 1 < MAX_START_ATTEMPTS
+                            {
+                                tracing::warn!(
+                                    attempt = attempt + 1,
+                                    "zenpied exited early while another local instance was active/draining; retrying"
+                                );
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                                continue;
+                            }
+                            if is_transient_spawn_failure(&tail) && attempt + 1 < MAX_START_ATTEMPTS
+                            {
+                                tracing::warn!(
+                                    attempt = attempt + 1,
+                                    "zenpied hit transient port/instance conflict during startup; retrying"
+                                );
+                                tokio::time::sleep(Duration::from_millis(400)).await;
+                                continue;
+                            }
+                            return Err(DaemonError::NotReady(tail));
+                        }
+                        SpawnOutcome::TimedOut(tail) => {
+                            let msg = if tail.trim().is_empty() {
+                                "等待 zenpied 就绪超时".to_string()
+                            } else {
+                                tail
+                            };
+                            return Err(DaemonError::NotReady(msg));
+                        }
+                    }
+                }
+            }
+        }
+
+        Err(DaemonError::NotReady(
+            "多次重试后仍无法连接或启动本机 zenpied".into(),
+        ))
     }
 
     async fn admin_client(
@@ -869,7 +1245,7 @@ impl DaemonCtl {
 
     /// 网关是否仍在响应 IPC。
     pub async fn is_running(&self) -> bool {
-        ipc(&self.endpoint, json!({"cmd": "status"})).await.is_ok()
+        matches!(probe_ipc_state(&self.endpoint).await, IpcProbe::Ready(_))
     }
 
     /// 让网关排空退出并等待 IPC、端口与映像锁释放（OTA 双二进制替换前调用）。
@@ -969,8 +1345,9 @@ mod tests {
     use zenpie_x::ipc::{Endpoint, IpcServer};
 
     use super::{
-        AlignOutcome, VersionAlignmentDecision, align_running_daemon_version,
-        decide_version_alignment, is_windows_image_locked, normalize_version, open_boot_log,
+        ADMIN_KEY_FILE, AlignOutcome, DaemonCtl, DaemonOptions, IpcProbe, VersionAlignmentDecision,
+        align_running_daemon_version, classify_ipc_err_message, decide_version_alignment,
+        is_transient_spawn_failure, is_windows_image_locked, normalize_version, open_boot_log,
         parse_daemon_version_output, probe_binary_version, stop_running_daemon,
     };
 
@@ -1284,5 +1661,351 @@ mod tests {
         std::fs::write(&idle, b"not-running").expect("write idle");
         assert!(!is_windows_image_locked(&idle));
         assert!(!is_windows_image_locked(&tmp.path().join("missing.exe")));
+    }
+
+    #[test]
+    fn classifies_ipc_phase_errors_and_transient_spawn_failures() {
+        assert!(matches!(
+            classify_ipc_err_message("zenpied 正在启动中"),
+            IpcProbe::Starting
+        ));
+        assert!(matches!(
+            classify_ipc_err_message("zenpied 正在排空停止"),
+            IpcProbe::Stopping
+        ));
+        assert!(matches!(
+            classify_ipc_err_message("some other ipc error"),
+            IpcProbe::Busy
+        ));
+        assert!(is_transient_spawn_failure(
+            "zenpied: 已有 zenpied 实例在运行 (\\\\.\\pipe\\zenpied-abc)"
+        ));
+        assert!(is_transient_spawn_failure(
+            "zenpied: 绑定 127.0.0.1:3625 失败：通常每个套接字地址只允许使用一次。 (os error 10048)"
+        ));
+        assert!(is_transient_spawn_failure("Address already in use"));
+        assert!(!is_transient_spawn_failure(
+            "zenpied: 配置错误：master.key 缺失"
+        ));
+    }
+
+    #[tokio::test]
+    async fn stop_running_daemon_waits_for_stopping_phase_ipc_to_release() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runtime = tmp.path().join("run");
+        std::fs::create_dir_all(&runtime).expect("mkdir runtime");
+        let ep = Endpoint::for_runtime(&runtime);
+        let ipc_server = IpcServer::bind(&ep).await.expect("bind stopping ipc");
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server_task = tokio::spawn(async move {
+            let _ = ipc_server
+                .serve(
+                    |_req| async move {
+                        serde_json::to_vec(&json!({ "err": "zenpied 正在排空停止" }))
+                            .unwrap_or_default()
+                    },
+                    async {
+                        let _ = stop_rx.await;
+                    },
+                )
+                .await;
+        });
+
+        let release_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(280)).await;
+            let _ = stop_tx.send(());
+        });
+
+        let started = Instant::now();
+        let did_stop = stop_running_daemon(&runtime, None, Duration::from_secs(5))
+            .await
+            .expect("wait for already-stopping daemon");
+        let elapsed = started.elapsed();
+
+        assert!(did_stop);
+        assert!(
+            elapsed >= Duration::from_millis(240),
+            "must wait until draining daemon releases IPC (elapsed={elapsed:?})"
+        );
+        let _ = release_task.await;
+        let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_wait_for_starting_daemon_and_attach_without_spawning() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("ensure dirs");
+
+        // Pre-write a valid desktop-admin.key and serve minimal HTTP 200 JSON on a loopback port.
+        let secret = "zpa_test_attach_secret";
+        std::fs::write(
+            dirs.data.join(ADMIN_KEY_FILE),
+            serde_json::to_vec(&json!({ "id": "k1", "secret": secret })).expect("key json"),
+        )
+        .expect("write key file");
+
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock admin http");
+        let http_addr = http_listener.local_addr().expect("http addr");
+        let http_task = tokio::spawn(async move {
+            let body = serde_json::to_string(&json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "instance_id": "inst_mock",
+                "zone": "local",
+                "federation_protocol_version": 1,
+                "inference_addr": http_addr.to_string(),
+                "admin_addr": http_addr.to_string(),
+                "uptime_secs": 1,
+                "safe_mode": false,
+                "revision": 1,
+                "mcp_enabled": false,
+                "skills_enabled": false,
+            }))
+            .expect("status json");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            for _ in 0..8 {
+                let Ok((mut sock, _)) = http_listener.accept().await else {
+                    break;
+                };
+                let resp = response.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        // Mock daemon starts in `Starting` phase for 260ms, then transitions to `Ready`.
+        let ep = Endpoint::for_runtime(&dirs.runtime);
+        let ipc_server = IpcServer::bind(&ep).await.expect("bind mock ipc");
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_for_handler = Arc::clone(&ready);
+        let ready_for_flip = Arc::clone(&ready);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let addr_str = http_addr.to_string();
+
+        let ipc_task = tokio::spawn(async move {
+            let _ = ipc_server
+                .serve(
+                    move |_req| {
+                        let ready_flag = Arc::clone(&ready_for_handler);
+                        let addr_str = addr_str.clone();
+                        async move {
+                            if !ready_flag.load(Ordering::SeqCst) {
+                                return serde_json::to_vec(&json!({ "err": "zenpied 正在启动中" }))
+                                    .unwrap_or_default();
+                            }
+                            serde_json::to_vec(&json!({
+                                "ok": {
+                                    "version": env!("CARGO_PKG_VERSION"),
+                                    "inference_addr": addr_str,
+                                    "admin_addr": addr_str,
+                                }
+                            }))
+                            .unwrap_or_default()
+                        }
+                    },
+                    async {
+                        let _ = stop_rx.await;
+                    },
+                )
+                .await;
+        });
+
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(260)).await;
+            ready_for_flip.store(true, Ordering::SeqCst);
+        });
+
+        // Point `bin` to a nonexistent path: if either concurrent `start()` tried to spawn instead
+        // of waiting for `Starting -> Ready`, it would immediately fail with `DaemonError::Spawn`.
+        let mut opts = DaemonOptions::new(tmp.path().join("nonexistent-zenpied"));
+        opts.home = Some(tmp.path().to_path_buf());
+        opts.inference_addr = "127.0.0.1:0".into();
+        opts.admin_addr = "127.0.0.1:0".into();
+        opts.ready_timeout = Duration::from_secs(5);
+
+        let (r1, r2) = tokio::join!(DaemonCtl::start(&opts), DaemonCtl::start(&opts));
+        let c1 = r1.expect("first concurrent start must attach after Starting->Ready");
+        let c2 = r2.expect("second concurrent start must serialize and attach");
+        assert!(c1.attached());
+        assert!(c2.attached());
+        assert_eq!(c1.inference_url(), format!("http://{http_addr}"));
+        assert_eq!(c2.inference_url(), format!("http://{http_addr}"));
+
+        let _ = stop_tx.send(());
+        let _ = ipc_task.await;
+        http_task.abort();
+    }
+
+    #[tokio::test]
+    async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("ensure dirs");
+
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind healthy http");
+        let http_addr = http_listener.local_addr().expect("http addr");
+        let http_task = tokio::spawn(async move {
+            let body = serde_json::to_string(&json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "instance_id": "inst_recovered",
+                "zone": "local",
+                "federation_protocol_version": 1,
+                "inference_addr": http_addr.to_string(),
+                "admin_addr": http_addr.to_string(),
+                "uptime_secs": 1,
+                "safe_mode": false,
+                "revision": 1,
+                "mcp_enabled": false,
+                "skills_enabled": false,
+            }))
+            .expect("status json");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = http_listener.accept().await else {
+                    break;
+                };
+                let resp = response.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        // Phase 1: dying daemon answers ONE `status` with a dead HTTP port and immediately drops IPC
+        // before `admin-key.add` succeeds.
+        // Phase 2: 200ms later, a replacement daemon comes up cleanly on IPC + healthy HTTP.
+        let ep = Endpoint::for_runtime(&dirs.runtime);
+        let dead_port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("ephemeral");
+            l.local_addr().expect("dead addr")
+        };
+        let dying_server = IpcServer::bind(&ep).await.expect("bind dying ipc");
+        let (dying_stop_tx, dying_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let dying_stop_tx = Arc::new(std::sync::Mutex::new(Some(dying_stop_tx)));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (final_stop_tx, final_stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let ep_bg = ep.clone();
+        let bg_task = tokio::spawn(async move {
+            let calls_ref = Arc::clone(&calls);
+            let stop_ref = Arc::clone(&dying_stop_tx);
+            let dead_str = dead_port.to_string();
+            let _ = dying_server
+                .serve(
+                    move |_req| {
+                        let c = calls_ref.fetch_add(1, Ordering::SeqCst);
+                        let stop_ref = Arc::clone(&stop_ref);
+                        let dead_str = dead_str.clone();
+                        async move {
+                            if c == 0 {
+                                // Answer initial status, then shut down immediately to simulate
+                                // an exiting daemon caught right at quit->reopen boundary.
+                                if let Some(tx) = stop_ref
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .take()
+                                {
+                                    let _ = tx.send(());
+                                }
+                                serde_json::to_vec(&json!({
+                                    "ok": {
+                                        "version": env!("CARGO_PKG_VERSION"),
+                                        "inference_addr": dead_str,
+                                        "admin_addr": dead_str,
+                                    }
+                                }))
+                                .unwrap_or_default()
+                            } else {
+                                serde_json::to_vec(&json!({ "err": "zenpied 正在排空停止" }))
+                                    .unwrap_or_default()
+                            }
+                        }
+                    },
+                    async {
+                        let _ = dying_stop_rx.await;
+                    },
+                )
+                .await;
+
+            // Briefly pause then bring up the healthy daemon on the same endpoint.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let fresh_server = IpcServer::bind(&ep_bg).await.expect("bind recovered ipc");
+            let healthy_str = http_addr.to_string();
+            let _ = fresh_server
+                .serve(
+                    move |req| {
+                        let healthy_str = healthy_str.clone();
+                        async move {
+                            let v: serde_json::Value =
+                                serde_json::from_slice(&req).unwrap_or_default();
+                            match v.get("cmd").and_then(serde_json::Value::as_str) {
+                                Some("status") => serde_json::to_vec(&json!({
+                                    "ok": {
+                                        "version": env!("CARGO_PKG_VERSION"),
+                                        "inference_addr": healthy_str,
+                                        "admin_addr": healthy_str,
+                                    }
+                                }))
+                                .unwrap_or_default(),
+                                Some("admin-key.add") => serde_json::to_vec(&json!({
+                                    "ok": {
+                                        "id": "desktop-1",
+                                        "secret": "zpa_recovered_secret",
+                                    }
+                                }))
+                                .unwrap_or_default(),
+                                _ => br#"{"err":"unknown"}"#.to_vec(),
+                            }
+                        }
+                    },
+                    async {
+                        let _ = final_stop_rx.await;
+                    },
+                )
+                .await;
+        });
+
+        let mut opts = DaemonOptions::new(tmp.path().join("nonexistent-zenpied"));
+        opts.home = Some(tmp.path().to_path_buf());
+        opts.inference_addr = "127.0.0.1:0".into();
+        opts.admin_addr = "127.0.0.1:0".into();
+        opts.ready_timeout = Duration::from_secs(5);
+
+        let ctl = DaemonCtl::start(&opts)
+            .await
+            .expect("must recover after mid-handshake daemon exit");
+        assert!(ctl.attached());
+        assert_eq!(ctl.inference_url(), format!("http://{http_addr}"));
+
+        let _ = final_stop_tx.send(());
+        let _ = bg_task.await;
+        http_task.abort();
     }
 }
