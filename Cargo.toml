@@ -27,6 +27,7 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
+homepage = "https://zenappdev.com/"
 repository = "https://github.com/ZenAppDev/zenpie"
 # 默认不发布；§8 列为「独立发版」的契约 crate 在各自的 Cargo.toml 里单独开
 publish = false

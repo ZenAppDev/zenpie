@@ -6,6 +6,7 @@ version = "1.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
 repository.workspace = true
 # 1.0 契约冻结范围（ADR-0006）：管理面 API 供桌面端与社区工具直接依赖
 publish = true
