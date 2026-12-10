@@ -42,25 +42,36 @@ use crate::session::Command;
 
 const DETAIL_ACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Waits for a drawer reply; `None` means the timer fired first.
+///
+/// The UI timeout does not cancel the request: the session loop may still apply a queued save
+/// afterwards, so callers must treat a timed-out save as "result unknown".
 async fn await_detail_reply(
     reply_rx: oneshot::Receiver<Result<PluginDrawerResponse, String>>,
     timer: impl std::future::Future<Output = ()>,
-) -> Result<PluginDrawerResponse, String> {
+) -> Option<Result<PluginDrawerResponse, String>> {
     let mut reply_rx = std::pin::pin!(reply_rx);
     let mut timer = std::pin::pin!(timer);
     std::future::poll_fn(|cx| {
         if let std::task::Poll::Ready(res) = reply_rx.as_mut().poll(cx) {
-            return std::task::Poll::Ready(res.unwrap_or_else(|_| Err("操作响应中断".into())));
+            return std::task::Poll::Ready(Some(
+                res.unwrap_or_else(|_| Err("操作响应中断".into())),
+            ));
         }
         if timer.as_mut().poll(cx).is_ready() {
-            return std::task::Poll::Ready(Err(
-                "读取或保存插件配置超时，请点击右上角刷新重试".into()
-            ));
+            return std::task::Poll::Ready(None);
         }
         std::task::Poll::Pending
     })
     .await
 }
+
+const LOAD_TIMEOUT_MSG: &str = "读取设置超时，请点右上角的刷新按钮重试。";
+const SAVE_TIMEOUT_MSG: &str =
+    "保存结果未知：等待超时，设置可能已经写入。请点右上角的刷新按钮核对后再修改。";
+const SAVE_BLOCKED_NOT_LOADED: &str =
+    "还没读到当前设置，为避免覆盖已有内容，暂时不能保存。请点右上角的刷新按钮。";
+const SAVE_BLOCKED_EMPTY: &str = "内容为空，不能保存。请点右上角的刷新按钮，读回当前设置。";
 
 #[cfg(test)]
 fn with_test_selector(el: Div, selector: impl Fn() -> String + 'static) -> Div {
@@ -116,6 +127,7 @@ fn plugin_inspector_root() -> Div {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorSection {
     Status,
+    Guide,
     SchemaForm,
     RawJson,
     Actions,
@@ -125,30 +137,51 @@ enum InspectorSection {
 
 /// Section display order inside the plugin inspector body.
 ///
-/// Plugins with a declarative `ConfigSchema` keep the guided form at the top and place the
-/// `高级 JSON 配置` escape hatch last; plugins without schema fields surface JSON config above
-/// read-only status tables and permissions so users can see and edit settings without scrolling
-/// past long tables first.
-fn inspector_section_order(has_schema_fields: bool) -> &'static [InspectorSection] {
-    if has_schema_fields {
-        &[
-            InspectorSection::Status,
-            InspectorSection::SchemaForm,
-            InspectorSection::Actions,
-            InspectorSection::DeclNodes,
-            InspectorSection::Permissions,
-            InspectorSection::RawJson,
-        ]
-    } else {
-        &[
-            InspectorSection::Status,
-            InspectorSection::RawJson,
-            InspectorSection::Actions,
-            InspectorSection::DeclNodes,
-            InspectorSection::Permissions,
-        ]
-    }
+/// `Guide` keeps the settings entry findable at the top: a jump to the native page, or a pointer
+/// to the developer section for plugins whose only settings entry is the raw editor. The raw
+/// editor (`RawJson`) stays last and collapsed, so its scrollable text box never sits under the
+/// pointer while users scroll past tables.
+const INSPECTOR_SECTION_ORDER: [InspectorSection; 7] = [
+    InspectorSection::Status,
+    InspectorSection::Guide,
+    InspectorSection::SchemaForm,
+    InspectorSection::Actions,
+    InspectorSection::DeclNodes,
+    InspectorSection::Permissions,
+    InspectorSection::RawJson,
+];
+
+/// Native page that manages a plugin's everyday settings, matched by slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NativeSettingsPage {
+    page: PageId,
+    title: &'static str,
+    button: &'static str,
 }
+
+fn native_settings_page(slots: &[String]) -> Option<NativeSettingsPage> {
+    slots.iter().find_map(|slot| {
+        let (page, title, button) = match slot.as_str() {
+            // The protocol-translation engine and its slot switch live on the routing page.
+            "router" | "protocol" => (PageId::Routing, "路由与限制", "在路由与限制中编辑"),
+            "provider" => (PageId::Providers, "模型供应商", "在模型供应商中管理"),
+            "agent" => (PageId::Agents, "AI 工具", "在 AI 工具中管理"),
+            "mcp" => (PageId::Mcp, "MCP 工具", "在 MCP 工具中管理"),
+            "skills" => (PageId::Skills, "技能库", "在技能库中管理"),
+            _ => return None,
+        };
+        Some(NativeSettingsPage {
+            page,
+            title,
+            button,
+        })
+    })
+}
+
+/// Rows a read-only `DeclNode::Table` renders before summarising the rest.
+const DECL_TABLE_ROW_LIMIT: usize = 40;
+/// Fixed width of a read-only table's first column; the other columns share the rest.
+const DECL_TABLE_FIRST_COL_W: f32 = 96.;
 
 /// Rounded tonal list container that clips row hover layers to the 12px radius without letting
 /// Flexbox shrink the list to fit a scroll viewport (`flex_shrink_0` overrides Taffy's `0px`
@@ -181,6 +214,26 @@ fn decl_key_value_row(p: &Palette, label: String, value: String) -> Div {
             )),
         || "inspector-decl-kv-row".to_string(),
     )
+}
+
+/// Save button row; `blocked` explains beside the button why saving is unavailable.
+fn save_row(p: &Palette, blocked: Option<&'static str>, button: impl IntoElement) -> Div {
+    div()
+        .pt(px(4.))
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(10.))
+        .when_some(blocked, |d, msg| {
+            d.child(with_test_selector(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text(type_scale::SUB, p.text_secondary, msg)),
+                || "inspector-save-blocked".to_string(),
+            ))
+        })
+        .child(div().flex_none().child(button))
 }
 
 fn exclusive_slot_of(slots: &[String]) -> Option<&str> {
@@ -1878,7 +1931,8 @@ pub(super) struct PluginInspectorView {
     /// Collapsible states.
     show_advanced_fields: bool,
     show_raw_json: bool,
-    raw_json_toggled_by_user: bool,
+    /// Shows the settings-group (module) picker inside the developer section.
+    show_module_picker: bool,
     /// Pending confirmation / input flow for `ActionSpec`.
     pending_action: Option<PendingActionState>,
     /// Pending external link confirmation (from `DeclNode::Link`).
@@ -1888,6 +1942,9 @@ pub(super) struct PluginInspectorView {
     hosts_input: Option<Entity<TextareaState>>,
     settings_input: Option<Entity<TextareaState>>,
     needs_detail_load: bool,
+    /// Whether the current settings were read back successfully; saving is blocked otherwise so
+    /// an empty or stale editor never overwrites the stored settings.
+    detail_loaded: bool,
     busy: bool,
     busy_saving: bool,
     action_seq: u64,
@@ -1926,13 +1983,14 @@ impl PluginInspectorView {
             multi_fields: BTreeMap::new(),
             show_advanced_fields: false,
             show_raw_json: false,
-            raw_json_toggled_by_user: false,
+            show_module_picker: false,
             pending_action: None,
             pending_link: None,
             module_input: None,
             hosts_input: None,
             settings_input: None,
             needs_detail_load: true,
+            detail_loaded: false,
             busy: false,
             busy_saving: false,
             action_seq: 0,
@@ -1981,26 +2039,18 @@ impl PluginInspectorView {
             self.multi_fields.clear();
             self.show_advanced_fields = false;
             self.show_raw_json = false;
-            self.raw_json_toggled_by_user = false;
+            self.show_module_picker = false;
             self.pending_action = None;
             self.pending_link = None;
             self.module_input = None;
             self.hosts_input = None;
             self.settings_input = None;
             self.needs_detail_load = true;
+            self.detail_loaded = false;
             self.busy = false;
             self.busy_saving = false;
             self.error = None;
             self.notice = None;
-        }
-
-        if !self.raw_json_toggled_by_user {
-            let has_schema = self
-                .describe
-                .as_ref()
-                .and_then(|d| d.config_schema.as_ref())
-                .is_some_and(|s| !s.fields.is_empty());
-            self.show_raw_json = !has_schema && !self.ui_loading;
         }
     }
 
@@ -2032,8 +2082,11 @@ impl PluginInspectorView {
             }));
         }
         if self.settings_input.is_none() {
-            self.settings_input =
-                Some(cx.new(|cx| TextareaState::new(window, cx).rows(9).placeholder("{\n}")));
+            self.settings_input = Some(cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(9)
+                    .placeholder("还没有读到当前设置，请点右上角的刷新按钮")
+            }));
         }
     }
 
@@ -2188,8 +2241,13 @@ impl PluginInspectorView {
     ) {
         self.action_seq = self.action_seq.wrapping_add(1);
         let seq = self.action_seq;
+        let saving = matches!(request, PluginDrawerRequest::SaveDetail { .. });
         self.busy = true;
-        self.busy_saving = matches!(request, PluginDrawerRequest::SaveDetail { .. });
+        self.busy_saving = saving;
+        if !saving {
+            // A reload replaces the editor contents; block saves until it succeeds.
+            self.detail_loaded = false;
+        }
         self.error = None;
         self.notice = None;
         let tx = self.tx.clone();
@@ -2225,7 +2283,8 @@ impl PluginInspectorView {
                 view.busy = false;
                 view.busy_saving = false;
                 match res {
-                    Ok(PluginDrawerResponse::Detail(detail)) => {
+                    Some(Ok(PluginDrawerResponse::Detail(detail))) => {
+                        view.detail_loaded = true;
                         view.raw_settings = detail.settings.clone();
                         let hosts_text = detail.granted_hosts.join("\n");
                         let settings_text = serde_json::to_string_pretty(&detail.settings)
@@ -2246,9 +2305,17 @@ impl PluginInspectorView {
                         }
                         view.notice = success_notice;
                     }
-                    Ok(_) => {}
-                    Err(err) => {
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => {
                         view.error = Some(err);
+                    }
+                    None if saving => {
+                        // The queued save may still land later; force a re-read before editing.
+                        view.detail_loaded = false;
+                        view.error = Some(SAVE_TIMEOUT_MSG.into());
+                    }
+                    None => {
+                        view.error = Some(LOAD_TIMEOUT_MSG.into());
                     }
                 }
                 cx.notify();
@@ -2280,7 +2347,26 @@ impl PluginInspectorView {
         preview
     }
 
+    /// Why saving the raw settings editor is blocked right now (`None` = allowed).
+    fn raw_save_blocked(&self, cx: &App) -> Option<&'static str> {
+        if !self.detail_loaded {
+            return Some(SAVE_BLOCKED_NOT_LOADED);
+        }
+        let empty = self
+            .settings_input
+            .as_ref()
+            .is_none_or(|s| s.read(cx).value().trim().is_empty());
+        empty.then_some(SAVE_BLOCKED_EMPTY)
+    }
+
     fn save_schema_form(&mut self, schema: &ConfigSchema, window: &Window, cx: &mut Context<Self>) {
+        // The form merges into `raw_settings`; without a successful read that would drop every
+        // field the form does not show.
+        if !self.detail_loaded {
+            self.error = Some(SAVE_BLOCKED_NOT_LOADED.into());
+            cx.notify();
+            return;
+        }
         let mut text_vals = BTreeMap::new();
         for (k, ent) in &self.text_fields {
             text_vals.insert(k.clone(), ent.read(cx).value().to_string());
@@ -2333,6 +2419,11 @@ impl PluginInspectorView {
     }
 
     fn save_raw_json(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(reason) = self.raw_save_blocked(cx) {
+            self.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
         let module = self
             .module_input
             .as_ref()
@@ -2344,20 +2435,16 @@ impl PluginInspectorView {
             .as_ref()
             .map(|s| s.read(cx).value().trim().to_string())
             .unwrap_or_default();
-        let parsed: Value = if raw_json.is_empty() {
-            serde_json::json!({})
-        } else {
-            match serde_json::from_str(&raw_json) {
-                Ok(v) => v,
-                Err(e) => {
-                    self.error = Some(format!("配置 JSON 格式有误：{e}"));
-                    cx.notify();
-                    return;
-                }
+        let parsed: Value = match serde_json::from_str(&raw_json) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = Some(format!("原始设置格式有误：{e}"));
+                cx.notify();
+                return;
             }
         };
         if !parsed.is_object() {
-            self.error = Some("高级配置顶层必须是 JSON 对象（{ ... }）".into());
+            self.error = Some("原始设置最外层必须是 { … } 形式的对象".into());
             cx.notify();
             return;
         }
@@ -2948,7 +3035,7 @@ impl PluginInspectorView {
                 .child(text(
                     type_scale::SUB,
                     p.text_secondary,
-                    "当前版本暂不支持该配置项，可在下方「高级 JSON 配置」中编辑。",
+                    "当前版本暂不支持该配置项，可在页面底部「原始设置」中修改。",
                 ))
                 .into_any_element(),
         }
@@ -2971,6 +3058,16 @@ impl PluginInspectorView {
                     .into_any_element()
             }
             DeclNode::Table { columns, rows } => {
+                // First column fixed, the rest share the width; every cell wraps to two lines so
+                // long chains stay readable inside the 520px drawer instead of a one-word stub.
+                let cell = |ix: usize, el: Div| {
+                    let slot = if ix == 0 {
+                        div().w(px(DECL_TABLE_FIRST_COL_W)).flex_none()
+                    } else {
+                        div().flex_1().min_w_0()
+                    };
+                    slot.child(el.line_clamp(2).text_ellipsis())
+                };
                 let mut table = div()
                     .w_full()
                     .min_w_0()
@@ -2991,17 +3088,15 @@ impl PluginInspectorView {
                         .border_color(c(p.outline_variant()))
                         .flex()
                         .gap(px(10.))
-                        .children(columns.iter().map(|col| {
-                            div().flex_1().min_w_0().child(
+                        .children(columns.iter().enumerate().map(|(ix, col)| {
+                            cell(
+                                ix,
                                 text(type_scale::SUB, p.text_secondary, col.clone())
-                                    .font_weight(weight(600))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis(),
+                                    .font_weight(weight(600)),
                             )
                         })),
                 );
-                for (r_idx, row) in rows.iter().take(40).enumerate() {
+                for (r_idx, row) in rows.iter().take(DECL_TABLE_ROW_LIMIT).enumerate() {
                     let row_el = with_test_selector(
                         div()
                             .w_full()
@@ -3013,18 +3108,30 @@ impl PluginInspectorView {
                                 d.border_t_1().border_color(c(p.outline_variant()))
                             })
                             .flex()
+                            .items_start()
                             .gap(px(10.))
-                            .children(row.iter().map(|cell| {
-                                div().flex_1().min_w_0().child(
-                                    text(type_scale::SUB, p.text_primary, cell.clone())
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis(),
-                                )
+                            .children(row.iter().enumerate().map(|(ix, value)| {
+                                cell(ix, text(type_scale::SUB, p.text_primary, value.clone()))
                             })),
                         move || format!("inspector-table-row-{r_idx}"),
                     );
                     table = table.child(row_el);
+                }
+                let hidden = rows.len().saturating_sub(DECL_TABLE_ROW_LIMIT);
+                if hidden > 0 {
+                    table = table.child(with_test_selector(
+                        div()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .border_t_1()
+                            .border_color(c(p.outline_variant()))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!("还有 {hidden} 行未显示"),
+                            )),
+                        || "inspector-table-more".to_string(),
+                    ));
                 }
                 table.into_any_element()
             }
@@ -3249,15 +3356,18 @@ impl Render for PluginInspectorView {
                     .items_center()
                     .gap(px(4.))
                     .child(
-                        Button::new("inspector-reload-ui")
-                            .icon(IconName::RefreshCw)
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let _ = this.tx.send(Command::LoadPluginUi(this.row.id.clone()));
-                                let m = this.target_module();
-                                this.load_module(m, window, cx);
-                            })),
+                        with_test_selector(div(), || "inspector-reload-ui".to_string()).child(
+                            Button::new("inspector-reload-ui")
+                                .icon(IconName::RefreshCw)
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let _ =
+                                        this.tx.send(Command::LoadPluginUi(this.row.id.clone()));
+                                    let m = this.target_module();
+                                    this.load_module(m, window, cx);
+                                })),
+                        ),
                     )
                     .child(
                         with_test_selector(div(), || "inspector-close".to_string()).child(
@@ -3426,24 +3536,25 @@ impl Render for PluginInspectorView {
             }
 
             let schema_for_save = schema.clone();
-            form_box = form_box.child(
-                div().pt(px(4.)).flex().justify_end().child(
-                    Button::new("inspector-save-schema")
-                        .label(if self.busy && self.busy_saving {
-                            "保存中…"
-                        } else if self.busy {
-                            "读取中…"
-                        } else {
-                            "保存配置"
-                        })
-                        .primary()
-                        .compact()
-                        .disabled(self.busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.save_schema_form(&schema_for_save, window, cx);
-                        })),
-                ),
-            );
+            let blocked = (!self.busy && !self.detail_loaded).then_some(SAVE_BLOCKED_NOT_LOADED);
+            form_box = form_box.child(save_row(
+                &p,
+                blocked,
+                Button::new("inspector-save-schema")
+                    .label(if self.busy && self.busy_saving {
+                        "保存中…"
+                    } else if self.busy {
+                        "读取中…"
+                    } else {
+                        "保存配置"
+                    })
+                    .primary()
+                    .compact()
+                    .disabled(self.busy || !self.detail_loaded)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.save_schema_form(&schema_for_save, window, cx);
+                    })),
+            ));
             Some(form_box.into_any_element())
         } else {
             None
@@ -3683,7 +3794,71 @@ impl Render for PluginInspectorView {
         }
         let mut perm_block = Some(perm_box.into_any_element());
 
-        // 6. Collapsible `高级 JSON 配置` disclosure (escape hatch for legacy plugins).
+        // 6. Guide: where this plugin's settings live (native page, or the developer section).
+        let native_page = native_settings_page(&self.row.slots).filter(|nav| {
+            let Some(shell) = self.shell.upgrade() else {
+                return true;
+            };
+            let shell = shell.read(cx);
+            match nav.page {
+                PageId::Mcp => shell.is_mcp_enabled(),
+                PageId::Skills => shell.is_skills_enabled(),
+                _ => true,
+            }
+        });
+        let guide_text = match (&native_page, &self.ui_error) {
+            (_, Some(ui_err)) => Some(format!(
+                "未能读取插件的设置界面（{ui_err}）。可点右上角的刷新按钮重试，或到页面底部展开「原始设置」修改。"
+            )),
+            (Some(nav), None) => Some(format!("日常设置请到「{}」页修改。", nav.title)),
+            (None, None) if !has_schema_fields => Some(
+                "这个插件没有图形化设置页。需要修改时，到页面底部展开「原始设置」。".to_string(),
+            ),
+            (None, None) => None,
+        };
+        let mut guide_block = guide_text.map(|msg| {
+            let mut guide = with_test_selector(
+                tonal_section(&p)
+                    .flex_shrink_0()
+                    .p(px(14.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.)),
+                || "inspector-guide".to_string(),
+            )
+            .child(div().flex_1().min_w_0().child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                msg,
+            )));
+            if let Some(nav) = native_page {
+                let button = Button::new("inspector-open-native-page")
+                    .label(nav.button)
+                    .compact();
+                // Keep a single primary action per drawer: the schema form owns it when present.
+                let button = if has_schema_fields {
+                    button.outline()
+                } else {
+                    button.primary()
+                };
+                guide = guide.child(
+                    with_test_selector(div().flex_none(), || {
+                        "inspector-open-native-page".to_string()
+                    })
+                    .child(button.on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(shell) = this.shell.upgrade() {
+                                let page = nav.page.clone();
+                                shell.update(cx, |shell, cx| shell.navigate_to(page, cx));
+                            }
+                        },
+                    ))),
+                );
+            }
+            guide.into_any_element()
+        });
+
+        // 7. Collapsed developer section: raw settings editor kept last as an escape hatch.
         let mut raw_disclosure = with_test_selector(
             tonal_section(&p).flex_shrink_0().p(px(14.)).gap(px(10.)),
             || "inspector-raw-json-section".to_string(),
@@ -3695,6 +3870,7 @@ impl Render for PluginInspectorView {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .child(
                     div()
                         .flex()
@@ -3709,19 +3885,18 @@ impl Render for PluginInspectorView {
                             .size(px(14.))
                             .text_color(c(p.text_secondary)),
                         )
-                        .child(text(type_scale::BODY, p.text_primary, "高级 JSON 配置")),
+                        .child(text(
+                            type_scale::BODY,
+                            p.text_primary,
+                            "原始设置（开发者选项）",
+                        )),
                 )
                 .child(text(
                     type_scale::SUB,
                     p.text_tertiary(),
-                    if has_schema_fields {
-                        "仅排查或兼容旧配置时使用"
-                    } else {
-                        "该插件使用通用配置格式"
-                    },
+                    "直接修改插件保存的原始数据",
                 ))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.raw_json_toggled_by_user = true;
                     this.show_raw_json = !this.show_raw_json;
                     cx.notify();
                 })),
@@ -3747,103 +3922,84 @@ impl Render for PluginInspectorView {
                 );
             }
             if let (Some(mod_in), Some(set_in)) = (&self.module_input, &self.settings_input) {
-                raw_disclosure = raw_disclosure
-                    .child(
+                let picker = if self.show_module_picker {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(Input::new(mod_in)))
+                        .child(
+                            Button::new("inspector-load-mod")
+                                .label(if self.busy && !self.busy_saving {
+                                    "读取中…"
+                                } else {
+                                    "读取"
+                                })
+                                .outline()
+                                .compact()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let m = this
+                                        .module_input
+                                        .as_ref()
+                                        .map(|i| i.read(cx).value().trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| this.target_module());
+                                    this.load_module(m, window, cx);
+                                })),
+                        )
+                } else {
+                    div().child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().flex_1().child(Input::new(mod_in)))
-                            .child(
-                                Button::new("inspector-load-mod")
-                                    .label(if self.busy && !self.busy_saving {
-                                        "读取中…"
-                                    } else {
-                                        "读取模块"
-                                    })
-                                    .outline()
-                                    .compact()
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let m = this
-                                            .module_input
-                                            .as_ref()
-                                            .map(|i| i.read(cx).value().trim().to_string())
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or_else(|| "default".to_string());
-                                        this.load_module(m, window, cx);
-                                    })),
-                            ),
+                            .id("inspector-toggle-module-picker")
+                            .cursor_pointer()
+                            .child(text(type_scale::SUB, p.primary(), "读取其他设置分组"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_module_picker = true;
+                                cx.notify();
+                            })),
                     )
+                };
+                let raw_blocked = self.raw_save_blocked(cx);
+                raw_disclosure = raw_disclosure
+                    .child(picker)
                     .child(Textarea::new(set_in).h(px(180.)))
-                    .child(
-                        div().flex().justify_end().child(
-                            with_test_selector(div(), || "inspector-save-raw".to_string()).child(
-                                Button::new("inspector-save-raw")
-                                    .label(if self.busy && self.busy_saving {
-                                        "保存中…"
-                                    } else if self.busy {
-                                        "读取中…"
-                                    } else {
-                                        "保存 JSON 配置"
-                                    })
-                                    .outline()
-                                    .compact()
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_raw_json(window, cx);
-                                    })),
-                            ),
+                    .child(save_row(
+                        &p,
+                        raw_blocked.filter(|_| !self.busy),
+                        with_test_selector(div(), || "inspector-save-raw".to_string()).child(
+                            Button::new("inspector-save-raw")
+                                .label(if self.busy && self.busy_saving {
+                                    "保存中…"
+                                } else if self.busy {
+                                    "读取中…"
+                                } else {
+                                    "保存原始设置"
+                                })
+                                .outline()
+                                .compact()
+                                .disabled(self.busy || raw_blocked.is_some())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_raw_json(window, cx);
+                                })),
                         ),
-                    );
+                    ));
             }
         }
         let mut raw_block = Some(raw_disclosure.into_any_element());
-        let mut ui_error_block = self.ui_error.as_ref().map(|ui_err| {
-            text(
-                type_scale::SUB,
-                p.text_tertiary(),
-                format!("提示：未能获取声明式表单（{ui_err}），已保留上方 JSON 配置入口。"),
-            )
-            .flex_shrink_0()
-            .into_any_element()
-        });
 
-        for &section in inspector_section_order(has_schema_fields) {
-            match section {
-                InspectorSection::Status => {
-                    if let Some(el) = status_block.take() {
-                        body = body.child(el);
-                    }
-                }
-                InspectorSection::SchemaForm => {
-                    if let Some(el) = schema_block.take() {
-                        body = body.child(el);
-                    }
-                }
-                InspectorSection::RawJson => {
-                    if let Some(el) = raw_block.take() {
-                        body = body.child(el);
-                    }
-                    if let Some(err_note) = ui_error_block.take() {
-                        body = body.child(err_note);
-                    }
-                }
-                InspectorSection::Actions => {
-                    if let Some(el) = actions_block.take() {
-                        body = body.child(el);
-                    }
-                }
-                InspectorSection::DeclNodes => {
-                    if let Some(el) = decl_nodes_block.take() {
-                        body = body.child(el);
-                    }
-                }
-                InspectorSection::Permissions => {
-                    if let Some(el) = perm_block.take() {
-                        body = body.child(el);
-                    }
-                }
+        for &section in &INSPECTOR_SECTION_ORDER {
+            let el = match section {
+                InspectorSection::Status => status_block.take(),
+                InspectorSection::Guide => guide_block.take(),
+                InspectorSection::SchemaForm => schema_block.take(),
+                InspectorSection::RawJson => raw_block.take(),
+                InspectorSection::Actions => actions_block.take(),
+                InspectorSection::DeclNodes => decl_nodes_block.take(),
+                InspectorSection::Permissions => perm_block.take(),
+            };
+            if let Some(el) = el {
+                body = body.child(el);
             }
         }
 
@@ -4458,42 +4614,33 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn inspector_section_order_puts_raw_json_first_when_schema_absent() {
-        let without_schema = inspector_section_order(false);
-        let raw_idx = without_schema
-            .iter()
-            .position(|&s| s == InspectorSection::RawJson)
-            .expect("RawJson present without schema");
-        let decl_idx = without_schema
-            .iter()
-            .position(|&s| s == InspectorSection::DeclNodes)
-            .expect("DeclNodes present without schema");
-        let perm_idx = without_schema
-            .iter()
-            .position(|&s| s == InspectorSection::Permissions)
-            .expect("Permissions present without schema");
-        assert!(raw_idx < decl_idx);
-        assert!(raw_idx < perm_idx);
+    fn inspector_section_order_keeps_guide_first_and_raw_json_last() {
+        let pos = |section| {
+            INSPECTOR_SECTION_ORDER
+                .iter()
+                .position(|&s| s == section)
+                .expect("section present")
+        };
+        assert_eq!(pos(InspectorSection::Status), 0);
+        assert_eq!(pos(InspectorSection::Guide), 1);
+        assert_eq!(
+            pos(InspectorSection::RawJson),
+            INSPECTOR_SECTION_ORDER.len() - 1
+        );
+        assert!(pos(InspectorSection::DeclNodes) < pos(InspectorSection::RawJson));
+    }
 
-        let with_schema = inspector_section_order(true);
-        let schema_idx = with_schema
-            .iter()
-            .position(|&s| s == InspectorSection::SchemaForm)
-            .expect("SchemaForm present with schema");
-        let schema_decl_idx = with_schema
-            .iter()
-            .position(|&s| s == InspectorSection::DeclNodes)
-            .expect("DeclNodes present with schema");
-        let schema_perm_idx = with_schema
-            .iter()
-            .position(|&s| s == InspectorSection::Permissions)
-            .expect("Permissions present with schema");
-        let schema_raw_idx = with_schema
-            .iter()
-            .position(|&s| s == InspectorSection::RawJson)
-            .expect("RawJson present with schema");
-        assert!(schema_idx < schema_decl_idx);
-        assert!(schema_perm_idx < schema_raw_idx);
+    #[core::prelude::v1::test]
+    fn native_settings_page_maps_slots_with_native_pages() {
+        let page = |slot: &str| native_settings_page(&[slot.to_string()]).map(|n| n.page);
+        assert_eq!(page("router"), Some(PageId::Routing));
+        assert_eq!(page("protocol"), Some(PageId::Routing));
+        assert_eq!(page("provider"), Some(PageId::Providers));
+        assert_eq!(page("agent"), Some(PageId::Agents));
+        assert_eq!(page("mcp"), Some(PageId::Mcp));
+        assert_eq!(page("skills"), Some(PageId::Skills));
+        assert_eq!(page("middleware"), None);
+        assert_eq!(page("observer"), None);
     }
 }
 
@@ -4975,7 +5122,17 @@ mod visual_tests {
                 assert!(loaded_json.contains("cand-fast"));
                 assert!(loaded_json.contains("low latency"));
 
-                // Clicking save button must invoke cx.listener on the retained entity.
+                // The developer section starts collapsed at the bottom; expand it, scroll down to
+                // it, save through the button, then return to the top.
+                inspector.update(cx, |v, cx| {
+                    v.show_raw_json = true;
+                    cx.notify();
+                });
+                draw(cx);
+                let panel = cx.debug_bounds("inspector-panel").expect("panel bounds");
+                let px_: f32 = (panel.origin.x + px(40.)).into();
+                let py_: f32 = (panel.origin.y + panel.size.height / 2.0).into();
+                scroll(cx, px_, py_, -5000.);
                 click_bounds(cx, "inspector-save-raw");
                 let (save_req, save_reply) = next_plugin_action(&mut rx);
                 match save_req {
@@ -4997,6 +5154,7 @@ mod visual_tests {
                     inspector.update(cx, |v, _| (v.busy, v.notice.clone()));
                 assert!(!busy_after_save);
                 assert!(notice_after_save.is_some());
+                scroll(cx, px_, py_, 5000.);
 
                 // Scrolling over the status table below RawJson must move content and persist across re-renders.
                 let y0 = cx
@@ -5107,6 +5265,286 @@ mod visual_tests {
             },
             None,
         );
+    }
+
+    fn route_table_describe(rows: usize) -> PluginUiDescribe {
+        let rows = (0..rows)
+            .map(|idx| {
+                vec![
+                    format!("glm-{idx:02}"),
+                    "failover".into(),
+                    "provider-std/zhipu:glm-4.5 → provider-zenmux/zenmux:glm-4.5".into(),
+                    "禁止（默认）".into(),
+                    "未开启".into(),
+                    "—".into(),
+                ]
+            })
+            .collect();
+        PluginUiDescribe {
+            nodes: vec![DeclNode::Section {
+                title: "路由组".into(),
+                children: vec![DeclNode::Table {
+                    columns: vec![
+                        "模型别名".into(),
+                        "策略".into(),
+                        "候选链".into(),
+                        "跨安全域回退".into(),
+                        "动态决策".into(),
+                        "会话亲和".into(),
+                    ],
+                    rows,
+                }],
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn long_router_settings() -> Value {
+        let routes: Vec<Value> = (0..60)
+            .map(|idx| {
+                serde_json::json!({
+                    "name": format!("glm-{idx:02}"),
+                    "strategy": "failover",
+                    "candidates": [{"plugin": "provider-std", "provider": "zhipu", "model": "glm-4.5"}]
+                })
+            })
+            .collect();
+        serde_json::json!({ "routes": routes, "default_route": "glm-00" })
+    }
+
+    fn detail_reply(settings: Value) -> Result<PluginDrawerResponse, String> {
+        Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
+            id: "router-core".into(),
+            host: PluginHost::Gateway,
+            module: "default".into(),
+            granted_hosts: Vec::new(),
+            settings,
+        }))
+    }
+
+    type InspectorTestBody = dyn Fn(
+        &mut VisualTestContext,
+        &Entity<ShellView>,
+        &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    );
+
+    /// Mounts the real inspector for `row` inside the plugins-page sheet harness and runs `body`.
+    fn run_inspector_test(
+        row: InstalledPluginRow,
+        describe: Option<PluginUiDescribe>,
+        body: &InspectorTestBody,
+    ) {
+        let body = std::panic::AssertUnwindSafe(body);
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+                let palette =
+                    Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let shell = cx.new(|_| ShellView::new(PageId::Plugins, ThemeMode::Light, false));
+                let id = row.id.clone();
+                shell.update(cx, |s, _| s.open_plugin_inspector(id));
+                let shell_for_host = shell.clone();
+                let (row, describe) = (row.clone(), describe.clone());
+                let (_host, cx) = cx.add_window_view(move |_, _| InspectorHostHarness {
+                    shell: shell_for_host,
+                    palette,
+                    tx,
+                    row,
+                    describe,
+                });
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+                // Borrow the whole wrapper so the closure captures it, not the inner `&dyn Fn`.
+                let body = &body;
+                (body.0)(cx, &shell, &mut rx);
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    fn retained_inspector(
+        cx: &mut VisualTestContext,
+        shell: &Entity<ShellView>,
+    ) -> Entity<PluginInspectorView> {
+        shell.update(cx, |s, _| {
+            s.plugin_inspector
+                .borrow()
+                .clone()
+                .expect("retained inspector entity")
+        })
+    }
+
+    fn has_save_detail(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> bool {
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| {
+            matches!(
+                cmd,
+                Command::PluginAction { ref request, .. }
+                    if matches!(**request, PluginDrawerRequest::SaveDetail { .. })
+            )
+        })
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_long_settings_keep_drawer_scrollable_from_its_middle() {
+        run_inspector_test(
+            router_test_row("router-core"),
+            Some(route_table_describe(40)),
+            &|cx, _shell, rx| {
+                let (_req, reply) = next_plugin_action(rx);
+                let _ = reply.send(detail_reply(long_router_settings()));
+                draw(cx);
+
+                // Probe the whole middle band of the drawer, where the raw editor used to sit.
+                let panel = cx.debug_bounds("inspector-panel").expect("panel bounds");
+                let sx: f32 = (panel.origin.x + panel.size.width / 2.0 - px(40.)).into();
+                for step in 2..=8 {
+                    let y0 = cx
+                        .debug_bounds("inspector-guide")
+                        .expect("guide bounds")
+                        .origin
+                        .y;
+                    let sy: f32 = (panel.origin.y + panel.size.height * (step as f32 / 10.)).into();
+                    scroll(cx, sx, sy, -30.);
+                    let moved = cx
+                        .debug_bounds("inspector-guide")
+                        .map(|b| b.origin.y)
+                        .unwrap_or(y0);
+                    assert!(
+                        moved < y0,
+                        "drawer must scroll with the pointer at {step}0% height: y0={y0:?} moved={moved:?}"
+                    );
+                }
+            },
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_blocks_save_until_settings_load_and_when_empty() {
+        run_inspector_test(router_test_row("router-core"), None, &|cx, shell, rx| {
+            let inspector = retained_inspector(cx, shell);
+            let (_req, reply) = next_plugin_action(rx);
+            let _ = reply.send(Err("网关请求失败".into()));
+            draw(cx);
+            inspector.update(cx, |v, cx| {
+                v.show_raw_json = true;
+                cx.notify();
+            });
+            draw(cx);
+
+            assert!(cx.debug_bounds("inspector-save-blocked").is_some());
+            click_bounds(cx, "inspector-save-raw");
+            assert!(!has_save_detail(rx), "failed read must not allow saving");
+
+            // A successful read enables saving; clearing the editor blocks it again.
+            click_bounds(cx, "inspector-reload-ui");
+            let (_req, reply) = next_plugin_action(rx);
+            let _ = reply.send(detail_reply(long_router_settings()));
+            draw(cx);
+            assert!(cx.debug_bounds("inspector-save-blocked").is_none());
+            inspector.update_in(cx, |v, window, cx| {
+                if let Some(input) = &v.settings_input {
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("inspector-save-blocked").is_some());
+            click_bounds(cx, "inspector-save-raw");
+            assert!(!has_save_detail(rx), "empty editor must not allow saving");
+        });
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_save_timeout_reports_unknown_result_and_requires_reload() {
+        run_inspector_test(router_test_row("router-core"), None, &|cx, shell, rx| {
+            let inspector = retained_inspector(cx, shell);
+            let (_req, reply) = next_plugin_action(rx);
+            let _ = reply.send(detail_reply(long_router_settings()));
+            draw(cx);
+            inspector.update(cx, |v, cx| {
+                v.show_raw_json = true;
+                cx.notify();
+            });
+            draw(cx);
+            click_bounds(cx, "inspector-save-raw");
+            let (_req, _held_reply) = next_plugin_action(rx);
+
+            cx.background_executor
+                .advance_clock(DETAIL_ACTION_TIMEOUT + std::time::Duration::from_secs(1));
+            draw(cx);
+            let (busy, loaded, err) =
+                inspector.update(cx, |v, _| (v.busy, v.detail_loaded, v.error.clone()));
+            assert!(!busy);
+            assert!(!loaded, "unknown save result must require a re-read");
+            assert_eq!(err.as_deref(), Some(SAVE_TIMEOUT_MSG));
+            assert!(cx.debug_bounds("inspector-save-blocked").is_some());
+        });
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_table_reports_rows_beyond_limit() {
+        run_inspector_test(
+            router_test_row("router-core"),
+            Some(route_table_describe(DECL_TABLE_ROW_LIMIT + 5)),
+            &|cx, _shell, _rx| {
+                assert_eq!(DECL_TABLE_ROW_LIMIT, 40, "selectors below assume 40 rows");
+                assert!(cx.debug_bounds("inspector-table-more").is_some());
+                assert!(cx.debug_bounds("inspector-table-row-39").is_some());
+                assert!(cx.debug_bounds("inspector-table-row-40").is_none());
+            },
+        );
+        run_inspector_test(
+            router_test_row("router-core"),
+            Some(route_table_describe(DECL_TABLE_ROW_LIMIT)),
+            &|cx, _shell, _rx| {
+                assert!(cx.debug_bounds("inspector-table-more").is_none());
+            },
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_native_page_entry_navigates_and_closes_drawer() {
+        run_inspector_test(router_test_row("router-core"), None, &|cx, shell, _rx| {
+            assert!(cx.debug_bounds("inspector-guide").is_some());
+            click_bounds(cx, "inspector-open-native-page");
+            let (page, inspected) = shell.update(cx, |s, _| {
+                (s.page.clone(), s.inspected_plugin_id.borrow().clone())
+            });
+            assert_eq!(page, PageId::Routing);
+            assert!(
+                inspected.is_none(),
+                "leaving the plugins page closes the drawer"
+            );
+        });
+
+        let mut middleware = router_test_row("middleware-redact");
+        middleware.slots = vec!["middleware".into()];
+        run_inspector_test(middleware, None, &|cx, _shell, _rx| {
+            // No native page: the guide points at the developer section instead.
+            assert!(cx.debug_bounds("inspector-guide").is_some());
+            assert!(cx.debug_bounds("inspector-open-native-page").is_none());
+        });
+
+        let mut mcp = router_test_row("mcp-ext");
+        mcp.slots = vec!["mcp".into()];
+        run_inspector_test(mcp, None, &|cx, shell, _rx| {
+            assert!(cx.debug_bounds("inspector-open-native-page").is_some());
+            // The MCP page is hidden while MCP is disabled, so no dead-end jump is offered.
+            shell.update(cx, |s, cx| {
+                s.capabilities.clear();
+                cx.notify();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("inspector-open-native-page").is_none());
+        });
     }
 
     #[core::prelude::v1::test]
