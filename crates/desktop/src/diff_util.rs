@@ -1,17 +1,17 @@
-//! 纯 Rust 行级统一 Diff 引擎（Myers 算法，零额外外部依赖）。
+//! 基于 `similar`（Patience 算法）的纯 Rust 行级统一 Diff 引擎。
 //!
-//! 为同步确认面板提供结构化的文件差异（[`FileDiff`] / [`DiffHunk`] / [`DiffLine`]）与汇总统计
-//! （[`DiffSummary`]），可直接消费任意 `(old, new)` 文本对或 [`zenpie_agent::Preview`]。
+//! 为同步确认面板提供结构化的文件差异（[`FileDiff`] / [`DiffHunk`] / [`DiffLine`]）、
+//! 汇总统计（[`DiffSummary`]）以及可直接交由 `gpui_kit::component::diff::DiffFile::parse`
+//! 渲染的标准统一补丁（[`to_unified_patch`]）。
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use similar::{Algorithm, Change, ChangeTag, DiffOp, TextDiff};
 use zenpie_agent::{FileChange, Preview};
 
 /// 统一 Diff 默认上下文行数（变更块前后各保留 3 行）。
 pub const DEFAULT_CONTEXT_LINES: usize = 3;
-
-/// Myers 算法单次追踪的安全编辑距离上限；超出时自动退化为整块删增，防止极端大文件内存膨胀。
-const MAX_MYERS_EDIT_DISTANCE: usize = 2048;
 
 /// 单行差异类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +107,7 @@ impl FileDiff {
         self.kind != FileChangeKind::Unchanged
     }
 
-    /// 渲染为标准统一 Diff 文本，便于复制或诊断日志输出。
+    /// 渲染为标准统一 Diff 文本，便于复制、日志输出或交由 `DiffFile::parse` 渲染。
     pub fn to_unified_string(&self) -> String {
         if self.hunks.is_empty() {
             return String::new();
@@ -159,6 +159,34 @@ pub struct PreviewDiff {
     pub summary: DiffSummary,
 }
 
+/// 将两段文本规范化并生成标准统一 Diff 补丁（Patience 算法，默认 3 行上下文）。
+///
+/// 输出可直接交给 `gpui_kit::component::diff::DiffFile::parse` 解析渲染；
+/// 若内容无差异（含仅 `\r\n` / `\n` 换行符差异），返回空字符串。
+pub fn to_unified_patch(path: &str, before: &str, after: &str) -> String {
+    let old_norm = normalize_for_line_diff(before);
+    let new_norm = normalize_for_line_diff(after);
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Patience)
+        .diff_lines(old_norm.as_ref(), new_norm.as_ref());
+
+    let old_header = if old_norm.is_empty() && !new_norm.is_empty() {
+        "/dev/null".to_string()
+    } else {
+        format!("a/{path}")
+    };
+    let new_header = if new_norm.is_empty() && !old_norm.is_empty() {
+        "/dev/null".to_string()
+    } else {
+        format!("b/{path}")
+    };
+
+    diff.unified_diff()
+        .context_radius(DEFAULT_CONTEXT_LINES)
+        .header(&old_header, &new_header)
+        .to_string()
+}
+
 /// 使用默认 3 行上下文计算两段文本的结构化 [`FileDiff`]。
 pub fn diff_text(path: impl Into<String>, old: &str, new: &str) -> FileDiff {
     diff_text_with_context(path, old, new, DEFAULT_CONTEXT_LINES)
@@ -171,8 +199,7 @@ pub fn diff_text_with_context(
     new: &str,
     context_lines: usize,
 ) -> FileDiff {
-    let lines = diff_lines(old, new);
-    build_file_diff(path.into(), None, &lines, context_lines)
+    build_file_diff(path.into(), None, old, new, context_lines)
 }
 
 /// 使用默认 3 行上下文计算两段文本的折叠差异块（[`DiffHunk`]）。
@@ -182,8 +209,12 @@ pub fn diff_hunks(old: &str, new: &str) -> Vec<DiffHunk> {
 
 /// 使用指定上下文行数计算两段文本的折叠差异块（[`DiffHunk`]）。
 pub fn diff_hunks_with_context(old: &str, new: &str, context_lines: usize) -> Vec<DiffHunk> {
-    let lines = diff_lines(old, new);
-    fold_hunks(&lines, context_lines)
+    let old_norm = normalize_for_line_diff(old);
+    let new_norm = normalize_for_line_diff(new);
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Patience)
+        .diff_lines(old_norm.as_ref(), new_norm.as_ref());
+    hunks_from_text_diff(&diff, context_lines)
 }
 
 /// 计算单条 [`FileChange`] 的结构化 [`FileDiff`]。
@@ -194,8 +225,7 @@ pub fn diff_file_change(change: &FileChange, context_lines: usize) -> FileDiff {
         (Some(before), Some(after)) => (None, before, after),
         (None, None) => (Some(FileChangeKind::Unchanged), "", ""),
     };
-    let lines = diff_lines(old, new);
-    build_file_diff(change.path.clone(), explicit_kind, &lines, context_lines)
+    build_file_diff(change.path.clone(), explicit_kind, old, new, context_lines)
 }
 
 /// 将 [`zenpie_agent::Preview`] 转换为带汇总统计的 [`PreviewDiff`]（默认 3 行上下文）。
@@ -232,129 +262,110 @@ pub fn summarize_files(files: &[FileDiff]) -> DiffSummary {
     summary
 }
 
-/// 计算两段文本的完整行级编辑序列（未折叠上下文）。
+/// 计算两段文本的完整行级编辑序列（未折叠上下文，基于 Patience 算法）。
 ///
 /// 自动规范化 `\r\n` 与 `\n`，因此仅换行符不同的相同内容不产生伪差异。
 pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
-    let old_lines = split_normalized_lines(old);
-    let new_lines = split_normalized_lines(new);
-
-    if old_lines.is_empty() && new_lines.is_empty() {
+    let old_norm = normalize_for_line_diff(old);
+    let new_norm = normalize_for_line_diff(new);
+    if old_norm.is_empty() && new_norm.is_empty() {
         return Vec::new();
     }
 
-    // 先剥离公共前后缀，使相同文件或局部小改动达到 O(N) 线性时间。
-    let prefix = old_lines
-        .iter()
-        .zip(new_lines.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Patience)
+        .diff_lines(old_norm.as_ref(), new_norm.as_ref());
 
-    let old_rem = old_lines.len() - prefix;
-    let new_rem = new_lines.len() - prefix;
-    let suffix = old_lines[prefix..]
-        .iter()
-        .rev()
-        .zip(new_lines[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count()
-        .min(old_rem)
-        .min(new_rem);
-
-    let old_mid_end = old_lines.len() - suffix;
-    let new_mid_end = new_lines.len() - suffix;
-
-    let mut out = Vec::with_capacity(old_lines.len().max(new_lines.len()));
-
-    for (i, &line) in old_lines.iter().enumerate().take(prefix) {
-        out.push(DiffLine {
-            kind: DiffLineKind::Context,
-            old_line: Some(i + 1),
-            new_line: Some(i + 1),
-            text: line.to_string(),
-        });
-    }
-
-    let old_mid = &old_lines[prefix..old_mid_end];
-    let new_mid = &new_lines[prefix..new_mid_end];
-
-    let mid_ops = myers_diff(old_mid, new_mid);
-    let mut old_no = prefix + 1;
-    let mut new_no = prefix + 1;
-
-    for op in mid_ops {
-        match op {
-            EditOp::Equal(a_idx) => {
-                out.push(DiffLine {
-                    kind: DiffLineKind::Context,
-                    old_line: Some(old_no),
-                    new_line: Some(new_no),
-                    text: old_mid[a_idx].to_string(),
-                });
-                old_no += 1;
-                new_no += 1;
-            }
-            EditOp::Delete(a_idx) => {
-                out.push(DiffLine {
-                    kind: DiffLineKind::Removed,
-                    old_line: Some(old_no),
-                    new_line: None,
-                    text: old_mid[a_idx].to_string(),
-                });
-                old_no += 1;
-            }
-            EditOp::Insert(b_idx) => {
-                out.push(DiffLine {
-                    kind: DiffLineKind::Added,
-                    old_line: None,
-                    new_line: Some(new_no),
-                    text: new_mid[b_idx].to_string(),
-                });
-                new_no += 1;
-            }
-        }
-    }
-
-    for i in 0..suffix {
-        out.push(DiffLine {
-            kind: DiffLineKind::Context,
-            old_line: Some(old_mid_end + i + 1),
-            new_line: Some(new_mid_end + i + 1),
-            text: old_lines[old_mid_end + i].to_string(),
-        });
-    }
-
-    out
+    diff.iter_all_changes().map(change_to_diff_line).collect()
 }
 
-fn split_normalized_lines(text: &str) -> Vec<&str> {
+/// 规范化文本行尾：将 `\r\n` 统一为 `\n`，并对非空文本补齐末尾 `\n`，
+/// 使仅换行符或末尾空行不同的内容不产生伪行差异。
+fn normalize_for_line_diff(text: &str) -> Cow<'_, str> {
     if text.is_empty() {
-        return Vec::new();
+        return Cow::Borrowed("");
     }
-    text.lines().collect()
+    let has_crlf = text.contains("\r\n");
+    let has_trailing_nl = text.ends_with('\n');
+    if !has_crlf && has_trailing_nl {
+        return Cow::Borrowed(text);
+    }
+    let mut normalized = if has_crlf {
+        text.replace("\r\n", "\n")
+    } else {
+        text.to_owned()
+    };
+    if !normalized.ends_with('\n') {
+        normalized.push('\n');
+    }
+    Cow::Owned(normalized)
+}
+
+fn strip_line_ending(line: &str) -> &str {
+    let without_lf = line.strip_suffix('\n').unwrap_or(line);
+    without_lf.strip_suffix('\r').unwrap_or(without_lf)
+}
+
+fn change_to_diff_line(change: Change<&str>) -> DiffLine {
+    let text = strip_line_ending(change.value()).to_string();
+    match change.tag() {
+        ChangeTag::Equal => DiffLine {
+            kind: DiffLineKind::Context,
+            old_line: change.old_index().map(|i| i + 1),
+            new_line: change.new_index().map(|i| i + 1),
+            text,
+        },
+        ChangeTag::Delete => DiffLine {
+            kind: DiffLineKind::Removed,
+            old_line: change.old_index().map(|i| i + 1),
+            new_line: None,
+            text,
+        },
+        ChangeTag::Insert => DiffLine {
+            kind: DiffLineKind::Added,
+            old_line: None,
+            new_line: change.new_index().map(|i| i + 1),
+            text,
+        },
+    }
 }
 
 fn build_file_diff(
     path: String,
     explicit_kind: Option<FileChangeKind>,
-    lines: &[DiffLine],
+    old: &str,
+    new: &str,
     context_lines: usize,
 ) -> FileDiff {
+    let old_norm = normalize_for_line_diff(old);
+    let new_norm = normalize_for_line_diff(new);
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Patience)
+        .diff_lines(old_norm.as_ref(), new_norm.as_ref());
+
     let mut lines_added = 0usize;
     let mut lines_removed = 0usize;
-    for line in lines {
-        match line.kind {
-            DiffLineKind::Added => lines_added += 1,
-            DiffLineKind::Removed => lines_removed += 1,
-            DiffLineKind::Context => {}
+    for op in diff.ops() {
+        match *op {
+            DiffOp::Equal { .. } => {}
+            DiffOp::Delete { old_len, .. } => lines_removed += old_len,
+            DiffOp::Insert { new_len, .. } => lines_added += new_len,
+            DiffOp::Replace {
+                old_len, new_len, ..
+            } => {
+                lines_removed += old_len;
+                lines_added += new_len;
+            }
         }
     }
-    let hunks = fold_hunks(lines, context_lines);
+
+    let hunks = hunks_from_text_diff(&diff, context_lines);
     let kind = match explicit_kind {
         Some(k) => k,
         None if hunks.is_empty() => FileChangeKind::Unchanged,
         None => FileChangeKind::Modified,
     };
+
     FileDiff {
         path,
         kind,
@@ -364,208 +375,54 @@ fn build_file_diff(
     }
 }
 
-fn fold_hunks(lines: &[DiffLine], context_lines: usize) -> Vec<DiffHunk> {
-    if lines.is_empty() {
-        return Vec::new();
-    }
+fn hunks_from_text_diff(diff: &TextDiff<'_, '_, '_, str>, context_lines: usize) -> Vec<DiffHunk> {
+    diff.grouped_ops(context_lines)
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .map(|group| {
+            let first = group[0];
+            let last = group[group.len() - 1];
+            let old_range_start = first.old_range().start;
+            let old_range_end = last.old_range().end;
+            let new_range_start = first.new_range().start;
+            let new_range_end = last.new_range().end;
 
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for (idx, line) in lines.iter().enumerate() {
-        if line.kind == DiffLineKind::Context {
-            continue;
-        }
-        let start = idx.saturating_sub(context_lines);
-        let end = (idx + context_lines).min(lines.len() - 1);
-        if let Some(last) = ranges.last_mut()
-            && start <= last.1 + 1
-        {
-            last.1 = last.1.max(end);
-            continue;
-        }
-        ranges.push((start, end));
-    }
-
-    let mut hunks = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        let slice = lines[start..=end].to_vec();
-        let old_count = slice
-            .iter()
-            .filter(|l| l.kind != DiffLineKind::Added)
-            .count();
-        let new_count = slice
-            .iter()
-            .filter(|l| l.kind != DiffLineKind::Removed)
-            .count();
-
-        let old_start = if old_count == 0 {
-            preceding_old_line(lines, start)
-        } else {
-            slice.iter().find_map(|l| l.old_line).unwrap_or(1)
-        };
-        let new_start = if new_count == 0 {
-            preceding_new_line(lines, start)
-        } else {
-            slice.iter().find_map(|l| l.new_line).unwrap_or(1)
-        };
-
-        hunks.push(DiffHunk {
-            old_start,
-            old_count,
-            new_start,
-            new_count,
-            lines: slice,
-        });
-    }
-
-    hunks
-}
-
-fn preceding_old_line(lines: &[DiffLine], start: usize) -> usize {
-    lines[..start]
-        .iter()
-        .rev()
-        .find_map(|l| l.old_line)
-        .unwrap_or(0)
-}
-
-fn preceding_new_line(lines: &[DiffLine], start: usize) -> usize {
-    lines[..start]
-        .iter()
-        .rev()
-        .find_map(|l| l.new_line)
-        .unwrap_or(0)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditOp {
-    Equal(usize),
-    Delete(usize),
-    Insert(usize),
-}
-
-/// Myers O((N+M)D) 最短编辑脚本算法（仅保留每步活跃对角线窗口以降低内存占用）。
-fn myers_diff(a: &[&str], b: &[&str]) -> Vec<EditOp> {
-    let n = a.len();
-    let m = b.len();
-
-    if n == 0 {
-        return (0..m).map(EditOp::Insert).collect();
-    }
-    if m == 0 {
-        return (0..n).map(EditOp::Delete).collect();
-    }
-
-    let max = n + m;
-    let limit = max.min(MAX_MYERS_EDIT_DISTANCE);
-    let offset = limit as isize;
-    let mut v = vec![0usize; 2 * limit + 1];
-    // trace[d] 保存进入第 d 步之前的 v[-prev..=prev] 快照（仅 d >= 1 时有意义）。
-    let mut trace: Vec<Vec<usize>> = Vec::new();
-
-    for d in 0..=limit {
-        let d_i = d as isize;
-        if d > 0 {
-            let prev = d - 1;
-            let lo = (offset - prev as isize) as usize;
-            let hi = (offset + prev as isize) as usize;
-            trace.push(v[lo..=hi].to_vec());
-        } else {
-            trace.push(Vec::new());
-        }
-
-        let mut k = -d_i;
-        while k <= d_i {
-            let k_idx = (k + offset) as usize;
-            let mut x = if d == 0 {
-                0
-            } else if k == -d_i || (k != d_i && v[k_idx - 1] < v[k_idx + 1]) {
-                v[k_idx + 1]
+            let old_count = old_range_end.saturating_sub(old_range_start);
+            let new_count = new_range_end.saturating_sub(new_range_start);
+            let old_start = if old_count == 0 {
+                old_range_start
             } else {
-                v[k_idx - 1] + 1
+                old_range_start + 1
+            };
+            let new_start = if new_count == 0 {
+                new_range_start
+            } else {
+                new_range_start + 1
             };
 
-            let y_signed = x as isize - k;
-            if y_signed >= 0 {
-                let mut y = y_signed as usize;
-                while x < n && y < m && a[x] == b[y] {
-                    x += 1;
-                    y += 1;
+            let mut lines = Vec::new();
+            for op in &group {
+                for change in diff.iter_changes(op) {
+                    lines.push(change_to_diff_line(change));
                 }
-                v[k_idx] = x;
-                if x == n && y == m {
-                    return backtrack_myers(&trace, n, m, d);
-                }
-            } else {
-                v[k_idx] = x;
             }
-            k += 2;
-        }
-    }
 
-    // 超出编辑距离安全上限时，回退为整块删旧增新，保证确定性与有界内存。
-    let mut fallback = Vec::with_capacity(n + m);
-    for i in 0..n {
-        fallback.push(EditOp::Delete(i));
-    }
-    for j in 0..m {
-        fallback.push(EditOp::Insert(j));
-    }
-    fallback
-}
-
-fn backtrack_myers(trace: &[Vec<usize>], n: usize, m: usize, final_d: usize) -> Vec<EditOp> {
-    let mut ops = Vec::with_capacity(n + m);
-    let mut x = n;
-    let mut y = m;
-
-    for d in (1..=final_d).rev() {
-        let prev_v = &trace[d];
-        let prev_radius = (d - 1) as isize;
-        let d_i = d as isize;
-        let k = x as isize - y as isize;
-
-        let read_prev = |diag: isize| -> usize {
-            let idx = (diag + prev_radius) as usize;
-            prev_v.get(idx).copied().unwrap_or(0)
-        };
-
-        let prev_k = if k == -d_i || (k != d_i && read_prev(k - 1) < read_prev(k + 1)) {
-            k + 1
-        } else {
-            k - 1
-        };
-
-        let prev_x = read_prev(prev_k);
-        let prev_y = (prev_x as isize - prev_k).max(0) as usize;
-
-        while x > prev_x && y > prev_y {
-            x -= 1;
-            y -= 1;
-            ops.push(EditOp::Equal(x));
-        }
-
-        if x == prev_x && y > prev_y {
-            y -= 1;
-            ops.push(EditOp::Insert(y));
-        } else if x > prev_x && y == prev_y {
-            x -= 1;
-            ops.push(EditOp::Delete(x));
-        }
-    }
-
-    while x > 0 && y > 0 {
-        x -= 1;
-        y -= 1;
-        ops.push(EditOp::Equal(x));
-    }
-
-    ops.reverse();
-    ops
+            DiffHunk {
+                old_start,
+                old_count,
+                new_start,
+                new_count,
+                lines,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    use gpui_kit::component::diff::{DiffFile, DiffFileStatus};
 
     use super::*;
 
@@ -593,11 +450,16 @@ mod tests {
         assert_eq!(empty.lines_added, 0);
         assert_eq!(empty.lines_removed, 0);
         assert_eq!(empty.to_unified_string(), "");
+        assert_eq!(to_unified_patch("empty.json", "", ""), "");
 
         let same = diff_text("same.toml", "a = 1\nb = 2\n", "a = 1\nb = 2\n");
         assert_eq!(same.kind, FileChangeKind::Unchanged);
         assert!(same.hunks.is_empty());
         assert!(!same.has_changes());
+        assert_eq!(
+            to_unified_patch("same.toml", "a = 1\nb = 2\n", "a = 1\nb = 2\n"),
+            ""
+        );
     }
 
     #[test]
@@ -609,6 +471,14 @@ mod tests {
         );
         assert_eq!(crlf_only.kind, FileChangeKind::Unchanged);
         assert!(crlf_only.hunks.is_empty());
+        assert_eq!(
+            to_unified_patch(
+                "config.toml",
+                "# head\r\nmodel = \"o3\"\r\n",
+                "# head\nmodel = \"o3\"\n",
+            ),
+            ""
+        );
 
         let edited = diff_text(
             "config.toml",
@@ -759,6 +629,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn to_unified_patch_roundtrips_through_gpui_diff_file_parser() {
+        // 1. 修改已有 JSON 文件
+        let modified_patch = to_unified_patch(
+            "~/.claude.json",
+            "{\n  \"mcpServers\": {\n    \"old\": {}\n  }\n}\n",
+            "{\n  \"mcpServers\": {\n    \"zenpie\": { \"url\": \"http://127.0.0.1:3625/mcp\" }\n  }\n}\n",
+        );
+        let parsed_mod = DiffFile::parse(&modified_patch).expect("parse modified patch");
+        assert_eq!(parsed_mod.len(), 1);
+        assert_eq!(parsed_mod[0].path().as_ref(), "~/.claude.json");
+        assert_eq!(parsed_mod[0].status(), DiffFileStatus::Modified);
+        assert_eq!(parsed_mod[0].additions(), 1);
+        assert_eq!(parsed_mod[0].deletions(), 1);
+
+        // 2. 新建文件（/dev/null -> b/path）
+        let added_patch = to_unified_patch(
+            "~/.claude/skills/verify-test/SKILL.md",
+            "",
+            "# verify-test\nRun cargo test.\n",
+        );
+        let parsed_add = DiffFile::parse(&added_patch).expect("parse added patch");
+        assert_eq!(parsed_add.len(), 1);
+        assert_eq!(
+            parsed_add[0].path().as_ref(),
+            "~/.claude/skills/verify-test/SKILL.md"
+        );
+        assert_eq!(parsed_add[0].status(), DiffFileStatus::Added);
+        assert_eq!(parsed_add[0].additions(), 2);
+        assert_eq!(parsed_add[0].deletions(), 0);
+
+        // 3. 删除文件（a/path -> /dev/null）
+        let deleted_patch = to_unified_patch(
+            "~/.claude/skills/legacy/SKILL.md",
+            "# legacy\nremove me\n",
+            "",
+        );
+        let parsed_del = DiffFile::parse(&deleted_patch).expect("parse deleted patch");
+        assert_eq!(parsed_del.len(), 1);
+        assert_eq!(
+            parsed_del[0].path().as_ref(),
+            "~/.claude/skills/legacy/SKILL.md"
+        );
+        assert_eq!(parsed_del[0].status(), DiffFileStatus::Deleted);
+        assert_eq!(parsed_del[0].additions(), 0);
+        assert_eq!(parsed_del[0].deletions(), 2);
+
+        // 4. 无差异文件返回空补丁，解析得到 0 个 DiffFile
+        let unchanged_patch = to_unified_patch("~/.claude/CLAUDE.md", "# Rules\n", "# Rules\n");
+        assert!(unchanged_patch.is_empty());
+        assert!(
+            DiffFile::parse(&unchanged_patch)
+                .expect("parse empty patch")
+                .is_empty()
+        );
     }
 
     #[test]
