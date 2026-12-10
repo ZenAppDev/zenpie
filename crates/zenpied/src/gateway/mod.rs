@@ -1728,6 +1728,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn router_core_supports_images_survives_settings_read_and_router_save() {
+        use serde_json::{Value, json};
+        use zenpie_api::{ADMIN_HEADER, RouterConfigDto, paths};
+
+        const ADMIN: &str = "zpa_test_images_admin";
+
+        async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+            let bytes = resp.bytes().await.expect("resp bytes");
+            serde_json::from_slice(&bytes).expect("resp json")
+        }
+
+        fn with_json<T: serde::Serialize>(
+            req: reqwest::RequestBuilder,
+            body: &T,
+        ) -> reqwest::RequestBuilder {
+            req.header("content-type", "application/json")
+                .body(serde_json::to_vec(body).expect("ser json"))
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut opts = GatewayOptions::local(Dirs::under(tmp.path()));
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.http_policy = HttpPolicy::permissive_for_tests();
+        opts.bootstrap_admin_key = Some(ADMIN.into());
+        opts.ipc = false;
+
+        let gw = start(opts).await.expect("start gw");
+        let admin_base = format!("http://{}", gw.admin_addr);
+        let settings_url = format!("{admin_base}{}", paths::settings("router-core", "default"));
+        let router_url = format!("{admin_base}{}", paths::ROUTER);
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        // Raw Router Core settings, as saved from the plugin drawer JSON editor.
+        let raw = json!({
+            "routes": [{
+                "name": "smart",
+                "strategy": "failover",
+                "decision": {"enabled": true, "kind": "openai_chat"},
+                "candidates": [
+                    {"id": "text-fast", "supports_images": false, "plugin": "provider-std", "provider": "openai", "model": "gpt-4o-mini", "protocol": "openai"},
+                    {"id": "vision", "plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai"}
+                ]
+            }]
+        });
+        let put_settings = with_json(client.put(&settings_url).header(ADMIN_HEADER, ADMIN), &raw)
+            .send()
+            .await
+            .expect("put settings");
+        assert_eq!(put_settings.status(), 200);
+
+        // Plugin drawer read overlays the built-in router config.
+        let read: Value = read_json(
+            client
+                .get(&settings_url)
+                .header(ADMIN_HEADER, ADMIN)
+                .send()
+                .await
+                .expect("get settings"),
+        )
+        .await;
+        assert_eq!(read["routes"][0]["candidates"][0]["supports_images"], false);
+        assert!(
+            read["routes"][0]["candidates"][1]
+                .get("supports_images")
+                .is_none()
+        );
+
+        // Routing page save: GET /api/v1/router, then PUT it back unchanged.
+        let router: RouterConfigDto = read_json(
+            client
+                .get(&router_url)
+                .header(ADMIN_HEADER, ADMIN)
+                .send()
+                .await
+                .expect("get router"),
+        )
+        .await;
+        assert_eq!(router.routes[0].candidates[0].supports_images, Some(false));
+        let put_router = with_json(client.put(&router_url).header(ADMIN_HEADER, ADMIN), &router)
+            .send()
+            .await
+            .expect("put router");
+        assert_eq!(put_router.status(), 200);
+
+        // Router Core reads the raw plugin settings at runtime.
+        let mirrored = gw.shared.config().settings("router-core", "default");
+        assert_eq!(
+            mirrored["routes"][0]["candidates"][0]["supports_images"],
+            false
+        );
+        assert!(
+            mirrored["routes"][0]["candidates"][1]
+                .get("supports_images")
+                .is_none()
+        );
+
+        gw.shutdown();
+        gw.wait().await;
+    }
+
+    #[tokio::test]
     async fn put_mcp_config_disable_deactivates_external_mcp_plugin_and_dedups_search_sources() {
         use zenpie_api::{
             ADMIN_HEADER, SearchConfigDto, SearchSourceDto, Status, UpdateMcpConfigRequest, paths,

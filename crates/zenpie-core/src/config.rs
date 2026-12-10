@@ -1797,6 +1797,7 @@ mod tests {
                                     {
                                         "id": "fast-tier",
                                         "description": "Simple lookups",
+                                        "supports_images": false,
                                         "plugin": "provider-std",
                                         "provider": "openai",
                                         "model": "gpt-4o-mini",
@@ -1833,6 +1834,10 @@ mod tests {
         assert_eq!(
             mirrored["routes"][0]["candidates"][0]["description"],
             "Simple lookups"
+        );
+        assert_eq!(
+            mirrored["routes"][0]["candidates"][0]["supports_images"],
+            false
         );
         assert!(mirrored["routes"][1].get("decision").is_none());
         assert!(mirrored["routes"][1]["candidates"][0].get("id").is_none());

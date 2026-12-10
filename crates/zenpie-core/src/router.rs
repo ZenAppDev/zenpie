@@ -56,6 +56,9 @@ pub struct RouteCandidateConfig {
     /// Optional candidate description (preserved verbatim for external router plugins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional image-input capability flag (preserved verbatim for external router plugins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_images: Option<bool>,
     /// Target kind: `"provider"` (default) or `"peer"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -1013,6 +1016,7 @@ mod tests {
                         {
                             "id": "sonnet-default",
                             "description": "Routine coding tasks",
+                            "supports_images": false,
                             "plugin": "provider-std",
                             "provider": "anthropic",
                             "model": "claude-sonnet-4-5",
@@ -1054,8 +1058,10 @@ mod tests {
             parsed.routes[0].candidates[0].description.as_deref(),
             Some("Routine coding tasks")
         );
+        assert_eq!(parsed.routes[0].candidates[0].supports_images, Some(false));
         assert_eq!(parsed.routes[0].candidates[1].id, None);
         assert_eq!(parsed.routes[0].candidates[1].description, None);
+        assert_eq!(parsed.routes[0].candidates[1].supports_images, None);
         assert_eq!(parsed.routes[1].decision, None);
 
         let serialized = parsed.to_legacy_value();
@@ -1068,7 +1074,16 @@ mod tests {
             serialized["routes"][0]["candidates"][0]["description"],
             "Routine coding tasks"
         );
+        assert_eq!(
+            serialized["routes"][0]["candidates"][0]["supports_images"],
+            false
+        );
         assert!(serialized["routes"][0]["candidates"][1].get("id").is_none());
+        assert!(
+            serialized["routes"][0]["candidates"][1]
+                .get("supports_images")
+                .is_none()
+        );
         assert!(
             serialized["routes"][0]["candidates"][1]
                 .get("description")
