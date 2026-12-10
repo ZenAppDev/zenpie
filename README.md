@@ -53,7 +53,7 @@ On Windows, run `.\zenpied.exe serve`. Open `http://127.0.0.1:3625/healthz` to c
 
 ### Share model connections
 
-Route model requests through `zenpied` using OpenAI Chat, OpenAI Responses, Anthropic, and Gemini endpoints. The built-in router and four-protocol (12-pair) fallback codec work out of the box with a live protocol translation matrix and gateway snippets in **Models & Routing**. Providers are organized into a two-level brand-family and plan/region view with `KeyPool` rotation, optional quota/extra credential pools, and end-to-end model enable/disable filtering across gateway catalogs and AI tool pickers.
+Route model requests through `zenpied` using OpenAI Chat, OpenAI Responses, Anthropic, and Gemini endpoints. The built-in router and four-protocol (12-pair) fallback codec work out of the box. **Routing & Limits** uses a dedicated two-level navigation rail separating Context & Thinking Effort, custom Routes & Aliases (with auto-discovered provider routes kept in a searchable collapsible section), the live protocol translation matrix, and request middleware. Providers are organized into a two-level brand-family and plan/region view with `KeyPool` rotation, optional quota/management credential pools (with actionable prompts when a separate quota key is missing), full scrollable model lists across 100+ models, and end-to-end model enable/disable filtering.
 
 ### Assign tools and Skills per agent
 
@@ -61,7 +61,7 @@ The built-in MCP Hub manages remote MCP servers and web search tools without req
 
 ### Review changes to native agent files
 
-Official adapters cover **OpenCode, Claude Code, Codex, Pi, DSH, and Zed**. Adapters propose a `SyncPlan`. The desktop host previews the diff, backs up the files, and applies approved edits while preserving supported formats and comments.
+Official adapters cover **OpenCode, Claude Code, Codex, Pi, DSH, and Zed**. **AI Tools** lists only adapters you have installed, adapts thinking effort (`思考强度`) to each model's real capabilities (defaulting reasoning models to their highest supported tier and hiding effort controls for non-reasoning models), previews the `SyncPlan` diff, backs up files, and applies approved edits while preserving supported formats and comments.
 
 ### Connect nodes, proxy, and diagnostics
 
@@ -69,7 +69,7 @@ Manage local and remote `zenpied` instances from the desktop app, with security 
 
 ### Material 3 workspace and system tray
 
-The desktop app uses a Google Material 3 tonal shell with 6 themes (solid, frosted glass, and translucent gradients), 7 WCAG AA accents, custom UI/mono fonts with `90–125%` text scaling, a collapsible 2-level sidebar (MCP and Skills stay hidden on fresh installs until enabled or installed), and a real-time `Agent -> ZenPie -> Provider` request flow canvas in **Request Logs**. On Windows and macOS, ZenPie runs in the system tray with a `440px` quick-status popover, a `248px` GPUI right-click menu (separate UI-only and full quit actions), close-to-tray low-memory mode (destroying the main window and detaching GPU/VSync while idle), `--minimized` headless login autostart, and automatic local `zenpied` version alignment after OTA updates. [Layout and UI guide](docs/architecture/02-layout.md)
+The desktop app uses a Google Material 3 tonal shell with 12 themes (solid, frosted glass, and dual-polarity translucent gradients), 10 WCAG AA accents (160 contrast-verified combinations), 7 curated font schemes with live installed-font detection and on-demand open-source font downloads into `~/.zenpie/data/fonts/` (`90–125%` text scaling), auto-dismissing TopBar post-update notices, a collapsible 2-level sidebar (MCP and Skills stay hidden on fresh installs until enabled or installed), and a traffic-only `Agent -> ZenPie -> Provider` flow canvas in **Request Logs** (with a calm standby view when idle). On Windows and macOS, ZenPie runs in the system tray with an icon-anchored `440px` quick-status popover that dismisses cleanly on outside clicks, a `248px` GPUI right-click menu (separate UI-only and full quit actions), close-to-tray low-memory mode (destroying the main window and detaching GPU/VSync while idle), `--minimized` headless login autostart, reliable daemon drain/reopen recovery, and automatic local `zenpied` version alignment after OTA updates. [Layout and UI guide](docs/architecture/02-layout.md)
 
 ## Architecture
 
@@ -91,7 +91,7 @@ Core built-in hubs work with zero plugins installed ([ADR-0014](docs/adr/0014-Sh
 
 ## Plugin ecosystem
 
-- **Install plugins.** The official plugin repository hosts the `registry.json` catalog. Community repositories can publish `.zenpie-plugin` packages. ZenPie checks package digests and shows permission changes for review. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery ADR](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
+- **Install and update plugins.** The official plugin repository hosts the `registry.json` catalog. Community repositories can publish `.zenpie-plugin` packages. ZenPie verifies source-bound package digests (including legacy installs migrating from `0.x` to `1.0.x`), supports opt-in safe plugin auto-update and direct one-click updates when permissions do not expand, and always requires Stage 0 review for fresh installs, permission expansions, or `rust-dylib` upgrades. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery ADR](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
 - **Build plugins.** ZenPie uses the `1.x` plugin ABI (Core Wasm on `wasmi` plus declarative packages; pre-1.0 `0.1` ABI has been retired) and additive `zenpie-decl 1.1` typed config/action/status schemas. Use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
 - **Middleware, observers, and cross-device sync.** Multi-instance `middleware.*` onion chains, async read-only `observer.*` pipelines, and private Git cross-device sync (with opt-in `enc:sync:v1:` credential encryption) are built in. [Middleware and observers](docs/architecture/12-middleware-and-observer.md) · [Cross-device sync](docs/architecture/13-cross-device-sync.md)
 
