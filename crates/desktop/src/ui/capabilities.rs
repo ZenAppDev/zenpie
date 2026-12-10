@@ -16,15 +16,17 @@
 //!   - 多选批量态（`Interaction Convention #2` 绝不预选）：副标题以顿号列出实际选中工具名、可点击 36px Agent 行
 //!     （无框单色 SVG + 等宽 `2 / 4` + 悬停显现 `全部分配`/`全部移除`），明确列出全部跳过原因。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::base::{Presence, Transition};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{Sizable as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use gpui_kit::component::{
+    Icon, IconName, Sizable as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -32,21 +34,29 @@ use gpui_kit::{
     SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window, actions,
     div, px, size, svg,
 };
-use zenpie_api::McpServerInfo;
+use zenpie_agent::skills_discovery;
+use zenpie_api::{AddMcpServerRequest, McpServerInfo, UpdateMcpServerRequest};
 use zenpie_decl::LoadMode;
 
 use crate::demo::{AssignmentSyncState, DemoAgent, DemoSkillMeta, EligibilityResult};
-use crate::hub::parse_mcp_servers_json;
+use crate::hub::{find_installed_mcp_server, host_from_url};
 use crate::icons::{agent_icon_path, tool_icon_path};
 use crate::matrix::{Capability, MatrixRow, PEER_PREFIX, SEARCH_TOOLS};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     AgentStrip, DetailDrawer, FilterInput, ListRow, OverflowTooltipText, PageHead, PageHeadKv,
-    SegmentItem, SegmentedUnderline, StatusTone, ZpButton, ZpButtonVariant, compact_latency_ms,
-    smart_truncate_path,
+    SegmentItem, SegmentedUnderline, StatusTone, ZpButton, ZpButtonVariant, ZpCheckbox, ZpInput,
+    compact_latency_ms, smart_truncate_path,
 };
-use crate::ui::state::{DangerAction, DesktopModel, DesktopStore, SystemSection};
+use crate::ui::state::{
+    DangerAction, DesktopModel, DesktopStore, IntakeDraftState, IntakeTab, SystemSection,
+};
+use crate::ui::state_capabilities::{
+    DetectedIntake, SearchEngineRowDraft, build_five_engine_search_drafts, expand_local_skill_path,
+    parse_auth_header_lines, remote_peer_attribution, reorder_search_engine,
+    validate_search_engine_drafts,
+};
 
 const CAPABILITIES_KEY_CONTEXT: &str = "ZenPieCapabilities";
 const GROUP_HEADER_HEIGHT_PX: f32 = 32.0;
@@ -178,6 +188,8 @@ fn register_test_target<E: gpui_kit::TestSupportExt + IntoElement>(el: E) -> gpu
 enum DrawerSnapshot {
     Single(MatrixRow),
     Batch,
+    SearchConfig,
+    Intake,
 }
 
 #[derive(Debug, Clone)]
@@ -197,12 +209,33 @@ pub struct CapabilitiesView {
     search_input: Entity<InputState>,
     intake_input: Entity<InputState>,
     intake_feedback: Option<(SharedString, StatusTone)>,
-    load_mode_overrides: HashMap<String, LoadMode>,
     lit_started_at: HashMap<String, Instant>,
     last_drawer_snapshot: Option<DrawerSnapshot>,
     keyboard_nav_active: bool,
     list_scroll_handle: VirtualListScrollHandle,
     focus_handle: FocusHandle,
+    // 远程 MCP 服务可写详情编辑表单
+    editing_mcp_server_id: Option<String>,
+    mcp_edit_label: Entity<InputState>,
+    mcp_edit_url: Entity<InputState>,
+    mcp_edit_headers: Entity<TextareaState>,
+    mcp_edit_error: Option<SharedString>,
+    // 5 引擎内置联网搜索配置抽屉草稿
+    search_drafts: Vec<SearchEngineRowDraft>,
+    search_url_inputs: HashMap<String, Entity<InputState>>,
+    search_key_inputs: HashMap<String, Entity<InputState>>,
+    search_form_error: Option<SharedString>,
+    search_drawer_seeded: bool,
+    // 智能入库与官方目录抽屉输入状态
+    catalog_query_input: Entity<InputState>,
+    manual_mcp_label: Entity<InputState>,
+    manual_mcp_url: Entity<InputState>,
+    manual_mcp_headers: Entity<TextareaState>,
+    manual_mcp_seeded_url: Option<String>,
+    registry_endpoint_ix: usize,
+    registry_header_inputs: HashMap<String, Entity<InputState>>,
+    registry_preview_key: Option<String>,
+    intake_drawer_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -225,8 +258,31 @@ impl CapabilitiesView {
     pub fn new(store: Entity<DesktopStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选能力"));
-        let intake_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("粘贴 mcpServers JSON 配置"));
+        let intake_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("粘贴 mcpServers JSON、MCP URL、GitHub owner/repo 或本地技能路径")
+        });
+        let mcp_edit_label = cx.new(|cx| InputState::new(window, cx).placeholder("服务展示名称"));
+        let mcp_edit_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://mcp.example.com/mcp"));
+        let mcp_edit_headers = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(
+                    "Authorization: Bearer <token>\n每行 Header: Value，留空保持现有密钥不变",
+                )
+                .rows(3)
+        });
+        let catalog_query_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索目录、输入 owner/repo 或本地技能目录路径")
+        });
+        let manual_mcp_label = cx.new(|cx| InputState::new(window, cx).placeholder("服务名称"));
+        let manual_mcp_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://mcp.example.com/mcp"));
+        let manual_mcp_headers = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("可选鉴权头（每行 Header: Value）")
+                .rows(3)
+        });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             this.sync_from_store(&store, cx);
@@ -251,6 +307,15 @@ impl CapabilitiesView {
                 _ => {}
             },
         );
+        let catalog_sub = cx.subscribe_in(
+            &catalog_query_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_catalog_query(window, cx);
+                }
+            },
+        );
 
         let initial_snapshot = current_drawer_snapshot(store.read(cx).model());
 
@@ -260,13 +325,31 @@ impl CapabilitiesView {
             search_input,
             intake_input,
             intake_feedback: None,
-            load_mode_overrides: HashMap::new(),
             lit_started_at: HashMap::new(),
             last_drawer_snapshot: initial_snapshot,
             keyboard_nav_active: false,
             list_scroll_handle: VirtualListScrollHandle::new(),
             focus_handle,
-            _subscriptions: vec![store_sub, search_sub, intake_sub],
+            editing_mcp_server_id: None,
+            mcp_edit_label,
+            mcp_edit_url,
+            mcp_edit_headers,
+            mcp_edit_error: None,
+            search_drafts: Vec::new(),
+            search_url_inputs: HashMap::new(),
+            search_key_inputs: HashMap::new(),
+            search_form_error: None,
+            search_drawer_seeded: false,
+            catalog_query_input,
+            manual_mcp_label,
+            manual_mcp_url,
+            manual_mcp_headers,
+            manual_mcp_seeded_url: None,
+            registry_endpoint_ix: 0,
+            registry_header_inputs: HashMap::new(),
+            registry_preview_key: None,
+            intake_drawer_error: None,
+            _subscriptions: vec![store_sub, search_sub, intake_sub, catalog_sub],
         };
         view.sync_lit_events(&store, cx);
         view
@@ -302,36 +385,52 @@ impl CapabilitiesView {
             .map(|(msg, tone)| (msg.as_ref(), *tone))
     }
 
-    /// 解析并提交行内 `mcpServers` JSON 配置。
+    /// 智能识别并提交行内输入（支持 `mcpServers` JSON、`http(s)://` MCP URL、GitHub 技能仓库与本地技能目录路径）。
     pub fn submit_intake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.intake_input.read(cx).value();
-        let trimmed = raw.trim();
+        let trimmed = raw.trim().to_string();
         if trimmed.is_empty() {
             let input_focus = self.intake_input.read(cx).focus_handle(cx);
             window.focus(&input_focus, cx);
             self.intake_feedback = Some((
-                SharedString::from("请先粘贴 mcpServers JSON 配置"),
+                SharedString::from("请先粘贴 mcpServers JSON、MCP URL、GitHub 仓库或本地技能路径"),
                 StatusTone::Neutral,
             ));
             cx.notify();
             return;
         }
 
-        match parse_mcp_servers_json(trimmed, Some("mcp-hub".to_string()), Vec::new()) {
-            Ok(reqs) => {
-                let names: Vec<String> = reqs.iter().take(3).map(|r| r.label.clone()).collect();
-                let suffix = if reqs.len() > 3 {
-                    format!(" 等 {} 项", reqs.len())
-                } else {
-                    String::new()
+        let outcome = self
+            .store
+            .update(cx, |s, cx| s.start_smart_intake(&trimmed, cx));
+        match outcome {
+            Ok(detected) => {
+                let msg = match &detected {
+                    DetectedIntake::McpJson(reqs) => {
+                        let names: Vec<String> =
+                            reqs.iter().take(3).map(|r| r.label.clone()).collect();
+                        let suffix = if reqs.len() > 3 {
+                            format!(" 等 {} 项", reqs.len())
+                        } else {
+                            String::new()
+                        };
+                        format!("已识别：{}{suffix}", names.join("、"))
+                    }
+                    DetectedIntake::McpUrl { label, .. } => {
+                        format!("已识别远程 MCP：{label}")
+                    }
+                    DetectedIntake::GitHubSkillRepo { repository } => {
+                        format!("已打开技能仓库审阅：{repository}")
+                    }
+                    DetectedIntake::LocalSkillPath { raw_path, .. } => {
+                        format!("已读取本地技能目录：{raw_path}")
+                    }
                 };
                 self.intake_input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                 });
-                self.intake_feedback = Some((
-                    SharedString::from(format!("已识别：{}{suffix}", names.join("、"))),
-                    StatusTone::Live,
-                ));
+                self.intake_drawer_error = None;
+                self.intake_feedback = Some((SharedString::from(msg), StatusTone::Live));
                 cx.notify();
             }
             Err(err) => {
@@ -341,6 +440,21 @@ impl CapabilitiesView {
         }
     }
 
+    /// 打开 468px 智能入库 / 官方目录抽屉。
+    pub fn open_catalog_drawer(&mut self, tab: IntakeTab, cx: &mut Context<Self>) {
+        self.intake_drawer_error = None;
+        self.store.update(cx, |s, cx| s.open_intake_drawer(tab, cx));
+        cx.notify();
+    }
+
+    /// 打开 468px 联网搜索引擎配置抽屉。
+    pub fn open_search_drawer(&mut self, cx: &mut Context<Self>) {
+        self.search_form_error = None;
+        self.search_drawer_seeded = false;
+        self.store.update(cx, |s, cx| s.open_search_drawer(cx));
+        cx.notify();
+    }
+
     /// 主动关闭行内导入反馈悬浮提示。
     pub fn clear_intake_feedback(&mut self, cx: &mut Context<Self>) {
         if self.intake_feedback.take().is_some() {
@@ -348,18 +462,342 @@ impl CapabilitiesView {
         }
     }
 
-    /// 查询某项能力当前的有效加载方式（包含抽屉内交互切换结果）。
+    /// 查询某项能力当前的有效加载方式（直接读取共享状态仓库真源）。
     pub fn effective_load_mode(&self, row: &MatrixRow) -> LoadMode {
-        self.load_mode_overrides
-            .get(&row.assignment.id)
-            .copied()
-            .unwrap_or(row.assignment.load_mode)
+        row.assignment.load_mode
     }
 
-    /// 在抽屉 `cp-meta` 中切换指定能力的加载方式（`常驻` / `按需`）。
+    /// 在抽屉 `cp-meta` 中切换指定能力的加载方式（`常驻` / `按需`），同步持久化至 `DesktopStore`。
     pub fn set_load_mode(&mut self, tool_id: &str, mode: LoadMode, cx: &mut Context<Self>) {
-        self.load_mode_overrides.insert(tool_id.to_string(), mode);
+        let capability = self
+            .store
+            .read(cx)
+            .model()
+            .find_matrix_row_by_id(tool_id)
+            .map_or(Capability::Mcp, |r| r.capability);
+        self.store.update(cx, |s, cx| {
+            s.set_capability_load_mode(capability, tool_id, mode, cx);
+        });
         cx.notify();
+    }
+
+    /// 保存当前选中远程 MCP 服务的编辑表单（展示名、端点地址与可选 `Header: Value` 鉴权头）。
+    pub fn save_mcp_server_edit(
+        &mut self,
+        server_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(existing_server) =
+            find_mcp_server(self.store.read(cx).model(), server_id).cloned()
+        else {
+            return Err("未找到目标远程 MCP 服务".into());
+        };
+        let label = self.mcp_edit_label.read(cx).value().trim().to_string();
+        let url = self.mcp_edit_url.read(cx).value().trim().to_string();
+        let raw_headers = self.mcp_edit_headers.read(cx).value().to_string();
+
+        if label.is_empty() {
+            let err = "服务展示名称不能为空".to_string();
+            self.mcp_edit_error = Some(SharedString::from(err.clone()));
+            cx.notify();
+            return Err(err);
+        }
+        if url.is_empty() || url.chars().any(char::is_whitespace) || host_from_url(&url).is_none() {
+            let err = "端点地址必须以 http:// 或 https:// 开头并包含有效主机名".to_string();
+            self.mcp_edit_error = Some(SharedString::from(err.clone()));
+            cx.notify();
+            return Err(err);
+        }
+
+        let auth_headers = if raw_headers.trim().is_empty() {
+            None
+        } else {
+            match parse_auth_header_lines(&raw_headers, &existing_server.auth_headers) {
+                Ok(parsed) => Some(parsed),
+                Err(err) => {
+                    self.mcp_edit_error = Some(SharedString::from(err.clone()));
+                    cx.notify();
+                    return Err(err);
+                }
+            }
+        };
+
+        let req = UpdateMcpServerRequest {
+            plugin_id: Some(existing_server.plugin_id),
+            label: Some(label),
+            url: Some(url),
+            auth_headers,
+        };
+        let res = self
+            .store
+            .update(cx, |s, cx| s.update_mcp_server(server_id, req, cx));
+        match res {
+            Ok(()) => {
+                self.mcp_edit_error = None;
+                self.mcp_edit_headers.update(cx, |ta, cx| {
+                    ta.set_value("", window, cx);
+                });
+                cx.notify();
+                Ok(())
+            }
+            Err(err) => {
+                self.mcp_edit_error = Some(SharedString::from(err.clone()));
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    /// 调整联网搜索抽屉内指定引擎的优先级顺序。
+    pub fn move_search_engine(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
+        if reorder_search_engine(&mut self.search_drafts, index, delta) {
+            self.search_form_error = None;
+            cx.notify();
+        }
+    }
+
+    /// 切换联网搜索抽屉内指定引擎的启用状态。
+    pub fn toggle_search_engine(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.search_drafts.get_mut(index) {
+            row.source.enabled = !row.source.enabled;
+            self.search_form_error = None;
+            cx.notify();
+        }
+    }
+
+    /// 读取并校验 5 家内置联网搜索引擎表单与内联 API Key，保存至 `DesktopStore`。
+    pub fn save_search_drawer_config(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut inline_keys = BTreeMap::new();
+        for row in &mut self.search_drafts {
+            if let Some(url_input) = self.search_url_inputs.get(&row.source.id) {
+                row.source.base_url = url_input.read(cx).value().trim().to_string();
+            }
+            if let Some(key_input) = self.search_key_inputs.get(&row.source.id) {
+                let secret = key_input.read(cx).value().trim().to_string();
+                if !secret.is_empty() {
+                    inline_keys.insert(row.source.id.clone(), secret);
+                }
+            }
+        }
+
+        match validate_search_engine_drafts(&self.search_drafts, &inline_keys) {
+            Ok((sources, key_bindings)) => {
+                self.search_form_error = None;
+                for key_input in self.search_key_inputs.values() {
+                    key_input.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                }
+                self.store.update(cx, |s, cx| {
+                    s.save_search_sources_with_keys(sources, key_bindings, cx);
+                });
+                cx.notify();
+                Ok(())
+            }
+            Err(err) => {
+                self.search_form_error = Some(SharedString::from(err.clone()));
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    /// 在智能接入抽屉中提交当前目录搜索 / GitHub 仓库发现 / 本地技能路径检查。
+    pub fn submit_catalog_query(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.catalog_query_input.read(cx).value().trim().to_string();
+        let tab = self
+            .store
+            .read(cx)
+            .model()
+            .intake_drawer()
+            .map_or(IntakeTab::McpRegistry, |d| d.tab);
+        self.intake_drawer_error = None;
+        match tab {
+            IntakeTab::McpRegistry => {
+                self.store
+                    .update(cx, |s, cx| s.search_mcp_registry(&query, false, cx));
+            }
+            IntakeTab::SkillHub => {
+                if query.contains('/') || query.starts_with("https://github.com/") {
+                    self.store
+                        .update(cx, |s, cx| s.discover_github_skills(&query, None, cx));
+                } else {
+                    self.store
+                        .update(cx, |s, cx| s.search_skills_hub(&query, false, cx));
+                }
+            }
+            IntakeTab::LocalSkill => {
+                if query.is_empty() {
+                    self.intake_drawer_error = Some(SharedString::from(
+                        "请输入包含 SKILL.md 的本地目录路径（例如 ~/skills/my-skill）",
+                    ));
+                    cx.notify();
+                    return;
+                }
+                let expanded = expand_local_skill_path(&query);
+                self.store.update(cx, |s, cx| {
+                    s.inspect_local_skill_path(&query, expanded, cx);
+                });
+            }
+            IntakeTab::Smart => {
+                if !query.is_empty() {
+                    let res = self
+                        .store
+                        .update(cx, |s, cx| s.start_smart_intake(&query, cx));
+                    if let Err(err) = res {
+                        self.intake_drawer_error = Some(SharedString::from(err));
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    /// 确认提交智能入库抽屉中的手动单条 MCP 服务（`McpAddManual`）。
+    pub fn confirm_manual_mcp_intake(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let label = self.manual_mcp_label.read(cx).value().trim().to_string();
+        let url = self.manual_mcp_url.read(cx).value().trim().to_string();
+        let raw_headers = self.manual_mcp_headers.read(cx).value().to_string();
+        let auth_headers = if raw_headers.trim().is_empty() {
+            Vec::new()
+        } else {
+            match parse_auth_header_lines(&raw_headers, &[]) {
+                Ok(h) => h,
+                Err(err) => {
+                    self.intake_drawer_error = Some(SharedString::from(err.clone()));
+                    cx.notify();
+                    return Err(err);
+                }
+            }
+        };
+        let initial_id = self
+            .store
+            .read(cx)
+            .model()
+            .intake_drawer()
+            .and_then(|d| d.parsed_mcp_batch.first())
+            .and_then(|r| r.id.clone());
+        let req = AddMcpServerRequest {
+            plugin_id: Some("mcp-hub".to_string()),
+            id: initial_id,
+            label,
+            url,
+            auth_headers,
+            agents: Vec::new(),
+        };
+        let res = self
+            .store
+            .update(cx, |s, cx| s.confirm_intake_mcp_manual(req, cx));
+        match res {
+            Ok(()) => {
+                self.intake_drawer_error = None;
+                self.manual_mcp_seeded_url = None;
+                self.manual_mcp_headers.update(cx, |ta, cx| {
+                    ta.set_value("", window, cx);
+                });
+                cx.notify();
+                Ok(())
+            }
+            Err(err) => {
+                self.intake_drawer_error = Some(SharedString::from(err.clone()));
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    /// 确认添加官方 MCP 目录审阅详情（`McpConfirm`）。
+    pub fn confirm_registry_mcp_preview(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(preview) = self
+            .store
+            .read(cx)
+            .model()
+            .intake_drawer()
+            .and_then(|d| d.mcp_preview.clone())
+        else {
+            return Err("当前没有可确认的 MCP 审阅详情".into());
+        };
+        let Some(endpoint) = preview
+            .endpoints
+            .get(self.registry_endpoint_ix)
+            .or_else(|| preview.endpoints.first())
+        else {
+            return Err("该 MCP 服务不包含可用的 Streamable HTTP 端点".into());
+        };
+
+        let mut headers = BTreeMap::new();
+        for field in &endpoint.headers {
+            let val = self
+                .registry_header_inputs
+                .get(&field.name)
+                .map(|inp| inp.read(cx).value().trim().to_string())
+                .unwrap_or_default();
+            if field.required && val.is_empty() {
+                let err = format!("请填写必填请求头「{}」", field.name);
+                self.intake_drawer_error = Some(SharedString::from(err.clone()));
+                cx.notify();
+                return Err(err);
+            }
+            if !val.is_empty() {
+                headers.insert(field.name.clone(), val);
+            }
+        }
+
+        let res = self.store.update(cx, |s, cx| {
+            s.confirm_mcp_preview(endpoint.url.clone(), headers, cx)
+        });
+        if let Err(ref err) = res {
+            self.intake_drawer_error = Some(SharedString::from(err.clone()));
+        } else {
+            self.intake_drawer_error = None;
+        }
+        cx.notify();
+        res
+    }
+
+    /// 获取远程 MCP 编辑名称输入框（供测试使用）。
+    pub fn mcp_edit_label_input(&self) -> &Entity<InputState> {
+        &self.mcp_edit_label
+    }
+
+    /// 获取远程 MCP 编辑地址输入框（供测试使用）。
+    pub fn mcp_edit_url_input(&self) -> &Entity<InputState> {
+        &self.mcp_edit_url
+    }
+
+    /// 获取远程 MCP 编辑请求头多行输入框（供测试使用）。
+    pub fn mcp_edit_headers_input(&self) -> &Entity<TextareaState> {
+        &self.mcp_edit_headers
+    }
+
+    /// 获取联网搜索配置草稿快照（供测试验证 5 引擎顺序与开关）。
+    #[cfg(test)]
+    pub(crate) fn search_drafts(&self) -> &[SearchEngineRowDraft] {
+        &self.search_drafts
+    }
+
+    /// 获取指定搜索引擎的 URL 输入框实体（供测试验证）。
+    pub fn search_url_input(&self, id: &str) -> Option<&Entity<InputState>> {
+        self.search_url_inputs.get(id)
+    }
+
+    /// 获取指定搜索引擎的 API Key 输入框实体（供测试验证）。
+    pub fn search_key_input(&self, id: &str) -> Option<&Entity<InputState>> {
+        self.search_key_inputs.get(id)
+    }
+
+    /// 获取官方目录 / 技能路径输入框（供测试使用）。
+    pub fn catalog_query_input(&self) -> &Entity<InputState> {
+        &self.catalog_query_input
     }
 
     /// 触发指定 MCP 服务的连通性测试，并记录 1.4s `live` 褪色起点（由渲染帧驱动，无后台轮询计时器）。
@@ -441,10 +879,23 @@ impl CapabilitiesView {
         }
     }
 
-    /// 直接关闭能力详情 / 批量抽屉并归还焦点（用于点击空白区与抽屉关闭按钮）。
+    /// 直接关闭当前打开的右侧抽屉（智能接入 / 联网搜索配置 / 能力详情）并归还焦点。
     pub fn close_drawer_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_open = self.store.read(cx).model().capabilities_drawer_open;
-        if is_open {
+        let (intake_open, search_open, cap_open) = {
+            let model = self.store.read(cx).model();
+            (
+                model.intake_drawer().is_some(),
+                model.is_search_drawer_open(),
+                model.capabilities_drawer_open,
+            )
+        };
+        if intake_open {
+            self.store.update(cx, |s, cx| s.close_intake_drawer(cx));
+            window.focus(&self.focus_handle, cx);
+        } else if search_open {
+            self.store.update(cx, |s, cx| s.close_search_drawer(cx));
+            window.focus(&self.focus_handle, cx);
+        } else if cap_open {
             self.store
                 .update(cx, |s, cx| s.close_capabilities_drawer(cx));
             window.focus(&self.focus_handle, cx);
@@ -464,17 +915,152 @@ impl CapabilitiesView {
     }
 
     fn sync_from_store(&mut self, store: &Entity<DesktopStore>, cx: &mut Context<Self>) {
-        let (is_open, snapshot) = {
+        let (snapshot, search_open) = {
             let model = store.read(cx).model();
             (
-                model.capabilities_drawer_open,
                 current_drawer_snapshot(model),
+                model.is_search_drawer_open(),
             )
         };
-        if is_open && snapshot.is_some() {
+        if snapshot.is_some() {
             self.last_drawer_snapshot = snapshot;
         }
+        if !search_open {
+            self.search_drawer_seeded = false;
+        }
         self.sync_lit_events(store, cx);
+    }
+
+    fn sync_drawer_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 1. 远程 MCP 单选编辑表单同步（仅在切换服务 ID 时重置输入内容，不打断用户输入）
+        let selected_mcp = {
+            let model = self.store.read(cx).model();
+            if model.capabilities_drawer_open && model.capabilities_selected_ids.len() == 1 {
+                find_mcp_server(model, &model.capabilities_selected_ids[0]).cloned()
+            } else {
+                None
+            }
+        };
+        match selected_mcp {
+            Some(server) => {
+                if self.editing_mcp_server_id.as_deref() != Some(server.id.as_str()) {
+                    self.editing_mcp_server_id = Some(server.id.clone());
+                    self.mcp_edit_error = None;
+                    self.mcp_edit_label.update(cx, |inp, cx| {
+                        inp.set_value(server.label.clone(), window, cx);
+                    });
+                    self.mcp_edit_url.update(cx, |inp, cx| {
+                        inp.set_value(server.url.clone(), window, cx);
+                    });
+                    self.mcp_edit_headers.update(cx, |ta, cx| {
+                        ta.set_value("", window, cx);
+                    });
+                }
+            }
+            None => {
+                self.editing_mcp_server_id = None;
+            }
+        }
+
+        // 2. 5 引擎内置联网搜索配置抽屉草稿同步
+        let search_open = self.store.read(cx).model().is_search_drawer_open();
+        if search_open && !self.search_drawer_seeded {
+            let search_cfg = self.store.read(cx).model().mcp_search().clone();
+            self.search_drafts = build_five_engine_search_drafts(&search_cfg);
+            self.search_form_error = None;
+            for row in &self.search_drafts {
+                let id = row.source.id.clone();
+                let base_url = row.source.base_url.clone();
+                let url_placeholder = if row.source.kind == "searxng" {
+                    "必填：https://searx.example.com".to_string()
+                } else {
+                    format!("默认：{}", row.source.base_url)
+                };
+                let url_entity = self
+                    .search_url_inputs
+                    .entry(id.clone())
+                    .or_insert_with(|| {
+                        cx.new(|cx| InputState::new(window, cx).placeholder(url_placeholder))
+                    })
+                    .clone();
+                url_entity.update(cx, |inp, cx| {
+                    inp.set_value(base_url, window, cx);
+                });
+
+                let pool_name = row
+                    .source
+                    .required_or_effective_pool()
+                    .unwrap_or(&row.source.id);
+                let key_placeholder = if row.allows_anonymous {
+                    format!("可选 API Key（写入 mcp-hub/{pool_name}）")
+                } else {
+                    format!("输入 API Key（写入 mcp-hub/{pool_name}）")
+                };
+                let key_entity = self
+                    .search_key_inputs
+                    .entry(id)
+                    .or_insert_with(|| {
+                        cx.new(|cx| InputState::new(window, cx).placeholder(key_placeholder))
+                    })
+                    .clone();
+                key_entity.update(cx, |inp, cx| {
+                    inp.set_value("", window, cx);
+                });
+            }
+            self.search_drawer_seeded = true;
+        }
+
+        // 3. 智能入库 / 官方目录抽屉输入状态同步
+        let intake_snap = self.store.read(cx).model().intake_drawer().cloned();
+        if let Some(draft) = intake_snap {
+            // 手动 URL 单条表单
+            if draft.tab == IntakeTab::Smart && draft.parsed_mcp_batch.len() == 1 {
+                let req = &draft.parsed_mcp_batch[0];
+                if self.manual_mcp_seeded_url.as_deref() != Some(req.url.as_str()) {
+                    self.manual_mcp_seeded_url = Some(req.url.clone());
+                    self.manual_mcp_label.update(cx, |inp, cx| {
+                        inp.set_value(req.label.clone(), window, cx);
+                    });
+                    self.manual_mcp_url.update(cx, |inp, cx| {
+                        inp.set_value(req.url.clone(), window, cx);
+                    });
+                    self.manual_mcp_headers.update(cx, |ta, cx| {
+                        ta.set_value("", window, cx);
+                    });
+                }
+            } else {
+                self.manual_mcp_seeded_url = None;
+            }
+
+            // 官方 MCP 注册表审阅动态 Header 输入框
+            if let Some(ref preview) = draft.mcp_preview {
+                let key = format!("{}@{}", preview.listing.name, preview.listing.version);
+                if self.registry_preview_key.as_deref() != Some(key.as_str()) {
+                    self.registry_preview_key = Some(key);
+                    self.registry_endpoint_ix = 0;
+                    self.registry_header_inputs.clear();
+                    for ep in &preview.endpoints {
+                        for field in &ep.headers {
+                            self.registry_header_inputs
+                                .entry(field.name.clone())
+                                .or_insert_with(|| {
+                                    let ph = if field.description.is_empty() {
+                                        format!("输入 {}", field.name)
+                                    } else {
+                                        field.description.clone()
+                                    };
+                                    cx.new(|cx| InputState::new(window, cx).placeholder(ph))
+                                });
+                        }
+                    }
+                }
+            } else {
+                self.registry_preview_key = None;
+            }
+        } else {
+            self.manual_mcp_seeded_url = None;
+            self.registry_preview_key = None;
+        }
     }
 
     fn sync_lit_events(&mut self, store: &Entity<DesktopStore>, cx: &mut Context<Self>) {
@@ -553,12 +1139,29 @@ impl CapabilitiesView {
                 }));
 
         let filter_input = div()
-            .w(px_to_rems(168.0))
+            .w(px_to_rems(156.0))
             .flex_shrink_0()
             .child(FilterInput::filter(
                 "capabilities-filter-input",
                 &self.search_input,
             ));
+
+        let search_config_btn = register_test_target(
+            div()
+                .id("capabilities-open-search-config-wrap")
+                .flex_shrink_0()
+                .child(
+                    ZpButton::new("capabilities-open-search-config")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Settings2)
+                        .label("配置搜索源")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_search_drawer(cx);
+                        })),
+                ),
+        );
 
         PageHead::new(format!("{assigned_count}"))
             .readout_denominator(format!("{total_count}"))
@@ -570,6 +1173,7 @@ impl CapabilitiesView {
             .kv(pending_kv)
             .control(filter_segment)
             .control(filter_input)
+            .control(search_config_btn)
     }
 
     // ---------------------------------------------------------------- 2. 44px Borderless Inline Intake Bar
@@ -598,6 +1202,22 @@ impl CapabilitiesView {
                     .text_color(c.ink)
                     .zp_text(tokens.typography.control, &fonts)
                     .child(Input::new(&self.intake_input).xsmall().appearance(false)),
+            ))
+            .child(register_test_target(
+                div()
+                    .id("capabilities-intake-catalog-wrap")
+                    .flex_shrink_0()
+                    .child(
+                        ZpButton::new("capabilities-intake-catalog-btn")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Globe)
+                            .label("浏览官方目录")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_catalog_drawer(IntakeTab::McpRegistry, cx);
+                            })),
+                    ),
             ))
             .child(register_test_target(
                 div()
@@ -683,11 +1303,120 @@ impl CapabilitiesView {
         &self,
         group: CapabilityGroup,
         count: usize,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let (mcp_enabled, skills_enabled) = {
+            let model = self.store.read(cx).model();
+            (model.is_mcp_enabled(), model.is_skills_enabled())
+        };
+        let store_toggle = self.store.clone();
+
+        let right_action = match group {
+            CapabilityGroup::Mcp => {
+                let next = !mcp_enabled;
+                let (dot_color, text_color, label) = if mcp_enabled {
+                    (c.ink_3, c.ink_3, "内置 MCP 已启用")
+                } else {
+                    (c.warn, c.warn_fg, "内置 MCP 已停用")
+                };
+                Some(register_test_target(
+                    h_flex()
+                        .id("cap-toggle-mcp-hub")
+                        .h(px_to_rems(22.0))
+                        .px(tokens.spacing.xs)
+                        .rounded(tokens.radius.sm)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .hover(move |s| s.bg(c.hover_on(c.bench)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            store_toggle.update(cx, |s, cx| s.set_mcp_enabled(next, cx));
+                        })
+                        .child(
+                            div()
+                                .size(tokens.layout.status_dot_size)
+                                .flex_shrink_0()
+                                .rounded(tokens.radius.full)
+                                .bg(dot_color),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(text_color)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(label),
+                        ),
+                ))
+            }
+            CapabilityGroup::Search => Some(register_test_target(
+                h_flex()
+                    .id("cap-group-config-search")
+                    .h(px_to_rems(22.0))
+                    .px(tokens.spacing.xs)
+                    .rounded(tokens.radius.sm)
+                    .items_center()
+                    .gap(tokens.spacing.xs)
+                    .hover(move |s| s.bg(c.hover_on(c.bench)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_search_drawer(cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::Settings2)
+                            .size(px_to_rems(11.0))
+                            .text_color(c.ink_3),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(c.ink_2)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("配置搜索源"),
+                    ),
+            )),
+            CapabilityGroup::Skills => {
+                let next = !skills_enabled;
+                let (dot_color, text_color, label) = if skills_enabled {
+                    (c.ink_3, c.ink_3, "内置 Skills 已启用")
+                } else {
+                    (c.warn, c.warn_fg, "内置 Skills 已停用")
+                };
+                Some(register_test_target(
+                    h_flex()
+                        .id("cap-toggle-skills-hub")
+                        .h(px_to_rems(22.0))
+                        .px(tokens.spacing.xs)
+                        .rounded(tokens.radius.sm)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .hover(move |s| s.bg(c.hover_on(c.bench)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            store_toggle.update(cx, |s, cx| s.set_skills_enabled(next, cx));
+                        })
+                        .child(
+                            div()
+                                .size(tokens.layout.status_dot_size)
+                                .flex_shrink_0()
+                                .rounded(tokens.radius.full)
+                                .bg(dot_color),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(text_color)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(label),
+                        ),
+                ))
+            }
+        };
 
         register_test_target(
             h_flex()
@@ -700,22 +1429,29 @@ impl CapabilitiesView {
                 .border_b_1()
                 .border_color(c.line)
                 .items_center()
+                .justify_between()
                 .gap(tokens.spacing.sm)
                 .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .child(group.label()),
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(group.label()),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(count.to_string()),
+                        ),
                 )
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .zp_tabular_nums()
-                        .child(count.to_string()),
-                ),
+                .when_some(right_action, |this, el| this.child(el)),
         )
     }
 
@@ -733,6 +1469,7 @@ impl CapabilitiesView {
         let tool_id = row.assignment.id.clone();
         let capability = row.capability;
         let is_search = is_search_capability(row);
+        let peer_attr = remote_peer_attribution(row, model);
         let display_name = capability_display_name(row, model);
         let subtitle = capability_row_subtitle(row, model);
         let is_selected = model.is_capability_selected(&tool_id);
@@ -748,7 +1485,12 @@ impl CapabilitiesView {
             })
             .collect();
 
-        let icon_path = tool_icon_path(&tool_id, capability == Capability::Skills, is_search);
+        // 遵循 The Status-Only Color Rule：远程节点工具（peer:<id>）固定使用单色服务器图标，绝不着色
+        let icon_path = if let Some(ref attr) = peer_attr {
+            attr.icon_path
+        } else {
+            tool_icon_path(&tool_id, capability == Capability::Skills, is_search)
+        };
 
         let store_for_strip = self.store.clone();
         let tool_id_for_strip = tool_id.clone();
@@ -770,6 +1512,39 @@ impl CapabilitiesView {
                     });
                 },
             ));
+
+        // 远程节点归属标记：单色服务器图标 + 等宽节点名，严禁使用彩色来源药丸
+        let middle_slot = if let Some(ref attr) = peer_attr {
+            let peer_id_text = attr.peer_id.clone();
+            h_flex()
+                .items_center()
+                .gap(tokens.spacing.md)
+                .child(agent_strip)
+                .child(register_test_target(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "cap-peer-marker-{peer_id_text}"
+                        )))
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            Icon::new(IconName::HardDrive)
+                                .size(px_to_rems(12.0))
+                                .text_color(c.ink_3),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(peer_id_text),
+                        ),
+                ))
+                .into_any_element()
+        } else {
+            agent_strip.into_any_element()
+        };
 
         // 行尾：固定列宽加载方式（常驻 / 按需）+ 紧凑延迟读数（固定左侧圆点预留位，零横向挤动，永不截断数字）
         let load_mode_text = load_mode_short_label(self.effective_load_mode(row));
@@ -917,7 +1692,7 @@ impl CapabilitiesView {
             .leading_icon_path(icon_path)
             .selected(is_selected)
             .unused(!is_assigned)
-            .middle(agent_strip)
+            .middle(middle_slot)
             .trailing(trailing)
             .on_click(move |ev, window, cx| {
                 cx.stop_propagation();
@@ -931,7 +1706,12 @@ impl CapabilitiesView {
                         s.select_range(&click_tool_id, &visible_for_click, cx);
                     } else if mods.secondary(cx) || mods.platform || mods.control {
                         s.toggle_select(&click_tool_id, cx);
+                    } else if is_search {
+                        s.select_single(&click_tool_id, cx);
+                        s.open_search_drawer(cx);
                     } else {
+                        s.close_search_drawer(cx);
+                        s.close_intake_drawer(cx);
                         s.click_capability_row(&click_tool_id, cx);
                     }
                 });
@@ -1050,9 +1830,14 @@ impl CapabilitiesView {
         let tool_id = row.assignment.id.clone();
         let capability = row.capability;
         let is_search = is_search_capability(row);
+        let peer_attr = remote_peer_attribution(row, model);
         let display_name = capability_display_name(row, model);
         let source_detail = capability_drawer_subtitle(row, model);
-        let icon_path = tool_icon_path(&tool_id, capability == Capability::Skills, is_search);
+        let icon_path = if let Some(ref attr) = peer_attr {
+            attr.icon_path
+        } else {
+            tool_icon_path(&tool_id, capability == Capability::Skills, is_search)
+        };
         let mcp_server = find_mcp_server(model, &tool_id).cloned();
         let skill_meta = find_skill_meta(model, &tool_id).cloned();
         let test_result = model.mcp_test_result(&tool_id).cloned();
@@ -1069,7 +1854,12 @@ impl CapabilitiesView {
         let lit_alpha = ease_out_cubic(lit_intensity);
         let load_mode = self.effective_load_mode(row);
 
-        // ---- A. 横向 cp-meta 条（统一 24px 值行对齐：类型 | 延迟 + 测试连通 | 加载方式: 常驻/按需） ----
+        // ---- A. 横向 cp-meta 条（统一 24px 值行对齐：类型 | 延迟 + 测活/来源 | 加载方式: 常驻/按需） ----
+        let type_label = if peer_attr.is_some() {
+            "远程节点"
+        } else {
+            capability_group(row).label()
+        };
         let type_col = v_flex()
             .gap(tokens.spacing.xs)
             .child(
@@ -1083,32 +1873,88 @@ impl CapabilitiesView {
                     div()
                         .text_color(c.ink)
                         .zp_text(tokens.typography.control, &fonts)
-                        .child(capability_group(row).label()),
+                        .child(type_label),
                 ),
             );
 
-        let latency_col = if capability == Capability::Mcp {
-            let (value_text, value_color, show_err_dot) = match &test_result {
+        let latency_col = if let Some(ref attr) = peer_attr {
+            v_flex()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("来源节点"),
+                )
+                .child(
+                    h_flex()
+                        .h(tokens.height.control)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            Icon::new(IconName::HardDrive)
+                                .size(px_to_rems(13.0))
+                                .text_color(c.ink_3),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_2)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(attr.peer_id.clone()),
+                        ),
+                )
+        } else if is_search {
+            v_flex()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("搜索源"),
+                )
+                .child(
+                    h_flex()
+                        .h(tokens.height.control)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            ZpButton::new("cap-single-open-search-config")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Settings2)
+                                .label("配置搜索源")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_search_drawer(cx);
+                                })),
+                        ),
+                )
+        } else if capability == Capability::Mcp {
+            let (value_text, value_color, show_err_dot, tool_count_text) = match &test_result {
                 Some(res) if res.ok => {
                     let fg = if lit_alpha > 0.01 {
                         c.ink.blend(c.live_fg.opacity(lit_alpha))
                     } else {
                         c.ink
                     };
+                    let tools = res.tool_count.map(|n| format!("{n} 个工具"));
                     (
                         compact_latency_ms(u32::try_from(res.latency_ms).unwrap_or(u32::MAX)),
                         fg,
                         false,
+                        tools,
                     )
                 }
-                Some(_) => ("失败".to_string(), c.err_fg, true),
+                Some(_) => ("不可达".to_string(), c.err_fg, true, None),
                 None => match trace_latency {
                     Some(ms) => (
                         compact_latency_ms(u32::try_from(ms).unwrap_or(u32::MAX)),
                         c.ink_2,
                         false,
+                        None,
                     ),
-                    None => ("—".to_string(), c.ink_3, false),
+                    None => ("—".to_string(), c.ink_3, false, None),
                 },
             };
             let test_btn = mcp_server.as_ref().map(|server| {
@@ -1116,7 +1962,7 @@ impl CapabilitiesView {
                 ZpButton::new(SharedString::from(format!("cap-meta-probe-{server_id}")))
                     .ghost()
                     .small()
-                    .label("测试连通")
+                    .label("测活")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.trigger_mcp_test(&server_id, cx);
@@ -1129,7 +1975,7 @@ impl CapabilitiesView {
                     div()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
-                        .child("延迟"),
+                        .child("连通性"),
                 )
                 .child(
                     h_flex()
@@ -1146,7 +1992,7 @@ impl CapabilitiesView {
                                 .child(value_text),
                         )
                         // 遵循 The Fixed Position Rule：5×5px 状态点永久挂载于数值之后，
-                        // 仅驱动透明度显隐，保证「延迟」与数值左缘严格对齐且零位移闪烁
+                        // 仅驱动透明度显隐，保证「连通性」与数值左缘严格对齐且零位移闪烁
                         .child(
                             div()
                                 .size(tokens.layout.status_dot_size)
@@ -1155,6 +2001,17 @@ impl CapabilitiesView {
                                 .bg(if show_err_dot { c.err } else { c.live })
                                 .opacity(if show_err_dot { 1.0 } else { lit_alpha }),
                         )
+                        .when_some(tool_count_text, |el, count_label| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(count_label),
+                            )
+                        })
                         .when_some(test_btn, |el, btn| el.child(btn)),
                 )
         } else {
@@ -1615,6 +2472,128 @@ impl CapabilitiesView {
             write_section = write_section.child(locations);
         }
 
+        // ---- A2. 远程 MCP 服务可写配置分区（展示名、端点 URL、Header: Value 鉴权头） ----
+        let mcp_edit_section = mcp_server.as_ref().map(|server| {
+            let server_id = server.id.clone();
+            let existing_headers_summary: Vec<String> = server
+                .auth_headers
+                .iter()
+                .map(|h| {
+                    let mode = if h.bearer { "Bearer" } else { "Header" };
+                    let mask = h
+                        .keys
+                        .first()
+                        .map(|k| k.masked.as_str())
+                        .unwrap_or("未配置密钥");
+                    format!("{}（{mode} · {mask}）", h.name)
+                })
+                .collect();
+
+            v_flex()
+                .id(SharedString::from(format!("cap-mcp-edit-{server_id}")))
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.lg)
+                .border_b_1()
+                .border_color(c.line)
+                .gap(tokens.spacing.sm)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .child("服务配置"),
+                        )
+                        .child(register_test_target(
+                            div()
+                                .id(SharedString::from(format!("cap-save-mcp-wrap-{server_id}")))
+                                .child(
+                                    ZpButton::new(SharedString::from(format!(
+                                        "cap-save-mcp-{server_id}"
+                                    )))
+                                    .small()
+                                    .label("保存配置")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        let _ = this.save_mcp_server_edit(&server_id, window, cx);
+                                    })),
+                                ),
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("展示名称"),
+                        )
+                        .child(ZpInput::new("cap-mcp-edit-label", &self.mcp_edit_label)),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("端点地址（Streamable HTTP）"),
+                        )
+                        .child(ZpInput::new("cap-mcp-edit-url", &self.mcp_edit_url)),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("鉴权请求头（每行 Header: Value）"),
+                        )
+                        .when(!existing_headers_summary.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .w_full()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(format!(
+                                        "已存：{}",
+                                        existing_headers_summary.join("、")
+                                    )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(
+                                    Textarea::new(&self.mcp_edit_headers)
+                                        .h(px_to_rems(72.0))
+                                        .bordered(true)
+                                        .appearance(true),
+                                ),
+                        ),
+                )
+                .when_some(self.mcp_edit_error.clone(), |el, err| {
+                    el.child(
+                        div()
+                            .w_full()
+                            .text_color(c.err_fg)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child(err),
+                    )
+                })
+        });
+
         // ---- D. 内凹 bench 底栏（幽灵「移除服务」→ 武装后切 err_soft，固定宽度不挤动） ----
         let mut drawer = DetailDrawer::new("cap-detail-drawer", display_name)
             .icon_path(icon_path)
@@ -1625,9 +2604,13 @@ impl CapabilitiesView {
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
             }))
-            .child(meta_section)
-            .child(assignment_section)
-            .child(write_section);
+            .child(meta_section);
+
+        if let Some(edit_sec) = mcp_edit_section {
+            drawer = drawer.child(edit_sec);
+        }
+
+        drawer = drawer.child(assignment_section).child(write_section);
 
         if let Some(ref server) = mcp_server {
             let danger_action = DangerAction::DeleteMcpServer {
@@ -2000,6 +2983,1423 @@ impl CapabilitiesView {
         }
         drawer
     }
+
+    // ---------------------------------------------------------------- 6. Built-in 5-Engine WebSearch Drawer (468px)
+
+    fn render_search_config_drawer(
+        &self,
+        closing: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+
+        let enabled_count = self
+            .search_drafts
+            .iter()
+            .filter(|d| d.source.enabled)
+            .count();
+        let total_count = self.search_drafts.len();
+
+        let mut list = v_flex().id("cap-search-engines-list").w_full();
+        for (ix, row) in self.search_drafts.iter().enumerate() {
+            let id = row.source.id.clone();
+            let is_searxng = row.source.kind == "searxng";
+            let is_enabled = row.source.enabled;
+            let pool_name = row
+                .source
+                .required_or_effective_pool()
+                .unwrap_or(&row.source.id);
+            let configured_keys = model.mcp_hub_pool_key_count(pool_name);
+            let url_val = self
+                .search_url_inputs
+                .get(&id)
+                .map(|inp| inp.read(cx).value().trim().to_string())
+                .unwrap_or_else(|| row.source.base_url.clone());
+            let searxng_missing_url = is_searxng && is_enabled && url_val.is_empty();
+
+            let key_status = if configured_keys > 0 {
+                (format!("已配置 {configured_keys} 把密钥"), c.ink_3)
+            } else if row.allows_anonymous {
+                ("支持免密钥".to_string(), c.ink_3)
+            } else if is_enabled {
+                ("需配置 API Key".to_string(), c.warn_fg)
+            } else {
+                ("未配置密钥".to_string(), c.ink_3)
+            };
+
+            let cap_note = if row.supports_extract {
+                "搜索 + 网页抓取"
+            } else {
+                "仅联网搜索"
+            };
+
+            let url_input_el = self
+                .search_url_inputs
+                .get(&id)
+                .map(|inp| ZpInput::new(SharedString::from(format!("cap-search-url-{id}")), inp));
+            let key_input_el = self
+                .search_key_inputs
+                .get(&id)
+                .map(|inp| ZpInput::new(SharedString::from(format!("cap-search-key-{id}")), inp));
+
+            list = list.child(
+                v_flex()
+                    .id(SharedString::from(format!("cap-search-engine-{id}")))
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.md)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .gap(tokens.spacing.sm)
+                    // 顶行：优先级序号 + 引擎名 + 能力说明 + 上/下移 + 启停开关
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        div()
+                                            .w(px_to_rems(20.0))
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(format!("#{}", ix + 1)),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(if is_enabled { c.ink } else { c.ink_3 })
+                                            .zp_text(tokens.typography.name, &fonts)
+                                            .child(row.display_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child(cap_note),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .child(
+                                        ZpButton::new(SharedString::from(format!(
+                                            "cap-search-up-{id}"
+                                        )))
+                                        .ghost()
+                                        .icon_only()
+                                        .icon(IconName::ChevronUp)
+                                        .disabled(ix == 0)
+                                        .tooltip("提高优先级")
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.move_search_engine(ix, -1, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        ZpButton::new(SharedString::from(format!(
+                                            "cap-search-down-{id}"
+                                        )))
+                                        .ghost()
+                                        .icon_only()
+                                        .icon(IconName::ChevronDown)
+                                        .disabled(ix + 1 >= total_count)
+                                        .tooltip("降低优先级")
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.move_search_engine(ix, 1, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        ZpCheckbox::new(
+                                            SharedString::from(format!("cap-search-toggle-{id}")),
+                                            is_enabled,
+                                        )
+                                        .accessibility_label(format!("启用 {}", row.display_name))
+                                        .on_toggle(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_search_engine(ix, cx);
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    // 自定义接口地址（SearXNG 启用时高亮必填提示）
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xxs)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_color(if searxng_missing_url {
+                                                c.warn_fg
+                                            } else {
+                                                c.ink_3
+                                            })
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child(if is_searxng {
+                                                "自建实例地址（必填）"
+                                            } else {
+                                                "自定义接口地址（可选）"
+                                            }),
+                                    )
+                                    .when(searxng_missing_url, |el| {
+                                        el.child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(tokens.spacing.xs)
+                                                .child(
+                                                    Icon::new(IconName::TriangleAlert)
+                                                        .size(px_to_rems(11.0))
+                                                        .text_color(c.warn),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_color(c.warn_fg)
+                                                        .zp_text(tokens.typography.label, &fonts)
+                                                        .child("启用 SearXNG 必须填写 URL"),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .when_some(url_input_el, |el, inp| el.child(inp)),
+                    )
+                    // 内联 API Key（绑定到对应引擎的 mcp-hub KeyPool）
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(tokens.spacing.xxs)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child(format!("密钥池 mcp-hub/{pool_name}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(key_status.1)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(key_status.0),
+                                    ),
+                            )
+                            .when_some(key_input_el, |el, inp| el.child(inp)),
+                    ),
+            );
+        }
+
+        let footer_note = self.search_form_error.clone().unwrap_or_else(|| {
+            SharedString::from(format!("已启用 {enabled_count} / {total_count} 家搜索引擎"))
+        });
+        let footer_note_color = if self.search_form_error.is_some() {
+            c.err_fg
+        } else {
+            c.ink_3
+        };
+
+        let footer = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .child(
+                OverflowTooltipText::new("cap-search-footer-note", footer_note)
+                    .role(tokens.typography.label)
+                    .color(footer_note_color)
+                    .flex_1(),
+            )
+            .child(register_test_target(
+                div().id("cap-search-save-wrap").flex_shrink_0().child(
+                    ZpButton::new("cap-search-save")
+                        .primary()
+                        .label("保存搜索源")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            let _ = this.save_search_drawer_config(window, cx);
+                        })),
+                ),
+            ));
+
+        DetailDrawer::new("cap-search-drawer", "联网搜索配置")
+            .icon_path("icons/search.svg")
+            .subtitle("mcp-hub/web_search · 按优先级顺序自动故障转移")
+            .content_key("search-config")
+            .instant_swap(self.keyboard_nav_active)
+            .closing(closing)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.close_drawer_direct(window, cx);
+            }))
+            .child(list)
+            .footer(footer)
+    }
+
+    // ---------------------------------------------------------------- 7. Smart Intake & Official Catalog Drawer (468px)
+
+    fn render_intake_agent_selector(
+        &self,
+        capability: Capability,
+        tool_id: &str,
+        draft: &IntakeDraftState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+        let managed: Vec<DemoAgent> = model.managed_agents().into_iter().cloned().collect();
+
+        let mut box_el = v_flex().w_full().gap(tokens.spacing.xs).child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_color(c.ink)
+                        .zp_text(tokens.typography.control, &fonts)
+                        .child("分配目标 Agent"),
+                )
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .zp_tabular_nums()
+                        .child(format!("已选 {} 项", draft.selected_agents.len())),
+                ),
+        );
+
+        if managed.is_empty() {
+            box_el = box_el.child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child("当前没有已接管的 Agent"),
+            );
+            return box_el;
+        }
+
+        for agent in managed {
+            let elig = model
+                .eligibility()
+                .check(&agent.agent_id, capability, tool_id);
+            let unsupported_reason = match elig {
+                EligibilityResult::Eligible => None,
+                EligibilityResult::Unsupported { reason } => Some(reason),
+            };
+            let checked =
+                unsupported_reason.is_none() && draft.selected_agents.contains(&agent.agent_id);
+            let agent_id = agent.agent_id.clone();
+            let store_toggle = self.store.clone();
+
+            box_el = box_el.child(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "cap-intake-agent-{}-{}",
+                        capability.slot(),
+                        agent.agent_id
+                    )))
+                    .w_full()
+                    .h(px_to_rems(32.0))
+                    .px(tokens.spacing.sm)
+                    .rounded(tokens.radius.sm)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .when(unsupported_reason.is_none(), |el| {
+                        el.hover(move |s| s.bg(c.hover_on(c.slab)))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                store_toggle
+                                    .update(cx, |s, cx| s.toggle_intake_agent(&agent_id, cx));
+                            })
+                    })
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                ZpCheckbox::new(
+                                    SharedString::from(format!(
+                                        "cap-intake-agent-chk-{}",
+                                        agent.agent_id
+                                    )),
+                                    checked,
+                                )
+                                .focusable(false)
+                                .disabled(unsupported_reason.is_some()),
+                            )
+                            .child(
+                                svg()
+                                    .path(agent_icon_path(&agent.agent_id))
+                                    .size(px_to_rems(13.0))
+                                    .text_color(if unsupported_reason.is_some() {
+                                        c.ink_4
+                                    } else {
+                                        c.ink_2
+                                    })
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!(
+                                        "cap-intake-agent-name-{}",
+                                        agent.agent_id
+                                    )),
+                                    agent.name,
+                                )
+                                .role(tokens.typography.control)
+                                .color(if unsupported_reason.is_some() {
+                                    c.ink_3
+                                } else {
+                                    c.ink
+                                })
+                                .flex_1(),
+                            ),
+                    )
+                    .when_some(unsupported_reason, |el, reason| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(reason),
+                        )
+                    }),
+            );
+        }
+
+        box_el
+    }
+
+    fn render_skill_review_panel(
+        &self,
+        review: &skills_discovery::Review,
+        draft: &IntakeDraftState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let skill_md_raw = review.file("SKILL.md").unwrap_or("");
+        let skill_md_safe = skills_discovery::review_text(skill_md_raw);
+        let file_paths: Vec<String> = review.paths().map(ToString::to_string).collect();
+        let short_commit: String = review.commit().chars().take(12).collect();
+        let short_sha: String = review.sha256().chars().take(16).collect();
+        let findings = review.findings();
+        let store_back = self.store.clone();
+        let store_confirm = self.store.clone();
+
+        v_flex()
+            .id("cap-skill-review-panel")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .gap(tokens.spacing.md)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(tokens.spacing.xxs)
+                            .child(
+                                OverflowTooltipText::new(
+                                    "cap-skill-review-name",
+                                    review.name().to_string(),
+                                )
+                                .role(tokens.typography.headline)
+                                .color(c.ink)
+                                .w_full(),
+                            )
+                            .child(
+                                OverflowTooltipText::new(
+                                    "cap-skill-review-repo",
+                                    format!("{} · {short_commit}", review.repository()),
+                                )
+                                .role(tokens.typography.mono)
+                                .color(c.ink_3)
+                                .w_full(),
+                            ),
+                    )
+                    .child(
+                        ZpButton::new("cap-skill-review-back")
+                            .ghost()
+                            .small()
+                            .label("返回")
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                store_back.update(cx, |s, cx| s.clear_intake_skill_review(cx));
+                            }),
+                    ),
+            )
+            // 摘要与文件列表
+            .child(
+                v_flex().w_full().gap(tokens.spacing.xs).child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.mono, &fonts)
+                        .child(format!(
+                            "SHA-256 {short_sha}… · {} 个文件：{}",
+                            file_paths.len(),
+                            file_paths.join("、")
+                        )),
+                ),
+            )
+            // 静态安全审计发现
+            .child(if findings.is_empty() {
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        Icon::new(IconName::CircleCheck)
+                            .size(px_to_rems(13.0))
+                            .text_color(c.ink_3),
+                    )
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("静态审计未发现脚本、敏感路径或隐藏字符"),
+                    )
+                    .into_any_element()
+            } else {
+                let mut warn_box = v_flex()
+                    .w_full()
+                    .p(tokens.spacing.sm)
+                    .rounded(tokens.radius.md)
+                    .bg(c.warn_soft)
+                    .border_1()
+                    .border_color(c.warn_line)
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .size(px_to_rems(13.0))
+                                    .text_color(c.warn),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.warn_fg)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(format!("静态审计提示（{} 项）", findings.len())),
+                            ),
+                    );
+                for f in findings.iter().take(6) {
+                    let loc = match f.line {
+                        Some(ln) => format!("{}:{ln}", f.path),
+                        None => f.path.clone(),
+                    };
+                    warn_box = warn_box.child(
+                        div()
+                            .text_color(c.warn_fg)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .child(format!("{loc} · {}", f.reason)),
+                    );
+                }
+                warn_box.into_any_element()
+            })
+            // 完整 SKILL.md 审阅正文
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("SKILL.md 全文审阅"),
+                    )
+                    .child(
+                        div()
+                            .id("cap-skill-md-content")
+                            .w_full()
+                            .max_h(px_to_rems(220.0))
+                            .p(tokens.spacing.md)
+                            .rounded(tokens.radius.md)
+                            .bg(c.bench)
+                            .border_1()
+                            .border_color(c.line)
+                            .overflow_y_scroll()
+                            .text_color(c.ink_2)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .child(skill_md_safe),
+                    ),
+            )
+            // 目标 Agent 勾选
+            .child(self.render_intake_agent_selector(Capability::Skills, review.name(), draft, cx))
+            // 确认导入按钮
+            .child(
+                h_flex().w_full().justify_end().child(register_test_target(
+                    div().id("cap-intake-confirm-skill-wrap").child(
+                        ZpButton::new("cap-intake-confirm-skill")
+                            .primary()
+                            .label("确认导入技能")
+                            .disabled(draft.loading)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ =
+                                    store_confirm.update(cx, |s, cx| s.confirm_skill_review(cx));
+                            }),
+                    ),
+                )),
+            )
+    }
+
+    fn render_intake_drawer(&self, closing: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let draft = self
+            .store
+            .read(cx)
+            .model()
+            .intake_drawer()
+            .cloned()
+            .unwrap_or_default();
+
+        let tab_id = match draft.tab {
+            IntakeTab::Smart => "smart",
+            IntakeTab::McpRegistry => "mcp-registry",
+            IntakeTab::SkillHub => "skill-hub",
+            IntakeTab::LocalSkill => "local-skill",
+        };
+        let store_tab = self.store.clone();
+        let tabs_bar = div()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.sm)
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                SegmentedUnderline::new(
+                    "cap-intake-tabs",
+                    vec![
+                        SegmentItem::new("smart", "智能导入"),
+                        SegmentItem::new("mcp-registry", "MCP 目录"),
+                        SegmentItem::new("skill-hub", "Skills 发现"),
+                        SegmentItem::new("local-skill", "本地技能"),
+                    ],
+                    tab_id,
+                )
+                .on_select(move |selected: &SharedString, _, cx| {
+                    let next = match selected.as_ref() {
+                        "mcp-registry" => IntakeTab::McpRegistry,
+                        "skill-hub" => IntakeTab::SkillHub,
+                        "local-skill" => IntakeTab::LocalSkill,
+                        _ => IntakeTab::Smart,
+                    };
+                    store_tab.update(cx, |s, cx| s.set_intake_tab(next, cx));
+                }),
+            );
+
+        let combined_error = self
+            .intake_drawer_error
+            .clone()
+            .or_else(|| draft.error.clone().map(SharedString::from));
+
+        let body_el = match draft.tab {
+            IntakeTab::Smart => {
+                if let Some(ref review) = draft.skill_review {
+                    self.render_skill_review_panel(review, &draft, cx)
+                        .into_any_element()
+                } else if draft.parsed_mcp_batch.len() == 1 {
+                    v_flex()
+                        .id("cap-intake-manual-mcp")
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.lg)
+                        .gap(tokens.spacing.md)
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .child("添加 Streamable HTTP 远程 MCP"),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("服务名称"),
+                                )
+                                .child(ZpInput::new(
+                                    "cap-intake-manual-label",
+                                    &self.manual_mcp_label,
+                                )),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("端点地址"),
+                                )
+                                .child(ZpInput::new("cap-intake-manual-url", &self.manual_mcp_url)),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("鉴权请求头（可选，每行 Header: Value）"),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .child(
+                                            Textarea::new(&self.manual_mcp_headers)
+                                                .h(px_to_rems(68.0))
+                                                .bordered(true)
+                                                .appearance(true),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            self.render_intake_agent_selector(
+                                Capability::Mcp,
+                                draft.parsed_mcp_batch[0]
+                                    .id
+                                    .as_deref()
+                                    .unwrap_or("custom-mcp"),
+                                &draft,
+                                cx,
+                            ),
+                        )
+                        .child(
+                            h_flex().w_full().justify_end().child(register_test_target(
+                                div().id("cap-intake-confirm-manual-wrap").child(
+                                    ZpButton::new("cap-intake-confirm-manual")
+                                        .primary()
+                                        .label("添加远程 MCP")
+                                        .disabled(draft.loading)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            let _ = this.confirm_manual_mcp_intake(window, cx);
+                                        })),
+                                ),
+                            )),
+                        )
+                        .into_any_element()
+                } else if !draft.parsed_mcp_batch.is_empty() {
+                    let installed = self.store.read(cx).model().mcp_servers().to_vec();
+                    let store_batch = self.store.clone();
+                    let mut list = v_flex()
+                        .id("cap-intake-batch-mcp")
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.lg)
+                        .gap(tokens.spacing.md)
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .zp_tabular_nums()
+                                .child(format!(
+                                    "批量导入 {} 个远程 MCP 服务",
+                                    draft.parsed_mcp_batch.len()
+                                )),
+                        );
+                    for (ix, req) in draft.parsed_mcp_batch.iter().enumerate() {
+                        let dup = find_installed_mcp_server(
+                            &installed,
+                            req.id.as_deref(),
+                            Some(&req.url),
+                            None,
+                            Some(&req.label),
+                        )
+                        .is_some();
+                        list = list.child(
+                            v_flex()
+                                .id(SharedString::from(format!("cap-intake-batch-item-{ix}")))
+                                .w_full()
+                                .py(tokens.spacing.sm)
+                                .border_b_1()
+                                .border_color(c.line)
+                                .gap(tokens.spacing.xxs)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(tokens.spacing.sm)
+                                        .child(
+                                            OverflowTooltipText::new(
+                                                SharedString::from(format!(
+                                                    "cap-intake-batch-label-{ix}"
+                                                )),
+                                                req.label.clone(),
+                                            )
+                                            .role(tokens.typography.name)
+                                            .color(c.ink)
+                                            .flex_1(),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(if dup { c.warn_fg } else { c.ink_3 })
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child(if dup {
+                                                    "已存在（将更新）"
+                                                } else if req.auth_headers.is_empty() {
+                                                    "无鉴权头"
+                                                } else {
+                                                    "含鉴权头"
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    OverflowTooltipText::new(
+                                        SharedString::from(format!("cap-intake-batch-url-{ix}")),
+                                        req.url.clone(),
+                                    )
+                                    .role(tokens.typography.mono)
+                                    .color(c.ink_3)
+                                    .w_full(),
+                                ),
+                        );
+                    }
+                    list = list
+                        .child(self.render_intake_agent_selector(
+                            Capability::Mcp,
+                            "batch-mcp",
+                            &draft,
+                            cx,
+                        ))
+                        .child(
+                            h_flex().w_full().justify_end().child(register_test_target(
+                                div().id("cap-intake-confirm-batch-wrap").child(
+                                    ZpButton::new("cap-intake-confirm-batch")
+                                        .primary()
+                                        .label("确认批量导入")
+                                        .disabled(draft.loading)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = store_batch
+                                                .update(cx, |s, cx| s.confirm_intake_mcp_batch(cx));
+                                        }),
+                                ),
+                            )),
+                        );
+                    list.into_any_element()
+                } else {
+                    v_flex()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.lg)
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink_2)
+                                .zp_text(tokens.typography.control, &fonts)
+                                .child("在上方 44px 智能输入条直接粘贴任意一种格式："),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(
+                                    "1. {\"mcpServers\": {\"name\": {\"url\": \"https://...\"}}}",
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child("2. https://mcp.example.com/mcp"),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child("3. owner/repo 或 https://github.com/owner/repo"),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child("4. ~/path/to/skill-dir 或 /abs/path/to/skill"),
+                        )
+                        .into_any_element()
+                }
+            }
+            IntakeTab::McpRegistry => {
+                if let Some(ref preview) = draft.mcp_preview {
+                    let store_back = self.store.clone();
+                    let active_ep = preview
+                        .endpoints
+                        .get(self.registry_endpoint_ix)
+                        .or_else(|| preview.endpoints.first())
+                        .cloned();
+                    let short_sha: String = preview.sha256.chars().take(16).collect();
+
+                    let mut panel = v_flex()
+                        .id("cap-catalog-mcp-preview")
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.lg)
+                        .gap(tokens.spacing.md)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(tokens.spacing.xxs)
+                                        .child(
+                                            div()
+                                                .text_color(c.ink)
+                                                .zp_text(tokens.typography.headline, &fonts)
+                                                .child(preview.listing.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .child(format!(
+                                                    "{} @ {} · {short_sha}…",
+                                                    preview.listing.name, preview.listing.version
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    ZpButton::new("cap-catalog-mcp-back")
+                                        .ghost()
+                                        .small()
+                                        .label("返回列表")
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            store_back.update(cx, |s, cx| {
+                                                s.clear_intake_mcp_preview(cx);
+                                            });
+                                        }),
+                                ),
+                        );
+
+                    if let Some(ref ep) = active_ep {
+                        panel = panel.child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(format!(
+                                            "Streamable HTTP 端点（主机：{}）",
+                                            ep.host
+                                        )),
+                                )
+                                .child(
+                                    OverflowTooltipText::new("cap-catalog-ep-url", ep.url.clone())
+                                        .role(tokens.typography.mono)
+                                        .color(c.ink_2)
+                                        .w_full(),
+                                ),
+                        );
+                        for field in &ep.headers {
+                            if let Some(inp) = self.registry_header_inputs.get(&field.name) {
+                                panel = panel.child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap(tokens.spacing.xxs)
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child(if field.required {
+                                                    format!("{}（必填）", field.name)
+                                                } else {
+                                                    format!("{}（可选）", field.name)
+                                                }),
+                                        )
+                                        .child(ZpInput::new(
+                                            SharedString::from(format!(
+                                                "cap-catalog-hdr-{}",
+                                                field.name
+                                            )),
+                                            inp,
+                                        )),
+                                );
+                            }
+                        }
+                    }
+
+                    panel
+                        .child(self.render_intake_agent_selector(
+                            Capability::Mcp,
+                            &preview.listing.name,
+                            &draft,
+                            cx,
+                        ))
+                        .child(
+                            h_flex().w_full().justify_end().child(register_test_target(
+                                div().id("cap-catalog-mcp-confirm-wrap").child(
+                                    ZpButton::new("cap-catalog-mcp-confirm")
+                                        .primary()
+                                        .label("确认添加 MCP")
+                                        .disabled(draft.loading || active_ep.is_none())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = this.confirm_registry_mcp_preview(cx);
+                                        })),
+                                ),
+                            )),
+                        )
+                        .into_any_element()
+                } else {
+                    let installed = self.store.read(cx).model().mcp_servers().to_vec();
+                    let mut sec = v_flex()
+                        .id("cap-catalog-mcp-list")
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.md)
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(tokens.spacing.sm)
+                                .child(div().flex_1().min_w_0().child(ZpInput::new(
+                                    "cap-catalog-mcp-query",
+                                    &self.catalog_query_input,
+                                )))
+                                .child(
+                                    ZpButton::new("cap-catalog-mcp-search-btn")
+                                        .small()
+                                        .label("搜索")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.submit_catalog_query(window, cx);
+                                        })),
+                                ),
+                        );
+
+                    if draft.mcp_search_results.is_empty() {
+                        sec = sec.child(
+                            div()
+                                .py(tokens.spacing.md)
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(if draft.loading {
+                                    "正在查询官方 MCP 注册表…"
+                                } else {
+                                    "未找到匹配的官方 MCP 服务"
+                                }),
+                        );
+                    } else {
+                        for (ix, item) in draft.mcp_search_results.iter().enumerate() {
+                            let is_installed = find_installed_mcp_server(
+                                &installed,
+                                None,
+                                None,
+                                Some(&item.name),
+                                Some(&item.title),
+                            )
+                            .is_some();
+                            let store_prev = self.store.clone();
+                            let name_for_prev = item.name.clone();
+                            let ver_for_prev = item.version.clone();
+                            sec = sec.child(
+                                h_flex()
+                                    .id(SharedString::from(format!("cap-catalog-mcp-row-{ix}")))
+                                    .w_full()
+                                    .py(tokens.spacing.sm)
+                                    .border_b_1()
+                                    .border_color(c.line)
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(tokens.spacing.xxs)
+                                            .child(
+                                                h_flex()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap(tokens.spacing.xs)
+                                                    .child(
+                                                        OverflowTooltipText::new(
+                                                            SharedString::from(format!(
+                                                                "cap-catalog-mcp-title-{ix}"
+                                                            )),
+                                                            item.title.clone(),
+                                                        )
+                                                        .role(tokens.typography.name)
+                                                        .color(c.ink),
+                                                    )
+                                                    .when(is_installed, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .whitespace_nowrap()
+                                                                .text_color(c.ink_3)
+                                                                .zp_text(
+                                                                    tokens.typography.label,
+                                                                    &fonts,
+                                                                )
+                                                                .child("已安装"),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                OverflowTooltipText::new(
+                                                    SharedString::from(format!(
+                                                        "cap-catalog-mcp-desc-{ix}"
+                                                    )),
+                                                    format!("{} · {}", item.name, item.description),
+                                                )
+                                                .role(tokens.typography.label)
+                                                .color(c.ink_3)
+                                                .w_full(),
+                                            ),
+                                    )
+                                    .child(register_test_target(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "cap-catalog-mcp-preview-wrap-{ix}"
+                                            )))
+                                            .flex_shrink_0()
+                                            .child(
+                                                ZpButton::new(SharedString::from(format!(
+                                                    "cap-catalog-mcp-preview-{ix}"
+                                                )))
+                                                .small()
+                                                .label("审阅")
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    store_prev.update(cx, |s, cx| {
+                                                        s.preview_mcp_listing(
+                                                            &name_for_prev,
+                                                            &ver_for_prev,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                            ),
+                                    )),
+                            );
+                        }
+                    }
+                    sec.into_any_element()
+                }
+            }
+            IntakeTab::SkillHub => {
+                if let Some(ref review) = draft.skill_review {
+                    self.render_skill_review_panel(review, &draft, cx)
+                        .into_any_element()
+                } else if let Some(ref repo) = draft.skill_candidates {
+                    let short_commit: String = repo.commit().chars().take(12).collect();
+                    let mut cand_box = v_flex()
+                        .id("cap-catalog-skill-candidates")
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.lg)
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .child("选择要审阅的技能目录"),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(format!("{} @ {short_commit}", repo.repository())),
+                        );
+                    for (ix, path) in repo.candidates().iter().enumerate() {
+                        let label = if path.is_empty() {
+                            "仓库根目录（SKILL.md）".to_string()
+                        } else {
+                            path.clone()
+                        };
+                        let repo_clone = repo.clone();
+                        let path_clone = path.clone();
+                        let store_rev = self.store.clone();
+                        cand_box = cand_box.child(
+                            h_flex()
+                                .id(SharedString::from(format!("cap-catalog-skill-cand-{ix}")))
+                                .w_full()
+                                .h(px_to_rems(36.0))
+                                .px(tokens.spacing.sm)
+                                .border_b_1()
+                                .border_color(c.line)
+                                .items_center()
+                                .justify_between()
+                                .hover(move |s| s.bg(c.hover_on(c.slab)))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    store_rev.update(cx, |s, cx| {
+                                        s.review_skill_candidate(
+                                            repo_clone.clone(),
+                                            path_clone.clone(),
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .child(
+                                    div()
+                                        .text_color(c.ink)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("审阅 SKILL.md"),
+                                ),
+                        );
+                    }
+                    cand_box.into_any_element()
+                } else {
+                    let mut sec = v_flex()
+                        .id("cap-catalog-skill-list")
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.md)
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(tokens.spacing.sm)
+                                .child(div().flex_1().min_w_0().child(ZpInput::new(
+                                    "cap-catalog-skill-query",
+                                    &self.catalog_query_input,
+                                )))
+                                .child(
+                                    ZpButton::new("cap-catalog-skill-search-btn")
+                                        .small()
+                                        .label("搜索 / 拉取")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.submit_catalog_query(window, cx);
+                                        })),
+                                ),
+                        );
+
+                    if draft.skill_search_results.is_empty() {
+                        sec = sec.child(
+                            div()
+                                .py(tokens.spacing.md)
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(if draft.loading {
+                                    "正在搜索技能目录…"
+                                } else {
+                                    "输入关键词搜索 skills.sh，或直接输入 owner/repo 拉取仓库"
+                                }),
+                        );
+                    } else {
+                        for (ix, hit) in draft.skill_search_results.iter().enumerate() {
+                            let store_disc = self.store.clone();
+                            let repo = hit.repository.clone();
+                            let sid = hit.skill_id.clone();
+                            sec = sec.child(
+                                h_flex()
+                                    .id(SharedString::from(format!("cap-catalog-skill-hit-{ix}")))
+                                    .w_full()
+                                    .py(tokens.spacing.sm)
+                                    .border_b_1()
+                                    .border_color(c.line)
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(tokens.spacing.xxs)
+                                            .child(
+                                                div()
+                                                    .text_color(c.ink)
+                                                    .zp_text(tokens.typography.name, &fonts)
+                                                    .child(hit.name.clone()),
+                                            )
+                                            .child(
+                                                OverflowTooltipText::new(
+                                                    SharedString::from(format!(
+                                                        "cap-catalog-skill-repo-{ix}"
+                                                    )),
+                                                    hit.repository.clone(),
+                                                )
+                                                .role(tokens.typography.mono)
+                                                .color(c.ink_3)
+                                                .w_full(),
+                                            ),
+                                    )
+                                    .child(
+                                        ZpButton::new(SharedString::from(format!(
+                                            "cap-catalog-skill-review-btn-{ix}"
+                                        )))
+                                        .small()
+                                        .label("审阅")
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                store_disc.update(cx, |s, cx| {
+                                                    s.discover_github_skills(
+                                                        &repo,
+                                                        Some(sid.clone()),
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ),
+                                    ),
+                            );
+                        }
+                    }
+                    sec.into_any_element()
+                }
+            }
+            IntakeTab::LocalSkill => {
+                if let Some(ref review) = draft.skill_review {
+                    self.render_skill_review_panel(review, &draft, cx)
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .id("cap-catalog-local-skill")
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.lg)
+                        .gap(tokens.spacing.md)
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.headline, &fonts)
+                                .child("从本地目录导入技能"),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    div().flex_1().min_w_0().child(ZpInput::new(
+                                        "cap-catalog-local-path",
+                                        &self.catalog_query_input,
+                                    )),
+                                )
+                                .child(
+                                    ZpButton::new("cap-catalog-local-inspect-btn")
+                                        .primary()
+                                        .small()
+                                        .label("读取 SKILL.md")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.submit_catalog_query(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("支持 ~/... 或绝对目录路径；将完整展示 SKILL.md 与静态审计结果后再确认导入"),
+                        )
+                        .into_any_element()
+                }
+            }
+        };
+
+        let mut drawer = DetailDrawer::new("cap-intake-drawer", "智能接入与目录")
+            .icon_path("icons/globe.svg")
+            .subtitle("JSON / MCP URL / GitHub / 本地 SKILL.md")
+            .content_key(SharedString::from(format!("intake:{tab_id}")))
+            .instant_swap(self.keyboard_nav_active)
+            .closing(closing)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.close_drawer_direct(window, cx);
+            }))
+            .child(tabs_bar);
+
+        if let Some(err) = combined_error {
+            drawer = drawer.child(
+                div()
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .pt(tokens.spacing.sm)
+                    .text_color(c.err_fg)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(err),
+            );
+        } else if let Some(ref msg) = draft.status_message {
+            drawer = drawer.child(
+                div()
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .pt(tokens.spacing.sm)
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(msg.clone()),
+            );
+        }
+
+        drawer.child(body_el)
+    }
 }
 
 impl Render for CapabilitiesView {
@@ -2008,6 +4408,9 @@ impl Render for CapabilitiesView {
         let c = tokens.colors;
         let rem_size = window.rem_size();
 
+        // 同步各可写抽屉输入控件（仅在切换对象或打开抽屉瞬间初始化，不覆盖用户输入）
+        self.sync_drawer_inputs(window, cx);
+
         // 仅在 1.4s 事件褪色窗口内由渲染帧平滑驱动，静止零后台计时器
         self.prune_finished_lit(cx);
         if self.has_any_active_lit(cx) && !cx.reduce_motion() {
@@ -2015,12 +4418,12 @@ impl Render for CapabilitiesView {
         }
 
         let query = self.search_input.read(cx).value();
-        let (total_rows, filtered_rows, drawer_open, active_snapshot) = {
+        let (total_rows, filtered_rows, active_snapshot) = {
             let model = self.store.read(cx).model();
             let total = model.matrix_rows().len();
             let filtered = filter_capability_rows(model, self.filter, query.as_ref());
             let snap = current_drawer_snapshot(model);
-            (total, filtered, model.capabilities_drawer_open, snap)
+            (total, filtered, snap)
         };
 
         let groups = grouped_capability_rows(&filtered_rows);
@@ -2124,7 +4527,7 @@ impl Render for CapabilitiesView {
         };
 
         // 由 gpui_kit::base::Presence 驱动抽屉进出场生命周期，彻底移除手动 background_executor timer
-        let drawer_present = drawer_open && active_snapshot.is_some();
+        let drawer_present = active_snapshot.is_some();
         if drawer_present {
             self.last_drawer_snapshot = active_snapshot.clone();
         }
@@ -2146,6 +4549,13 @@ impl Render for CapabilitiesView {
                     self.render_single_drawer(&row, false, cx)
                         .into_any_element(),
                 ),
+                Some(DrawerSnapshot::SearchConfig) => Some(
+                    self.render_search_config_drawer(false, cx)
+                        .into_any_element(),
+                ),
+                Some(DrawerSnapshot::Intake) => {
+                    Some(self.render_intake_drawer(false, cx).into_any_element())
+                }
                 None => None,
             }
         } else if drawer_presence.should_render() {
@@ -2155,6 +4565,13 @@ impl Render for CapabilitiesView {
                 }
                 Some(DrawerSnapshot::Single(row)) => {
                     Some(self.render_single_drawer(&row, true, cx).into_any_element())
+                }
+                Some(DrawerSnapshot::SearchConfig) => Some(
+                    self.render_search_config_drawer(true, cx)
+                        .into_any_element(),
+                ),
+                Some(DrawerSnapshot::Intake) => {
+                    Some(self.render_intake_drawer(true, cx).into_any_element())
                 }
                 None => None,
             }
@@ -2406,6 +4823,12 @@ fn flatten_capability_items(groups: &[(CapabilityGroup, Vec<MatrixRow>)]) -> Vec
 }
 
 fn current_drawer_snapshot(model: &DesktopModel) -> Option<DrawerSnapshot> {
+    if model.intake_drawer().is_some() {
+        return Some(DrawerSnapshot::Intake);
+    }
+    if model.is_search_drawer_open() {
+        return Some(DrawerSnapshot::SearchConfig);
+    }
     if !model.capabilities_drawer_open {
         return None;
     }
@@ -2803,8 +5226,14 @@ mod tests {
             view.update(cx, |v, cx| {
                 v.set_load_mode("context7", LoadMode::Dynamic, cx)
             });
+            let ctx_row_after = store
+                .read(cx)
+                .model()
+                .find_matrix_row_by_id("context7")
+                .expect("context7")
+                .clone();
             assert_eq!(
-                view.read(cx).effective_load_mode(&ctx_row),
+                view.read(cx).effective_load_mode(&ctx_row_after),
                 LoadMode::Dynamic
             );
 
@@ -3231,5 +5660,438 @@ mod tests {
             );
         })
         .expect("run worst-case virtualization real-click test");
+    }
+
+    #[gpui_kit::test]
+    fn capabilities_smart_intake_all_four_formats_and_official_catalog_flow(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+        let (view, vcx) =
+            cx.add_window_view(|window, cx| CapabilitiesView::new(store.clone(), window, cx));
+
+        vcx.update(|window, cx| {
+            // (a) mcpServers JSON -> 预览 2 个服务并批量确认导入
+            let intake = view.read(cx).intake_input().clone();
+            intake.update(cx, |inp, cx| {
+                inp.set_value(
+                    r#"{"mcpServers":{"stripe":{"url":"https://mcp.stripe.example.com/mcp"},"figma":{"url":"https://mcp.figma.example.com/mcp"}}}"#,
+                    window,
+                    cx,
+                );
+            });
+            view.update(cx, |v, cx| v.submit_intake(window, cx));
+            window.draw(cx).clear(cx);
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("intake drawer should open");
+                assert_eq!(draft.parsed_mcp_batch.len(), 2);
+            }
+            let imported = store
+                .update(cx, |s, cx| s.confirm_intake_mcp_batch(cx))
+                .expect("confirm batch");
+            assert_eq!(imported, 2);
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("stripe")
+                    .is_some()
+            );
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("figma")
+                    .is_some()
+            );
+            assert!(store.read(cx).model().intake_drawer().is_none());
+
+            // (b) Streamable HTTP MCP URL -> 手动预览 & 添加
+            intake.update(cx, |inp, cx| {
+                inp.set_value("https://mcp.vercel.example.com/mcp", window, cx);
+            });
+            view.update(cx, |v, cx| v.submit_intake(window, cx));
+            window.draw(cx).clear(cx);
+            view.update(cx, |v, cx| v.confirm_manual_mcp_intake(window, cx))
+                .expect("confirm manual mcp");
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("vercel")
+                    .is_some()
+            );
+
+            // (c) GitHub Skill 仓库 -> 展示完整 SKILL.md 审阅、拒绝空 Agent 勾选、勾选 claude 后确认导入
+            intake.update(cx, |inp, cx| {
+                inp.set_value("ZenAppDev/zenpie-skills", window, cx);
+            });
+            view.update(cx, |v, cx| v.submit_intake(window, cx));
+            window.draw(cx).clear(cx);
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("skill review drawer");
+                let review = draft.skill_review.as_ref().expect("demo review ready");
+                assert!(review.file("SKILL.md").is_some_and(|s| s.contains("Security Audit")));
+            }
+            // 未勾选任何 Agent 时确认必须被拒绝
+            assert!(
+                store
+                    .update(cx, |s, cx| s.confirm_skill_review(cx))
+                    .is_err()
+            );
+            // 仅勾选不支持 Skills 的 Zed 仍应被拒绝
+            store.update(cx, |s, cx| s.toggle_intake_agent("zed", cx));
+            assert!(
+                store
+                    .update(cx, |s, cx| s.confirm_skill_review(cx))
+                    .is_err()
+            );
+            // 勾选支持 Skills 的 Claude Code 后成功导入
+            store.update(cx, |s, cx| s.toggle_intake_agent("claude", cx));
+            let installed_skill = store
+                .update(cx, |s, cx| s.confirm_skill_review(cx))
+                .expect("confirm github skill");
+            assert_eq!(installed_skill, "security-audit");
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("security-audit")
+                    .is_some()
+            );
+
+            // (d) 本地真实技能目录 -> 读取真实 SKILL.md 并确认导入
+            let tmp = tempfile::tempdir().expect("temp skill dir");
+            std::fs::write(
+                tmp.path().join("SKILL.md"),
+                "---\nname: local-review-check\ndescription: Verify local skill intake.\n---\n# Local Review\n",
+            )
+            .expect("write SKILL.md");
+            intake.update(cx, |inp, cx| {
+                inp.set_value(tmp.path().display().to_string(), window, cx);
+            });
+            view.update(cx, |v, cx| v.submit_intake(window, cx));
+            window.draw(cx).clear(cx);
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("local skill review drawer");
+                let review = draft.skill_review.as_ref().expect("local review");
+                assert_eq!(review.name(), "local-review-check");
+            }
+            store.update(cx, |s, cx| s.toggle_intake_agent("opencode", cx));
+            let local_id = store
+                .update(cx, |s, cx| s.confirm_skill_review(cx))
+                .expect("confirm local skill");
+            assert_eq!(local_id, "local-review-check");
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("local-review-check")
+                    .is_some()
+            );
+
+            // (e) 官方目录浏览器：McpSearch -> McpPreview -> McpConfirm，以及 SkillsSearch
+            view.update(cx, |v, cx| {
+                v.open_catalog_drawer(IntakeTab::McpRegistry, cx);
+            });
+            window.draw(cx).clear(cx);
+            store.update(cx, |s, cx| s.search_mcp_registry("sentry", false, cx));
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("catalog open");
+                assert_eq!(draft.mcp_search_results.len(), 1);
+                assert_eq!(draft.mcp_search_results[0].name, "io.sentry/sentry-mcp");
+            }
+            store.update(cx, |s, cx| {
+                s.preview_mcp_listing("io.sentry/sentry-mcp", "0.9.3", cx);
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |v, cx| v.confirm_registry_mcp_preview(cx))
+                .expect("confirm official registry mcp");
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("sentry")
+                    .is_some()
+            );
+
+            view.update(cx, |v, cx| v.open_catalog_drawer(IntakeTab::SkillHub, cx));
+            store.update(cx, |s, cx| s.search_skills_hub("gpui", false, cx));
+            window.draw(cx).clear(cx);
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("skill hub open");
+                assert_eq!(draft.skill_search_results.len(), 1);
+                assert_eq!(draft.skill_search_results[0].skill_id, "gpui-polish");
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn capabilities_five_engine_websearch_drawer_reorder_validate_and_save(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+        let (view, vcx) =
+            cx.add_window_view(|window, cx| CapabilitiesView::new(store.clone(), window, cx));
+
+        vcx.update(|window, cx| {
+            // 打开 5 引擎联网搜索配置抽屉
+            view.update(cx, |v, cx| v.open_search_drawer(cx));
+            window.draw(cx).clear(cx);
+            assert!(store.read(cx).model().is_search_drawer_open());
+            assert_eq!(view.read(cx).search_drafts().len(), 5);
+            assert_eq!(view.read(cx).search_drafts()[0].source.kind, "anysearch");
+            assert_eq!(view.read(cx).search_drafts()[1].source.kind, "tavily");
+
+            // 调整优先级：将 Tavily 移到首位
+            view.update(cx, |v, cx| v.move_search_engine(1, -1, cx));
+            assert_eq!(view.read(cx).search_drafts()[0].source.kind, "tavily");
+
+            // 启用 SearXNG 但清空 URL -> 保存必须拦截报错
+            let searx_idx = view
+                .read(cx)
+                .search_drafts()
+                .iter()
+                .position(|d| d.source.kind == "searxng")
+                .expect("searxng");
+            view.update(cx, |v, cx| v.toggle_search_engine(searx_idx, cx));
+            let searx_url = view
+                .read(cx)
+                .search_url_input("searxng")
+                .expect("searxng url input")
+                .clone();
+            searx_url.update(cx, |inp, cx| inp.set_value("", window, cx));
+            window.draw(cx).clear(cx);
+            assert!(
+                view.update(cx, |v, cx| v.save_search_drawer_config(window, cx))
+                    .is_err()
+            );
+
+            // 填写合法 SearXNG URL 与 Tavily 内联 API Key -> 保存成功并写入 KeyPool
+            searx_url.update(cx, |inp, cx| {
+                inp.set_value("https://searx.corp.example.com", window, cx);
+            });
+            let tavily_key = view
+                .read(cx)
+                .search_key_input("tavily")
+                .expect("tavily key input")
+                .clone();
+            tavily_key.update(cx, |inp, cx| {
+                inp.set_value("tvly-demo-secret-9999", window, cx);
+            });
+            view.update(cx, |v, cx| v.save_search_drawer_config(window, cx))
+                .expect("save search config");
+            window.draw(cx).clear(cx);
+
+            let model = store.read(cx).model();
+            assert_eq!(model.mcp_search().sources[0].id, "tavily");
+            assert_eq!(model.mcp_hub_pool_key_count("tavily"), 1);
+            assert!(model.mcp_search().sources.iter().any(|s| s.id == "searxng"
+                && s.enabled
+                && s.base_url.as_deref() == Some("https://searx.corp.example.com")));
+            // 保存后敏感 API Key 输入框自动清空
+            assert!(tavily_key.read(cx).value().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn capabilities_mcp_writable_loop_hub_toggles_and_monochrome_remote_node(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+        let store_clone = store.clone();
+        let (handle, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(960.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| CapabilitiesView::new(store_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open capabilities writable loop window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. 远程节点行（peer:hk-gpu）必须渲染单色节点标记（无彩色来源徽标）
+            assert!(
+                window.try_find("cap-peer-marker-hk-gpu").is_some(),
+                "远程节点工具应展示单色服务器图标与节点名"
+            );
+
+            // 2. 点击内置 MCP Hub 与 Skills Hub 总控开关（SetMcpEnabled / SetSkillsEnabled）
+            assert!(store.read(cx).model().is_mcp_enabled());
+            window.click("cap-toggle-mcp-hub", cx);
+            assert!(!store.read(cx).model().is_mcp_enabled());
+            window.click("cap-toggle-mcp-hub", cx);
+            assert!(store.read(cx).model().is_mcp_enabled());
+
+            assert!(store.read(cx).model().is_skills_enabled());
+            window.click("cap-toggle-skills-hub", cx);
+            assert!(!store.read(cx).model().is_skills_enabled());
+            window.click("cap-toggle-skills-hub", cx);
+            assert!(store.read(cx).model().is_skills_enabled());
+
+            // 3. 点击 Web Search 行直接打开联网搜索 5 引擎配置抽屉
+            window.click_at("cap-row-mcp-web_search", point(px(80.0), px(28.0)), cx);
+            assert!(
+                store.read(cx).model().is_search_drawer_open(),
+                "点击 Web Search 行应直接打开联网搜索配置抽屉"
+            );
+            window.click_at(
+                "capabilities-list-blank-area",
+                point(px(80.0), px(20.0)),
+                cx,
+            );
+            assert!(!store.read(cx).model().is_search_drawer_open());
+
+            // 4. 打开 context7 单选抽屉：编辑名称、URL 与 Header: Value 鉴权头 -> 保存更新
+            window.click_at("cap-row-mcp-context7", point(px(80.0), px(28.0)), cx);
+            window.render_frame(cx);
+
+            let label_inp = view.read(cx).mcp_edit_label_input().clone();
+            let url_inp = view.read(cx).mcp_edit_url_input().clone();
+            let headers_inp = view.read(cx).mcp_edit_headers_input().clone();
+            label_inp.update(cx, |i, cx| i.set_value("Context7 Docs", window, cx));
+            url_inp.update(cx, |i, cx| {
+                i.set_value("https://mcp.context7.example.com/v2/mcp", window, cx);
+            });
+            headers_inp.update(cx, |ta, cx| {
+                ta.set_value("Authorization: Bearer ctx7-new-token-9876", window, cx);
+            });
+            view.update(cx, |v, cx| v.save_mcp_server_edit("context7", window, cx))
+                .expect("save mcp edit");
+            window.render_frame(cx);
+
+            {
+                let model = store.read(cx).model();
+                let updated = find_mcp_server(model, "context7").expect("context7");
+                assert_eq!(updated.label, "Context7 Docs");
+                assert_eq!(updated.url, "https://mcp.context7.example.com/v2/mcp");
+                assert_eq!(updated.auth_headers.len(), 1);
+                assert!(updated.auth_headers[0].bearer);
+                assert!(headers_inp.read(cx).value().is_empty());
+            }
+
+            // 5. 测活展示延迟与工具数，并验证不可达报错展示路径
+            view.update(cx, |v, cx| v.trigger_mcp_test("context7", cx));
+            window.render_frame(cx);
+            {
+                let res = store
+                    .read(cx)
+                    .model()
+                    .mcp_test_result("context7")
+                    .expect("test result");
+                assert!(res.ok);
+                assert!(res.tool_count.is_some());
+                assert!(res.latency_ms > 0);
+            }
+
+            // 6. 切换按需加载持久落入 DesktopModel
+            view.update(cx, |v, cx| {
+                v.set_load_mode("context7", LoadMode::Dynamic, cx)
+            });
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("context7")
+                    .expect("context7 row")
+                    .assignment
+                    .load_mode,
+                LoadMode::Dynamic
+            );
+        })
+        .expect("run capabilities writable loop test");
+    }
+
+    #[gpui_kit::test]
+    fn capabilities_worst_case_long_urls_and_names_render_cleanly_in_all_drawers(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Dark, cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let store =
+            cx.new(|cx| DesktopStore::new_demo(DemoMode::WorstCase, NavTab::Capabilities, cx));
+        let store_for_win = store.clone();
+        let min_size = size(
+            Pixels::from(win_size::MIN_WINDOW.0),
+            Pixels::from(win_size::MIN_WINDOW.1),
+        );
+        let win = cx.open_window(min_size, |window, cx| {
+            CapabilitiesView::new(store_for_win, window, cx)
+        });
+        let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+        let view = win.root(&mut vcx).expect("root");
+
+        vcx.update(|window, cx| {
+            // 1. 极端超长不可断行 URL MCP 详情抽屉
+            let first_id = view.read(cx).visible_ids(cx)[0].clone();
+            store.update(cx, |s, cx| s.click_capability_row(&first_id, cx));
+            window.draw(cx).clear(cx);
+
+            // 2. 5 引擎搜索配置抽屉
+            view.update(cx, |v, cx| v.open_search_drawer(cx));
+            window.draw(cx).clear(cx);
+
+            // 3. 超长 URL 智能入库预览抽屉
+            let intake = view.read(cx).intake_input().clone();
+            intake.update(cx, |inp, cx| {
+                inp.set_value(crate::demo::WORST_CASE_UNBREAKABLE_MCP_URL, window, cx);
+            });
+            view.update(cx, |v, cx| v.submit_intake(window, cx));
+            window.draw(cx).clear(cx);
+            assert!(store.read(cx).model().intake_drawer().is_some());
+        });
     }
 }
