@@ -126,6 +126,8 @@ impl SearchSourceDraft {
 pub(crate) struct RouterCandidateDraft {
     pub(crate) id: Option<String>,
     pub(crate) description: Option<String>,
+    /// 仅显式写了 `supports_images` 时为 `Some`，写回时原样保留。
+    pub(crate) supports_images: Option<bool>,
     /// `false` = 本机 provider 插件，`true` = 对等节点 `peer`。
     pub(crate) is_peer: bool,
     pub(crate) plugin: String,
@@ -1091,6 +1093,9 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                                             .get("description")
                                             .and_then(Value::as_str)
                                             .map(str::to_string),
+                                        supports_images: c
+                                            .get("supports_images")
+                                            .and_then(Value::as_bool),
                                         is_peer,
                                         plugin: c
                                             .get("plugin")
@@ -1183,6 +1188,9 @@ pub(crate) fn apply_router_settings(
                     }
                     if let Some(desc) = &c.description {
                         obj.insert("description".into(), json!(desc));
+                    }
+                    if let Some(images) = c.supports_images {
+                        obj.insert("supports_images".into(), json!(images));
                     }
                     if c.is_peer {
                         obj.insert("target".into(), json!("peer"));

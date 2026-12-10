@@ -4518,6 +4518,7 @@ impl RouteCatalog {
             RouterCandidateDto {
                 id: None,
                 description: None,
+                supports_images: None,
                 target: Some("provider".to_string()),
                 plugin: Some(opt.plugin_id.clone()),
                 provider: Some(opt.provider_id.clone()),
@@ -4577,6 +4578,7 @@ fn candidate_protocols_csv(c: &RouterCandidateDto) -> String {
 struct CandidateRowInputs {
     id: Option<String>,
     description: Option<String>,
+    supports_images: Option<bool>,
     allow_cross_zone_fallback: Option<bool>,
     allow_protocol_translation: Option<bool>,
     is_peer: bool,
@@ -4677,6 +4679,7 @@ pub(super) fn router_config_to_legacy_settings(
                     RouterCandidateDraft {
                         id: c.id.clone(),
                         description: c.description.clone(),
+                        supports_images: c.supports_images,
                         is_peer,
                         plugin: c.plugin.clone().unwrap_or_default(),
                         provider: c.provider.clone().unwrap_or_default(),
@@ -4808,6 +4811,7 @@ pub(super) fn open_router_route_sheet(
                 CandidateRowInputs {
                     id: c.id,
                     description: c.description,
+                    supports_images: c.supports_images,
                     allow_cross_zone_fallback: c.allow_cross_zone_fallback,
                     allow_protocol_translation: c.allow_protocol_translation,
                     is_peer,
@@ -4907,6 +4911,7 @@ impl RouterRouteSheetView {
         self.candidates.push(CandidateRowInputs {
             id: c.id,
             description: c.description,
+            supports_images: c.supports_images,
             allow_cross_zone_fallback: c.allow_cross_zone_fallback,
             allow_protocol_translation: c.allow_protocol_translation,
             is_peer,
@@ -5030,6 +5035,7 @@ impl RouterRouteSheetView {
                 cands.push(RouterCandidateDto {
                     id: c.id.clone(),
                     description: c.description.clone(),
+                    supports_images: c.supports_images,
                     target: Some("peer".to_string()),
                     peer_id: Some(peer_id),
                     model,
@@ -5050,6 +5056,7 @@ impl RouterRouteSheetView {
                 cands.push(RouterCandidateDto {
                     id: c.id.clone(),
                     description: c.description.clone(),
+                    supports_images: c.supports_images,
                     target: Some("provider".to_string()),
                     plugin: Some(plugin),
                     provider: Some(provider.clone()),
@@ -6266,6 +6273,7 @@ mod tests {
             vec![RouterCandidateDto {
                 id: Some("sonnet-default".into()),
                 description: Some("General coding".into()),
+                supports_images: Some(false),
                 target: Some("provider".into()),
                 plugin: Some("provider-std".into()),
                 provider: Some("anthropic".into()),
@@ -6281,6 +6289,7 @@ mod tests {
             saved.candidates[0].description.as_deref(),
             Some("General coding")
         );
+        assert_eq!(saved.candidates[0].supports_images, Some(false));
 
         let auto_route = RouterRouteDto {
             name: "baidu/ernie-5.5-flash-preview".into(),
@@ -6308,6 +6317,18 @@ mod tests {
             legacy["routes"][0]["candidates"][0]["description"],
             "General coding"
         );
+        assert_eq!(
+            legacy["routes"][0]["candidates"][0]["supports_images"],
+            false
+        );
+        assert!(
+            legacy["routes"][1]["candidates"][0]
+                .get("supports_images")
+                .is_none()
+        );
+        let parsed = crate::hub::router_routes_from_settings(&legacy);
+        assert_eq!(parsed[0].candidates[0].supports_images, Some(false));
+        assert_eq!(parsed[1].candidates[0].supports_images, None);
     }
 }
 

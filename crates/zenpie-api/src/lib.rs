@@ -886,6 +886,9 @@ pub struct RouterCandidateDto {
     /// Optional candidate description (preserved verbatim for external router plugins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional image-input capability flag (preserved verbatim for external router plugins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_images: Option<bool>,
     /// `"provider"` (default) or `"peer"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,

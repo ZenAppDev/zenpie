@@ -2132,6 +2132,7 @@ mod tests {
                         {
                             "id": "sonnet-default",
                             "description": "Routine feature work",
+                            "supports_images": false,
                             "plugin": "provider-std",
                             "provider": "openai",
                             "model": "gpt-4o",
@@ -2171,6 +2172,7 @@ mod tests {
             smart.candidates[0].description.as_deref(),
             Some("Routine feature work")
         );
+        assert_eq!(smart.candidates[0].supports_images, Some(false));
 
         let auto_gpt5 = cfg
             .router
@@ -2194,6 +2196,7 @@ mod tests {
             legacy_smart["candidates"][0]["description"],
             "Routine feature work"
         );
+        assert_eq!(legacy_smart["candidates"][0]["supports_images"], false);
         let legacy_auto = legacy_routes
             .iter()
             .find(|r| r["name"] == "gpt-5")

@@ -2123,6 +2123,7 @@ fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
                     .map(|c| RouterCandidateDto {
                         id: c.id.clone(),
                         description: c.description.clone(),
+                        supports_images: c.supports_images,
                         target: c.target.clone(),
                         plugin: c.plugin.clone(),
                         provider: c.provider.clone(),
@@ -2160,6 +2161,7 @@ fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                     .map(|c| RouteCandidateConfig {
                         id: c.id,
                         description: c.description,
+                        supports_images: c.supports_images,
                         target: c.target,
                         plugin: c.plugin,
                         provider: c.provider,
@@ -2726,6 +2728,7 @@ mod tests {
                         {
                             "id": "sonnet-default",
                             "description": "Routine development",
+                            "supports_images": false,
                             "plugin": "provider-std",
                             "provider": "anthropic",
                             "model": "claude-sonnet-4-5",
@@ -2765,7 +2768,12 @@ mod tests {
             roundtripped.routes[0].candidates[0].description.as_deref(),
             Some("Routine development")
         );
+        assert_eq!(
+            roundtripped.routes[0].candidates[0].supports_images,
+            Some(false)
+        );
         assert_eq!(roundtripped.routes[1].decision, None);
+        assert_eq!(roundtripped.routes[1].candidates[0].supports_images, None);
         assert_eq!(roundtripped.routes[1].candidates[0].id, None);
         assert_eq!(roundtripped.routes[1].candidates[0].description, None);
     }

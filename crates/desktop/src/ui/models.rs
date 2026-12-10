@@ -1431,6 +1431,7 @@ fn effective_router_config(
                 .map(|c| RouterCandidateDto {
                     id: c.id,
                     description: c.description,
+                    supports_images: c.supports_images,
                     target: Some(if c.is_peer { "peer" } else { "provider" }.into()),
                     plugin: (!c.is_peer && !c.plugin.is_empty()).then_some(c.plugin),
                     provider: (!c.is_peer && !c.provider.is_empty()).then_some(c.provider),
