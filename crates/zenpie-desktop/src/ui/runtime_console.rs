@@ -2,7 +2,7 @@
 //!
 //! 承载于顶栏右侧运行状态胶囊（`• 运行中 / • 故障转移 / • 未连接`），不是左侧顶级业务页签：
 //! - **顶部 86px `PageHead`**：左侧提供 `← 返回<原页面>`（支持 `⌘[` 秒回离开前现场）+ 全页唯一 `24px` 像素读数
-//!   + 网关地址 / 可用密钥 / 运行时长键值，右侧内置二级分段页签 **`[ 请求记录 | 运行日志 ]`**；
+//!   + 网关地址与运行时长两组键值，右侧内置二级分段页签 **`[ 请求记录 | 运行日志 ]`**；
 //! - **`请求记录` 二级页**：左侧就近聚合状态分段（`全部` / `故障转移` / `错误`）+ Agent 快筛 + `FilterInput`，
 //!   下方全宽虚拟化 `uniform_list` 展示请求时间、Agent 单色图标、目标模型/工具、跳数摘要与紧凑延迟；
 //!   点击任一请求行或从天体仪点击请求记录直达时，右侧滑出 468px `DetailDrawer` 呈现完整逐跳瀑布流、复制摘要，
@@ -117,16 +117,9 @@ impl Render for RuntimeConsoleView {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
 
-        let (active_tab, return_label, trace_count, endpoint, uptime, avail_keys, total_keys) = {
+        let (active_tab, return_label, trace_count, endpoint, uptime) = {
             let model = self.store.read(cx).model();
             let gw = model.gateway_status();
-            let (av, tot) = model
-                .keypools()
-                .iter()
-                .fold((0usize, 0usize), |(a, t), kp| {
-                    let (ka, kt) = model.pool_available_key_counts(kp);
-                    (a + ka, t + kt)
-                });
             (
                 model.runtime_console_tab(),
                 model.nav_return_label().unwrap_or("工作台").to_string(),
@@ -135,8 +128,6 @@ impl Render for RuntimeConsoleView {
                     .unwrap_or_else(|| "未连接".to_string()),
                 gw.map(|g| format_uptime(g.uptime_secs))
                     .unwrap_or_else(|| "—".to_string()),
-                av,
-                tot,
             )
         };
 
@@ -156,10 +147,7 @@ impl Render for RuntimeConsoleView {
         let head = PageHead::new(trace_count.to_string())
             .readout_unit("条实时请求记录")
             .kv(PageHeadKv::new("网关地址", endpoint))
-            .kv(PageHeadKv::new(
-                "可用密钥 / 运行时长",
-                format!("{avail_keys} / {total_keys} · {uptime}"),
-            ))
+            .kv(PageHeadKv::new("运行时长", uptime))
             .control(
                 ZpButton::new("rt-console-back")
                     .ghost()

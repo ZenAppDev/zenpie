@@ -11,8 +11,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     RenderOnce, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, Window, div, px, svg, uniform_list,
+    TestSupportExt as _, Window, div, svg, uniform_list,
 };
+use zenpie_api::TraceHop;
 
 use super::RuntimeConsoleView;
 use super::telemetry_deck::{render_telemetry_deck, summarize_trace_telemetry};
@@ -48,18 +49,106 @@ fn trace_matches_agent_filter(
     row_agent.eq_ignore_ascii_case(selected_agent_id)
 }
 
-fn format_trace_row_subtitle(row: &TraceRow) -> String {
-    let Some(ttft) = row.ttft_ms else {
-        return row.chain.clone();
-    };
-    let bare_ttft = format!("·{ttft}ms");
-    if row.chain.contains(&bare_ttft) {
-        row.chain
-            .replacen(&bare_ttft, &format!(" · 首字 {ttft}ms"), 1)
-    } else if row.chain.is_empty() {
-        format!("首字 {ttft}ms")
+/// 一跳的人话名称：远程节点带节点名，MCP 带工具名，其余用供应商或插件名。
+pub(super) fn hop_display_name(hop: &TraceHop) -> String {
+    match hop.target.as_str() {
+        "peer" => format!("远程节点 {}", hop.peer_id.as_deref().unwrap_or("未知")),
+        "mcp" => hop
+            .model
+            .as_deref()
+            .map_or_else(|| "MCP".to_string(), |m| format!("MCP {m}")),
+        _ => hop
+            .provider
+            .as_deref()
+            .or(hop.plugin.as_deref())
+            .unwrap_or(hop.target.as_str())
+            .to_string(),
+    }
+}
+
+/// 中文动词后接名称：名称以拉丁字母或数字开头时留一个半角空格，以中文开头时不留。
+fn cn_then(verb: &str, name: &str) -> String {
+    if name.starts_with(|ch: char| ch.is_ascii_alphanumeric()) {
+        format!("{verb} {name}")
     } else {
-        format!("{} · 首字 {ttft}ms", row.chain)
+        format!("{verb}{name}")
+    }
+}
+
+pub(super) fn hop_failed(hop: &TraceHop) -> bool {
+    hop.outcome != "ok" || hop.status.is_some_and(|s| s >= 400)
+}
+
+fn hop_failure_phrase(hop: &TraceHop) -> String {
+    let name = hop_display_name(hop);
+    match (hop.status, hop.outcome.as_str()) {
+        (Some(code), _) => format!("{name} 返回 {code}"),
+        (None, "blocked") => format!("{name} 被安全域策略拦截"),
+        (None, "skipped") => format!("{name} 不可用，已跳过"),
+        _ => format!("{name} 请求失败"),
+    }
+}
+
+/// 把一条请求记录翻译成一句原因和状态色：失败说清哪一跳返回了什么，
+/// 故障转移说清从哪一跳改到了哪一跳，正常请求只给出承接方。
+pub(super) fn trace_cause(row: &TraceRow) -> (String, StatusTone) {
+    let tone = DesktopModel::trace_final_status_tone(row);
+    let first_failed = row.hops.iter().find(|h| hop_failed(h));
+    let sentence = match tone {
+        StatusTone::Err => match first_failed {
+            Some(hop) if row.hops.len() == 1 => format!("{}，未重试", hop_failure_phrase(hop)),
+            Some(hop) => format!("{}，备用也未成功", hop_failure_phrase(hop)),
+            None => row
+                .error_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| format!("返回 HTTP {}", row.status), ToString::to_string),
+        },
+        StatusTone::Warn => {
+            let last_hop = row.hops.last();
+            let last = last_hop.map(hop_display_name);
+            match (first_failed, last) {
+                (Some(hop), Some(_)) if last_hop.is_some_and(|l| std::ptr::eq(l, hop)) => {
+                    format!("{}，最终仍返回成功", hop_failure_phrase(hop))
+                }
+                (Some(hop), Some(last)) => {
+                    format!("{}，{}", hop_failure_phrase(hop), cn_then("已改用", &last))
+                }
+                (None, Some(last)) if row.cross_zone_fallback => cn_then("已跨安全域改用", &last),
+                (None, Some(last)) => format!("经 {} 跳由 {last} 完成", row.hops.len()),
+                (_, None) => "已改用备用路线".to_string(),
+            }
+        }
+        StatusTone::Live | StatusTone::Neutral => row
+            .hops
+            .last()
+            .map_or_else(|| row.provider.clone(), hop_display_name),
+    };
+    (sentence, tone)
+}
+
+/// 详情抽屉顶部的结论句。具体哪一跳返回了什么写在链路里，这里不重复状态码和节点名。
+pub(super) fn trace_outcome_headline(row: &TraceRow) -> String {
+    match DesktopModel::trace_final_status_tone(row) {
+        StatusTone::Err if row.hops.len() > 1 => {
+            format!("请求失败，{} 条路线均未成功", row.hops.len())
+        }
+        StatusTone::Err if row.hops.len() == 1 => "请求失败，未重试".to_string(),
+        StatusTone::Err => "请求失败".to_string(),
+        StatusTone::Warn => row.hops.last().map_or_else(
+            || "已改用备用路线完成".to_string(),
+            |last| format!("{} 完成", cn_then("已改用", &hop_display_name(last))),
+        ),
+        StatusTone::Live | StatusTone::Neutral => "请求成功".to_string(),
+    }
+}
+
+/// 行尾固定状态位的文字：失败给 HTTP 码，故障转移和正常请求给结论词。
+pub(super) fn trace_status_label(row: &TraceRow, tone: StatusTone) -> String {
+    match tone {
+        StatusTone::Err => format!("HTTP {}", row.status),
+        StatusTone::Warn => "故障转移".to_string(),
+        StatusTone::Live | StatusTone::Neutral => "完成".to_string(),
     }
 }
 
@@ -80,13 +169,13 @@ impl RenderOnce for TraceRowView {
         let row = self.row;
         let agent_display = self.agent_display;
         let is_selected = self.is_selected;
-        let (dot_color, status_color) = match DesktopModel::trace_final_status_tone(&row) {
-            StatusTone::Err => (c.err, c.err_fg),
-            StatusTone::Warn => (c.warn, c.warn_fg),
-            StatusTone::Live => (c.live, c.live_fg),
-            StatusTone::Neutral => (c.ink_4, c.ink_3),
+        let (cause, tone) = trace_cause(&row);
+        let status_text = trace_status_label(&row, tone);
+        let (cause_color, status_color) = match tone {
+            StatusTone::Err => (c.err_fg, c.err_fg),
+            StatusTone::Warn => (c.warn_fg, c.warn_fg),
+            StatusTone::Live | StatusTone::Neutral => (c.ink_3, c.ink_3),
         };
-        let subtitle = format_trace_row_subtitle(&row);
         let bg = if is_selected { c.slab } else { c.bench };
         let req_click = row.request_id.clone();
         let store_click = self.store;
@@ -120,13 +209,6 @@ impl RenderOnce for TraceRowView {
                     .min_w_0()
                     .items_center()
                     .gap(tokens.spacing.md)
-                    .child(
-                        div()
-                            .size(px(6.0))
-                            .rounded(tokens.radius.full)
-                            .flex_shrink_0()
-                            .bg(dot_color),
-                    )
                     .child(
                         div()
                             .w(px_to_rems(68.0))
@@ -182,10 +264,10 @@ impl RenderOnce for TraceRowView {
                             .child(
                                 OverflowTooltipText::new(
                                     SharedString::from(format!("rt-trace-hops-{}", row.request_id)),
-                                    subtitle,
+                                    cause,
                                 )
                                 .role(tokens.typography.label)
-                                .color(c.ink_3)
+                                .color(cause_color)
                                 .w_full(),
                             ),
                     ),
@@ -197,10 +279,14 @@ impl RenderOnce for TraceRowView {
                     .gap(tokens.spacing.md)
                     .child(
                         div()
+                            .w(px_to_rems(72.0))
+                            .flex()
+                            .justify_end()
+                            .whitespace_nowrap()
                             .text_color(status_color)
-                            .zp_text(tokens.typography.mono, &fonts)
+                            .zp_text(tokens.typography.label, &fonts)
                             .zp_tabular_nums()
-                            .child(format!("HTTP {}", row.status)),
+                            .child(status_text),
                     )
                     .child(
                         div()
@@ -534,5 +620,86 @@ impl RuntimeConsoleView {
                         .child(drawer),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hop(provider: &str, status: Option<u16>, outcome: &str) -> TraceHop {
+        TraceHop {
+            target: "provider".into(),
+            provider: Some(provider.into()),
+            status,
+            outcome: outcome.into(),
+            ..TraceHop::default()
+        }
+    }
+
+    #[test]
+    fn single_failed_hop_names_the_hop_and_says_no_retry() {
+        let row = TraceRow {
+            status: 502,
+            hops: vec![hop("zenmux", Some(502), "failed")],
+            ..TraceRow::default()
+        };
+        let (text, tone) = trace_cause(&row);
+        assert_eq!(text, "zenmux 返回 502，未重试");
+        assert_eq!(tone, StatusTone::Err);
+        assert_eq!(trace_status_label(&row, tone), "HTTP 502");
+        assert_eq!(trace_outcome_headline(&row), "请求失败，未重试");
+    }
+
+    #[test]
+    fn fallback_names_failed_hop_and_replacement() {
+        let row = TraceRow {
+            status: 200,
+            hops: vec![
+                hop("anthropic", Some(429), "failed"),
+                TraceHop {
+                    target: "peer".into(),
+                    peer_id: Some("corp-gpu".into()),
+                    status: Some(200),
+                    outcome: "ok".into(),
+                    ..TraceHop::default()
+                },
+            ],
+            ..TraceRow::default()
+        };
+        let (text, tone) = trace_cause(&row);
+        assert_eq!(text, "anthropic 返回 429，已改用远程节点 corp-gpu");
+        assert_eq!(tone, StatusTone::Warn);
+        assert_eq!(trace_status_label(&row, tone), "故障转移");
+        assert_eq!(trace_outcome_headline(&row), "已改用远程节点 corp-gpu 完成");
+    }
+
+    #[test]
+    fn blocked_hop_without_status_says_policy_blocked() {
+        let row = TraceRow {
+            status: 403,
+            hops: vec![TraceHop {
+                target: "peer".into(),
+                peer_id: Some("lab".into()),
+                outcome: "blocked".into(),
+                ..TraceHop::default()
+            }],
+            ..TraceRow::default()
+        };
+        assert_eq!(trace_cause(&row).0, "远程节点 lab 被安全域策略拦截，未重试");
+    }
+
+    #[test]
+    fn success_shows_only_served_hop() {
+        let row = TraceRow {
+            status: 200,
+            ttft_ms: Some(320),
+            hops: vec![hop("openai", Some(200), "ok")],
+            ..TraceRow::default()
+        };
+        let (text, tone) = trace_cause(&row);
+        assert_eq!(text, "openai");
+        assert_eq!(trace_status_label(&row, tone), "完成");
+        assert_eq!(trace_outcome_headline(&row), "请求成功");
     }
 }

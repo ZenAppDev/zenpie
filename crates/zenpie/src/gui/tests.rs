@@ -147,7 +147,10 @@ fn parses_default_and_custom_story_specs() {
     );
     assert_eq!(custom[1].target, StoryTarget::CommandPalette);
     assert_eq!(custom[2].target, StoryTarget::SyncDiff);
-    assert_eq!(custom[3].target, StoryTarget::RuntimeConsole);
+    assert_eq!(
+        custom[3].target,
+        StoryTarget::RuntimeConsole { drawer: false }
+    );
 
     assert!(parse_story_spec(" , ").is_err());
     assert!(parse_story_spec("bogus:step").is_err());

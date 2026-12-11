@@ -28,8 +28,8 @@ pub(crate) enum StoryTarget {
     Workbench,
     Models { drawer: bool },
     Capabilities { drawer: bool },
-    Plugins { drawer: bool },
-    RuntimeConsole,
+    Plugins { drawer: bool, catalog: bool },
+    RuntimeConsole { drawer: bool },
     System(SystemSection),
     CommandPalette,
     SyncDiff,
@@ -80,8 +80,8 @@ pub(crate) struct SnapshotManifest {
 /// 解析逗号分隔的 `--story` 规格字符串。
 ///
 /// 每个步骤支持冒号组合修饰符与目标，例如：
-/// - `workbench` / `models` / `models:drawer` / `capabilities:drawer` / `plugins:drawer`
-/// - `console` / `cmdk` / `diff` / `system:network` / `system:sync` / `system:federation` / `system:updates`
+/// - `workbench` / `models` / `models:drawer` / `capabilities:drawer` / `plugins:drawer` / `plugins:catalog`
+/// - `console` / `console:drawer` / `cmdk` / `diff` / `system:network` / `system:sync` / `system:federation` / `system:updates`
 /// - 修饰符前缀：`light` / `dark`、`normal` / `worst`、`expanded` / `operational`
 pub(crate) fn parse_story_spec(raw: &str) -> Result<Vec<StoryStep>, String> {
     let mut steps = Vec::new();
@@ -90,6 +90,7 @@ pub(crate) fn parse_story_spec(raw: &str) -> Result<Vec<StoryStep>, String> {
         let mut demo_mode = None;
         let mut pose = None;
         let mut drawer_flag = false;
+        let mut catalog_flag = false;
         let mut system_section = None;
         let mut base_target: Option<&str> = None;
 
@@ -103,6 +104,7 @@ pub(crate) fn parse_story_spec(raw: &str) -> Result<Vec<StoryStep>, String> {
                 "expanded" => pose = Some(CameraPose::Expanded),
                 "operational" => pose = Some(CameraPose::Operational),
                 "drawer" => drawer_flag = true,
+                "catalog" => catalog_flag = true,
                 "network" => system_section = Some(SystemSection::Network),
                 "sync" => system_section = Some(SystemSection::Sync),
                 "federation" => system_section = Some(SystemSection::Federation),
@@ -138,8 +140,11 @@ pub(crate) fn parse_story_spec(raw: &str) -> Result<Vec<StoryStep>, String> {
             },
             "plugins" => StoryTarget::Plugins {
                 drawer: drawer_flag,
+                catalog: catalog_flag,
             },
-            "console" => StoryTarget::RuntimeConsole,
+            "console" => StoryTarget::RuntimeConsole {
+                drawer: drawer_flag,
+            },
             "cmdk" => StoryTarget::CommandPalette,
             "diff" => StoryTarget::SyncDiff,
             "system" => StoryTarget::System(system_section.unwrap_or(SystemSection::Network)),
@@ -250,25 +255,53 @@ fn apply_story_step(
                 }
             }
         }
-        StoryTarget::Plugins { drawer } => {
+        StoryTarget::Plugins { drawer, catalog } => {
             shell.update(cx, |s, cx| s.set_active_tab(NavTab::Plugins, cx));
             if drawer {
-                let first_plugin = store
-                    .read(cx)
-                    .model()
-                    .local_plugins()
-                    .installed
-                    .first()
-                    .map(|p| p.id.clone());
+                // 优先展示有待处理事项（可更新 / 待确认信任）的插件，验收时能看到抽屉顶部的待处理分区。
+                let first_plugin = {
+                    let installed = &store.read(cx).model().local_plugins().installed;
+                    installed
+                        .iter()
+                        .find(|p| {
+                            matches!(
+                                p.update,
+                                Some(zenpie_api::PluginUpdateStatus::UpdateAvailable { .. })
+                            ) || !p.pending_reasons.is_empty()
+                        })
+                        .or_else(|| installed.first())
+                        .map(|p| p.id.clone())
+                };
                 if let Some(pid) = first_plugin {
                     store.update(cx, |s, cx| s.click_plugin_row(&pid, cx));
                 }
             }
+            if catalog {
+                store.update(cx, |s, cx| s.open_plugin_catalog_drawer(cx));
+            }
         }
-        StoryTarget::RuntimeConsole => {
+        StoryTarget::RuntimeConsole { drawer } => {
             store.update(cx, |s, cx| {
                 s.open_runtime_console(RuntimeConsoleTab::Traces, None, cx);
             });
+            if drawer {
+                // 优先打开失败且经过远程节点的请求，验收时能看到原因句与「下一步」全部入口。
+                let target = {
+                    let rows = store.read(cx).model().trace_rows();
+                    rows.iter()
+                        .find(|r| r.status >= 400 && r.hops.iter().any(|h| h.target == "peer"))
+                        .or_else(|| rows.iter().find(|r| r.status >= 400))
+                        .or_else(|| rows.first())
+                        .map(|r| r.request_id.clone())
+                };
+                if let Some(id) = target {
+                    store.update(cx, |s, cx| {
+                        if s.model().expanded_trace_id() != Some(id.as_str()) {
+                            s.toggle_expanded_trace(&id, cx);
+                        }
+                    });
+                }
+            }
         }
         StoryTarget::System(section) => {
             store.update(cx, |s, cx| {

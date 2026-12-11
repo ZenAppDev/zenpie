@@ -9,8 +9,8 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Bounds, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Styled,
-    canvas, div, fill, point, px, relative, size,
+    App, Bounds, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled, canvas, div, fill, point, px, relative, size,
 };
 
 use crate::federation::TraceRow;
@@ -95,14 +95,11 @@ pub(crate) fn summarize_trace_telemetry(rows: &[TraceRow]) -> TraceTelemetrySumm
 
     let mut ttft_samples: Vec<u64> = Vec::with_capacity(rows.len());
     for row in rows {
-        let is_err = DesktopModel::trace_is_error(row);
-        let is_fallback = !is_err && DesktopModel::trace_triggered_fallback(row);
-        if is_err {
-            summary.error_count += 1;
-        } else if is_fallback {
-            summary.fallback_count += 1;
-        } else {
-            summary.success_count += 1;
+        // 与请求列表行尾的状态位同一口径：错误 / 故障转移 / 完成。
+        match DesktopModel::trace_final_status_tone(row) {
+            StatusTone::Err => summary.error_count += 1,
+            StatusTone::Warn => summary.fallback_count += 1,
+            StatusTone::Live | StatusTone::Neutral => summary.success_count += 1,
         }
         if row.translated {
             summary.translated_count += 1;
@@ -157,13 +154,7 @@ pub(crate) fn summarize_trace_telemetry(rows: &[TraceRow]) -> TraceTelemetrySumm
         .map(|row| {
             let val = row.ttft_ms.unwrap_or(row.total_ms).max(1) as f32;
             let height_ratio = (val / peak_ms as f32).clamp(0.18, 1.0);
-            let tone = if DesktopModel::trace_is_error(row) {
-                StatusTone::Err
-            } else if DesktopModel::trace_triggered_fallback(row) {
-                StatusTone::Warn
-            } else {
-                StatusTone::Neutral
-            };
+            let tone = DesktopModel::trace_final_status_tone(row);
             TraceImpulse { height_ratio, tone }
         })
         .collect();
@@ -198,37 +189,90 @@ pub(super) fn render_telemetry_deck(
         0.0
     };
 
-    let token_breakdown = if summary.total_reasoning > 0 {
-        format!(
-            "入 {} · 出 {} · 思 {}",
-            format_compact_tokens(summary.total_input),
-            format_compact_tokens(summary.total_generated),
-            format_compact_tokens(summary.total_reasoning)
-        )
-    } else {
-        format!(
-            "入 {} · 出 {}",
-            format_compact_tokens(summary.total_input),
-            format_compact_tokens(summary.total_generated)
-        )
+    let mut token_parts = vec![
+        ("输入", format_compact_tokens(summary.total_input)),
+        ("输出", format_compact_tokens(summary.total_generated)),
+    ];
+    if summary.total_reasoning > 0 {
+        token_parts.push(("推理", format_compact_tokens(summary.total_reasoning)));
+    }
+    let kv_group = |parts: Vec<(&'static str, String, Hsla)>| {
+        h_flex()
+            .items_baseline()
+            .gap(tokens.spacing.md)
+            .children(parts.into_iter().map(|(key, value, color)| {
+                h_flex()
+                    .items_baseline()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child(key),
+                    )
+                    .child(
+                        div()
+                            .text_color(color)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .zp_tabular_nums()
+                            .child(value),
+                    )
+            }))
     };
+    let token_breakdown = kv_group(
+        token_parts
+            .into_iter()
+            .map(|(k, v)| (k, v, c.ink_2))
+            .collect(),
+    );
 
     let cache_pct_str = summary
         .cache_hit_ratio
         .map_or_else(|| "—".to_string(), |r| format!("{:.1}%", r * 100.0));
-    let cache_sub = format!(
-        "读 {} · 写 {}",
-        format_compact_tokens(summary.total_cache_read),
-        format_compact_tokens(summary.total_cache_write)
-    );
+    let cache_sub = kv_group(vec![
+        (
+            "读取",
+            format_compact_tokens(summary.total_cache_read),
+            c.ink_2,
+        ),
+        (
+            "写入",
+            format_compact_tokens(summary.total_cache_write),
+            c.ink_2,
+        ),
+    ]);
 
     let p50_str = summary
         .p50_ttft_ms
         .map_or_else(|| "—".to_string(), |ms| compact_latency_ms(ms as u32));
-    let p95_str = summary.p95_ttft_ms.map_or_else(
-        || "P95 —".to_string(),
-        |ms| format!("P95 {}", compact_latency_ms(ms as u32)),
-    );
+    let p95_sub = kv_group(vec![(
+        "P95",
+        summary
+            .p95_ttft_ms
+            .map_or_else(|| "—".to_string(), |ms| compact_latency_ms(ms as u32)),
+        c.ink_2,
+    )]);
+    let outcome_counts = kv_group(vec![
+        ("完成", summary.success_count.to_string(), c.ink_2),
+        (
+            "故障转移",
+            summary.fallback_count.to_string(),
+            if summary.fallback_count > 0 {
+                c.warn_fg
+            } else {
+                c.ink_2
+            },
+        ),
+        (
+            "错误",
+            summary.error_count.to_string(),
+            if summary.error_count > 0 {
+                c.err_fg
+            } else {
+                c.ink_2
+            },
+        ),
+    ]);
 
     let health_pct_str = summary
         .success_ratio
@@ -373,14 +417,7 @@ pub(super) fn render_telemetry_deck(
                                     el.child(div().h_full().w(relative(gen_share)).bg(c.ink))
                                 }),
                         )
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .truncate()
-                                .child(token_breakdown),
-                        ),
+                        .child(token_breakdown),
                 ),
         )
         // Col 2: Cache 命中率
@@ -406,13 +443,7 @@ pub(super) fn render_telemetry_deck(
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child("CACHE 命中率"),
                         )
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(cache_sub),
-                        ),
+                        .child(cache_sub),
                 )
                 .child(
                     div()
@@ -455,13 +486,7 @@ pub(super) fn render_telemetry_deck(
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child("首字延迟 P50"),
                         )
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(p95_str),
-                        ),
+                        .child(p95_sub),
                 )
                 .child(
                     div()
@@ -474,21 +499,7 @@ pub(super) fn render_telemetry_deck(
                         .zp_tabular_nums()
                         .child(p50_str),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.sm)
-                        .child(impulse_canvas)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("转换 {}", summary.translated_count)),
-                        ),
-                ),
+                .child(impulse_canvas),
         )
         // Col 4: 路由健康
         .child(
@@ -526,41 +537,7 @@ pub(super) fn render_telemetry_deck(
                         .zp_tabular_nums()
                         .child(health_pct_str),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(tokens.spacing.sm)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("直达 {}", summary.success_count)),
-                        )
-                        .child(
-                            div()
-                                .text_color(if summary.fallback_count > 0 {
-                                    c.warn_fg
-                                } else {
-                                    c.ink_3
-                                })
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("切换 {}", summary.fallback_count)),
-                        )
-                        .child(
-                            div()
-                                .text_color(if summary.error_count > 0 {
-                                    c.err_fg
-                                } else {
-                                    c.ink_3
-                                })
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("异常 {}", summary.error_count)),
-                        ),
-                ),
+                .child(outcome_counts),
         )
 }
 

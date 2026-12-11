@@ -317,17 +317,14 @@ impl DesktopModel {
 
     // ---------------------------------------------------------------- 请求记录抽屉与过滤
 
-    /// 判断一条追踪记录是否属于「异常」分类（HTTP >= 400、存在错误摘要或含失败/拦截跳）。
+    /// 判断一条追踪记录是否最终失败（返回给调用方的不是 2xx，或带错误摘要）。
+    /// 中途有跳失败但最终由备用路线完成的请求不算失败，归入故障转移。
     pub fn trace_is_error(row: &TraceRow) -> bool {
-        row.status >= 400
+        !(200..300).contains(&row.status)
             || row
                 .error_summary
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty())
-            || row.hops.iter().any(|h| {
-                matches!(h.outcome.as_str(), "failed" | "blocked")
-                    || h.status.is_some_and(|code| code >= 400)
-            })
     }
 
     /// 判断一条追踪记录是否属于「触发备用」分类（多跳故障转移或跨安全域回退）。
@@ -336,18 +333,17 @@ impl DesktopModel {
     }
 
     /// 判定单条追踪记录的最终展示状态色调（遵循 `The Status-Only Color Rule`）：
-    /// - 最终非 2xx 或存在错误摘要 → `StatusTone::Err`（红）
-    /// - 最终 `HTTP 2xx` 但经备用跳/重试/跨安全域回退恢复 → `StatusTone::Warn`（琥珀）
-    /// - 历史正常 `HTTP 2xx` 请求 → `StatusTone::Neutral`（中性圆点，不滥用绿色噪声）
+    /// - 最终失败 → `StatusTone::Err`（红）
+    /// - 最终成功，但经备用跳、失败重试或跨安全域回退 → `StatusTone::Warn`（琥珀）
+    /// - 正常成功 → `StatusTone::Neutral`（不滥用绿色噪声）
     pub fn trace_final_status_tone(row: &TraceRow) -> StatusTone {
-        let final_failed = !(200..300).contains(&row.status)
-            || row
-                .error_summary
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
-        if final_failed {
+        let hop_failed = row.hops.iter().any(|h| {
+            matches!(h.outcome.as_str(), "failed" | "blocked")
+                || h.status.is_some_and(|code| code >= 400)
+        });
+        if Self::trace_is_error(row) {
             StatusTone::Err
-        } else if Self::trace_triggered_fallback(row) || Self::trace_is_error(row) {
+        } else if Self::trace_triggered_fallback(row) || hop_failed {
             StatusTone::Warn
         } else {
             StatusTone::Neutral
