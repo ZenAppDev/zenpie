@@ -891,10 +891,13 @@ fn update_macos_info_plist(exe: &Path, version: &str) -> io::Result<()> {
         return Ok(());
     }
     let text = fs::read_to_string(&plist_path)?;
+    let bundle_version = super::SemVer::parse(version)
+        .map(|v| v.macos_bundle_version())
+        .unwrap_or_else(|| version.to_string());
     let updated = replace_plist_key(
         &replace_plist_key(&text, "CFBundleShortVersionString", version),
         "CFBundleVersion",
-        version,
+        &bundle_version,
     );
     if updated != text {
         crate::atomic_write(&plist_path, updated.as_bytes())?;

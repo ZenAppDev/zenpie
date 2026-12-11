@@ -291,6 +291,7 @@ fn populated_live_matrix() -> LiveMatrix {
             checksum_url: "https://zenappdev.com/releases/v0.0.3.sha256".into(),
             notes_url: None,
             is_zip: true,
+            is_prerelease: false,
         }),
         topbar_hint: None,
         auto_disabled: false,

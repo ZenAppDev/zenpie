@@ -32,25 +32,44 @@ fn target_spec_supports_macos_windows_and_skips_linux_native() {
 
 #[test]
 fn semver_parsing_and_ordering() {
+    let v012 = SemVer::parse("v0.1.2").expect("v0.1.2");
     assert_eq!(
-        SemVer::parse("v0.1.2"),
-        Some(SemVer {
+        v012,
+        SemVer {
             major: 0,
             minor: 1,
-            patch: 2
-        })
+            patch: 2,
+            prerelease: vec![],
+        }
     );
-    assert_eq!(
-        SemVer::parse("0.1.10"),
-        Some(SemVer {
-            major: 0,
-            minor: 1,
-            patch: 10
-        })
-    );
+    assert!(!v012.is_prerelease());
+    assert_eq!(v012.to_string(), "0.1.2");
+    assert_eq!(v012.macos_bundle_version(), "0.1.2");
+
+    let rc1 = SemVer::parse("v0.1.0-rc.1").expect("rc.1");
+    let rc2 = SemVer::parse("0.1.0-rc.2").expect("rc.2");
+    let rc10 = SemVer::parse("0.1.0-rc.10").expect("rc.10");
+    let stable = SemVer::parse("0.1.0").expect("0.1.0");
+    assert!(rc1.is_prerelease());
+    assert_eq!(rc1.to_string(), "0.1.0-rc.1");
+    assert_eq!(rc1.macos_bundle_version(), "0.1.0.1");
+    assert_eq!(rc10.macos_bundle_version(), "0.1.0.10");
+    assert!(rc1 < rc2);
+    assert!(rc2 < rc10, "数字预发布段必须按数值比较而非字典序");
+    assert!(rc10 < stable, "正式版必须大于同基线任何预发布版");
     assert!(SemVer::parse("0.1.10") > SemVer::parse("0.1.2"));
-    assert_eq!(SemVer::parse("0.1.0-rc.1"), None);
-    assert_eq!(SemVer::parse("0.1"), None);
+
+    for bad in [
+        "0.1",
+        "01.0.0",
+        "0.1.0-",
+        "0.1.0-rc.01",
+        "0.1.0-rc.",
+        "0.1.0+build.1",
+        "0.1.0-rc..1",
+    ] {
+        assert_eq!(SemVer::parse(bad), None, "must reject {bad}");
+    }
 }
 
 #[test]
@@ -582,20 +601,18 @@ fn make_release_json(
 }
 
 #[tokio::test]
-async fn releases_latest_404_falls_back_to_list_and_picks_v002_skipping_draft() {
+async fn stable_channel_is_default_for_0x_and_ignores_prereleases() {
+    let asset_002_rc1 = "zenpie-v0.0.2-rc.1-x86_64-pc-windows-msvc.zip";
     let asset_002 = "zenpie-v0.0.2-x86_64-pc-windows-msvc.zip";
-    let asset_010 = "zenpie-v0.1.0-x86_64-pc-windows-msvc.zip";
-    let asset_001 = "zenpie-v0.0.1-x86_64-pc-windows-msvc.zip";
-    let (base, _) = spawn_mock_http_server(move |path, _| {
+    let (base, hits) = spawn_mock_http_server(move |path, _| {
+        let dl_base = "http://downloads.local/ZenAppDev/zenpie";
         if path.ends_with("/releases/latest") {
             return (404, None, r#"{"message":"Not Found"}"#.into());
         }
         if path.ends_with("/releases?per_page=20") {
-            let dl_base = "http://downloads.local/ZenAppDev/zenpie";
             let payload = serde_json::json!([
-                make_release_json(dl_base, "v0.1.0", true, true, asset_010),
-                make_release_json(dl_base, "v0.0.3-rc.1", false, true, asset_002),
-                make_release_json(dl_base, "v0.0.1", false, true, asset_001),
+                make_release_json(dl_base, "v0.1.0", true, true, asset_002),
+                make_release_json(dl_base, "v0.0.2-rc.1", false, true, asset_002_rc1),
                 make_release_json(dl_base, "v0.0.2", false, true, asset_002),
             ]);
             return (200, None, payload.to_string());
@@ -605,39 +622,52 @@ async fn releases_latest_404_falls_back_to_list_and_picks_v002_skipping_draft() 
     .await;
 
     let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
-    assert!(cfg.include_prereleases, "0.x 默认开启预发布探测");
+    assert_eq!(
+        cfg.channel,
+        UpdateChannel::Stable,
+        "0.x 默认必须走稳定版通道"
+    );
     cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
     cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
     cfg.os = "windows".into();
     cfg.arch = "x86_64".into();
     cfg.allow_http_for_tests = true;
 
-    let offer = check_latest(&direct_ota_client(), &cfg)
+    let client = direct_ota_client();
+    assert_eq!(
+        check_latest(&client, &cfg).await.expect("stable check ok"),
+        None,
+        "Stable 通道在无正式 Latest 时绝不回退拉取预发布"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    cfg.channel = UpdateChannel::Prerelease;
+    let offer = check_latest(&client, &cfg)
         .await
-        .expect("check ok")
-        .expect("must detect v0.0.2");
+        .expect("prerelease check ok")
+        .expect("must detect highest non-draft release");
     assert_eq!(offer.version, "0.0.2");
-    assert_eq!(offer.tag, "v0.0.2");
-    assert_eq!(offer.asset_name, asset_002);
+    assert!(offer.is_prerelease);
 }
 
 #[tokio::test]
-async fn releases_latest_equal_to_current_falls_back_to_prerelease_list_for_0x() {
-    let asset_001 = "zenpie-v0.0.1-x86_64-pc-windows-msvc.zip";
-    let asset_002 = "zenpie-v0.0.2-x86_64-pc-windows-msvc.zip";
+async fn prerelease_channel_tracks_rc_progression_and_graduates_to_stable() {
+    let asset_rc1 = "zenpie-v0.0.4-rc.1-x86_64-pc-windows-msvc.zip";
+    let asset_rc2 = "zenpie-v0.0.4-rc.2-x86_64-pc-windows-msvc.zip";
+    let asset_004 = "zenpie-v0.0.4-x86_64-pc-windows-msvc.zip";
     let (base, _) = spawn_mock_http_server(move |path, _| {
         let dl_base = "http://downloads.local/ZenAppDev/zenpie";
         if path.ends_with("/releases/latest") {
             return (
                 200,
                 None,
-                make_release_json(dl_base, "v0.0.1", false, false, asset_001).to_string(),
+                make_release_json(dl_base, "v0.0.4", false, false, asset_004).to_string(),
             );
         }
         if path.ends_with("/releases?per_page=20") {
             let payload = serde_json::json!([
-                make_release_json(dl_base, "v0.0.2", false, true, asset_002),
-                make_release_json(dl_base, "v0.0.1", false, false, asset_001),
+                make_release_json(dl_base, "v0.0.4-rc.2", false, true, asset_rc2),
+                make_release_json(dl_base, "v0.0.4-rc.1", false, true, asset_rc1),
             ]);
             return (200, None, payload.to_string());
         }
@@ -645,31 +675,57 @@ async fn releases_latest_equal_to_current_falls_back_to_prerelease_list_for_0x()
     })
     .await;
 
-    let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
-    cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
-    cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
-    cfg.os = "windows".into();
-    cfg.arch = "x86_64".into();
-    cfg.allow_http_for_tests = true;
+    let client = direct_ota_client();
+    // 1. 当前在 0.0.4-rc.1 且开启 Prerelease 通道 → 升级到 0.0.4-rc.2
+    let mut cfg_rc = OtaConfig::official(AssetFamily::Zenpie, "0.0.4-rc.1")
+        .with_channel(UpdateChannel::Prerelease);
+    cfg_rc.api_base = format!("{base}/repos/ZenAppDev/zenpie");
+    cfg_rc.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
+    cfg_rc.os = "windows".into();
+    cfg_rc.arch = "x86_64".into();
+    cfg_rc.allow_http_for_tests = true;
 
-    let offer = check_latest(&direct_ota_client(), &cfg)
+    let offer_rc2 = check_latest(&client, &cfg_rc)
         .await
-        .expect("check ok")
-        .expect("must fall back and pick v0.0.2");
-    assert_eq!(offer.version, "0.0.2");
+        .expect("rc check ok")
+        .expect("must detect 0.0.4-rc.2");
+    assert_eq!(offer_rc2.version, "0.0.4-rc.2");
+    assert_eq!(offer_rc2.tag, "v0.0.4-rc.2");
+    assert!(offer_rc2.is_prerelease);
+
+    // 2. 当前在 0.0.4-rc.1 但切回 Stable 通道 → 跳过 rc.2，直接平滑升到正式版 0.0.4
+    let mut cfg_stable =
+        OtaConfig::official(AssetFamily::Zenpie, "0.0.4-rc.1").with_channel(UpdateChannel::Stable);
+    cfg_stable.api_base = format!("{base}/repos/ZenAppDev/zenpie");
+    cfg_stable.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
+    cfg_stable.os = "windows".into();
+    cfg_stable.arch = "x86_64".into();
+    cfg_stable.allow_http_for_tests = true;
+
+    let offer_stable = check_latest(&client, &cfg_stable)
+        .await
+        .expect("stable check ok")
+        .expect("rc.1 must graduate to formal 0.0.4");
+    assert_eq!(offer_stable.version, "0.0.4");
+    assert!(!offer_stable.is_prerelease);
 }
 
 #[tokio::test]
 async fn stable_1x_ignores_prereleases_by_default_and_honors_opt_in() {
-    let asset_101 = "zenpie-v1.0.1-x86_64-pc-windows-msvc.zip";
+    let asset_101_rc1 = "zenpie-v1.0.1-rc.1-x86_64-pc-windows-msvc.zip";
     let (base, _) = spawn_mock_http_server(move |path, _| {
         if path.ends_with("/releases/latest") {
             return (404, None, r#"{"message":"Not Found"}"#.into());
         }
         if path.ends_with("/releases?per_page=20") {
             let dl_base = "http://downloads.local/ZenAppDev/zenpie";
-            let payload =
-                serde_json::json!([make_release_json(dl_base, "v1.0.1", false, true, asset_101)]);
+            let payload = serde_json::json!([make_release_json(
+                dl_base,
+                "v1.0.1-rc.1",
+                false,
+                true,
+                asset_101_rc1
+            )]);
             return (200, None, payload.to_string());
         }
         (404, None, "{}".into())
@@ -677,7 +733,7 @@ async fn stable_1x_ignores_prereleases_by_default_and_honors_opt_in() {
     .await;
 
     let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "1.0.0");
-    assert!(!cfg.include_prereleases, "1.0+ 默认忽略预发布");
+    assert_eq!(cfg.channel, UpdateChannel::Stable, "1.0+ 默认忽略预发布");
     cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
     cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
     cfg.os = "windows".into();
@@ -691,29 +747,43 @@ async fn stable_1x_ignores_prereleases_by_default_and_honors_opt_in() {
         "1.0.0 默认不得接收 prerelease"
     );
 
-    cfg.include_prereleases = true;
+    cfg.channel = UpdateChannel::Prerelease;
     let opted = check_latest(&client, &cfg)
         .await
         .expect("opt-in ok")
-        .expect("opt-in must see v1.0.1");
-    assert_eq!(opted.version, "1.0.1");
+        .expect("opt-in must see v1.0.1-rc.1");
+    assert_eq!(opted.version, "1.0.1-rc.1");
+    assert!(opted.is_prerelease);
 }
 
 #[tokio::test]
-async fn cached_check_respects_ttl_and_revalidates_with_etag() {
-    let asset_002 = "zenpie-v0.0.2-x86_64-pc-windows-msvc.zip";
+async fn cached_check_respects_ttl_etag_and_channel_isolation() {
+    let asset_002_rc1 = "zenpie-v0.0.2-rc.1-x86_64-pc-windows-msvc.zip";
+    let asset_001 = "zenpie-v0.0.1-x86_64-pc-windows-msvc.zip";
     let (base, hits) = spawn_mock_http_server(move |path, if_none_match| {
+        let dl_base = "http://downloads.local/ZenAppDev/zenpie";
         if path.ends_with("/releases/latest") {
-            return (404, None, r#"{"message":"Not Found"}"#.into());
+            if if_none_match == Some("\"etag-stable\"") {
+                return (304, Some("\"etag-stable\""), String::new());
+            }
+            return (
+                200,
+                Some("\"etag-stable\""),
+                make_release_json(dl_base, "v0.0.1", false, false, asset_001).to_string(),
+            );
         }
         if path.ends_with("/releases?per_page=20") {
-            if if_none_match == Some("\"etag-v002\"") {
-                return (304, Some("\"etag-v002\""), String::new());
+            if if_none_match == Some("\"etag-pre\"") {
+                return (304, Some("\"etag-pre\""), String::new());
             }
-            let dl_base = "http://downloads.local/ZenAppDev/zenpie";
-            let payload =
-                serde_json::json!([make_release_json(dl_base, "v0.0.2", false, true, asset_002)]);
-            return (200, Some("\"etag-v002\""), payload.to_string());
+            let payload = serde_json::json!([make_release_json(
+                dl_base,
+                "v0.0.2-rc.1",
+                false,
+                true,
+                asset_002_rc1
+            )]);
+            return (200, Some("\"etag-pre\""), payload.to_string());
         }
         (404, None, "{}".into())
     })
@@ -730,30 +800,49 @@ async fn cached_check_respects_ttl_and_revalidates_with_etag() {
     cfg.allow_http_for_tests = true;
 
     let client = direct_ota_client();
+    // 1. Stable 通道：仅看到 v0.0.1，无更新，命中缓存后不再发网络请求
+    assert_eq!(
+        check_latest_cached(&client, &cfg, &cache_path, false)
+            .await
+            .expect("stable check"),
+        None
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        check_latest_cached(&client, &cfg, &cache_path, false)
+            .await
+            .expect("stable cached"),
+        None
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 2. 切换至 Prerelease 通道：即使在 TTL 内也必须绕过旧 Stable 缓存并拉取列表
+    cfg.channel = UpdateChannel::Prerelease;
     let offer = check_latest_cached(&client, &cfg, &cache_path, false)
         .await
-        .expect("cached check")
-        .expect("must detect v0.0.2");
-    assert_eq!(offer.version, "0.0.2");
-    let hits_after_first = hits.load(Ordering::SeqCst);
-    assert_eq!(hits_after_first, 2);
+        .expect("prerelease check")
+        .expect("must detect v0.0.2-rc.1");
+    assert_eq!(offer.version, "0.0.2-rc.1");
+    assert!(offer.is_prerelease);
+    let hits_after_pre = hits.load(Ordering::SeqCst);
+    assert_eq!(hits_after_pre, 2);
 
     let saved: OtaLatestCache = crate::load_cache_json(&cache_path).expect("cache written");
     assert_eq!(saved.schema_version, OTA_CACHE_SCHEMA_VERSION);
+    assert_eq!(saved.channel, UpdateChannel::Prerelease);
     assert!(saved.is_list);
-    assert!(!saved.not_found);
 
     let cached_again = check_latest_cached(&client, &cfg, &cache_path, false)
         .await
         .expect("fresh hit")
         .expect("offer from cache");
-    assert_eq!(cached_again.version, "0.0.2");
-    assert_eq!(hits.load(Ordering::SeqCst), hits_after_first);
+    assert_eq!(cached_again.version, "0.0.2-rc.1");
+    assert_eq!(hits.load(Ordering::SeqCst), hits_after_pre);
 
     let revalidated = check_latest_cached(&client, &cfg, &cache_path, true)
         .await
         .expect("304 revalidate")
         .expect("offer after 304");
-    assert_eq!(revalidated.version, "0.0.2");
-    assert_eq!(hits.load(Ordering::SeqCst), hits_after_first + 2);
+    assert_eq!(revalidated.version, "0.0.2-rc.1");
+    assert_eq!(hits.load(Ordering::SeqCst), hits_after_pre + 1);
 }

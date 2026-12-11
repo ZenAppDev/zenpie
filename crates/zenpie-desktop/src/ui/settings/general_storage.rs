@@ -3,7 +3,7 @@
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::WebSearchMode;
-use zenpie_x::ota::{ReleaseOffer, UpdateState};
+use zenpie_x::ota::{ReleaseOffer, UpdateChannel, UpdateState};
 
 use super::{
     ZENPIE_HOMEPAGE_URL, open_external_url, truncating_mono_chip, web_search_index_to_mode,
@@ -598,6 +598,33 @@ impl ShellView {
                 .gap(16.0)
                 .children(|ui| {
                     ui.column().w_fill().gap(2.0).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, "接收预发布测试版");
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "开启后可提前体验候选测试版（-rc）；关闭后将在下个正式版自动切回稳定版",
+                        );
+                    });
+                    let mut receive_prereleases = prefs.channel.allows_prereleases();
+                    if ui.switch(&mut receive_prereleases, "").changed() {
+                        prefs.channel = if receive_prereleases {
+                            UpdateChannel::Prerelease
+                        } else {
+                            UpdateChannel::Stable
+                        };
+                        prefs_changed = true;
+                    }
+                });
+
+            hairline_h(ui, &p);
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .gap(16.0)
+                .children(|ui| {
+                    ui.column().w_fill().gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "自动更新常规插件");
                         label(
                             ui,
@@ -629,12 +656,12 @@ impl ShellView {
 
                 match &ota_state {
                     UpdateState::Available(offer) => {
-                        if ui
-                            .button(format!("立即下载 v{}", offer.version))
-                            .primary()
-                            .small()
-                            .clicked()
-                        {
+                        let btn_text = if offer.is_prerelease {
+                            format!("立即下载 v{}（预发布）", offer.version)
+                        } else {
+                            format!("立即下载 v{}", offer.version)
+                        };
+                        if ui.button(btn_text).primary().small().clicked() {
                             download_offer = Some(offer.clone());
                         }
                     }

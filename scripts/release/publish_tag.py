@@ -29,14 +29,14 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from releaselib import ReleaseError, git  # noqa: E402
 
-TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?$")
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 
 
 def validate_tag(tag: str) -> str:
     if not TAG_RE.fullmatch(tag):
-        raise ReleaseError(f"标签 {tag!r} 不符合严格的 vMAJOR.MINOR.PATCH 格式")
+        raise ReleaseError(f"标签 {tag!r} 不符合严格的 vMAJOR.MINOR.PATCH 或 vMAJOR.MINOR.PATCH-rc.N 格式")
     return tag
 
 
@@ -153,9 +153,22 @@ def self_test() -> None:
             assert sha in str(e) and other_sha in str(e), e
         assert git(["rev-parse", "refs/tags/v0.1.0"], cwd=bare) == tag_oid
 
-        # 4. 非法 tag / 非提交 SHA 校验
-        case("非法标签格式与非提交 SHA 被拦截")
-        for bad_tag in ("0.1.0", "v01.0.0", "v0.1.0-rc.1", "v0.1.0\n", "release-1"):
+        # 4. 合法 -rc.N 标签通过；非法 tag / 非提交 SHA 被拦截
+        case("支持 vX.Y.Z-rc.N 标签，同时拦截其他非法标签与非提交 SHA")
+        res_rc = publish_tag(work, "v0.1.0-rc.1", sha, title="ZenPie v0.1.0-rc.1")
+        assert res_rc == {"status": "created", "tag": "v0.1.0-rc.1", "sha": sha}, res_rc
+        assert git(["rev-list", "-n", "1", "refs/tags/v0.1.0-rc.1"], cwd=bare) == sha
+        for bad_tag in (
+            "0.1.0",
+            "0.1.0-rc.1",
+            "v01.0.0",
+            "v0.1.0-rc.0",
+            "v0.1.0-rc.01",
+            "v0.1.0-alpha.1",
+            "v0.1.0-beta.1",
+            "v0.1.0\n",
+            "release-1",
+        ):
             try:
                 publish_tag(work, bad_tag, sha)
                 raise AssertionError(f"非法标签 {bad_tag!r} 必须失败")
