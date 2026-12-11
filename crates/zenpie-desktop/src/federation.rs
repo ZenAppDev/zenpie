@@ -13,6 +13,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod uri;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
@@ -343,6 +345,21 @@ impl DesktopNodeStore {
             }
         }
         Ok(())
+    }
+
+    /// 新增或按 `id` 原地更新一条远程节点记录并安全落盘（ADR-0005）。
+    pub fn upsert(
+        &self,
+        record: DesktopNodeRecord,
+    ) -> Result<Vec<DesktopNodeRecord>, FederationError> {
+        let mut list = self.load()?;
+        if let Some(existing) = list.iter_mut().find(|r| r.id == record.id) {
+            *existing = record;
+        } else {
+            list.push(record);
+        }
+        self.save(&list)?;
+        Ok(list)
     }
 }
 

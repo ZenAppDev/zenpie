@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use zenpie_api::{AddPeerRequest, NewKeyRequest, RefreshProviderModelsRequest, UpdatePeerRequest};
+use zenpie_api::{
+    AddPeerRequest, NetworkZone, NewKeyRequest, RefreshProviderModelsRequest, UpdatePeerRequest,
+};
 
 use super::models::{save_builtin_mcp_assignments, snapshot};
 use super::types::{Command, IssuedKeyBanner, Update};
@@ -393,6 +395,97 @@ impl SessionState {
         }
     }
 
+    pub(super) async fn cmd_load_plugin_sources(&self, tx: &UnboundedSender<Update>) {
+        match self.plugins.sources().await {
+            Ok(sources) => {
+                let _ = tx.send(Update::PluginSources(sources));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_add_plugin_source(
+        &self,
+        id: String,
+        repository: String,
+        index_url: Option<String>,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match self
+            .plugins
+            .add_source(&id, &repository, index_url.as_deref())
+            .await
+        {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已添加插件订阅源 {id}")));
+                if let Ok(sources) = self.plugins.sources().await {
+                    let _ = tx.send(Update::PluginSources(sources));
+                }
+                spawn_catalog_sync(self.plugins.clone(), tx.clone(), true, false);
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_remove_plugin_source(&self, id: String, tx: &UnboundedSender<Update>) {
+        match self.plugins.remove_source(&id).await {
+            Ok(()) => {
+                let _ = tx.send(Update::Notice(format!("已移除插件订阅源 {id}")));
+                if let Ok(sources) = self.plugins.sources().await {
+                    let _ = tx.send(Update::PluginSources(sources));
+                }
+                push_plugins_local(&self.plugins, false, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_preview_install_plugin_repo(
+        &self,
+        repository: String,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match self.plugins.preview_install_repo(&repository).await {
+            Ok(dialog) => {
+                let _ = tx.send(Update::Approval(dialog));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_batch_safe_update_plugins(&self, tx: &UnboundedSender<Update>) {
+        match self.plugins.batch_update_unchanged().await {
+            Ok(outcome) => {
+                let applied = outcome.applied.len();
+                let needs_review = outcome.needs_individual_review.len();
+                let msg = match (applied, needs_review) {
+                    (0, 0) => "当前没有可用的安全插件更新".to_string(),
+                    (a, 0) => format!("已安全更新 {a} 个无权限变更插件"),
+                    (0, r) => format!("有 {r} 个插件涉及权限或架构变更，请逐项确认"),
+                    (a, r) => {
+                        format!("已安全更新 {a} 个插件；另有 {r} 个涉及权限变更，请逐项确认")
+                    }
+                };
+                if let Some(first_review) = outcome.needs_individual_review.into_iter().next() {
+                    let _ = tx.send(Update::Approval(first_review));
+                }
+                let _ = tx.send(Update::Notice(msg));
+                self.refresh_after_plugin_mutation(tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
     pub(super) async fn cmd_plugin_action(
         &self,
         request: Box<PluginDrawerRequest>,
@@ -493,6 +586,170 @@ impl SessionState {
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_pair_remote_uri(
+        &mut self,
+        raw_uri: String,
+        tx: &UnboundedSender<Update>,
+    ) {
+        let parsed = match crate::federation::uri::parse_pairing_uri(&raw_uri) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+                return;
+            }
+        };
+
+        let mut zone = parsed.zone;
+        let mut inference_url = parsed.inference_url.clone();
+        let mut api_key = parsed.api_key.clone();
+
+        // 若配对串含管理密钥：先直连 /api/v1/status 校验连通并写入本机 NodeStore（ADR-0005 钥匙串隔离），
+        // 若未附带推理调用密钥，自动签发一把本机转发专用调用密钥，随后接入本机远程节点列表。
+        if let Some(ref adm_key) = parsed.admin_key {
+            let remote_client =
+                match zenpie_client::AdminClient::new(parsed.admin_url.clone(), adm_key.clone()) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("初始化远程管理客户端失败：{e}")));
+                        return;
+                    }
+                };
+            match tokio::time::timeout(Duration::from_secs(6), remote_client.status()).await {
+                Ok(Ok(status)) => {
+                    if status.zone != NetworkZone::Local {
+                        zone = status.zone;
+                    }
+                    let reachable = crate::federation::uri::resolve_reachable_inference_url(
+                        &parsed.admin_url,
+                        &status.inference_addr,
+                    );
+                    if !reachable.is_empty() {
+                        inference_url = reachable;
+                    }
+                }
+                Ok(Err(e)) => {
+                    let _ = tx.send(Update::Error(format!(
+                        "连接远程节点 {} 失败：{e}",
+                        parsed.name
+                    )));
+                    return;
+                }
+                Err(_) => {
+                    let _ = tx.send(Update::Error(
+                        "连接远程节点超时（6 秒），请检查服务器地址、端口（默认 3626）与防火墙"
+                            .into(),
+                    ));
+                    return;
+                }
+            }
+
+            let record = crate::federation::DesktopNodeRecord {
+                id: parsed.id.clone(),
+                name: parsed.name.clone(),
+                zone,
+                env: None,
+                inference_url: inference_url.clone(),
+                admin_url: Some(parsed.admin_url.clone()),
+                admin_key: Some(adm_key.clone()),
+            };
+            let data_dir = self.data_dir.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::federation::DesktopNodeStore::in_data_dir(data_dir).upsert(record)
+            })
+            .await
+            {
+                Ok(Ok(updated_nodes)) => {
+                    self.managed_nodes = updated_nodes;
+                }
+                Ok(Err(e)) => {
+                    let _ = tx.send(Update::Error(format!("保存远程节点管理密钥失败：{e}")));
+                    return;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("保存远程节点管理密钥失败：{e}")));
+                    return;
+                }
+            }
+
+            if api_key.is_none()
+                && let Ok(issued) = remote_client
+                    .add_api_key(&NewKeyRequest {
+                        label: "desktop-local-forwarding".into(),
+                        agent: None,
+                        models: Vec::new(),
+                        allowed_zones: Vec::new(),
+                        allowed_envs: Vec::new(),
+                        profile: None,
+                    })
+                    .await
+            {
+                api_key = Some(issued.secret);
+            }
+        }
+
+        let existing_peers = self.admin.peers().await.unwrap_or_default();
+        let peer_exists = existing_peers.iter().any(|p| p.id == parsed.id);
+        let allow_http = parsed.allow_insecure_http || inference_url.starts_with("http://");
+
+        let save_res = if peer_exists {
+            self.admin
+                .update_peer(
+                    &parsed.id,
+                    &UpdatePeerRequest {
+                        name: Some(parsed.name.clone()),
+                        zone: Some(zone),
+                        env: None,
+                        inference_url: Some(inference_url),
+                        admin_url: Some(parsed.admin_url.clone()),
+                        api_key,
+                        proxy: None,
+                        enabled: Some(true),
+                        allow_insecure_http: Some(allow_http),
+                    },
+                )
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        } else if let Some(secret) = api_key {
+            self.admin
+                .add_peer(&AddPeerRequest {
+                    id: parsed.id.clone(),
+                    name: parsed.name.clone(),
+                    zone: Some(zone),
+                    env: None,
+                    inference_url,
+                    admin_url: Some(parsed.admin_url.clone()),
+                    api_key: secret,
+                    proxy: None,
+                    extra_roots: Vec::new(),
+                    allow_insecure_http: allow_http,
+                    enabled: true,
+                })
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        } else {
+            Err("配对串未提供推理或管理密钥，请在「远程节点」表单补全访问密钥".into())
+        };
+
+        match save_res {
+            Ok(()) => {
+                let _ = self.admin.probe_peer(&parsed.id).await;
+                let _ = tx.send(Update::Notice(format!(
+                    "已配对远程节点 {}（{}）",
+                    parsed.name, parsed.id
+                )));
+                if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                    let _ = tx.send(s);
+                }
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("配对远程节点失败：{e}")));
             }
         }
     }

@@ -528,9 +528,19 @@ impl DesktopModel {
         }
     }
 
-    /// 关闭顶层插件页详情抽屉。
+    /// 打开或切换顶层插件页「订阅源管理」右侧抽屉（经全局单抽屉互斥底座关闭其他抽屉）。
+    pub fn open_plugin_sources_drawer(&mut self) {
+        if self.plugin_sources_drawer_open {
+            return;
+        }
+        self.close_all_right_drawers();
+        self.plugin_sources_drawer_open = true;
+    }
+
+    /// 关闭顶层插件页详情抽屉或订阅源抽屉。
     pub fn close_plugin_drawer(&mut self) {
         self.plugins_drawer_id = None;
+        self.plugin_sources_drawer_open = false;
         self.pending_danger_confirm = None;
     }
 

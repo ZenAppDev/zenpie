@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 
 use super::{
-    AppShell, NavTab, OpenStagingDiff, SwitchCapabilities, SwitchModels, SwitchPlugins,
-    SwitchWorkbench,
+    AppShell, NavTab, OpenStagingDiff, ResetUiZoom, SwitchCapabilities, SwitchModels,
+    SwitchPlugins, SwitchWorkbench, ZoomInUi, ZoomOutUi,
 };
 use crate::demo::DemoMode;
 use crate::orrery::CameraPose;
@@ -134,7 +134,12 @@ impl AppShell {
             items.iter().copied().map(SharedString::from).collect()
         };
         let raw_query = self.command_state.read(cx).query(cx).trim().to_string();
-        let paste_target = super::classify_command_palette_paste(&raw_query);
+        let pairing_preview = crate::federation::uri::pairing_preview_label(&raw_query);
+        let paste_target = if pairing_preview.is_some() {
+            None
+        } else {
+            super::classify_command_palette_paste(&raw_query)
+        };
 
         let mode = zp_mode(cx);
         let (toggle_theme_label, theme_icon) = match mode {
@@ -161,7 +166,25 @@ impl AppShell {
         };
 
         let mut groups = Vec::with_capacity(5);
-        if let Some(target_tab) = paste_target {
+        if let Some(preview) = pairing_preview {
+            groups.push(ShellCommandGroup {
+                heading: "智能识别",
+                items: vec![ShellCommandDef {
+                    id: "paste-pair-remote",
+                    label: format!("一键配对远程节点：{preview}").into(),
+                    category: "智能识别",
+                    keywords: vec![
+                        SharedString::from(raw_query.clone()),
+                        SharedString::from("paste-pair-remote"),
+                        SharedString::from("配对"),
+                        SharedString::from("远程节点"),
+                    ],
+                    icon: LucideIcon::Database,
+                    shortcut: Some("↵"),
+                    action: None,
+                }],
+            });
+        } else if let Some(target_tab) = paste_target {
             let icon = match target_tab {
                 NavTab::Models => LucideIcon::Cpu,
                 NavTab::Capabilities => LucideIcon::Wrench,
@@ -413,6 +436,33 @@ impl AppShell {
                         shortcut: None,
                         action: None,
                     },
+                    ShellCommandDef {
+                        id: "zoom-in-ui",
+                        label: "放大界面字号".into(),
+                        category: "系统与诊断",
+                        keywords: kw(&["zoom-in-ui", "zoom", "font", "字号", "放大", "缩放"]),
+                        icon: LucideIcon::Plus,
+                        shortcut: Some("⌘+"),
+                        action: Some(Box::new(ZoomInUi)),
+                    },
+                    ShellCommandDef {
+                        id: "zoom-out-ui",
+                        label: "缩小界面字号".into(),
+                        category: "系统与诊断",
+                        keywords: kw(&["zoom-out-ui", "zoom", "font", "字号", "缩小", "缩放"]),
+                        icon: LucideIcon::Minus,
+                        shortcut: Some("⌘-"),
+                        action: Some(Box::new(ZoomOutUi)),
+                    },
+                    ShellCommandDef {
+                        id: "reset-ui-zoom",
+                        label: "重置界面字号（100%）".into(),
+                        category: "系统与诊断",
+                        keywords: kw(&["reset-ui-zoom", "zoom", "font", "字号", "重置", "100%"]),
+                        icon: LucideIcon::RefreshCw,
+                        shortcut: Some("⌘0"),
+                        action: Some(Box::new(ResetUiZoom)),
+                    },
                 ],
             },
         ]);
@@ -507,6 +557,12 @@ impl AppShell {
         let raw_query = self.command_state.read(cx).query(cx).trim().to_string();
         self.close_palette(window, cx);
         match command_id {
+            "paste-pair-remote" => {
+                self.store.update(cx, |s, cx| {
+                    s.open_system_drawer_with_instant_swap(SystemSection::Federation, true, cx);
+                    let _ = s.pair_remote_uri_flow(raw_query, cx);
+                });
+            }
             "paste-import-config" => {
                 if let Some(target_tab) = super::classify_command_palette_paste(&raw_query) {
                     self.store.update(cx, |s, cx| {
@@ -597,6 +653,21 @@ impl AppShell {
             }
             "toggle-demo-mode" => {
                 self.toggle_demo_mode(window, cx);
+            }
+            "zoom-in-ui" => {
+                self.store.update(cx, |s, cx| {
+                    s.adjust_ui_scale_step(1, cx);
+                });
+            }
+            "zoom-out-ui" => {
+                self.store.update(cx, |s, cx| {
+                    s.adjust_ui_scale_step(-1, cx);
+                });
+            }
+            "reset-ui-zoom" => {
+                self.store.update(cx, |s, cx| {
+                    s.reset_ui_scale(cx);
+                });
             }
             _ => {}
         }

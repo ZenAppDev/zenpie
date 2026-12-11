@@ -124,7 +124,7 @@ impl CapabilitiesView {
             } else if !server.auth_headers.is_empty() || server.auth_pool.is_some() {
                 "密钥由本机密钥池保管"
             } else {
-                "由内置 MCP Hub 托管"
+                "由 MCP 核心服务托管"
             };
             let note_color = if armed { c.err_fg } else { c.ink_3 };
             let store_delete = self.store.clone();

@@ -1,4 +1,4 @@
-//! 顶层插件页「核心内置与独占槽位 / 中间件管线 / 协议转换」分区渲染。
+//! 顶层插件页「核心能力与独占槽位 / 中间件管线 / 协议转换」分区渲染。
 
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
@@ -10,6 +10,7 @@ use gpui_kit::{
 use zenpie_api::{ProtocolConfig, ProtocolLossyMode};
 
 use super::{PluginsView, slot_display_label};
+use crate::plugins::PluginHost;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{SegmentItem, SegmentedUnderline, ZpButton};
@@ -22,25 +23,37 @@ impl PluginsView {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let (mcp_enabled, skills_enabled, slots, pipeline, protocol) = {
+        let (mcp_enabled, skills_enabled, local_plugins, pipeline, protocol) = {
             let model = self.store.read(cx).model();
             (
                 model.is_mcp_enabled(),
                 model.is_skills_enabled(),
-                model.local_plugins().exclusive_slots.clone(),
+                model.local_plugins(),
                 model.effective_pipeline_status(),
                 model.protocol_status().clone(),
             )
         };
+        let slots = local_plugins.exclusive_slots.clone();
+        let has_mcp_plugin = local_plugins
+            .installed
+            .iter()
+            .any(|p| p.slots.iter().any(|s| s == "mcp") || p.id == "mcp-hub");
+        let has_skills_plugin = local_plugins
+            .installed
+            .iter()
+            .any(|p| p.slots.iter().any(|s| s == "skills") || p.id == "skills-hub");
 
         let store_mcp = self.store.clone();
+        let store_mcp_install = self.store.clone();
         let store_skills = self.store.clone();
-        let section_row_count = 2 + slots.len() + pipeline.middlewares.len() + 1;
+        let store_skills_install = self.store.clone();
+        let section_row_count =
+            2 + slots.len() + pipeline.middlewares.len() + pipeline.observers.len() + 1;
         let mut root = v_flex()
             .id("plugins-slots-section")
             .w_full()
             .child(Self::render_group_header(
-                "核心内置与独占槽位",
+                "核心能力与独占槽位",
                 section_row_count,
                 cx,
             ))
@@ -66,7 +79,11 @@ impl PluginsView {
                                 svg()
                                     .path("icons/box.svg")
                                     .size(px_to_rems(16.0))
-                                    .text_color(if mcp_enabled { c.ink } else { c.ink_3 })
+                                    .text_color(if has_mcp_plugin && mcp_enabled {
+                                        c.ink
+                                    } else {
+                                        c.ink_3
+                                    })
                                     .flex_shrink_0(),
                             )
                             .child(
@@ -78,25 +95,50 @@ impl PluginsView {
                                         div()
                                             .text_color(c.ink)
                                             .zp_text(tokens.typography.name, &fonts)
-                                            .child("内置 MCP Hub"),
+                                            .child("MCP 核心服务"),
                                     )
                                     .child(
                                         div()
-                                            .text_color(c.ink_3)
+                                            .text_color(if has_mcp_plugin {
+                                                c.ink_3
+                                            } else {
+                                                c.warn_fg
+                                            })
                                             .zp_text(tokens.typography.label, &fonts)
-                                            .child("统一代理远程 MCP 服务与内置联网搜索工具"),
+                                            .child(if has_mcp_plugin {
+                                                "代理远程 Streamable HTTP MCP 与联网搜索能力（mcp-hub）"
+                                            } else {
+                                                "尚未安装 MCP 核心插件，安装后即可启用远程 MCP 与联网搜索"
+                                            }),
                                     ),
                             ),
                     )
-                    .child(
+                    .child(if has_mcp_plugin {
                         Switch::new("plugins-hub-mcp-switch")
                             .small()
                             .checked(mcp_enabled)
-                            .accessibility_label("切换内置 MCP Hub")
+                            .accessibility_label("切换 MCP 核心服务")
                             .on_change(move |&next, _, cx| {
                                 store_mcp.update(cx, |s, cx| s.set_mcp_enabled(next, cx));
-                            }),
-                    ),
+                            })
+                            .into_any_element()
+                    } else {
+                        ZpButton::new("plugins-install-mcp-hub")
+                            .primary()
+                            .small()
+                            .label("安装 mcp-hub")
+                            .on_click(move |_, _, cx| {
+                                store_mcp_install.update(cx, |s, cx| {
+                                    s.preview_plugin_install_flow(
+                                        "mcp-hub".into(),
+                                        Some("official".into()),
+                                        PluginHost::Gateway,
+                                        cx,
+                                    );
+                                });
+                            })
+                            .into_any_element()
+                    }),
             )
             .child(
                 h_flex()
@@ -119,7 +161,11 @@ impl PluginsView {
                             .child(
                                 Icon::new(IconName::BookOpen)
                                     .size(px_to_rems(16.0))
-                                    .text_color(if skills_enabled { c.ink } else { c.ink_3 }),
+                                    .text_color(if has_skills_plugin && skills_enabled {
+                                        c.ink
+                                    } else {
+                                        c.ink_3
+                                    }),
                             )
                             .child(
                                 v_flex()
@@ -130,25 +176,50 @@ impl PluginsView {
                                         div()
                                             .text_color(c.ink)
                                             .zp_text(tokens.typography.name, &fonts)
-                                            .child("内置 Skills Hub"),
+                                            .child("Skills 核心服务"),
                                     )
                                     .child(
                                         div()
-                                            .text_color(c.ink_3)
+                                            .text_color(if has_skills_plugin {
+                                                c.ink_3
+                                            } else {
+                                                c.warn_fg
+                                            })
                                             .zp_text(tokens.typography.label, &fonts)
-                                            .child("管理本机技能索引与按 Agent 隔离落盘"),
+                                            .child(if has_skills_plugin {
+                                                "管理本机技能索引与按 Agent 隔离落盘（skills-hub）"
+                                            } else {
+                                                "尚未安装 Skills 核心插件，安装后即可启用本机技能共管"
+                                            }),
                                     ),
                             ),
                     )
-                    .child(
+                    .child(if has_skills_plugin {
                         Switch::new("plugins-hub-skills-switch")
                             .small()
                             .checked(skills_enabled)
-                            .accessibility_label("切换内置 Skills Hub")
+                            .accessibility_label("切换 Skills 核心服务")
                             .on_change(move |&next, _, cx| {
                                 store_skills.update(cx, |s, cx| s.set_skills_enabled(next, cx));
-                            }),
-                    ),
+                            })
+                            .into_any_element()
+                    } else {
+                        ZpButton::new("plugins-install-skills-hub")
+                            .primary()
+                            .small()
+                            .label("安装 skills-hub")
+                            .on_click(move |_, _, cx| {
+                                store_skills_install.update(cx, |s, cx| {
+                                    s.preview_plugin_install_flow(
+                                        "skills-hub".into(),
+                                        Some("official".into()),
+                                        PluginHost::Local,
+                                        cx,
+                                    );
+                                });
+                            })
+                            .into_any_element()
+                    }),
             );
 
         for slot in slots {
@@ -367,6 +438,107 @@ impl PluginsView {
                                             );
                                         });
                                     }),
+                            ),
+                    ),
+            );
+        }
+
+        // 观察者行与立即刷盘
+        for obs in pipeline.observers.iter() {
+            let pid = obs.plugin_id.clone();
+            let enabled = obs.enabled;
+            let store_flush = self.store.clone();
+            let pid_flush = pid.clone();
+            let store_toggle = self.store.clone();
+            let pid_toggle = pid.clone();
+            let status_text = if enabled {
+                format!("待刷盘 {} · 已投递 {}", obs.queued, obs.delivered_events)
+            } else {
+                "未启用".to_string()
+            };
+
+            root = root.child(
+                h_flex()
+                    .id(SharedString::from(format!("plugins-obs-{pid}")))
+                    .w_full()
+                    .h(tokens.height.dense_row)
+                    .px(tokens.spacing.xl)
+                    .bg(c.bench)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.md)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_baseline()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child("观察者"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(pid.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(status_text),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                ZpButton::new(SharedString::from(format!(
+                                    "plugins-obs-flush-{pid}"
+                                )))
+                                .ghost()
+                                .small()
+                                .disabled(!enabled)
+                                .label("立即刷盘")
+                                .on_click(move |_, _, cx| {
+                                    store_flush.update(cx, |s, cx| {
+                                        s.flush_observer_flow(pid_flush.clone(), cx);
+                                    });
+                                }),
+                            )
+                            .child(
+                                Switch::new(SharedString::from(format!(
+                                    "plugins-obs-toggle-{pid}"
+                                )))
+                                .small()
+                                .checked(enabled)
+                                .accessibility_label(format!("切换观察者 {pid}"))
+                                .on_change(
+                                    move |&next, _, cx| {
+                                        store_toggle.update(cx, |s, cx| {
+                                            s.mutate_pipeline_flow(
+                                                |cfg| {
+                                                    if let Some(o) = cfg
+                                                        .observers
+                                                        .iter_mut()
+                                                        .find(|o| o.plugin_id == pid_toggle)
+                                                    {
+                                                        o.enabled = next;
+                                                    }
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ),
                             ),
                     ),
             );

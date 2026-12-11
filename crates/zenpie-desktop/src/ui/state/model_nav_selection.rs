@@ -26,6 +26,7 @@ impl DesktopModel {
         self.intake_drawer = None;
         self.trace_drawer_open = false;
         self.plugins_drawer_id = None;
+        self.plugin_sources_drawer_open = false;
         self.pending_danger_confirm = None;
     }
 
@@ -263,6 +264,10 @@ impl DesktopModel {
                 }
             }
             NavTab::Plugins => {
+                if self.plugin_sources_drawer_open {
+                    self.plugin_sources_drawer_open = false;
+                    return true;
+                }
                 if self.plugins_drawer_id.is_some() {
                     self.plugins_drawer_id = None;
                     return true;

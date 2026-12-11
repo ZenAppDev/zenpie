@@ -479,6 +479,9 @@ pub(super) async fn push_runtime_views(
         search: mcp_search,
     }));
     let _ = tx.send(Update::McpSettings(mcp_settings));
+    if let Ok(ws_policy) = admin.web_search_policy().await {
+        let _ = tx.send(Update::WebSearchPolicy(ws_policy));
+    }
     let router_cfg_opt = admin.router_config().await.ok();
     if let Some(router_cfg) = &router_cfg_opt {
         let _ = tx.send(Update::RouterConfig(router_cfg.clone()));

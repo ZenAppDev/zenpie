@@ -14,7 +14,7 @@ use crate::matrix::{Capability, MatrixRow};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    AgentStrip, ListRow, OverflowTooltipText, blend_event_lit_color, compact_latency_ms,
+    AgentStrip, ListRow, OverflowTooltipText, ZpButton, blend_event_lit_color, compact_latency_ms,
     event_lit_alpha, smart_truncate_path,
 };
 use crate::ui::state::DesktopModel;
@@ -50,9 +50,9 @@ impl CapabilitiesView {
             CapabilityGroup::Mcp => {
                 let next = !mcp_enabled;
                 let (dot_color, text_color, label) = if mcp_enabled {
-                    (c.ink_3, c.ink_3, "内置 MCP 已启用")
+                    (c.ink_3, c.ink_3, "MCP 服务已启用")
                 } else {
-                    (c.warn, c.warn_fg, "内置 MCP 已停用")
+                    (c.warn, c.warn_fg, "MCP 服务已停用")
                 };
                 Some(register_test_target(
                     h_flex()
@@ -114,39 +114,67 @@ impl CapabilitiesView {
             CapabilityGroup::Skills => {
                 let next = !skills_enabled;
                 let (dot_color, text_color, label) = if skills_enabled {
-                    (c.ink_3, c.ink_3, "内置 Skills 已启用")
+                    (c.ink_3, c.ink_3, "Skills 服务已启用")
                 } else {
-                    (c.warn, c.warn_fg, "内置 Skills 已停用")
+                    (c.warn, c.warn_fg, "Skills 服务已停用")
                 };
-                Some(register_test_target(
+                let store_scan = self.store.clone();
+                Some(
                     h_flex()
-                        .id("cap-toggle-skills-hub")
-                        .h(px_to_rems(22.0))
-                        .px(tokens.spacing.xs)
-                        .rounded(tokens.radius.sm)
                         .items_center()
                         .gap(tokens.spacing.xs)
-                        .hover(move |s| s.bg(c.hover_on(c.bench)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            store_toggle.update(cx, |s, cx| s.set_skills_enabled(next, cx));
-                        })
-                        .child(
+                        .child(register_test_target(
                             div()
-                                .size(tokens.layout.status_dot_size)
-                                .flex_shrink_0()
-                                .rounded(tokens.radius.full)
-                                .bg(dot_color),
-                        )
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(text_color)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child(label),
-                        ),
-                ))
+                                .id("cap-open-external-skills-scan")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    ZpButton::new("cap-open-external-skills-scan-btn")
+                                        .ghost()
+                                        .small()
+                                        .label("收编本机技能")
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            store_scan.update(cx, |s, cx| {
+                                                s.open_external_skills_intake(cx);
+                                            });
+                                        }),
+                                ),
+                        ))
+                        .child(register_test_target(
+                            h_flex()
+                                .id("cap-toggle-skills-hub")
+                                .h(px_to_rems(22.0))
+                                .px(tokens.spacing.xs)
+                                .rounded(tokens.radius.sm)
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .hover(move |s| s.bg(c.hover_on(c.bench)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    store_toggle.update(cx, |s, cx| s.set_skills_enabled(next, cx));
+                                })
+                                .child(
+                                    div()
+                                        .size(tokens.layout.status_dot_size)
+                                        .flex_shrink_0()
+                                        .rounded(tokens.radius.full)
+                                        .bg(dot_color),
+                                )
+                                .child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .text_color(text_color)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(label),
+                                ),
+                        ))
+                        .into_any_element(),
+                )
             }
             CapabilityGroup::Rules => None,
         };

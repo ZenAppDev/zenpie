@@ -6,7 +6,7 @@ use zenpie_api::{
     InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpConfigDto, McpServerInfo,
     McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo,
     PipelineStatus, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, RouterConfigDto, SearchConfigDto,
+    ProviderModelsResponse, ProviderQuotaResponse, RouterConfigDto, SearchConfigDto, SourceInfo,
     Status as GatewayStatus, StorageStats, SyncStatus, ZoneProfile,
 };
 
@@ -339,9 +339,25 @@ impl DesktopModel {
         &self.mcp_config
     }
 
-    /// 内置 MCP 联网搜索配置。
+    /// 联网搜索源配置。
     pub fn mcp_search(&self) -> &SearchConfigDto {
         &self.mcp_search
+    }
+
+    /// 推理期联网搜索策略（`auto / native_only / emulate / off`）。
+    pub fn web_search_policy(&self) -> &zenpie_api::WebSearchPolicyDto {
+        &self.web_search_policy
+    }
+
+    /// 返回 `WebSearchMode` 的正式中文标签。
+    pub const fn web_search_mode_label(mode: zenpie_api::WebSearchMode) -> &'static str {
+        match mode {
+            zenpie_api::WebSearchMode::Auto => "自动",
+            zenpie_api::WebSearchMode::NativeOnly => "仅模型原生",
+            zenpie_api::WebSearchMode::Emulate => "网关模拟",
+            zenpie_api::WebSearchMode::Off => "关闭",
+            _ => "自动",
+        }
     }
 
     /// 指定远程 MCP 服务的最近一次连通性测试结果。
@@ -446,6 +462,16 @@ impl DesktopModel {
     /// 远端插件目录快照（系统抽屉 · 插件管理）。
     pub fn remote_catalog(&self) -> &RemoteCatalogSnapshot {
         &self.remote_catalog
+    }
+
+    /// 已配置的插件索引订阅源列表。
+    pub fn plugin_sources(&self) -> &[SourceInfo] {
+        &self.plugin_sources
+    }
+
+    /// 顶层插件页「订阅源管理」右侧抽屉是否处于打开态。
+    pub const fn is_plugin_sources_drawer_open(&self) -> bool {
+        self.plugin_sources_drawer_open
     }
 
     /// 插件目录是否正在同步。
@@ -553,5 +579,17 @@ impl DesktopModel {
     /// 安装信息（Windows 自安装路径等）。
     pub fn install_info(&self) -> Option<&InstallInfo> {
         self.install_info.as_ref()
+    }
+
+    /// 全局界面字号缩放百分比（90% – 125%）。
+    #[inline]
+    pub fn ui_scale_percent(&self) -> u16 {
+        crate::prefs::normalize_ui_scale_percent(self.prefs.ui_scale_percent)
+    }
+
+    /// 当前界面字号缩放对应的窗口根 `rem` 像素大小。
+    #[inline]
+    pub fn ui_scale_rem_px(&self) -> f32 {
+        self.prefs.ui_scale_rem_px()
     }
 }

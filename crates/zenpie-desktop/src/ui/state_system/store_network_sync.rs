@@ -84,6 +84,61 @@ impl DesktopStore {
         Ok(())
     }
 
+    /// 粘贴 `zenpie://connect?...` 一键配对远程 Docker 服务器并纳入「远程节点」做模型与 MCP 转发（ADR-0016 方案 A）。
+    pub fn pair_remote_uri_flow(
+        &mut self,
+        raw_uri: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let parsed = match crate::federation::uri::parse_pairing_uri(&raw_uri) {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = e.to_string();
+                self.emit_toast(msg.clone(), StatusTone::Err, cx);
+                cx.notify();
+                return Err(msg);
+            }
+        };
+
+        if self.model.is_demo() {
+            let mut peer = PeerInfo {
+                id: parsed.id.clone(),
+                name: parsed.name.clone(),
+                zone: parsed.zone,
+                env: None,
+                inference_url: parsed.inference_url.clone(),
+                admin_url: Some(parsed.admin_url.clone()),
+                enabled: true,
+                health: PeerHealth::Online,
+                latency_ms: Some(26),
+                model_count: 2,
+                mcp_tool_count: 2,
+                ..PeerInfo::default()
+            };
+            if let Some(existing) = self.model.peers.iter_mut().find(|p| p.id == parsed.id) {
+                peer.env = existing.env.clone();
+                *existing = peer;
+            } else {
+                self.model.peers.push(peer);
+            }
+            self.model.mark_event_lit(format!("peer:{}", parsed.id));
+            self.emit_toast(
+                format!("已配对远程节点 {}", parsed.name),
+                StatusTone::Live,
+                cx,
+            );
+        } else {
+            self.send_command(Command::PairRemoteUri(raw_uri));
+            self.emit_toast(
+                format!("正在连接并配对远程节点 {}…", parsed.name),
+                StatusTone::Neutral,
+                cx,
+            );
+        }
+        cx.notify();
+        Ok(())
+    }
+
     /// 编辑远程节点（Live 发送 `Command::UpdatePeer`，Demo 立即落盘）。
     pub fn update_peer_flow(
         &mut self,

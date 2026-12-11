@@ -33,7 +33,8 @@ use crate::ui::state::{DesktopModel, DesktopStore, SystemSection};
 
 /// 抽屉内全部可编辑输入框与多行编辑器的延迟初始化集合（在首帧 `render` 中按需创建，不改动 `new` 签名）。
 struct SystemDrawerInputs {
-    // 1. 远程节点表单
+    // 1. 远程节点表单与一键配对条
+    peer_pairing_uri: Entity<InputState>,
     peer_name: Entity<InputState>,
     peer_url: Entity<InputState>,
     peer_admin_url: Entity<InputState>,
@@ -193,6 +194,9 @@ impl SystemDrawerView {
         if self.inputs.is_some() {
             return;
         }
+        let peer_pairing_uri = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("粘贴 zenpie://connect?... 配对码一键接入")
+        });
         let peer_name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：香港 GPU"));
         let peer_url =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://node.example.com:3625"));
@@ -283,6 +287,7 @@ impl SystemDrawerView {
         self._subscriptions.push(sync_device_sub);
 
         self.inputs = Some(SystemDrawerInputs {
+            peer_pairing_uri,
             peer_name,
             peer_url,
             peer_admin_url,

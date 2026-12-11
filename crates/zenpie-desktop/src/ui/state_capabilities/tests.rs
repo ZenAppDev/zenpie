@@ -448,3 +448,92 @@ fn dual_entry_preselection_boundary_respects_origin_agent_and_direct_zero_presel
         );
     });
 }
+
+#[gpui_kit::test]
+fn external_skills_scan_requires_explicit_trigger_and_adopts_selected(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::AppContext as _;
+    use zenpie_agent::AdoptMode;
+
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+
+    cx.update(|cx| {
+        store.update(cx, |s, cx| s.open_external_skills_intake(cx));
+        {
+            let draft = store
+                .read(cx)
+                .model()
+                .intake_drawer()
+                .expect("external skills drawer opened");
+            assert_eq!(draft.tab, IntakeTab::LocalSkill);
+            assert!(
+                !draft.external_skills_scanned,
+                "打开外部技能页签绝不可自动触发磁盘扫描"
+            );
+            assert!(draft.external_skills.is_empty());
+            assert_eq!(draft.external_adopt_mode, AdoptMode::CopyOnly);
+        }
+
+        store.update(cx, |s, cx| s.scan_external_skills_flow(cx));
+        let first_path = {
+            let draft = store.read(cx).model().intake_drawer().expect("scanned");
+            assert!(draft.external_skills_scanned);
+            assert_eq!(draft.external_skills.len(), 2);
+            assert_eq!(draft.selected_external_paths.len(), 2);
+            draft.external_skills[0].primary_path.clone()
+        };
+
+        store.update(cx, |s, cx| {
+            s.set_external_adopt_mode(AdoptMode::MoveIntoManaged, cx);
+            s.toggle_external_skill_path(first_path, cx);
+        });
+        assert_eq!(
+            store
+                .read(cx)
+                .model()
+                .intake_drawer()
+                .expect("drawer")
+                .selected_external_paths
+                .len(),
+            1
+        );
+
+        let adopted = store
+            .update(cx, |s, cx| s.adopt_selected_external_skills_flow(cx))
+            .expect("adopt selected external skill");
+        assert_eq!(adopted, 1);
+
+        let model = store.read(cx).model();
+        assert!(model.intake_drawer().is_none());
+        assert!(
+            model.find_matrix_row_by_id("rust-perf-triage").is_some(),
+            "收编后的外部技能应立即写入矩阵视图"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn web_search_mode_switches_across_all_four_policies(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+    use zenpie_api::WebSearchMode;
+
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+
+    cx.update(|cx| {
+        for mode in [
+            WebSearchMode::NativeOnly,
+            WebSearchMode::Emulate,
+            WebSearchMode::Off,
+            WebSearchMode::Auto,
+        ] {
+            store.update(cx, |s, cx| s.set_web_search_mode_flow(mode, cx));
+            let model = store.read(cx).model();
+            assert_eq!(model.web_search_policy().mode, mode);
+            assert_eq!(
+                model.gateway_status().map(|g| g.web_search_mode),
+                Some(mode)
+            );
+        }
+    });
+}

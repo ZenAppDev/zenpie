@@ -11,6 +11,7 @@
 //!   复制排障摘要与打开日志目录。
 
 mod logs_panel;
+mod telemetry_deck;
 mod trace_drawer;
 mod traces_panel;
 

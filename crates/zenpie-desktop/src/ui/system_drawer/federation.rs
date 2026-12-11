@@ -62,12 +62,51 @@ impl SystemDrawerView {
         cx.notify();
     }
 
+    pub(super) fn submit_pairing_uri(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(uri_input) = self.inputs.as_ref().map(|i| i.peer_pairing_uri.clone()) else {
+            return;
+        };
+        let raw = uri_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        if self
+            .store
+            .update(cx, |s, cx| s.pair_remote_uri_flow(raw, cx))
+            .is_ok()
+        {
+            uri_input.update(cx, |s, cx| s.set_value("", window, cx));
+            self.peer_form_open = false;
+            self.peer_editing_id = None;
+        }
+        cx.notify();
+    }
+
     pub(super) fn submit_peer_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(inputs) = self.inputs.as_ref() else {
             return;
         };
+        let url_raw = inputs.peer_url.read(cx).value().trim().to_string();
+        if self.peer_editing_id.is_none()
+            && crate::federation::uri::looks_like_pairing_uri(&url_raw)
+        {
+            let res = self
+                .store
+                .update(cx, |s, cx| s.pair_remote_uri_flow(url_raw, cx));
+            if res.is_ok() {
+                self.peer_form_open = false;
+                if let Some(inputs) = self.inputs.as_ref() {
+                    let u = inputs.peer_url.clone();
+                    let k = inputs.peer_api_key.clone();
+                    u.update(cx, |s, cx| s.set_value("", window, cx));
+                    k.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            }
+            cx.notify();
+            return;
+        }
         let name = inputs.peer_name.read(cx).value().trim().to_string();
-        let url = inputs.peer_url.read(cx).value().trim().to_string();
+        let url = url_raw;
         let admin_url = inputs.peer_admin_url.read(cx).value().trim().to_string();
         let api_key = inputs.peer_api_key.read(cx).value().trim().to_string();
         let zone = self.peer_zone;
@@ -304,6 +343,34 @@ impl SystemDrawerView {
                         })),
                 ),
         );
+
+        if let Some(inputs) = self.inputs.as_ref() {
+            let pairing_non_empty = !inputs.peer_pairing_uri.read(cx).value().trim().is_empty();
+            peers_section = peers_section.child(
+                h_flex()
+                    .id("system-peer-pairing-bar")
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.md)
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(div().flex_1().min_w_0().child(ZpInput::new(
+                        "system-peer-pairing-input",
+                        &inputs.peer_pairing_uri,
+                    )))
+                    .child(
+                        ZpButton::new("system-peer-pairing-submit")
+                            .small()
+                            .fixed_width(rem_px(window, 76.0))
+                            .disabled(!pairing_non_empty)
+                            .label("一键配对")
+                            .tooltip("粘贴 docker logs 或 zenpie key pair 生成的配对串直连转发")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_pairing_uri(window, cx);
+                            })),
+                    ),
+            );
+        }
 
         if self.peer_form_open
             && let Some(inputs) = self.inputs.as_ref()

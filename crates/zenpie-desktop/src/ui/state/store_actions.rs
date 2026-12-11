@@ -167,12 +167,37 @@ impl DesktopStore {
         cx.notify();
     }
 
-    /// 保存内置联网搜索源配置。
+    /// 保存网关联网搜索源配置。
     pub fn save_search_config(&mut self, search: SearchConfigDto, cx: &mut Context<Self>) {
         self.model.save_search_config(search.clone());
         if !self.model.is_demo() {
             self.send_command(Command::SaveMcpSearch(search));
         }
+        cx.notify();
+    }
+
+    /// 更新全局推理期联网搜索策略（`Auto / NativeOnly / Emulate / Off`）。
+    pub fn set_web_search_mode_flow(
+        &mut self,
+        mode: zenpie_api::WebSearchMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.web_search_policy.mode = mode;
+        if let Some(status) = self.model.gateway_status.as_mut() {
+            status.web_search_mode = mode;
+        }
+        let policy = self.model.web_search_policy.clone();
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveWebSearchPolicy(policy));
+        }
+        self.emit_toast(
+            format!(
+                "联网搜索策略已设为「{}」",
+                crate::ui::state::DesktopModel::web_search_mode_label(mode)
+            ),
+            StatusTone::Neutral,
+            cx,
+        );
         cx.notify();
     }
 
@@ -621,6 +646,46 @@ impl DesktopStore {
             self.send_command(Command::SaveDesktopPrefs(prefs));
         }
         cx.notify();
+    }
+
+    /// 按 5% 步进调整全局界面字号缩放（`90%..=125%`）并持久化至 `desktop.json`。
+    pub fn adjust_ui_scale_step(&mut self, delta_steps: i16, cx: &mut Context<Self>) -> u16 {
+        use crate::prefs::{
+            UI_SCALE_MAX_PERCENT, UI_SCALE_MIN_PERCENT, UI_SCALE_STEP_PERCENT,
+            normalize_ui_scale_percent,
+        };
+        let cur = i32::from(normalize_ui_scale_percent(
+            self.model.prefs.ui_scale_percent,
+        ));
+        let delta = i32::from(delta_steps) * i32::from(UI_SCALE_STEP_PERCENT);
+        let next = (cur + delta).clamp(
+            i32::from(UI_SCALE_MIN_PERCENT),
+            i32::from(UI_SCALE_MAX_PERCENT),
+        ) as u16;
+        let next = normalize_ui_scale_percent(next);
+        if next != self.model.prefs.ui_scale_percent {
+            self.model.prefs.ui_scale_percent = next;
+            if !self.model.is_demo() {
+                self.send_command(Command::SaveDesktopPrefs(self.model.prefs.clone()));
+            }
+        }
+        self.emit_toast(format!("界面字号 {next}%"), StatusTone::Neutral, cx);
+        cx.notify();
+        next
+    }
+
+    /// 将全局界面字号缩放重置为默认 `100%` 并持久化至 `desktop.json`。
+    pub fn reset_ui_scale(&mut self, cx: &mut Context<Self>) -> u16 {
+        let default_pct = crate::prefs::UI_SCALE_DEFAULT_PERCENT;
+        if self.model.prefs.ui_scale_percent != default_pct {
+            self.model.prefs.ui_scale_percent = default_pct;
+            if !self.model.is_demo() {
+                self.send_command(Command::SaveDesktopPrefs(self.model.prefs.clone()));
+            }
+        }
+        self.emit_toast("界面字号已重置为 100%", StatusTone::Neutral, cx);
+        cx.notify();
+        default_pct
     }
 
     /// 清理可重建缓存目录。

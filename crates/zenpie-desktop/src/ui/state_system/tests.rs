@@ -553,3 +553,104 @@ fn effective_pipeline_status_does_not_fabricate_request_counts() {
         );
     }
 }
+
+#[gpui_kit::test]
+fn pairing_uri_and_plugin_sources_repo_install_and_safe_updates_work(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Plugins, cx));
+
+    cx.update(|cx| {
+        // 1. 配对链接（Scheme A）与非法输入拦截
+        store.update(cx, |s, cx| {
+            assert!(
+                s.pair_remote_uri_flow("https://not-a-zenpie-uri".to_string(), cx)
+                    .is_err()
+            );
+        });
+        assert!(
+            store
+                .read(cx)
+                .model()
+                .peers()
+                .iter()
+                .all(|p| !p.inference_url.contains("not-a-zenpie-uri"))
+        );
+
+        store.update(cx, |s, cx| {
+            s.pair_remote_uri_flow(
+                "zenpie://connect?url=https%3A%2F%2Fsg-gpu.example.com%3A3625&name=%E6%96%B0%E5%8A%A0%E5%9D%A1%20GPU&key=zpk_live_1234".to_string(), // gitleaks:allow
+                cx,
+            )
+            .expect("valid pairing uri");
+        });
+        assert!(store.read(cx).model().peers().iter().any(
+            |p| p.name == "新加坡 GPU" && p.inference_url == "https://sg-gpu.example.com:3625"
+        ));
+
+        // 2. 插件订阅源增删（official 受保护）
+        store
+            .update(cx, |s, cx| {
+                s.add_plugin_source_flow("team-hub".into(), "acme/zenpie-plugins".into(), None, cx)
+            })
+            .expect("add custom source");
+        assert!(
+            store
+                .read(cx)
+                .model()
+                .plugin_sources()
+                .iter()
+                .any(|src| src.id == "team-hub"
+                    && src.repository == "https://github.com/acme/zenpie-plugins")
+        );
+        assert!(
+            store
+                .update(cx, |s, cx| s
+                    .remove_plugin_source_flow("official".into(), cx))
+                .is_err()
+        );
+        store
+            .update(cx, |s, cx| {
+                s.remove_plugin_source_flow("team-hub".into(), cx)
+            })
+            .expect("remove custom source");
+        assert!(
+            store
+                .read(cx)
+                .model()
+                .plugin_sources()
+                .iter()
+                .all(|src| src.id != "team-hub")
+        );
+
+        // 3. GitHub 单仓库直装预览（Stage 0）与安全批量更新 & 观察者刷盘
+        store
+            .update(cx, |s, cx| {
+                s.preview_install_repo_flow("acme/my-plugin".into(), cx)
+            })
+            .expect("repo preview");
+        let approval = store
+            .read(cx)
+            .model()
+            .pending_approval()
+            .cloned()
+            .expect("stage 0 approval");
+        assert_eq!(approval.plugin_id, "my-plugin");
+        assert_eq!(approval.repository, "https://github.com/acme/my-plugin");
+
+        store.update(cx, |s, cx| {
+            let _ = s.handle_escape(cx);
+            s.batch_safe_update_plugins_flow(cx);
+            s.flush_observer_flow("observer-audit".into(), cx);
+        });
+        let model = store.read(cx).model();
+        assert_eq!(model.local_plugins().update_count, 0);
+        assert!(
+            model
+                .local_plugins()
+                .installed
+                .iter()
+                .any(|p| p.id == "provider-zenmux" && p.version == "1.2.0")
+        );
+    });
+}

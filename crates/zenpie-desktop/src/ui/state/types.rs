@@ -1,9 +1,10 @@
 //! 桌面端状态仓库共享领域类型、枚举、会话草稿与事件定义。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use zenpie_agent::{Preview, skills_discovery};
+use zenpie_agent::{AdoptConflictPolicy, AdoptMode, ExternalSkill, Preview, skills_discovery};
 use zenpie_api::{AddMcpServerRequest, PluginUiDescribe, StatusView, mcp_registry};
 
 use crate::agent_sync::AgentSyncPolicy;
@@ -423,7 +424,7 @@ pub enum IntakeTab {
 }
 
 /// 能力页智能接入 / 注册表搜索 / `SKILL.md` 审阅抽屉的草稿状态。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct IntakeDraftState {
     /// 当前分页。
     pub tab: IntakeTab,
@@ -449,8 +450,43 @@ pub struct IntakeDraftState {
     pub skill_candidates: Option<Arc<skills_discovery::RepositorySkills>>,
     /// 待审阅的 `SKILL.md` 完整内容与静态审计结果。
     pub skill_review: Option<Arc<skills_discovery::Review>>,
+    /// 用户是否已经主动点击执行本机外部技能扫描（`false` 时展示透明说明，绝不自动扫描）。
+    pub external_skills_scanned: bool,
+    /// 用户显式扫描后发现的本机外部技能条目。
+    pub external_skills: Vec<ExternalSkill>,
+    /// 待一键收编的外部技能 `primary_path` 集合。
+    pub selected_external_paths: BTreeSet<PathBuf>,
+    /// 收编模式（默认 `CopyOnly` 保留原件，用户可选迁入共管）。
+    pub external_adopt_mode: AdoptMode,
+    /// 同名 ID 冲突策略（默认自动追加编号重命名，避免误拒或静默覆盖）。
+    pub external_conflict_policy: AdoptConflictPolicy,
     /// 导入时选中的目标 Agent 短标识集合。
     pub selected_agents: BTreeSet<String>,
+}
+
+impl Default for IntakeDraftState {
+    fn default() -> Self {
+        Self {
+            tab: IntakeTab::default(),
+            query: String::new(),
+            raw_input: String::new(),
+            loading: false,
+            error: None,
+            status_message: None,
+            mcp_search_results: Vec::new(),
+            mcp_preview: None,
+            parsed_mcp_batch: Vec::new(),
+            skill_search_results: Vec::new(),
+            skill_candidates: None,
+            skill_review: None,
+            external_skills_scanned: false,
+            external_skills: Vec::new(),
+            selected_external_paths: BTreeSet::new(),
+            external_adopt_mode: AdoptMode::CopyOnly,
+            external_conflict_policy: AdoptConflictPolicy::Rename,
+            selected_agents: BTreeSet::new(),
+        }
+    }
 }
 
 /// 模型页自定义 `provider-std` 上游实例草稿。

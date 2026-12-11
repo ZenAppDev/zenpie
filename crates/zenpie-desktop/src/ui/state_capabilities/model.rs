@@ -437,6 +437,63 @@ impl DesktopModel {
         id
     }
 
+    /// 本地（演示模式）收编外部全局技能写入 `skills` 与 `matrix_rows`。
+    pub(in crate::ui) fn install_demo_external_skill(
+        &mut self,
+        id: &str,
+        name: &str,
+        description: &str,
+        agents: Vec<String>,
+    ) -> String {
+        let id = id.to_string();
+        let meta = DemoSkillMeta {
+            id: id.clone(),
+            name: if name.trim().is_empty() {
+                id.clone()
+            } else {
+                name.to_string()
+            },
+            summary: if description.trim().is_empty() {
+                "从本机外部目录收编".to_string()
+            } else {
+                description.to_string()
+            },
+            source_path: format!("~/.zenpie/data/skills/local/{id}/SKILL.md"),
+        };
+        if let Some(existing) = self.skills.iter_mut().find(|s| s.id == id) {
+            *existing = meta;
+        } else {
+            self.skills.push(meta);
+        }
+
+        let row = MatrixRow {
+            capability: Capability::Skills,
+            plugin_id: "skills-hub".to_string(),
+            assignment: Assignment {
+                id: id.clone(),
+                label: id.clone(),
+                enabled: !agents.is_empty(),
+                targets: Targets::Specific { agents },
+                load_mode: LoadMode::Static,
+            },
+        };
+        self.upsert_matrix_row(row);
+        let managed_ids: Vec<String> = self
+            .managed_agents()
+            .into_iter()
+            .map(|a| a.agent_id.clone())
+            .collect();
+        for agent_id in managed_ids {
+            self.synced_assignments
+                .entry((agent_id, Capability::Skills, id.clone()))
+                .or_insert(false);
+        }
+        self.recompute_pending_assignments();
+        self.newly_added_highlight_id = Some(id.clone());
+        self.mark_event_lit(format!("skill:{id}"));
+        id
+    }
+
     /// 本地（演示模式）记录新写入的 `mcp-hub` 搜索引擎 KeyPool 密钥掩码。
     pub(in crate::ui) fn record_demo_search_pool_keys(
         &mut self,

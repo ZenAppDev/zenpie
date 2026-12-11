@@ -207,8 +207,31 @@ impl SessionState {
             Command::PluginAction { request, reply } => {
                 self.cmd_plugin_action(request, reply, tx).await;
             }
+            Command::LoadPluginSources => {
+                self.cmd_load_plugin_sources(tx).await;
+            }
+            Command::AddPluginSource {
+                id,
+                repository,
+                index_url,
+            } => {
+                self.cmd_add_plugin_source(id, repository, index_url, tx)
+                    .await;
+            }
+            Command::RemovePluginSource { id } => {
+                self.cmd_remove_plugin_source(id, tx).await;
+            }
+            Command::PreviewInstallPluginRepo { repository } => {
+                self.cmd_preview_install_plugin_repo(repository, tx).await;
+            }
+            Command::BatchSafeUpdatePlugins => {
+                self.cmd_batch_safe_update_plugins(tx).await;
+            }
             Command::ProbePeer { id } => {
                 self.cmd_probe_peer(id, tx).await;
+            }
+            Command::PairRemoteUri(uri) => {
+                self.cmd_pair_remote_uri(uri, tx).await;
             }
             Command::AddPeer(req) => {
                 self.cmd_add_peer(req, tx).await;
@@ -358,6 +381,9 @@ impl SessionState {
             }
             Command::SaveMcpSearch(cfg) => {
                 self.cmd_save_mcp_search(cfg, tx).await;
+            }
+            Command::SaveWebSearchPolicy(policy) => {
+                self.cmd_save_web_search_policy(policy, tx).await;
             }
             Command::SaveRouterConfig(cfg) => {
                 self.cmd_save_router_config(cfg, tx).await;

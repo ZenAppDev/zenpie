@@ -6,9 +6,10 @@ use zenpie_api::{
     McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto,
     NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
     ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, RouterConfigDto, SearchConfigDto,
+    ProviderModelsResponse, ProviderQuotaResponse, RouterConfigDto, SearchConfigDto, SourceInfo,
     Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto, SyncResolutionChoice,
-    SyncStatus, UpdatePeerRequest, UpdateProviderModelsSelectionRequest, ZoneProfile,
+    SyncStatus, UpdatePeerRequest, UpdateProviderModelsSelectionRequest, WebSearchPolicyDto,
+    ZoneProfile,
 };
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
@@ -147,9 +148,29 @@ pub(crate) enum Command {
         request: Box<PluginDrawerRequest>,
         reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
     },
+    /// 拉取所有已配置插件索引订阅源。
+    LoadPluginSources,
+    /// 添加自定义插件索引订阅源并触发一次目录同步。
+    AddPluginSource {
+        id: String,
+        repository: String,
+        index_url: Option<String>,
+    },
+    /// 移除非官方内置的插件索引订阅源。
+    RemovePluginSource {
+        id: String,
+    },
+    /// 从无 `registry.json` 的 GitHub 单插件仓库暂存预览权限与 SHA-256（Stage 0）。
+    PreviewInstallPluginRepo {
+        repository: String,
+    },
+    /// 批量安全更新所有「无权限扩张且未升格原生架构」的已装插件。
+    BatchSafeUpdatePlugins,
     ProbePeer {
         id: String,
     },
+    /// 粘贴 `zenpie://connect?...` 一键配对远程服务器并纳入本机转发节点。
+    PairRemoteUri(String),
     AddPeer(AddPeerRequest),
     UpdatePeer {
         id: String,
@@ -264,6 +285,8 @@ pub(crate) enum Command {
     SetSkillsEnabled(bool),
     /// Save built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
     SaveMcpSearch(SearchConfigDto),
+    /// Save global and per-provider inference WebSearch policy (`PUT /api/v1/web-search/policy`).
+    SaveWebSearchPolicy(WebSearchPolicyDto),
     /// Save built-in Router configuration (`PUT /api/v1/router`).
     SaveRouterConfig(RouterConfigDto),
     /// Update per-provider enabled/disabled model selection (`PUT /api/v1/providers/models/selection`).
@@ -317,6 +340,7 @@ pub(crate) enum Update {
     McpSettings(serde_json::Value),
     McpConfig(McpConfigDto),
     McpSearch(SearchConfigDto),
+    WebSearchPolicy(WebSearchPolicyDto),
     McpServerTested(McpServerTestResult),
     RouterSettings(serde_json::Value),
     RouterConfig(RouterConfigDto),
@@ -368,6 +392,7 @@ pub(crate) enum Update {
     SavedBatch(Vec<MatrixRow>),
     LocalPlugins(LocalPluginsSnapshot),
     RemoteCatalog(RemoteCatalogSnapshot),
+    PluginSources(Vec<SourceInfo>),
     CatalogSyncing(bool),
     Storage(StorageStats),
     Sync(SyncStatus),

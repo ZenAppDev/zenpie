@@ -56,6 +56,12 @@ impl DesktopModel {
                 self.mcp_search = search.clone();
                 self.mcp_config.search = search;
             }
+            Update::WebSearchPolicy(policy) => {
+                if let Some(status) = self.gateway_status.as_mut() {
+                    status.web_search_mode = policy.mode;
+                }
+                self.web_search_policy = policy;
+            }
             Update::McpServerTested(result) => {
                 let id = result.id.clone();
                 let toast_msg = if result.ok {
@@ -213,6 +219,9 @@ impl DesktopModel {
             Update::RemoteCatalog(catalog) => {
                 self.remote_catalog = catalog;
                 self.catalog_syncing = false;
+            }
+            Update::PluginSources(sources) => {
+                self.plugin_sources = sources;
             }
             Update::CatalogSyncing(syncing) => {
                 self.catalog_syncing = syncing;
@@ -455,6 +464,29 @@ impl DesktopModel {
                 draft.skill_review = Some(review);
                 draft.loading = false;
                 draft.error = None;
+            }
+            Ok(crate::hub::Response::ExternalSkillsScanned(items)) => {
+                let draft = self
+                    .intake_drawer
+                    .get_or_insert_with(IntakeDraftState::default);
+                draft.selected_external_paths = items
+                    .iter()
+                    .filter(|item| {
+                        matches!(item.status, zenpie_agent::ExternalSkillStatus::Unmanaged)
+                    })
+                    .map(|item| item.primary_path.clone())
+                    .collect();
+                draft.external_skills = items;
+                draft.external_skills_scanned = true;
+                draft.loading = false;
+                draft.error = None;
+            }
+            Ok(crate::hub::Response::ExternalSkillsAdopted(results)) => {
+                let first_id = results.first().map(|r| r.id.clone());
+                self.intake_drawer = None;
+                if let Some(id) = first_id {
+                    self.newly_added_highlight_id = Some(id);
+                }
             }
             Ok(crate::hub::Response::Added(message)) => {
                 if tag.starts_with("oauth")

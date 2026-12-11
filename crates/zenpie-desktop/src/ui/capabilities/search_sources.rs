@@ -9,9 +9,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Window, div,
 };
 
+use zenpie_api::WebSearchMode;
+
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{DetailDrawer, OverflowTooltipText, ZpButton, ZpCheckbox, ZpInput};
+use crate::ui::components::{
+    DetailDrawer, OverflowTooltipText, SegmentItem, SegmentedUnderline, ZpButton, ZpCheckbox,
+    ZpInput,
+};
 use crate::ui::state_capabilities::{reorder_search_engine, validate_search_engine_drafts};
 
 use super::helpers::search_pool_display_label;
@@ -110,6 +115,72 @@ impl CapabilitiesView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let model = self.store.read(cx).model();
+        let policy_mode = model.web_search_policy().mode;
+        let policy_desc = match policy_mode {
+            WebSearchMode::Auto => "优先透传模型原生联网搜索，不支持时自动回退下方网关引擎",
+            WebSearchMode::NativeOnly => "仅使用模型与供应商原生联网能力，绝不回退网关搜索引擎",
+            WebSearchMode::Emulate => "拦截模型原生搜索参数，统一改由下方网关搜索引擎执行",
+            WebSearchMode::Off => "关闭网关联网搜索注入与模拟，仅保留常规函数调用",
+            _ => "优先透传模型原生联网搜索，不支持时自动回退下方网关引擎",
+        };
+        let store_policy = self.store.clone();
+        let policy_section = v_flex()
+            .id("cap-search-policy-section")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.md)
+            .border_b_1()
+            .border_color(c.line)
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .text_color(c.ink)
+                            .zp_text(tokens.typography.control, &fonts)
+                            .child("搜索模式"),
+                    )
+                    .child(register_test_target(
+                        div().id("cap-search-policy-wrap").child(
+                            SegmentedUnderline::new(
+                                "cap-search-policy-mode",
+                                vec![
+                                    SegmentItem::new(WebSearchMode::Auto.as_str(), "自动"),
+                                    SegmentItem::new(
+                                        WebSearchMode::NativeOnly.as_str(),
+                                        "仅模型原生",
+                                    ),
+                                    SegmentItem::new(WebSearchMode::Emulate.as_str(), "网关模拟"),
+                                    SegmentItem::new(WebSearchMode::Off.as_str(), "关闭"),
+                                ],
+                                policy_mode.as_str(),
+                            )
+                            .on_select(
+                                move |val: &SharedString, _, cx| {
+                                    if let Some(next_mode) = WebSearchMode::parse(val.as_ref()) {
+                                        store_policy.update(cx, |s, cx| {
+                                            s.set_web_search_mode_flow(next_mode, cx);
+                                        });
+                                    }
+                                },
+                            ),
+                        ),
+                    )),
+            )
+            .child(
+                div()
+                    .text_color(if matches!(policy_mode, WebSearchMode::Off) {
+                        c.warn_fg
+                    } else {
+                        c.ink_3
+                    })
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(policy_desc),
+            );
 
         let enabled_count = self
             .search_drafts
@@ -430,6 +501,7 @@ impl CapabilitiesView {
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
             }))
+            .child(policy_section)
             .child(list)
             .footer(footer)
     }

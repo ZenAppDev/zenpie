@@ -3,15 +3,18 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled, div,
 };
+use zenpie_agent::{AdoptMode, ExternalSkillStatus};
 
 use crate::hub::find_installed_mcp_server;
 use crate::matrix::Capability;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{OverflowTooltipText, ZpButton, ZpInput};
+use crate::ui::components::{
+    OverflowTooltipText, SegmentItem, SegmentedUnderline, ZpButton, ZpCheckbox, ZpInput,
+};
 use crate::ui::state::IntakeDraftState;
 
 use super::{CapabilitiesView, register_test_target};
@@ -487,17 +490,315 @@ impl CapabilitiesView {
             return self.render_skill_review_with_footer(review, draft, cx);
         }
 
-        let body = v_flex()
-            .id("cap-catalog-local-skill")
+        let valid_count = draft
+            .external_skills
+            .iter()
+            .filter(|s| matches!(s.status, ExternalSkillStatus::Unmanaged))
+            .count();
+        let selected_valid_count = draft
+            .external_skills
+            .iter()
+            .filter(|s| {
+                matches!(s.status, ExternalSkillStatus::Unmanaged)
+                    && draft.selected_external_paths.contains(&s.primary_path)
+            })
+            .count();
+
+        let mut external_section = v_flex()
+            .id("cap-external-skills-section")
             .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .gap(tokens.spacing.md)
+            .pb(tokens.spacing.md)
+            .border_b_1()
+            .border_color(c.line)
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .text_color(c.ink)
+                            .zp_text(tokens.typography.headline, &fonts)
+                            .child("扫描并收编本机外部技能"),
+                    )
+                    .when(draft.external_skills_scanned, |el| {
+                        let store_rescan = self.store.clone();
+                        el.child(
+                            ZpButton::new("intake-rescan-external-skills")
+                                .ghost()
+                                .small()
+                                .label(if draft.loading {
+                                    "扫描中…"
+                                } else {
+                                    "重新扫描"
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    store_rescan
+                                        .update(cx, |s, cx| s.scan_external_skills_flow(cx));
+                                }),
+                        )
+                    }),
+            );
+
+        if !draft.external_skills_scanned {
+            let store_scan = self.store.clone();
+            external_section = external_section
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("不会在启动或打开页面时自动扫描磁盘。仅在点击下方按钮后，只读扫描以下本机全局技能目录："),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(tokens.spacing.sm)
+                        .py(tokens.spacing.xs)
+                        .border_l_2()
+                        .border_color(c.line_strong)
+                        .text_color(c.ink_2)
+                        .zp_text(tokens.typography.mono, &fonts)
+                        .child(
+                            "~/.agents/skills · ~/.claude/skills · ~/.codex/skills · ~/.config/opencode/skills · ~/.pi/agent/skills",
+                        ),
+                )
+                .child(register_test_target(
+                    div()
+                        .id("intake-trigger-external-skill-scan")
+                        .pt(tokens.spacing.xxs)
+                        .child(
+                            ZpButton::new("intake-trigger-external-skill-scan-btn")
+                                .secondary()
+                                .small()
+                                .disabled(draft.loading)
+                                .label(if draft.loading {
+                                    "正在扫描本机目录…"
+                                } else {
+                                    "开始扫描本机外部技能"
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    store_scan
+                                        .update(cx, |s, cx| s.scan_external_skills_flow(cx));
+                                }),
+                        ),
+                ));
+        } else {
+            let store_select_all = self.store.clone();
+            let all_valid_selected = valid_count > 0 && selected_valid_count == valid_count;
+            let mode_id = match draft.external_adopt_mode {
+                AdoptMode::CopyOnly => "copy",
+                AdoptMode::MoveIntoManaged => "move",
+            };
+            let store_mode = self.store.clone();
+
+            external_section = external_section
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(format!(
+                                    "发现 {} 项外部技能（可收编 {} 项，已选 {} 项）",
+                                    draft.external_skills.len(),
+                                    valid_count,
+                                    selected_valid_count
+                                )),
+                        )
+                        .when(valid_count > 0, |el| {
+                            el.child(
+                                ZpButton::new("intake-external-toggle-all")
+                                    .ghost()
+                                    .small()
+                                    .label(if all_valid_selected {
+                                        "清空"
+                                    } else {
+                                        "全选有效项"
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        store_select_all.update(cx, |s, cx| {
+                                            s.select_all_valid_external_skills(
+                                                !all_valid_selected,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("收编方式"),
+                        )
+                        .child(
+                            SegmentedUnderline::new(
+                                "intake-external-adopt-mode",
+                                vec![
+                                    SegmentItem::new("copy", "复制入库（保留原件）"),
+                                    SegmentItem::new("move", "迁入共管（仅留真源）"),
+                                ],
+                                mode_id,
+                            )
+                            .on_select(
+                                move |sel: &SharedString, _, cx| {
+                                    let next = if sel.as_ref() == "move" {
+                                        AdoptMode::MoveIntoManaged
+                                    } else {
+                                        AdoptMode::CopyOnly
+                                    };
+                                    store_mode
+                                        .update(cx, |s, cx| s.set_external_adopt_mode(next, cx));
+                                },
+                            ),
+                        ),
+                );
+
+            if draft.external_skills.is_empty() {
+                external_section = external_section.child(
+                    div()
+                        .py(tokens.spacing.sm)
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("未在外部全局目录发现尚未纳管的技能"),
+                );
+            } else {
+                let mut list_box = v_flex().w_full().border_t_1().border_color(c.line);
+                for (idx, item) in draft.external_skills.iter().enumerate() {
+                    let is_valid = matches!(item.status, ExternalSkillStatus::Unmanaged);
+                    let checked =
+                        is_valid && draft.selected_external_paths.contains(&item.primary_path);
+                    let item_path = item.primary_path.clone();
+                    let store_toggle = self.store.clone();
+                    let origins_label = item
+                        .origins
+                        .iter()
+                        .map(|o| o.source_label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    let path_text = item.primary_path.display().to_string();
+                    let status_note = match &item.status {
+                        ExternalSkillStatus::Unmanaged => None,
+                        ExternalSkillStatus::BrokenLink { reason } => {
+                            Some((format!("失效链接：{reason}"), c.warn_fg))
+                        }
+                        ExternalSkillStatus::InvalidSkill { reason } => {
+                            Some((format!("无法收编：{reason}"), c.err_fg))
+                        }
+                    };
+
+                    list_box = list_box.child(
+                        h_flex()
+                            .id(("cap-external-skill-row", idx))
+                            .w_full()
+                            .py(tokens.spacing.xs)
+                            .px(tokens.spacing.xs)
+                            .border_b_1()
+                            .border_color(c.line)
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .when(is_valid, |el| {
+                                el.hover(move |s| s.bg(c.hover_on(c.slab)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        store_toggle.update(cx, |s, cx| {
+                                            s.toggle_external_skill_path(item_path.clone(), cx);
+                                        });
+                                    })
+                            })
+                            .child(
+                                ZpCheckbox::new(("cap-external-skill-chk", idx), checked)
+                                    .focusable(false)
+                                    .disabled(!is_valid),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px_to_rems(2.0))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(tokens.spacing.xs)
+                                            .child(
+                                                OverflowTooltipText::new(
+                                                    ("cap-external-skill-name", idx),
+                                                    item.name.clone(),
+                                                )
+                                                .role(tokens.typography.control)
+                                                .color(if is_valid { c.ink } else { c.ink_3 })
+                                                .flex_1(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_color(c.ink_3)
+                                                    .zp_text(tokens.typography.label, &fonts)
+                                                    .child(origins_label),
+                                            ),
+                                    )
+                                    .child(
+                                        OverflowTooltipText::new(
+                                            ("cap-external-skill-path", idx),
+                                            path_text,
+                                        )
+                                        .role(tokens.typography.mono)
+                                        .color(c.ink_3)
+                                        .w_full(),
+                                    )
+                                    .when_some(status_note, |el, (note, tone_color)| {
+                                        el.child(
+                                            div()
+                                                .text_color(tone_color)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child(note),
+                                        )
+                                    }),
+                            ),
+                    );
+                }
+                external_section = external_section.child(list_box);
+                if valid_count > 0 {
+                    external_section = external_section.child(self.render_intake_agent_selector(
+                        Capability::Skills,
+                        "external-skill",
+                        draft,
+                        cx,
+                    ));
+                }
+            }
+        }
+
+        let manual_section = v_flex()
+            .w_full()
+            .gap(tokens.spacing.sm)
             .child(
                 div()
                     .text_color(c.ink)
-                    .zp_text(tokens.typography.headline, &fonts)
-                    .child("从本地目录导入技能"),
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child("从指定本地目录导入技能"),
             )
             .child(div().w_full().child(ZpInput::new(
                 "cap-catalog-local-path",
@@ -510,8 +811,19 @@ impl CapabilitiesView {
                     .child(
                         "支持 ~/... 或绝对目录路径；将完整展示 SKILL.md 与静态审计结果后再确认导入",
                     ),
-            )
+            );
+
+        let body = v_flex()
+            .id("cap-catalog-local-skill")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .gap(tokens.spacing.md)
+            .child(external_section)
+            .child(manual_section)
             .into_any_element();
+
+        let store_adopt = self.store.clone();
         let footer = h_flex()
             .w_full()
             .items_center()
@@ -526,17 +838,38 @@ impl CapabilitiesView {
                         this.close_drawer_direct(window, cx);
                     })),
             )
-            .child(register_test_target(
-                div().id("cap-catalog-local-inspect-wrap").child(
-                    ZpButton::new("cap-catalog-local-inspect-btn")
-                        .primary()
-                        .label("读取 SKILL.md")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.submit_catalog_query(window, cx);
-                        })),
-                ),
-            ))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(tokens.spacing.xs)
+                    .child(register_test_target(
+                        div().id("cap-catalog-local-inspect-wrap").child(
+                            ZpButton::new("cap-catalog-local-inspect-btn")
+                                .secondary()
+                                .label("读取目录")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.submit_catalog_query(window, cx);
+                                })),
+                        ),
+                    ))
+                    .when(selected_valid_count > 0, |el| {
+                        el.child(register_test_target(
+                            div().id("intake-confirm-adopt-external-skills").child(
+                                ZpButton::new("intake-confirm-adopt-external-skills-btn")
+                                    .primary()
+                                    .disabled(draft.loading)
+                                    .label(format!("一键收编所选 ({selected_valid_count})"))
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        store_adopt.update(cx, |s, cx| {
+                                            let _ = s.adopt_selected_external_skills_flow(cx);
+                                        });
+                                    }),
+                            ),
+                        ))
+                    }),
+            )
             .into_any_element();
         (body, Some(footer))
     }

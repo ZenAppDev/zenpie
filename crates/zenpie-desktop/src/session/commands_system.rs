@@ -4,7 +4,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, PluginState, RouterConfigDto,
     SearchConfigDto, SyncConfigDto, SyncGatewaySnapshot, SyncResolutionChoice,
-    UpdateProviderModelsSelectionRequest,
+    UpdateProviderModelsSelectionRequest, WebSearchPolicyDto,
 };
 
 use super::models::{BUILTIN_MCP_HUB_ID, snapshot};
@@ -318,6 +318,23 @@ impl SessionState {
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_save_web_search_policy(
+        &self,
+        policy: WebSearchPolicyDto,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match self.admin.put_web_search_policy(&policy).await {
+            Ok(saved) => {
+                let _ = tx.send(Update::WebSearchPolicy(saved));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+                let _ = tx.send(Update::Notice("联网搜索策略已保存".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("保存联网搜索策略失败：{e}")));
             }
         }
     }

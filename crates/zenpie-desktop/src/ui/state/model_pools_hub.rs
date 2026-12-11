@@ -389,7 +389,7 @@ impl DesktopModel {
         self.show_toast("已保存模型路由配置", StatusTone::Neutral);
     }
 
-    /// 启停内置 MCP Hub。
+    /// 启停 MCP 核心服务。
     pub fn set_mcp_enabled(&mut self, enabled: bool) {
         self.mcp_config.enabled = enabled;
         if let Some(status) = self.gateway_status.as_mut() {
@@ -397,23 +397,23 @@ impl DesktopModel {
         }
         self.mark_event_lit("hub:mcp");
         let label = if enabled {
-            "已启用内置 MCP"
+            "已启用 MCP 核心服务"
         } else {
-            "已停用内置 MCP"
+            "已停用 MCP 核心服务"
         };
         self.show_toast(label, StatusTone::Neutral);
     }
 
-    /// 启停内置 Skills 能力。
+    /// 启停 Skills 核心服务。
     pub fn set_skills_enabled(&mut self, enabled: bool) {
         if let Some(status) = self.gateway_status.as_mut() {
             status.skills_enabled = enabled;
         }
         self.mark_event_lit("hub:skills");
         let label = if enabled {
-            "已启用内置 Skills"
+            "已启用 Skills 核心服务"
         } else {
-            "已停用内置 Skills"
+            "已停用 Skills 核心服务"
         };
         self.show_toast(label, StatusTone::Neutral);
     }

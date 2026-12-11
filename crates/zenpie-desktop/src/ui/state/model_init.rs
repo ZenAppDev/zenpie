@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use zenpie_api::{
     McpConfigDto, ModelPolicyDto, NetworkConfigDto, ProtocolStatus, ProviderModelsResponse,
-    ProviderQuotaResponse, RouterConfigDto, SearchConfigDto, SyncStatus,
+    ProviderQuotaResponse, RouterConfigDto, SearchConfigDto, SourceInfo, SyncStatus,
+    WebSearchPolicyDto,
 };
 
 use super::helpers::current_unix_ms;
@@ -32,6 +33,7 @@ impl DesktopModel {
             focused_trace_request_id: None,
             nav_back_stack: Vec::new(),
             plugins_drawer_id: None,
+            plugin_sources_drawer_open: false,
             last_applied_sync: None,
             synced_global_rules_content: String::new(),
             synced_rules_by_agent: BTreeMap::new(),
@@ -88,6 +90,7 @@ impl DesktopModel {
             mcp_servers: Vec::new(),
             mcp_config: McpConfigDto::default(),
             mcp_search: SearchConfigDto::default(),
+            web_search_policy: WebSearchPolicyDto::default(),
             mcp_settings: serde_json::Value::Null,
             mcp_test_results: BTreeMap::new(),
             skills: Vec::new(),
@@ -110,6 +113,7 @@ impl DesktopModel {
             next_route_seq: 1,
             local_plugins: LocalPluginsSnapshot::default(),
             remote_catalog: RemoteCatalogSnapshot::default(),
+            plugin_sources: Vec::new(),
             catalog_syncing: false,
             pending_approval: None,
             plugin_ui_cache: BTreeMap::new(),
@@ -239,6 +243,13 @@ impl DesktopModel {
         model.mcp_servers = dataset.mcp_servers;
         model.mcp_search = dataset.mcp_config.search.clone();
         model.mcp_config = dataset.mcp_config;
+        model.web_search_policy = WebSearchPolicyDto {
+            mode: model
+                .gateway_status
+                .as_ref()
+                .map_or(Default::default(), |g| g.web_search_mode),
+            ..Default::default()
+        };
         model.skills = dataset.skills;
         model.matrix_rows = dataset.matrix_rows;
         model.synced_assignments = synced_assignments;
@@ -253,6 +264,40 @@ impl DesktopModel {
         model.seen_trace_ids = seen_trace_ids;
         model.local_plugins = dataset.local_plugins;
         model.remote_catalog = dataset.remote_catalog;
+        model.plugin_sources = match dataset.mode {
+            DemoMode::Empty => Vec::new(),
+            DemoMode::Normal | DemoMode::Single => vec![SourceInfo {
+                id: "official".into(),
+                name: "ZenPie 官方插件库".into(),
+                repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
+                index_url:
+                    "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json"
+                        .into(),
+                enabled: true,
+            }],
+            DemoMode::WorstCase => vec![
+                SourceInfo {
+                    id: "official".into(),
+                    name: "ZenPie 官方插件库".into(),
+                    repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
+                    index_url:
+                        "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json"
+                            .into(),
+                    enabled: true,
+                },
+                SourceInfo {
+                    id: "corp-internal-mirror".into(),
+                    name: "企业内网插件镜像".into(),
+                    repository:
+                        "https://git.enterprise-gateway-east-01.internal.example.com/platform/zenpie-plugins"
+                            .into(),
+                    index_url:
+                        "https://git.enterprise-gateway-east-01.internal.example.com/platform/zenpie-plugins/raw/main/registry.json"
+                            .into(),
+                    enabled: true,
+                },
+            ],
+        };
         model.plugin_ui_cache = dataset
             .demo_plugin_ui
             .into_iter()

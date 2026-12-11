@@ -15,6 +15,33 @@ use crate::tokens::{ThemeMode, size};
 /// 配置文件名（位于 `<config>/desktop.json`）。
 pub const DESKTOP_PREFS_FILE: &str = "desktop.json";
 
+/// 全局界面字号缩放下限（百分比）。
+pub const UI_SCALE_MIN_PERCENT: u16 = 90;
+/// 全局界面字号缩放上限（百分比）。
+pub const UI_SCALE_MAX_PERCENT: u16 = 125;
+/// 全局界面字号单次缩放步进（百分比）。
+pub const UI_SCALE_STEP_PERCENT: u16 = 5;
+/// 全局界面字号默认缩放比例（百分比）。
+pub const UI_SCALE_DEFAULT_PERCENT: u16 = 100;
+
+/// 将原始字号缩放百分比钳制在 `90..=125` 并对齐至 `5%` 步进（`0` 回退默认值 `100%`）。
+#[inline]
+pub fn normalize_ui_scale_percent(raw: u16) -> u16 {
+    if raw == 0 {
+        return UI_SCALE_DEFAULT_PERCENT;
+    }
+    let clamped = raw.clamp(UI_SCALE_MIN_PERCENT, UI_SCALE_MAX_PERCENT);
+    let offset = clamped - UI_SCALE_MIN_PERCENT;
+    let rounded = ((offset + UI_SCALE_STEP_PERCENT / 2) / UI_SCALE_STEP_PERCENT)
+        * UI_SCALE_STEP_PERCENT
+        + UI_SCALE_MIN_PERCENT;
+    rounded.clamp(UI_SCALE_MIN_PERCENT, UI_SCALE_MAX_PERCENT)
+}
+
+fn default_ui_scale_percent() -> u16 {
+    UI_SCALE_DEFAULT_PERCENT
+}
+
 /// 工作台能力列表的三档展示视图模式（类 Finder 视图切换，持久化于 `desktop.json`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -168,6 +195,9 @@ pub struct DesktopPrefs {
     /// 工作台能力区的视图展示模式（双列网格 / 单列列表 / 紧凑平铺）。
     #[serde(default)]
     pub workbench_tools_view: WorkbenchToolsViewMode,
+    /// 全局界面字号缩放百分比（90% – 125%，步进 5%，默认 100%）。
+    #[serde(default = "default_ui_scale_percent")]
+    pub ui_scale_percent: u16,
     /// 向前/向后兼容的扩展字段。
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -195,6 +225,7 @@ impl Default for DesktopPrefs {
             agents_probed: false,
             agent_order: Vec::new(),
             workbench_tools_view: WorkbenchToolsViewMode::Grid,
+            ui_scale_percent: UI_SCALE_DEFAULT_PERCENT,
             extra: BTreeMap::new(),
         }
     }
@@ -206,6 +237,7 @@ impl DesktopPrefs {
         let path = config_dir.join(DESKTOP_PREFS_FILE);
         let (mut prefs, quarantined) = zenpie_x::load_json_or_quarantine::<Self>(&path);
         prefs.window.upgrade_legacy_default();
+        prefs.ui_scale_percent = normalize_ui_scale_percent(prefs.ui_scale_percent);
         (prefs, quarantined)
     }
 
@@ -214,6 +246,13 @@ impl DesktopPrefs {
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|e| std::io::Error::other(format!("序列化 desktop.json 失败：{e}")))?;
         zenpie_x::atomic_write(&config_dir.join(DESKTOP_PREFS_FILE), &bytes)
+    }
+
+    /// 返回规范化后的全局界面字号缩放对应的基准 `rem` 像素大小。
+    #[inline]
+    pub fn ui_scale_rem_px(&self) -> f32 {
+        crate::tokens::BASE_REM_PX
+            * (f32::from(normalize_ui_scale_percent(self.ui_scale_percent)) / 100.0)
     }
 
     /// 解析为渲染主题。
@@ -337,5 +376,33 @@ mod tests {
             size::LEGACY_DEFAULT_WINDOW,
             "已记录位置的用户窗口不应被强行改写"
         );
+    }
+
+    #[test]
+    fn ui_scale_percent_normalizes_and_roundtrips() {
+        assert_eq!(normalize_ui_scale_percent(0), 100);
+        assert_eq!(normalize_ui_scale_percent(60), 90);
+        assert_eq!(normalize_ui_scale_percent(103), 105);
+        assert_eq!(normalize_ui_scale_percent(180), 125);
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut prefs = DesktopPrefs::default();
+        assert_eq!(prefs.ui_scale_percent, 100);
+        prefs.ui_scale_percent = 115;
+        prefs.save(tmp.path()).expect("save");
+
+        let (loaded, q) = DesktopPrefs::load(tmp.path());
+        assert!(q.is_none());
+        assert_eq!(loaded.ui_scale_percent, 115);
+        assert!((loaded.ui_scale_rem_px() - 18.4).abs() < 0.01);
+
+        // 越界文件值应在加载时安全钳制
+        std::fs::write(
+            tmp.path().join(DESKTOP_PREFS_FILE),
+            br#"{"schema_version":1,"ui_scale_percent":170}"#,
+        )
+        .expect("out-of-range");
+        let (clamped, _) = DesktopPrefs::load(tmp.path());
+        assert_eq!(clamped.ui_scale_percent, 125);
     }
 }

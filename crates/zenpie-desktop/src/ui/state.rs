@@ -25,7 +25,8 @@ use zenpie_api::{
     McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo,
     PipelineStatus, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
     ProviderModelsResponse, ProviderQuotaResponse, RequestTrace, RouterConfigDto, SearchConfigDto,
-    Status as GatewayStatus, StorageStats, SyncStatus, ZoneProfile, mcp_registry,
+    SourceInfo, Status as GatewayStatus, StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
+    mcp_registry,
 };
 
 use crate::agent_sync::{AgentSyncPolicy, GlobalRulesSnapshot};
@@ -105,6 +106,8 @@ pub struct DesktopModel {
     pub(in crate::ui) nav_back_stack: Vec<NavReturnContext>,
     /// 顶层插件页当前打开的详情抽屉对应的插件 ID（`None` 表示抽屉关闭）。
     pub(in crate::ui) plugins_drawer_id: Option<String>,
+    /// 顶层插件页「订阅源管理」右侧抽屉是否打开。
+    pub(in crate::ui) plugin_sources_drawer_open: bool,
     /// 最近一次落盘完成态快照（驱动全局悬浮暂存台完成态 `Applied` 与快捷回滚）。
     pub(in crate::ui) last_applied_sync: Option<LastAppliedSyncNotice>,
     /// 全局规则上次落盘基线内容（用于一键撤销暂存还原 `AGENTS.md`）。
@@ -185,6 +188,7 @@ pub struct DesktopModel {
     pub(in crate::ui) mcp_servers: Vec<McpServerInfo>,
     pub(in crate::ui) mcp_config: McpConfigDto,
     pub(in crate::ui) mcp_search: SearchConfigDto,
+    pub(in crate::ui) web_search_policy: WebSearchPolicyDto,
     pub(in crate::ui) mcp_settings: serde_json::Value,
     pub(in crate::ui) mcp_test_results: BTreeMap<String, McpServerTestResult>,
     pub(in crate::ui) skills: Vec<DemoSkillMeta>,
@@ -212,6 +216,7 @@ pub struct DesktopModel {
     // ---- 次级系统抽屉数据 ----
     pub(in crate::ui) local_plugins: LocalPluginsSnapshot,
     pub(in crate::ui) remote_catalog: RemoteCatalogSnapshot,
+    pub(in crate::ui) plugin_sources: Vec<SourceInfo>,
     pub(in crate::ui) catalog_syncing: bool,
     pub(in crate::ui) pending_approval: Option<ApprovalDialogModel>,
     pub(in crate::ui) plugin_ui_cache: BTreeMap<String, PluginUiEntry>,

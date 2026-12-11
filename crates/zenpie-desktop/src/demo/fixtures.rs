@@ -5,9 +5,10 @@ use zenpie_agent::skills_discovery;
 use zenpie_api::{
     ActionSpec, CapabilityDiff, ConfigSchema, FieldKind, FieldSpec, InferenceModelItem, KeySummary,
     LogEntry, LogFileInfo, ModelProviderOrigin, NetworkConfigDto, NetworkZone, PeerHealth,
-    PeerInfo, PluginUiDescribe, PluginUpdateDiff, ProviderModelLimit, RegistryEntryInfo,
-    RegistrySlot, SelectOption, StatusItem, StatusTone as DeclStatusTone, StatusView, StorageStats,
-    SyncConfigDto, SyncConflictItem, SyncStatus, ZoneProfile, mcp_registry,
+    PeerInfo, PluginUiDescribe, PluginUpdateDiff, PluginUpdateStatus, ProviderModelLimit,
+    RegistryEntryInfo, RegistrySlot, SelectOption, StatusItem, StatusTone as DeclStatusTone,
+    StatusView, StorageStats, SyncConfigDto, SyncConflictItem, SyncStatus, ZoneProfile,
+    mcp_registry,
 };
 
 use crate::plugins::{
@@ -208,6 +209,46 @@ pub(super) fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraF
     let mut local_plugins = LocalPluginsSnapshot {
         installed: vec![
             InstalledPluginRow {
+                id: "mcp-hub".into(),
+                name: "MCP Hub".into(),
+                version: "1.2.0".into(),
+                kind: "wasm".into(),
+                slots: vec!["mcp".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: Some("2233445566778899aabbccddeeff0011".into()),
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: serde_json::json!({
+                    "use_slots": ["mcp"]
+                }),
+            },
+            InstalledPluginRow {
+                id: "skills-hub".into(),
+                name: "Skills Hub".into(),
+                version: "1.2.0".into(),
+                kind: "wasm".into(),
+                slots: vec!["skills".into()],
+                host: PluginHost::Local,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: Some("3344556677889900aabbccddeeff1122".into()),
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: serde_json::json!({
+                    "use_slots": ["skills"]
+                }),
+            },
+            InstalledPluginRow {
                 id: "provider-std".into(),
                 name: "Standard Providers".into(),
                 version: "1.2.0".into(),
@@ -239,7 +280,13 @@ pub(super) fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraF
                 active: true,
                 state_label: "运行中".into(),
                 sha256: Some("11223344556677889900aabbccddeeff".into()),
-                update: None,
+                update: Some(PluginUpdateStatus::UpdateAvailable {
+                    id: "provider-zenmux".into(),
+                    installed: "1.1.0".into(),
+                    latest: "1.2.0".into(),
+                    summary: Some("支持流式推理计数透传".into()),
+                    changelog_url: None,
+                }),
                 can_rollback: false,
                 pinned: false,
                 pending_reasons: Vec::new(),
@@ -265,6 +312,26 @@ pub(super) fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraF
                 pending_reasons: Vec::new(),
                 capabilities: serde_json::json!({
                     "use_slots": ["middleware"]
+                }),
+            },
+            InstalledPluginRow {
+                id: "observer-audit".into(),
+                name: "Local Audit Observer".into(),
+                version: "1.0.1".into(),
+                kind: "wasm".into(),
+                slots: vec!["observer".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: Some("7766554433221100ffeeddccbbaa9988".into()),
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: serde_json::json!({
+                    "use_slots": ["observer"]
                 }),
             },
             InstalledPluginRow {

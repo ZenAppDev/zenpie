@@ -437,3 +437,23 @@ fn dual_entry_context_bus_single_drawer_exclusion_and_live_p0_5_contract() {
     assert!(model.custom_provider_drawer().is_none());
     assert_eq!(model.newly_added_highlight_id(), Some("acme-vllm"));
 }
+
+#[gpui_kit::test]
+fn ui_scale_zoom_shortcuts_clamp_and_reset(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+    cx.update(|cx| {
+        assert_eq!(store.read(cx).model().ui_scale_percent(), 100);
+        for _ in 0..8 {
+            store.update(cx, |s, cx| s.adjust_ui_scale_step(1, cx));
+        }
+        assert_eq!(store.read(cx).model().ui_scale_percent(), 125);
+        for _ in 0..10 {
+            store.update(cx, |s, cx| s.adjust_ui_scale_step(-1, cx));
+        }
+        assert_eq!(store.read(cx).model().ui_scale_percent(), 90);
+        store.update(cx, |s, cx| s.reset_ui_scale(cx));
+        assert_eq!(store.read(cx).model().ui_scale_percent(), 100);
+    });
+}

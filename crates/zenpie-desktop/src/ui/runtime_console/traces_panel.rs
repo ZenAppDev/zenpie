@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use super::RuntimeConsoleView;
+use super::telemetry_deck::{render_telemetry_deck, summarize_trace_telemetry};
 use super::trace_drawer::TraceDetailDrawer;
 use crate::demo::normalize_agent_id;
 use crate::federation::TraceRow;
@@ -23,7 +24,7 @@ use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     FilterInput, OverflowTooltipText, SegmentItem, SegmentedUnderline, StatusTone,
-    compact_latency_ms,
+    compact_latency_ms, smart_truncate_path,
 };
 use crate::ui::state::{DesktopModel, DesktopStore, TraceFilter};
 
@@ -231,7 +232,7 @@ impl RuntimeConsoleView {
             .store
             .update(cx, |s, cx| s.take_focused_trace_request_id(cx));
 
-        let (filter, expanded_id, agents_list, agent_display_map, all_rows) = {
+        let (filter, expanded_id, agents_list, agent_display_map, agent_scoped_rows, all_rows) = {
             let model = self.store.read(cx).model();
             let agents: Vec<(String, String)> = model
                 .agents()
@@ -255,6 +256,17 @@ impl RuntimeConsoleView {
                     .find(|(aid, _)| aid == sel_id)
                     .map(|(_, name)| name.as_str())
             });
+            let scoped: Vec<TraceRow> = model
+                .trace_rows()
+                .iter()
+                .filter(|row| match self.trace_agent_filter.as_deref() {
+                    Some(agent_id) => {
+                        trace_matches_agent_filter(&row.agent, agent_id, selected_agent_name)
+                    }
+                    None => true,
+                })
+                .cloned()
+                .collect();
             let filtered: Vec<TraceRow> = model
                 .filtered_trace_rows(&self.trace_search_query)
                 .into_iter()
@@ -271,9 +283,22 @@ impl RuntimeConsoleView {
                 model.expanded_trace_id().map(ToString::to_string),
                 agents,
                 display_map,
+                scoped,
                 filtered,
             )
         };
+        let deck_scope_label = self
+            .trace_agent_filter
+            .as_deref()
+            .and_then(|sel_id| {
+                agents_list
+                    .iter()
+                    .find(|(aid, _)| aid == sel_id)
+                    .map(|(_, name)| name.clone())
+            })
+            .unwrap_or_else(|| "全部 Agent".to_string());
+        let deck_summary = summarize_trace_telemetry(&agent_scoped_rows);
+        let deck = render_telemetry_deck(&deck_summary, &deck_scope_label, cx);
 
         if let Some(ref target_id) = pending_focus
             && let Some(ix) = all_rows.iter().position(|r| r.request_id == *target_id)
@@ -318,7 +343,10 @@ impl RuntimeConsoleView {
 
         let mut agent_segments = vec![SegmentItem::new(ALL_AGENTS_SEGMENT_ID, "全部 Agent")];
         for (agent_id, agent_name) in agents_list.into_iter().take(5) {
-            agent_segments.push(SegmentItem::new(agent_id, agent_name));
+            agent_segments.push(SegmentItem::new(
+                agent_id,
+                smart_truncate_path(&agent_name, 14),
+            ));
         }
         let active_agent_id = self
             .trace_agent_filter
@@ -349,49 +377,56 @@ impl RuntimeConsoleView {
                 h_flex()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .items_center()
                     .gap(tokens.spacing.md)
                     .child(
-                        SegmentedUnderline::new(
-                            "rt-traces-filter",
-                            vec![
-                                SegmentItem::new("all", "全部"),
-                                SegmentItem::new("fallback", "故障转移"),
-                                SegmentItem::new("errors", "错误"),
-                            ],
-                            active_filter_id,
-                        )
-                        .on_select(move |seg: &SharedString, _, cx| {
-                            let next = match seg.as_ref() {
-                                "fallback" => TraceFilter::Fallback,
-                                "errors" => TraceFilter::Errors,
-                                _ => TraceFilter::All,
-                            };
-                            store_filter.update(cx, |s, cx| s.set_trace_filter(next, cx));
-                        }),
+                        div().flex_shrink_0().child(
+                            SegmentedUnderline::new(
+                                "rt-traces-filter",
+                                vec![
+                                    SegmentItem::new("all", "全部"),
+                                    SegmentItem::new("fallback", "故障转移"),
+                                    SegmentItem::new("errors", "错误"),
+                                ],
+                                active_filter_id,
+                            )
+                            .on_select(
+                                move |seg: &SharedString, _, cx| {
+                                    let next = match seg.as_ref() {
+                                        "fallback" => TraceFilter::Fallback,
+                                        "errors" => TraceFilter::Errors,
+                                        _ => TraceFilter::All,
+                                    };
+                                    store_filter.update(cx, |s, cx| s.set_trace_filter(next, cx));
+                                },
+                            ),
+                        ),
                     )
                     .child(
-                        div().w(px_to_rems(200.0)).child(
+                        div().w(px_to_rems(184.0)).flex_shrink_0().child(
                             FilterInput::filter("rt-traces-search", &self.trace_search_input)
                                 .prefix_icon(None),
                         ),
                     )
                     .child(
-                        SegmentedUnderline::new(
-                            "rt-traces-agent-filter",
-                            agent_segments,
-                            active_agent_id,
-                        )
-                        .on_select(cx.listener(
-                            |this, seg: &SharedString, _, cx| {
-                                if seg.as_ref() == ALL_AGENTS_SEGMENT_ID {
-                                    this.trace_agent_filter = None;
-                                } else {
-                                    this.trace_agent_filter = Some(seg.to_string());
-                                }
-                                cx.notify();
-                            },
-                        )),
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            SegmentedUnderline::new(
+                                "rt-traces-agent-filter",
+                                agent_segments,
+                                active_agent_id,
+                            )
+                            .on_select(cx.listener(
+                                |this, seg: &SharedString, _, cx| {
+                                    if seg.as_ref() == ALL_AGENTS_SEGMENT_ID {
+                                        this.trace_agent_filter = None;
+                                    } else {
+                                        this.trace_agent_filter = Some(seg.to_string());
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        ),
                     ),
             )
             .child(
@@ -481,6 +516,7 @@ impl RuntimeConsoleView {
             .min_h_0()
             .w_full()
             .overflow_hidden()
+            .child(deck)
             .child(toolbar)
             .child(content)
             .when_some(drawer_el, |this, drawer| {

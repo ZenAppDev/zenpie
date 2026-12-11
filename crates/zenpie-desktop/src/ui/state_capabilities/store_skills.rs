@@ -4,9 +4,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::Context;
-use zenpie_agent::skills_discovery;
+use zenpie_agent::{
+    AdoptExternalSkillRequest, AdoptMode, ExternalSkill, ExternalSkillOrigin, ExternalSkillStatus,
+    skills_discovery,
+};
+use zenpie_decl::{LoadMode, Targets};
 
 use super::intake_parse::synthesize_demo_skill_review;
+use crate::demo::DemoMode;
 use crate::hub;
 use crate::matrix::Capability;
 use crate::ui::components::StatusTone;
@@ -300,5 +305,244 @@ impl DesktopStore {
         }
         cx.notify();
         Ok(name)
+    }
+
+    /// 打开本地技能与外部目录收编页签（仅展示透明说明与目录范围，绝不自动触发磁盘扫描）。
+    pub fn open_external_skills_intake(&mut self, cx: &mut Context<Self>) {
+        self.open_intake_drawer(IntakeTab::LocalSkill, cx);
+        if let Some(d) = self.model.intake_drawer.as_mut() {
+            d.skill_review = None;
+            d.error = None;
+        }
+        cx.notify();
+    }
+
+    /// 用户显式点击「开始扫描本机外部技能」后才执行的只读外部技能探测。
+    pub fn scan_external_skills_flow(&mut self, cx: &mut Context<Self>) {
+        let demo_mode = self.model.mode.demo_mode();
+        {
+            let draft = self
+                .model
+                .intake_drawer
+                .get_or_insert_with(IntakeDraftState::default);
+            draft.tab = IntakeTab::LocalSkill;
+            draft.skill_review = None;
+            draft.error = None;
+            draft.status_message = None;
+        }
+
+        if let Some(mode) = demo_mode {
+            let items = if matches!(mode, DemoMode::Empty) {
+                Vec::new()
+            } else {
+                let mut rows = vec![
+                    ExternalSkill {
+                        id: "code-review-checklist".into(),
+                        name: "代码审阅清单".into(),
+                        description: "PR 合入前的架构、安全边界与测试覆盖自检规程".into(),
+                        primary_path: PathBuf::from("~/.claude/skills/code-review-checklist"),
+                        origins: vec![ExternalSkillOrigin {
+                            source_label: "Claude Code".into(),
+                            agent_id: Some("agent-claude".into()),
+                            path: PathBuf::from("~/.claude/skills/code-review-checklist"),
+                            is_symlink: false,
+                            link_target: None,
+                        }],
+                        status: ExternalSkillStatus::Unmanaged,
+                        file_count: 3,
+                        total_bytes: 12_480,
+                        already_in_library: false,
+                        skill_md_preview: None,
+                    },
+                    ExternalSkill {
+                        id: "rust-perf-triage".into(),
+                        name: "Rust 性能诊断".into(),
+                        description: "Flamegraph 采样与分配热点定位流程".into(),
+                        primary_path: PathBuf::from("~/.codex/skills/rust-perf-triage"),
+                        origins: vec![
+                            ExternalSkillOrigin {
+                                source_label: "Codex".into(),
+                                agent_id: Some("agent-codex".into()),
+                                path: PathBuf::from("~/.codex/skills/rust-perf-triage"),
+                                is_symlink: false,
+                                link_target: None,
+                            },
+                            ExternalSkillOrigin {
+                                source_label: "OpenCode".into(),
+                                agent_id: Some("agent-opencode".into()),
+                                path: PathBuf::from("~/.config/opencode/skills/rust-perf-triage"),
+                                is_symlink: true,
+                                link_target: Some("~/.codex/skills/rust-perf-triage".into()),
+                            },
+                        ],
+                        status: ExternalSkillStatus::Unmanaged,
+                        file_count: 2,
+                        total_bytes: 6_144,
+                        already_in_library: false,
+                        skill_md_preview: None,
+                    },
+                ];
+                if matches!(mode, DemoMode::WorstCase) {
+                    rows.push(ExternalSkill {
+                        id: "legacy-broken-skill".into(),
+                        name: "legacy-broken-skill".into(),
+                        description: String::new(),
+                        primary_path: PathBuf::from("~/.claude/skills/legacy-broken-skill"),
+                        origins: vec![ExternalSkillOrigin {
+                            source_label: "Claude Code".into(),
+                            agent_id: Some("agent-claude".into()),
+                            path: PathBuf::from("~/.claude/skills/legacy-broken-skill"),
+                            is_symlink: true,
+                            link_target: Some("/tmp/removed-repo/skills/legacy".into()),
+                        }],
+                        status: ExternalSkillStatus::BrokenLink {
+                            reason: "符号链接指向的目标目录已不存在".into(),
+                        },
+                        file_count: 0,
+                        total_bytes: 0,
+                        already_in_library: false,
+                        skill_md_preview: None,
+                    });
+                }
+                rows
+            };
+            if let Some(d) = self.model.intake_drawer.as_mut() {
+                d.selected_external_paths = items
+                    .iter()
+                    .filter(|item| matches!(item.status, ExternalSkillStatus::Unmanaged))
+                    .map(|item| item.primary_path.clone())
+                    .collect();
+                d.external_skills = items;
+                d.external_skills_scanned = true;
+                d.loading = false;
+            }
+        } else {
+            if let Some(d) = self.model.intake_drawer.as_mut() {
+                d.loading = true;
+            }
+            self.send_hub_request("skill:external_scan", hub::Request::SkillsScanExternal);
+        }
+        cx.notify();
+    }
+
+    /// 切换单条已扫描外部技能的勾选状态。
+    pub fn toggle_external_skill_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(d) = self.model.intake_drawer.as_mut()
+            && !d.selected_external_paths.remove(&path)
+        {
+            d.selected_external_paths.insert(path);
+        }
+        cx.notify();
+    }
+
+    /// 全选或清空所有有效可收编的外部技能。
+    pub fn select_all_valid_external_skills(&mut self, select_all: bool, cx: &mut Context<Self>) {
+        if let Some(d) = self.model.intake_drawer.as_mut() {
+            d.selected_external_paths.clear();
+            if select_all {
+                for item in &d.external_skills {
+                    if matches!(item.status, ExternalSkillStatus::Unmanaged) {
+                        d.selected_external_paths.insert(item.primary_path.clone());
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 切换外部技能收编模式（保留原文件复制 vs 迁入共管）。
+    pub fn set_external_adopt_mode(&mut self, mode: AdoptMode, cx: &mut Context<Self>) {
+        if let Some(d) = self.model.intake_drawer.as_mut() {
+            d.external_adopt_mode = mode;
+        }
+        cx.notify();
+    }
+
+    /// 将用户显式勾选的有效外部技能一键收编进 ZenPie 受管技能库。
+    pub fn adopt_selected_external_skills_flow(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let Some(draft) = self.model.intake_drawer.as_ref() else {
+            return Err("当前未打开外部技能收编面板".into());
+        };
+        let valid_selected: Vec<ExternalSkill> = draft
+            .external_skills
+            .iter()
+            .filter(|item| {
+                matches!(item.status, ExternalSkillStatus::Unmanaged)
+                    && draft.selected_external_paths.contains(&item.primary_path)
+            })
+            .cloned()
+            .collect();
+        if valid_selected.is_empty() {
+            let err = "请至少选择一项有效的未纳管外部技能".to_string();
+            if let Some(d) = self.model.intake_drawer.as_mut() {
+                d.error = Some(err.clone());
+            }
+            cx.notify();
+            return Err(err);
+        }
+
+        let agents: Vec<String> = draft
+            .selected_agents
+            .iter()
+            .filter(|aid| {
+                self.model
+                    .eligibility()
+                    .check(aid, Capability::Skills, "external-skill")
+                    .is_eligible()
+            })
+            .cloned()
+            .collect();
+        let mode = draft.external_adopt_mode;
+        let conflict_policy = draft.external_conflict_policy;
+        let count = valid_selected.len();
+
+        if self.model.is_demo() {
+            for item in &valid_selected {
+                self.model.install_demo_external_skill(
+                    &item.id,
+                    &item.name,
+                    &item.description,
+                    agents.clone(),
+                );
+            }
+            self.model.close_intake_drawer();
+            self.emit_toast(
+                format!("已收编 {count} 项本机技能至受管技能库"),
+                StatusTone::Live,
+                cx,
+            );
+        } else {
+            let targets = if agents.is_empty() {
+                Targets::Specific { agents: Vec::new() }
+            } else {
+                Targets::Specific { agents }
+            };
+            let requests = valid_selected
+                .into_iter()
+                .map(|item| AdoptExternalSkillRequest {
+                    source_path: item.primary_path,
+                    skill_id: Some(item.id),
+                    desired_id: None,
+                    origins_to_migrate: item.origins.into_iter().map(|o| o.path).collect(),
+                    mode,
+                    conflict_policy,
+                    targets: targets.clone(),
+                    load_mode: LoadMode::Dynamic,
+                })
+                .collect();
+            if let Some(d) = self.model.intake_drawer.as_mut() {
+                d.loading = true;
+                d.error = None;
+            }
+            self.send_hub_request(
+                "skill:external_adopt",
+                hub::Request::SkillsAdoptExternal { requests },
+            );
+        }
+        cx.notify();
+        Ok(count)
     }
 }

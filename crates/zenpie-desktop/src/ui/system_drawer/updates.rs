@@ -11,6 +11,7 @@ use zenpie_x::ota::UpdateState;
 
 use super::SystemDrawerView;
 use super::helpers::{kv_row, rem_px, section_heading};
+use crate::prefs::{UI_SCALE_DEFAULT_PERCENT, UI_SCALE_MAX_PERCENT, UI_SCALE_MIN_PERCENT};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::ui::components::{StatusTone, ZpButton, format_storage_bytes};
 use crate::updater::UpdatePreferences;
@@ -31,6 +32,7 @@ impl SystemDrawerView {
             .map(|s| format!("v{}", s.version))
             .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
         let autostart = model.is_autostart_enabled();
+        let ui_scale_pct = model.ui_scale_percent();
         let update_prefs = model.effective_update_prefs();
         let ota_state = model
             .ota()
@@ -46,6 +48,9 @@ impl SystemDrawerView {
         let store_restart = self.store.clone();
         let store_autostart = self.store.clone();
         let store_daemon = self.store.clone();
+        let store_scale_dec = self.store.clone();
+        let store_scale_inc = self.store.clone();
+        let store_scale_reset = self.store.clone();
         let store_auto_check = self.store.clone();
         let store_auto_dl = self.store.clone();
         let prefs_for_check = update_prefs.clone();
@@ -409,6 +414,76 @@ impl SystemDrawerView {
                                             s.set_autostart(next, cx);
                                         });
                                     }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(tokens.height.dense_row)
+                            .px(tokens.spacing.xl)
+                            .border_t_1()
+                            .border_color(c.line)
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child("界面字号"),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .when(ui_scale_pct != UI_SCALE_DEFAULT_PERCENT, |this| {
+                                        this.child(
+                                            ZpButton::new("system-ui-scale-reset")
+                                                .ghost()
+                                                .small()
+                                                .label("重置")
+                                                .tooltip("恢复默认 100%（⌘0）")
+                                                .on_click(move |_, _, cx| {
+                                                    store_scale_reset.update(cx, |s, cx| {
+                                                        s.reset_ui_scale(cx);
+                                                    });
+                                                }),
+                                        )
+                                    })
+                                    .child(
+                                        ZpButton::new("system-ui-scale-dec")
+                                            .small()
+                                            .label("−")
+                                            .disabled(ui_scale_pct <= UI_SCALE_MIN_PERCENT)
+                                            .tooltip("缩小字号（⌘-）")
+                                            .on_click(move |_, _, cx| {
+                                                store_scale_dec.update(cx, |s, cx| {
+                                                    s.adjust_ui_scale_step(-1, cx);
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(rem_px(window, 44.0))
+                                            .flex()
+                                            .justify_center()
+                                            .text_color(c.ink_2)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(format!("{ui_scale_pct}%")),
+                                    )
+                                    .child(
+                                        ZpButton::new("system-ui-scale-inc")
+                                            .small()
+                                            .label("+")
+                                            .disabled(ui_scale_pct >= UI_SCALE_MAX_PERCENT)
+                                            .tooltip("放大字号（⌘+）")
+                                            .on_click(move |_, _, cx| {
+                                                store_scale_inc.update(cx, |s, cx| {
+                                                    s.adjust_ui_scale_step(1, cx);
+                                                });
+                                            }),
+                                    ),
                             ),
                     )
                     .child(

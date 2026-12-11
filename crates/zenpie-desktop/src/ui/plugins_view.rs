@@ -38,7 +38,7 @@ use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     FilterInput, ListRow, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline, StatusTone,
-    ZpButton,
+    ZpButton, ZpInput,
 };
 use crate::ui::state::DesktopStore;
 
@@ -149,6 +149,7 @@ impl PluginsFilter {
 enum PluginDrawerSnapshot {
     Approval(ApprovalDialogModel),
     Plugin(InstalledPluginRow),
+    Sources,
 }
 
 /// 顶层「插件」全宽视图。
@@ -158,6 +159,13 @@ pub struct PluginsView {
     filter: PluginsFilter,
     search_input: Entity<InputState>,
     search_query: String,
+    repo_install_input: Entity<InputState>,
+    repo_install_error: Option<SharedString>,
+    source_id_input: Entity<InputState>,
+    source_repo_input: Entity<InputState>,
+    source_index_input: Entity<InputState>,
+    source_form_error: Option<SharedString>,
+    source_filter: Option<String>,
     scroll_handle: ScrollHandle,
     frozen_installed_order: Vec<String>,
     frozen_installed_sig: (String, Vec<String>),
@@ -188,11 +196,28 @@ impl PluginsView {
     pub fn new(store: Entity<DesktopStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索插件或槽位…"));
+        let repo_install_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("输入 GitHub 插件仓库 URL 或 owner/repo 直装单插件…")
+        });
+        let source_id_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("如 team-plugins"));
+        let source_repo_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://github.com/org/zenpie-plugins")
+        });
+        let source_index_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("可选：自定义 registry.json URL"));
 
         let store_obs = cx.observe(&store, |_, _, cx| cx.notify());
         let search_sub = cx.subscribe(&search_input, |this, state, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search_query = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        let repo_sub = cx.subscribe(&repo_install_input, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) && this.repo_install_error.is_some() {
+                this.repo_install_error = None;
                 cx.notify();
             }
         });
@@ -203,6 +228,13 @@ impl PluginsView {
             filter: PluginsFilter::All,
             search_input,
             search_query: String::new(),
+            repo_install_input,
+            repo_install_error: None,
+            source_id_input,
+            source_repo_input,
+            source_index_input,
+            source_form_error: None,
+            source_filter: None,
             scroll_handle: ScrollHandle::new(),
             frozen_installed_order: Vec::new(),
             frozen_installed_sig: (String::new(), Vec::new()),
@@ -211,7 +243,7 @@ impl PluginsView {
             plugin_ui_bool_drafts: BTreeMap::new(),
             plugin_ui_str_drafts: BTreeMap::new(),
             plugin_ui_text_inputs: BTreeMap::new(),
-            _subscriptions: vec![store_obs, search_sub],
+            _subscriptions: vec![store_obs, search_sub, repo_sub],
         }
     }
 
@@ -342,12 +374,23 @@ impl Render for PluginsView {
             self.sync_plugin_ui_inputs(pid, window, cx);
         }
 
-        let (installed_raw, slots_count, catalog_raw, syncing, approval, update_count) = {
+        let (
+            installed_raw,
+            slots_count,
+            catalog_raw,
+            sources_count,
+            sources_drawer_open,
+            syncing,
+            approval,
+            update_count,
+        ) = {
             let model = self.store.read(cx).model();
             (
                 model.local_plugins().installed.clone(),
                 model.local_plugins().exclusive_slots.len(),
                 model.remote_catalog().catalog.clone(),
+                model.plugin_sources().len(),
+                model.is_plugin_sources_drawer_open(),
                 model.is_catalog_syncing(),
                 model.pending_approval().cloned(),
                 model.local_plugins().update_count,
@@ -426,24 +469,28 @@ impl Render for PluginsView {
             });
         }
 
+        let active_source_filter = self.source_filter.as_deref();
         let catalog: Vec<_> = catalog_raw
             .into_iter()
             .filter(|row| {
-                needle.is_empty()
-                    || row.entry.id.to_ascii_lowercase().contains(&needle)
-                    || row.entry.name.to_ascii_lowercase().contains(&needle)
-                    || row.entry.description.to_ascii_lowercase().contains(&needle)
-                    || row
-                        .entry
-                        .slots
-                        .iter()
-                        .any(|s| s.slot.to_ascii_lowercase().contains(&needle))
+                active_source_filter.is_none_or(|src| row.source_id == src)
+                    && (needle.is_empty()
+                        || row.entry.id.to_ascii_lowercase().contains(&needle)
+                        || row.entry.name.to_ascii_lowercase().contains(&needle)
+                        || row.entry.description.to_ascii_lowercase().contains(&needle)
+                        || row
+                            .entry
+                            .slots
+                            .iter()
+                            .any(|s| s.slot.to_ascii_lowercase().contains(&needle)))
             })
             .collect();
 
         // 抽屉快照与 Presence 退场动画
         let active_drawer = if let Some(dialog) = approval.clone() {
             Some(PluginDrawerSnapshot::Approval(dialog))
+        } else if sources_drawer_open {
+            Some(PluginDrawerSnapshot::Sources)
         } else {
             selected_plugin_id.as_deref().and_then(|pid| {
                 self.store
@@ -482,6 +529,9 @@ impl Render for PluginsView {
                 PluginDrawerSnapshot::Plugin(p) => self
                     .render_plugin_detail_drawer(p, false, drawer_progress, window, cx)
                     .into_any_element(),
+                PluginDrawerSnapshot::Sources => self
+                    .render_sources_drawer(false, drawer_progress, window, cx)
+                    .into_any_element(),
             })
         } else if drawer_presence.should_render() {
             self.last_drawer_snapshot.as_ref().map(|snap| match snap {
@@ -491,12 +541,17 @@ impl Render for PluginsView {
                 PluginDrawerSnapshot::Plugin(p) => self
                     .render_plugin_detail_drawer(p, true, drawer_progress, window, cx)
                     .into_any_element(),
+                PluginDrawerSnapshot::Sources => self
+                    .render_sources_drawer(true, drawer_progress, window, cx)
+                    .into_any_element(),
             })
         } else {
             None
         };
 
         let store_sync = self.store.clone();
+        let store_sources = self.store.clone();
+        let store_safe_upd = self.store.clone();
         let filter_items = vec![
             SegmentItem::new(PluginsFilter::All.id(), PluginsFilter::All.label()),
             SegmentItem::new(
@@ -507,7 +562,7 @@ impl Render for PluginsView {
             SegmentItem::new(PluginsFilter::Catalog.id(), PluginsFilter::Catalog.label()),
         ];
 
-        let head = PageHead::new(enabled_count.to_string())
+        let mut head = PageHead::new(enabled_count.to_string())
             .readout_denominator(total_installed.to_string())
             .readout_unit("已启用插件")
             .readout_tone(installed_readout_tone)
@@ -536,19 +591,114 @@ impl Render for PluginsView {
                 FilterInput::filter("plugins-search-input", &self.search_input).prefix_icon(None),
             ))
             .control(
-                ZpButton::new("plugins-sync-catalog")
+                ZpButton::new("plugins-open-sources-drawer")
+                    .ghost()
                     .small()
-                    .fixed_width(px_to_rems(92.0).to_pixels(window.rem_size()))
-                    .disabled(syncing)
-                    .icon(IconName::RefreshCw)
-                    .label(if syncing {
-                        "同步中…"
-                    } else {
-                        "同步索引"
-                    })
+                    .label(format!("订阅源 ({sources_count})"))
                     .on_click(move |_, _, cx| {
-                        store_sync.update(cx, |s, cx| s.sync_plugins(true, true, cx));
+                        store_sources.update(cx, |s, cx| s.open_plugin_sources_drawer(cx));
                     }),
+            );
+        if update_count > 0 {
+            head = head.control(
+                ZpButton::new("plugins-batch-safe-update")
+                    .secondary()
+                    .small()
+                    .label(format!("安全更新 ({update_count})"))
+                    .on_click(move |_, _, cx| {
+                        store_safe_upd.update(cx, |s, cx| s.batch_safe_update_plugins_flow(cx));
+                    }),
+            );
+        }
+        head = head.control(
+            ZpButton::new("plugins-sync-catalog")
+                .small()
+                .fixed_width(px_to_rems(92.0).to_pixels(window.rem_size()))
+                .disabled(syncing)
+                .icon(IconName::RefreshCw)
+                .label(if syncing {
+                    "同步中…"
+                } else {
+                    "同步索引"
+                })
+                .on_click(move |_, _, cx| {
+                    store_sync.update(cx, |s, cx| s.sync_plugins(true, true, cx));
+                }),
+        );
+
+        let repo_bar = h_flex()
+            .id("plugins-repo-install-bar")
+            .w_full()
+            .h(px_to_rems(44.0))
+            .flex_shrink_0()
+            .px(tokens.spacing.xl)
+            .bg(c.bench)
+            .border_b_1()
+            .border_color(c.line)
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.md)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        svg()
+                            .path("icons/box.svg")
+                            .size(px_to_rems(14.0))
+                            .text_color(c.ink_3)
+                            .flex_shrink_0(),
+                    )
+                    .child(div().flex_1().min_w_0().child(ZpInput::new(
+                        "plugins-repo-install-input",
+                        &self.repo_install_input,
+                    )))
+                    .when_some(self.repo_install_error.clone(), |el, err| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(c.err_fg)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(err),
+                        )
+                    })
+                    .when_some(self.source_filter.clone(), |el, src| {
+                        el.child(
+                            ZpButton::new("plugins-clear-source-filter")
+                                .ghost()
+                                .small()
+                                .label(format!("源：{src} ×"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.source_filter = None;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                ZpButton::new("plugins-preview-repo-install")
+                    .small()
+                    .fixed_width(px_to_rems(108.0).to_pixels(window.rem_size()))
+                    .label("仓库直装预览")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let raw = this.repo_install_input.read(cx).value().to_string();
+                        let res = this
+                            .store
+                            .update(cx, |s, cx| s.preview_install_repo_flow(raw, cx));
+                        match res {
+                            Ok(()) => {
+                                this.repo_install_error = None;
+                                this.repo_install_input
+                                    .update(cx, |st, cx| st.set_value("", window, cx));
+                            }
+                            Err(err) => {
+                                this.repo_install_error = Some(SharedString::from(err));
+                            }
+                        }
+                        cx.notify();
+                    })),
             );
 
         let show_slots =
@@ -825,6 +975,7 @@ impl Render for PluginsView {
                 this.search_input.update(cx, |st, cx| st.focus(window, cx));
             }))
             .child(head)
+            .child(repo_bar)
             .child(
                 div()
                     .relative()

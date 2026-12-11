@@ -80,6 +80,9 @@ actions!(
         NavigateBack,
         OpenStagingDiff,
         ToggleTheme,
+        ZoomInUi,
+        ZoomOutUi,
+        ResetUiZoom,
     ]
 );
 
@@ -113,6 +116,26 @@ pub fn bind_shell_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-d", OpenStagingDiff, Some(SHELL_KEY_CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-d", OpenStagingDiff, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-=", ZoomInUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-+", ZoomInUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-=", ZoomInUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd--", ZoomOutUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-0", ResetUiZoom, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-=", ZoomInUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-+", ZoomInUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-=", ZoomInUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl--", ZoomOutUi, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-0", ResetUiZoom, Some(SHELL_KEY_CONTEXT)),
     ]);
 }
 
@@ -151,6 +174,7 @@ pub struct AppShell {
     applied_sync_clear_task: Option<Task<()>>,
     tab_switch_from_keyboard: bool,
     reduced_motion_override: Option<bool>,
+    applied_rem_px: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -276,6 +300,7 @@ impl AppShell {
             applied_sync_clear_task: None,
             tab_switch_from_keyboard: false,
             reduced_motion_override: None,
+            applied_rem_px: 0.0,
             _subscriptions: subscriptions,
         };
         if shell.active_tab(cx) == NavTab::Workbench {
@@ -652,6 +677,12 @@ impl Focusable for AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let target_rem = self.store.read(cx).model().ui_scale_rem_px();
+        if (self.applied_rem_px - target_rem).abs() > 0.01 {
+            window.set_rem_size(px(target_rem));
+            gpui_kit::component::Theme::update(cx, |t| t.font_size = px(target_rem));
+            self.applied_rem_px = target_rem;
+        }
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let m = tokens.motion;
@@ -791,6 +822,21 @@ impl Render for AppShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
                 let _ = this.toggle_theme(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomInUi, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.adjust_ui_scale_step(1, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOutUi, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.adjust_ui_scale_step(-1, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ResetUiZoom, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.reset_ui_scale(cx);
+                });
             }))
             // 1. 44px 固定顶栏（4 顶层页签 + 右侧运行状态控制台胶囊 + 主题 + 系统设置）
             .child(self.render_topbar(window, cx))

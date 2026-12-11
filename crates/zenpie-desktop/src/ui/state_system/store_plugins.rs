@@ -4,7 +4,7 @@ use gpui_kit::Context;
 use serde_json::Value;
 use zenpie_api::{
     MiddlewareBinding, MiddlewareRuntimeStatus, ObserverBinding, ObserverRuntimeStatus,
-    PipelineConfig, PluginUpdateStatus, ProtocolConfig,
+    PipelineConfig, PluginUpdateStatus, ProtocolConfig, SourceInfo,
 };
 
 use crate::plugins::{
@@ -639,4 +639,228 @@ impl DesktopStore {
         }
         cx.notify();
     }
+
+    /// 打开插件页「订阅源管理」右侧抽屉（Live 发送 `Command::LoadPluginSources`）。
+    pub fn open_plugin_sources_drawer(&mut self, cx: &mut Context<Self>) {
+        self.model.open_plugin_sources_drawer();
+        if !self.model.is_demo() {
+            self.send_command(Command::LoadPluginSources);
+        }
+        cx.notify();
+    }
+
+    /// 添加自定义插件索引订阅源并触发目录同步。
+    pub fn add_plugin_source_flow(
+        &mut self,
+        id: String,
+        raw_repo: String,
+        index_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let clean_id = id.trim().to_ascii_lowercase();
+        if clean_id.is_empty()
+            || !clean_id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            return Err("订阅源标识仅支持小写字母、数字、连字符和下划线".into());
+        }
+        if matches!(clean_id.as_str(), "official" | "local" | "builtin") {
+            return Err(format!("订阅源标识「{clean_id}」为系统保留名称"));
+        }
+        if self.model.plugin_sources.iter().any(|s| s.id == clean_id) {
+            return Err(format!("订阅源「{clean_id}」已存在"));
+        }
+        let repository = normalize_plugin_repo_url(&raw_repo)?;
+        let resolved_index = index_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|url| {
+                if url.starts_with("https://") && !url.chars().any(char::is_whitespace) {
+                    Ok(url.to_string())
+                } else {
+                    Err("自定义 registry.json 地址必须以 https:// 开头且不含空白字符".to_string())
+                }
+            })
+            .transpose()?;
+
+        if self.model.is_demo() {
+            let demo_index = resolved_index.unwrap_or_else(|| {
+                format!(
+                    "{}/raw/main/registry.json",
+                    repository.trim_end_matches('/')
+                )
+            });
+            self.model.plugin_sources.push(SourceInfo {
+                id: clean_id.clone(),
+                name: clean_id.clone(),
+                repository,
+                index_url: demo_index,
+                enabled: true,
+            });
+            self.emit_toast(format!("已添加插件订阅源 {clean_id}"), StatusTone::Live, cx);
+        } else {
+            self.send_command(Command::AddPluginSource {
+                id: clean_id.clone(),
+                repository,
+                index_url: resolved_index,
+            });
+            self.emit_toast(
+                format!("正在添加并同步订阅源 {clean_id}…"),
+                StatusTone::Neutral,
+                cx,
+            );
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// 移除非官方内置的插件索引订阅源（已安装插件不受影响）。
+    pub fn remove_plugin_source_flow(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let clean_id = id.trim().to_string();
+        if clean_id == "official" {
+            return Err("官方内置订阅源不可移除".into());
+        }
+        if self.model.is_demo() {
+            let before = self.model.plugin_sources.len();
+            self.model.plugin_sources.retain(|s| s.id != clean_id);
+            if self.model.plugin_sources.len() == before {
+                return Err(format!("未找到订阅源 {clean_id}"));
+            }
+            self.emit_toast(
+                format!("已移除插件订阅源 {clean_id}"),
+                StatusTone::Neutral,
+                cx,
+            );
+        } else {
+            self.send_command(Command::RemovePluginSource {
+                id: clean_id.clone(),
+            });
+            self.emit_toast(
+                format!("正在移除插件订阅源 {clean_id}…"),
+                StatusTone::Neutral,
+                cx,
+            );
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// 从 GitHub 单插件仓库暂存预览权限与校验值（Stage 0）。
+    pub fn preview_install_repo_flow(
+        &mut self,
+        raw_repo: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let repository = normalize_plugin_repo_url(&raw_repo)?;
+        if self.model.is_demo() {
+            let slug = repository
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("custom-plugin")
+                .trim_end_matches(".git")
+                .to_ascii_lowercase();
+            let plugin_id = if slug.is_empty() {
+                "custom-plugin".to_string()
+            } else {
+                slug
+            };
+            self.model.pending_approval = Some(ApprovalDialogModel {
+                plugin_id,
+                host: PluginHost::Gateway,
+                repository,
+                from_version: None,
+                to_version: "0.1.0".into(),
+                old_combined_sha256: None,
+                new_combined_sha256: "8f4e2d1c0b9a7f6e5d4c3b2a19080706".into(),
+                package_sha256: "1a2b3c4d5e6f708192a3b4c5d6e7f809".into(),
+                kind: "wasm".into(),
+                kind_escalated: false,
+                high_risk_amber: true,
+                no_new_permissions: false,
+                permission_diffs: vec![PermissionDiffLine {
+                    category: "单仓库直装",
+                    value: "未经过官方索引收录，请核对仓库来源与 SHA-256 摘要".into(),
+                }],
+                primary_action: "确认并安装",
+            });
+        } else {
+            self.send_command(Command::PreviewInstallPluginRepo { repository });
+            self.emit_toast("正在拉取仓库清单与权限预览…", StatusTone::Neutral, cx);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// 批量安全更新所有「无权限扩张且未升格原生架构」的已装插件。
+    pub fn batch_safe_update_plugins_flow(&mut self, cx: &mut Context<Self>) {
+        if self.model.is_demo() {
+            let mut applied = 0usize;
+            for row in &mut self.model.local_plugins.installed {
+                if row.pinned {
+                    continue;
+                }
+                if let Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) = &row.update {
+                    row.version = latest.clone();
+                    row.update = None;
+                    row.can_rollback = true;
+                    row.state_label = "运行中".into();
+                    applied += 1;
+                }
+            }
+            self.model.local_plugins.update_count = self
+                .model
+                .local_plugins
+                .installed
+                .iter()
+                .filter(|p| matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. })))
+                .count();
+            if applied > 0 {
+                self.emit_toast(
+                    format!("已安全更新 {applied} 个无权限变更插件"),
+                    StatusTone::Live,
+                    cx,
+                );
+            } else {
+                self.emit_toast("当前没有可用的安全插件更新", StatusTone::Neutral, cx);
+            }
+        } else {
+            self.send_command(Command::BatchSafeUpdatePlugins);
+            self.emit_toast("正在检查并执行安全更新…", StatusTone::Neutral, cx);
+        }
+        cx.notify();
+    }
+}
+
+fn normalize_plugin_repo_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err("请输入合法的 GitHub 仓库地址（如 https://github.com/owner/repo）".into());
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        let host = rest.split('/').next().unwrap_or("");
+        if host.is_empty() || !host.contains('.') || !rest.contains('/') {
+            return Err("仓库地址需包含完整域名与 owner/repo 路径".into());
+        }
+        return Ok(trimmed.trim_end_matches('/').to_string());
+    }
+    if let Some((owner, repo)) = trimmed.split_once('/')
+        && !trimmed.contains("://")
+        && !repo.contains('/')
+        && !owner.is_empty()
+        && !repo.is_empty()
+    {
+        return Ok(format!(
+            "https://github.com/{}/{}",
+            owner,
+            repo.trim_end_matches(".git")
+        ));
+    }
+    Err("仅支持 https:// 开头的仓库链接或 owner/repo 短格式".into())
 }

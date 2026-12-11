@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_agent::{LocalHost, skills_discovery as skills};
+use zenpie_agent::{
+    AdoptExternalSkillRequest, AdoptExternalSkillResult, ExternalSkill, LocalHost,
+    skills_discovery as skills,
+};
 use zenpie_api::{
     AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpServerInfo,
     ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
@@ -91,6 +94,12 @@ pub(crate) enum Request {
     SkillsInspectLocal {
         path: PathBuf,
     },
+    /// 用户显式触发的本机外部技能目录扫描（只读探测，绝不在启动或抽屉打开时自动调用）。
+    SkillsScanExternal,
+    /// 将用户勾选的本机外部技能批量纳管进 ZenPie 受管技能库。
+    SkillsAdoptExternal {
+        requests: Vec<AdoptExternalSkillRequest>,
+    },
     SkillsConfirm {
         plugin: String,
         review: Arc<skills::Review>,
@@ -107,6 +116,8 @@ pub(crate) enum Response {
     SkillsPage(Option<skills::SearchPage>),
     SkillsCandidates(Arc<skills::RepositorySkills>),
     SkillsReview(Arc<skills::Review>),
+    ExternalSkillsScanned(Vec<ExternalSkill>),
+    ExternalSkillsAdopted(Vec<AdoptExternalSkillResult>),
     Added(String),
 }
 
@@ -126,6 +137,7 @@ pub(crate) fn is_mutating(request: &Request) -> bool {
             | Request::SaveSearchSources { .. }
             | Request::SaveProviderStdInstance { .. }
             | Request::DeleteProviderStdInstance { .. }
+            | Request::SkillsAdoptExternal { .. }
             | Request::SkillsConfirm { .. }
     )
 }
@@ -669,6 +681,33 @@ pub(crate) async fn run(
                 .and_then(|res| res.map_err(|e| e.to_string()))
                 .map(|review| Response::SkillsReview(Arc::new(review)))
         }
+        Request::SkillsScanExternal => host
+            .scan_external_skills()
+            .map(Response::ExternalSkillsScanned)
+            .map_err(|e| e.to_string()),
+        Request::SkillsAdoptExternal { requests } => {
+            if requests.is_empty() {
+                Err("请至少选择一项待收编的外部技能".to_string())
+            } else {
+                let mut adopted = Vec::with_capacity(requests.len());
+                let mut first_err: Option<String> = None;
+                for req in requests {
+                    match host.adopt_external_skill(req) {
+                        Ok(res) => adopted.push(res),
+                        Err(err) => {
+                            if first_err.is_none() {
+                                first_err = Some(err.to_string());
+                            }
+                        }
+                    }
+                }
+                if adopted.is_empty() {
+                    Err(first_err.unwrap_or_else(|| "收编外部技能失败".to_string()))
+                } else {
+                    Ok(Response::ExternalSkillsAdopted(adopted))
+                }
+            }
+        }
         Request::SkillsConfirm {
             plugin,
             review,
@@ -681,6 +720,9 @@ pub(crate) async fn run(
     let added = match &result {
         Ok(Response::Added(message)) => Some(message.clone()),
         Ok(Response::McpServerSaved(info)) => Some(format!("MCP 服务「{}」配置已保存", info.label)),
+        Ok(Response::ExternalSkillsAdopted(items)) => {
+            Some(format!("已收编 {} 项本机技能至受管技能库", items.len()))
+        }
         _ => None,
     };
     let _ = reply.send((true, result));
