@@ -1,6 +1,19 @@
 use serde::{Deserialize, Serialize};
 
-use crate::is_false;
+use crate::{is_false, one};
+
+/// 一次推理响应中模型发起的工具调用摘要。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceToolCall {
+    /// 工具名称。
+    pub name: String,
+    /// 工具类型（如 `"function"` / `"custom"` / `"server"`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    /// 本次响应中调用该工具的次数。
+    #[serde(default = "one")]
+    pub count: u32,
+}
 
 /// 一次请求在本节点上尝试过的一跳（本机 provider、单跳对等节点或 MCP 工具）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -217,6 +230,12 @@ pub struct RequestTrace {
     /// 本次请求实际生效的联网搜索方式（`"native"` | `"emulated"`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_search_mode: Option<String>,
+    /// 入站请求中向模型声明的可用工具数量（未声明或为 0 时省略）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_offered: Option<u32>,
+    /// 本次推理响应中模型实际发起的工具调用汇总（按首次出现顺序去重计数）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<TraceToolCall>,
 }
 
 fn default_network_mode() -> String {

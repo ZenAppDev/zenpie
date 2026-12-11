@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
@@ -22,6 +22,13 @@ use crate::ui::state::LiveMatrix;
 ///
 /// Held strongly on `ShellView.flow_canvas_view` strictly while `PageId::Requests` is active;
 /// cleared immediately on page exit or window close so idle CPU/GPU stays 0%.
+fn current_unix_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
+        |_| zenpie_x::now_unix_secs().saturating_mul(1_000),
+        |d| d.as_millis() as u64,
+    )
+}
+
 pub(in crate::ui) struct FlowCanvasView {
     shell: WeakEntity<ShellView>,
     palette: Palette,
@@ -31,6 +38,9 @@ pub(in crate::ui) struct FlowCanvasView {
     epoch: Instant,
     hovered: Option<HoverTarget>,
     last_bounds: Rc<Cell<Bounds<Pixels>>>,
+    had_active_flights: bool,
+    expiry_timer_deadline_ms: Option<u64>,
+    _expiry_task: Option<Task<()>>,
 }
 
 impl FlowCanvasView {
@@ -41,11 +51,12 @@ impl FlowCanvasView {
         live: &LiveMatrix,
         gateway_online: bool,
     ) -> Self {
-        let now_unix_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
-        let snapshot = build_snapshot(live, gateway_online, now_unix_ms);
+        let now_unix_ms = current_unix_ms();
         let mut engine = FlowEngine::new();
         let _ = engine.ingest_traces(&live.traces, 0.0, now_unix_ms);
         engine.advance(0.0);
+        let snapshot = build_snapshot(live, engine.flights(), gateway_online, now_unix_ms);
+        let had_active_flights = !engine.flights().is_empty();
         Self {
             shell,
             palette,
@@ -55,6 +66,9 @@ impl FlowCanvasView {
             epoch: Instant::now(),
             hovered: None,
             last_bounds: Rc::new(Cell::new(Bounds::default())),
+            had_active_flights,
+            expiry_timer_deadline_ms: None,
+            _expiry_task: None,
         }
     }
 
@@ -75,19 +89,49 @@ impl FlowCanvasView {
             changed = true;
         }
         let now_secs = self.epoch.elapsed().as_secs_f64();
-        let now_unix_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
-        let next_snapshot = build_snapshot(live, gateway_online, now_unix_ms);
-        if self.snapshot != next_snapshot {
-            self.snapshot = next_snapshot;
-            changed = true;
-        }
+        let now_unix_ms = current_unix_ms();
         if self
             .engine
             .ingest_traces(&live.traces, now_secs, now_unix_ms)
         {
             changed = true;
         }
+        self.engine.advance(now_secs);
+        self.had_active_flights = !self.engine.flights().is_empty();
+        let next_snapshot =
+            build_snapshot(live, self.engine.flights(), gateway_online, now_unix_ms);
+        if self.snapshot != next_snapshot {
+            self.snapshot = next_snapshot;
+            changed = true;
+        }
         changed
+    }
+
+    fn schedule_expiry_refresh_if_needed(&mut self, cx: &mut Context<Self>) {
+        let Some(deadline_ms) = self.snapshot.next_expiry_at_ms else {
+            self.expiry_timer_deadline_ms = None;
+            self._expiry_task = None;
+            return;
+        };
+        if self.expiry_timer_deadline_ms == Some(deadline_ms) {
+            return;
+        }
+        self.expiry_timer_deadline_ms = Some(deadline_ms);
+        let now_ms = current_unix_ms();
+        let wait_ms = deadline_ms.saturating_sub(now_ms).saturating_add(120);
+        let shell = self.shell.clone();
+        self._expiry_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(wait_ms))
+                .await;
+            let _ = this.update(cx, |view, _| {
+                view.expiry_timer_deadline_ms = None;
+                view._expiry_task = None;
+            });
+            if let Some(shell) = shell.upgrade() {
+                shell.update(cx, |_, cx| cx.notify());
+            }
+        }));
     }
 
     fn schedule_animation_if_needed(
@@ -448,8 +492,23 @@ impl Render for FlowCanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now_secs = self.epoch.elapsed().as_secs_f64();
         self.engine.advance(now_secs);
+        let has_flights = !self.engine.flights().is_empty();
+        if self.had_active_flights && !has_flights {
+            self.had_active_flights = false;
+            if let Some(shell) = self.shell.upgrade() {
+                let shell_weak = shell.downgrade();
+                cx.defer(move |cx| {
+                    if let Some(s) = shell_weak.upgrade() {
+                        s.update(cx, |_, cx| cx.notify());
+                    }
+                });
+            }
+        } else {
+            self.had_active_flights = has_flights;
+        }
         let active_motion = self.engine.has_active_motion(now_secs);
         self.schedule_animation_if_needed(active_motion, window, cx);
+        self.schedule_expiry_refresh_if_needed(cx);
 
         let p = self.palette;
         let dark = p.is_dark();

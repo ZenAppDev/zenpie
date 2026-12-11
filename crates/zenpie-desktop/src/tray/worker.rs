@@ -20,7 +20,11 @@ use super::snapshot::{
     build_agent_items, build_quota_items, find_daemon_binary, open_local_host_refreshed,
     probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc, strip_http_scheme,
 };
-use super::{QuitScope, TrayStore, format_tray_context_cap};
+use crate::agent_sync::{
+    AgentOwnershipMode, load_agent_sync_policies, plan_agent_sync_with_policy,
+};
+
+use super::{QuitScope, TrayStore, format_endpoint_url, format_tray_context_cap};
 
 /// Commands accepted by the background tray sync worker.
 #[derive(Debug)]
@@ -532,7 +536,7 @@ impl SyncWorker {
         if self.admin.is_none() {
             self.admin = probe_local_admin(&self.dirs).await;
         }
-        let Some((client, _)) = self.admin.as_ref() else {
+        let Some((client, addr)) = self.admin.clone() else {
             self.store.update(|s| {
                 s.status_notice = Some("本地服务未运行，无法保存上下文上限".into());
             });
@@ -542,7 +546,9 @@ impl SyncWorker {
         let mut policy = client.model_policy().await.unwrap_or_default();
         match cap {
             Some(tokens) => {
-                policy.per_agent_max_context_tokens.insert(agent_id, tokens);
+                policy
+                    .per_agent_max_context_tokens
+                    .insert(agent_id.clone(), tokens);
             }
             None => {
                 policy.per_agent_max_context_tokens.remove(&agent_id);
@@ -553,6 +559,9 @@ impl SyncWorker {
                 let cap_label = cap
                     .map(format_tray_context_cap)
                     .unwrap_or_else(|| "跟随全局".to_string());
+                let notice = self
+                    .sync_agent_after_context_cap(&client, &addr, &agent_id, &cap_label)
+                    .await;
                 self.store.update(|s| {
                     for agent in &mut s.agents {
                         agent.global_context_cap = saved.global_max_context_tokens;
@@ -561,7 +570,7 @@ impl SyncWorker {
                             .get(&agent.agent_id)
                             .copied();
                     }
-                    s.status_notice = Some(format!("已切换上下文上限为 {cap_label}"));
+                    s.status_notice = Some(notice);
                 });
             }
             Err(err) => {
@@ -571,6 +580,79 @@ impl SyncWorker {
             }
         }
         (self.on_changed)();
+    }
+
+    async fn sync_agent_after_context_cap(
+        &mut self,
+        client: &AdminClient,
+        inference_addr: &str,
+        agent_id: &str,
+        cap_label: &str,
+    ) -> String {
+        let Some(host) = self.host.as_ref() else {
+            return format!("已切换上下文上限为 {cap_label}（已打开会话需重载/重启生效）");
+        };
+        let target = host.plugins().into_iter().find(|p| {
+            p.slots.iter().any(|s| s == "agent")
+                && p.id.strip_prefix("agent-").unwrap_or(&p.id) == agent_id
+        });
+        let Some(plugin) = target else {
+            return format!("已切换上下文上限为 {cap_label}（已打开会话需重载/重启生效）");
+        };
+        let states = host.agent_sync_states();
+        if !states.contains_key(&plugin.id) {
+            return format!(
+                "已切换上下文上限为 {cap_label}（{} 尚未接入同步，请在主界面同步后生效）",
+                plugin.name
+            );
+        }
+        let policies = load_agent_sync_policies(&self.dirs.config);
+        let agent_policy = policies.get(&plugin.id).cloned().unwrap_or_default();
+        if agent_policy.mode == AgentOwnershipMode::Private || !agent_policy.sync_models {
+            return format!(
+                "已切换上下文上限为 {cap_label}（{} 当前设为仅保留本地，未自动写回配置）",
+                plugin.name
+            );
+        }
+        let inference_url = format_endpoint_url(inference_addr);
+        match plan_agent_sync_with_policy(
+            client,
+            host,
+            &self.dirs.config,
+            &self.dirs.data,
+            &inference_url,
+            &plugin.id,
+            &agent_policy,
+        )
+        .await
+        {
+            Ok(preview) => match host.apply(&preview, &preview.digest) {
+                Ok(_) => format!(
+                    "已切换上下文上限为 {cap_label}，并已同步 {} 配置（已打开会话需重载/重启生效）",
+                    plugin.name
+                ),
+                Err(err) => {
+                    tracing::warn!(
+                        plugin = %plugin.id,
+                        "tray context cap auto-sync apply failed: {err}"
+                    );
+                    format!(
+                        "已切换上下文上限为 {cap_label}，但写回 {} 配置失败：{err}",
+                        plugin.name
+                    )
+                }
+            },
+            Err(err) => {
+                tracing::warn!(
+                    plugin = %plugin.id,
+                    "tray context cap auto-sync plan failed: {err}"
+                );
+                format!(
+                    "已切换上下文上限为 {cap_label}，但生成 {} 同步方案失败：{err}",
+                    plugin.name
+                )
+            }
+        }
     }
 
     async fn handle_refresh_quotas(&mut self) {

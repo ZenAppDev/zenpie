@@ -1,0 +1,662 @@
+//! 外部全局技能发现、共管纳管（移动/复制）与失效链接清理原语（ADR-0019 宿主本地能力）。
+//!
+//! 负责扫描本机各 Agent 全局技能目录（`~/.agents/skills`、`~/.pi/agent/skills`、
+//! `~/.claude/skills`、`~/.codex/skills`、`~/.config/opencode/skills`、`<config>/dsh/skills`
+//! 以及 `<data>/skills/local` 中未登记的孤立目录），提供去重合并、悬空链接识别、
+//! 静态安全扫描、受管入库、快照备份迁移与悬空链接安全清理。
+
+mod adopt;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use zenpie_decl::{Assignment, LoadMode, Targets};
+
+use crate::HostError;
+use crate::skills_discovery::frontmatter::parse_frontmatter_lenient;
+use crate::skills_discovery::{MAX_BYTES, portable_part};
+use crate::skills_library::{LOCAL_SKILLS_SUBDIR, valid_skill_id};
+use crate::sync::SKILL_MANIFEST;
+
+/// 外部技能 `SKILL.md` 预览最大字节数（8 KiB）。
+const PREVIEW_MAX_BYTES: usize = 8 * 1024;
+/// 纳管返回的静态安全告警最大条数。
+const MAX_RETURNED_WARNINGS: usize = 64;
+/// 默认 Skills 总控插件 ID（当尚无激活插件时的兜底持久化键）。
+pub(crate) const DEFAULT_SKILLS_PLUGIN_ID: &str = "skills-hub";
+
+/// 外部技能的单个磁盘来源位置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalSkillOrigin {
+    /// 来源标签（如 `"全局 ~/.agents"`、`"Pi"`、`"Claude Code"`、`"Codex"`、`"OpenCode"`、`"DSH"`、`"本机目录"`）。
+    pub source_label: String,
+    /// 对应的 Agent 插件 ID；全局共享目录或本机目录为 `None`。
+    pub agent_id: Option<String>,
+    /// 该来源在磁盘上的实际路径（若为符号链接/联接点则为链接自身路径）。
+    pub path: PathBuf,
+    /// 是否为符号链接或 Windows 目录联接点（junction）。
+    pub is_symlink: bool,
+    /// 符号链接或联接点指向的目标路径文本（若可读取）。
+    pub link_target: Option<String>,
+}
+
+/// 外部技能扫描条目的状态分类。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExternalSkillStatus {
+    /// 有效且尚未纳入 ZenPie 共管的外部技能。
+    Unmanaged,
+    /// 悬空符号链接或失效的目录联接点。
+    BrokenLink {
+        /// 失效原因。
+        reason: String,
+    },
+    /// 目录存在但缺少 `SKILL.md` 或 frontmatter 损坏。
+    InvalidSkill {
+        /// 无效原因。
+        reason: String,
+    },
+}
+
+/// 扫描发现的一条外部全局技能记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalSkill {
+    /// 规范化后的技能目录标识（slug / id）。
+    pub id: String,
+    /// 展示名称（优先取 frontmatter `name`，否则回退到 `id`）。
+    pub name: String,
+    /// 简介（取 frontmatter `description`，缺省为空字符串）。
+    pub description: String,
+    /// 主源路径（规范化后的真实目录或首个有效来源路径）。
+    pub primary_path: PathBuf,
+    /// 去重合并后的来源列表（同一规范目标在多个 Agent 目录出现时合并）。
+    pub origins: Vec<ExternalSkillOrigin>,
+    /// 当前状态。
+    pub status: ExternalSkillStatus,
+    /// 目录内普通文件数量。
+    pub file_count: usize,
+    /// 目录内普通文件总字节数。
+    pub total_bytes: u64,
+    /// 受管技能库中是否已存在同名 `id`（用于 UI 冲突提示）。
+    pub already_in_library: bool,
+    /// `SKILL.md` 的有界预览文本（最多 8 KiB）。
+    pub skill_md_preview: Option<String>,
+}
+
+/// 外部技能纳管模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptMode {
+    /// 推荐：复制到受管目录、登记分配、快照备份原件并清理未受管原目录，使 ZenPie 成为唯一真源。
+    #[default]
+    MoveIntoManaged,
+    /// 仅复制到受管目录并登记分配，原目录保持不动。
+    CopyOnly,
+}
+
+/// 纳管目标 ID 与现有技能库冲突时的处理策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptConflictPolicy {
+    /// 同名时拒绝纳管（默认）。
+    #[default]
+    Reject,
+    /// 同名时自动追加 `-2`、`-3` 等后缀。
+    Rename,
+    /// 仅允许覆盖已有的本地技能（`origin == "local"`），严禁覆盖远程锁定技能。
+    OverwriteLocal,
+}
+
+fn default_adopt_load_mode() -> LoadMode {
+    LoadMode::Dynamic
+}
+
+/// 外部技能纳管请求参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptExternalSkillRequest {
+    /// 待纳管外部技能的源目录路径。
+    pub source_path: PathBuf,
+    /// 外部技能标识（可选，缺省时从 `source_path` 目录名推导）。
+    #[serde(default)]
+    pub skill_id: Option<String>,
+    /// 指定纳管后的目标受管 ID（可选，优先于 `skill_id`）。
+    #[serde(default)]
+    pub desired_id: Option<String>,
+    /// `MoveIntoManaged` 模式下需要一并快照备份并清理的未受管来源路径；为空时默认迁移 `source_path`。
+    #[serde(default)]
+    pub origins_to_migrate: Vec<PathBuf>,
+    /// 纳管模式（默认 `MoveIntoManaged`）。
+    #[serde(default)]
+    pub mode: AdoptMode,
+    /// 冲突处理策略（默认 `Reject`）。
+    #[serde(default)]
+    pub conflict_policy: AdoptConflictPolicy,
+    /// 目标 Agent 分配范围（复用 `zenpie_decl::Targets`）。
+    #[serde(default)]
+    pub targets: Targets,
+    /// 加载模式（默认 `LoadMode::Dynamic`）。
+    #[serde(default = "default_adopt_load_mode")]
+    pub load_mode: LoadMode,
+}
+
+/// 外部技能纳管结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptExternalSkillResult {
+    /// 最终登记的受管技能 ID。
+    pub id: String,
+    /// 受管目录相对 `<data>/skills/` 的 POSIX 路径（如 `"local/<id>"`）。
+    pub managed_rel_path: String,
+    /// 写入受管目录的文件总数。
+    pub files_copied: usize,
+    /// `MoveIntoManaged` 备份原件生成的快照 ID（未迁移或 `CopyOnly` 时为 `None`）。
+    pub snapshot_id: Option<String>,
+    /// 已备份并清理的原始路径列表。
+    pub migrated_origins: Vec<PathBuf>,
+    /// 静态安全审计告警或非致命提示。
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExternalSkillRoot {
+    source_label: &'static str,
+    agent_id: Option<&'static str>,
+    dir: PathBuf,
+    is_local_pool: bool,
+}
+
+/// 构造全部已知外部技能扫描根目录（参数化 `home_dir` / `config_dir` / `data_dir`，便于沙箱测试）。
+pub(crate) fn external_skill_roots(
+    home_dir: &Path,
+    config_dir: Option<&Path>,
+    data_dir: &Path,
+) -> Vec<ExternalSkillRoot> {
+    let mut roots = vec![
+        ExternalSkillRoot {
+            source_label: "全局 ~/.agents",
+            agent_id: None,
+            dir: home_dir.join(".agents").join("skills"),
+            is_local_pool: false,
+        },
+        ExternalSkillRoot {
+            source_label: "Pi",
+            agent_id: Some("agent-pi"),
+            dir: home_dir.join(".pi").join("agent").join("skills"),
+            is_local_pool: false,
+        },
+        ExternalSkillRoot {
+            source_label: "Claude Code",
+            agent_id: Some("agent-claude"),
+            dir: home_dir.join(".claude").join("skills"),
+            is_local_pool: false,
+        },
+        ExternalSkillRoot {
+            source_label: "Codex",
+            agent_id: Some("agent-codex"),
+            dir: home_dir.join(".codex").join("skills"),
+            is_local_pool: false,
+        },
+        ExternalSkillRoot {
+            source_label: "OpenCode",
+            agent_id: Some("agent-opencode"),
+            dir: home_dir.join(".config").join("opencode").join("skills"),
+            is_local_pool: false,
+        },
+    ];
+    if let Some(cfg) = config_dir {
+        roots.push(ExternalSkillRoot {
+            source_label: "DSH",
+            agent_id: Some("agent-dsh"),
+            dir: cfg.join("dsh").join("skills"),
+            is_local_pool: false,
+        });
+    }
+    roots.push(ExternalSkillRoot {
+        source_label: "本机目录",
+        agent_id: None,
+        dir: data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR),
+        is_local_pool: true,
+    });
+    roots
+}
+
+fn err(msg: impl Into<String>) -> HostError {
+    HostError::Skill(msg.into())
+}
+
+fn io_err(e: impl std::fmt::Display) -> HostError {
+    HostError::Io(e.to_string())
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// 将任意目录名规范化为合法的技能 ID（slug）。
+fn normalize_skill_slug(raw: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(err("技能标识不能为空"));
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut last_dash = false;
+    for ch in trimmed.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() || matches!(lower, '_' | '.') {
+            out.push(lower);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let cleaned = out.trim_matches(['-', '.']).to_string();
+    if cleaned.len() > 64 || !valid_skill_id(&cleaned) || !portable_part(&cleaned) {
+        return Err(err(format!("技能标识 `{raw}` 无法规范化为合法 ID")));
+    }
+    Ok(cleaned)
+}
+
+fn is_link_entry(path: &Path, lmeta: &fs::Metadata) -> (bool, Option<String>) {
+    let link_target = fs::read_link(path).ok().map(|p| p.display().to_string());
+    let is_symlink = lmeta.file_type().is_symlink() || link_target.is_some();
+    (is_symlink, link_target)
+}
+
+fn count_regular_files_bounded(dir: &Path) -> (usize, u64) {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == ".git" || name_str == SKILL_MANIFEST {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || fs::read_link(&path).is_ok() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                count = count.saturating_add(1);
+                bytes = bytes.saturating_add(meta.len());
+                if count >= 4096 {
+                    return (count, bytes);
+                }
+            }
+        }
+    }
+    (count, bytes)
+}
+
+fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, HostError> {
+    let mut buf = Vec::new();
+    File::open(path)
+        .map_err(|e| err(format!("无法读取 {}: {e}", path.display())))?
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| err(format!("读取 {} 失败: {e}", path.display())))?;
+    if buf.len() > max_bytes {
+        return Err(err(format!(
+            "文件 {} 超过 {} 字节上限",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok(buf)
+}
+
+fn status_rank(status: &ExternalSkillStatus) -> u8 {
+    match status {
+        ExternalSkillStatus::Unmanaged => 0,
+        ExternalSkillStatus::InvalidSkill { .. } => 1,
+        ExternalSkillStatus::BrokenLink { .. } => 2,
+    }
+}
+
+/// 扫描全部外部全局技能目录，返回去重且确定性排序后的外部技能清单。
+pub fn scan_external_skills(
+    home_dir: &Path,
+    config_dir: Option<&Path>,
+    data_dir: &Path,
+    registered_ids: &BTreeSet<String>,
+) -> Result<Vec<ExternalSkill>, HostError> {
+    let roots = external_skill_roots(home_dir, config_dir, data_dir);
+    let mut merged: BTreeMap<PathBuf, ExternalSkill> = BTreeMap::new();
+    let mut broken: Vec<ExternalSkill> = Vec::new();
+
+    for root in &roots {
+        let Ok(rd) = fs::read_dir(&root.dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let raw_name = entry.file_name().to_string_lossy().into_owned();
+            if raw_name.is_empty() || raw_name.starts_with('.') {
+                continue;
+            }
+            let entry_path = entry.path();
+            let Ok(lmeta) = fs::symlink_metadata(&entry_path) else {
+                continue;
+            };
+            let (is_symlink, link_target) = is_link_entry(&entry_path, &lmeta);
+
+            let origin = ExternalSkillOrigin {
+                source_label: root.source_label.to_string(),
+                agent_id: root.agent_id.map(str::to_string),
+                path: entry_path.clone(),
+                is_symlink,
+                link_target: link_target.clone(),
+            };
+
+            let id = normalize_skill_slug(&raw_name).unwrap_or_else(|_| raw_name.clone());
+            if root.is_local_pool
+                && (registered_ids.contains(&raw_name.to_ascii_lowercase())
+                    || registered_ids.contains(&id.to_ascii_lowercase()))
+            {
+                continue;
+            }
+
+            // 1. 悬空符号链接 / 失效 Windows 目录联接点检测
+            if is_symlink {
+                let target_meta = fs::metadata(&entry_path);
+                match target_meta {
+                    Err(e) => {
+                        let reason = match &link_target {
+                            Some(t) => format!("目标不存在或无法访问（指向 {t}）：{e}"),
+                            None => format!("悬空符号链接或失效联接点：{e}"),
+                        };
+                        broken.push(ExternalSkill {
+                            id: id.clone(),
+                            name: id.clone(),
+                            description: String::new(),
+                            primary_path: entry_path,
+                            origins: vec![origin],
+                            status: ExternalSkillStatus::BrokenLink { reason },
+                            file_count: 0,
+                            total_bytes: 0,
+                            already_in_library: registered_ids.contains(&id.to_ascii_lowercase()),
+                            skill_md_preview: None,
+                        });
+                        continue;
+                    }
+                    Ok(meta) if !meta.is_dir() => {
+                        continue;
+                    }
+                    Ok(_) => {
+                        if let Err(e) = fs::read_dir(&entry_path) {
+                            let reason = match &link_target {
+                                Some(t) => format!("链接目标无法读取（指向 {t}）：{e}"),
+                                None => format!("链接目标无法读取：{e}"),
+                            };
+                            broken.push(ExternalSkill {
+                                id: id.clone(),
+                                name: id.clone(),
+                                description: String::new(),
+                                primary_path: entry_path,
+                                origins: vec![origin],
+                                status: ExternalSkillStatus::BrokenLink { reason },
+                                file_count: 0,
+                                total_bytes: 0,
+                                already_in_library: registered_ids
+                                    .contains(&id.to_ascii_lowercase()),
+                                skill_md_preview: None,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            } else if !lmeta.is_dir() {
+                continue;
+            }
+
+            // 2. 跳过已受 ZenPie 管理的目录
+            if entry_path.join(SKILL_MANIFEST).exists() {
+                continue;
+            }
+
+            // 3. 跳过空目录
+            let is_empty = fs::read_dir(&entry_path)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(true);
+            if is_empty {
+                continue;
+            }
+
+            let canonical = fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+            if let Some(existing) = merged.get_mut(&canonical) {
+                if !existing.origins.iter().any(|o| o.path == origin.path) {
+                    existing.origins.push(origin);
+                }
+                if !is_symlink
+                    && existing
+                        .origins
+                        .first()
+                        .is_some_and(|first| first.is_symlink)
+                {
+                    existing.primary_path = entry_path;
+                }
+                continue;
+            }
+
+            // 4. 检查 SKILL.md 与 frontmatter
+            let (file_count, total_bytes) = count_regular_files_bounded(&entry_path);
+            let skill_md_path = entry_path.join("SKILL.md");
+            let skill_md_meta = fs::metadata(&skill_md_path);
+            let (name, description, status, skill_md_preview) = match skill_md_meta {
+                Ok(m) if m.is_file() => match read_bounded_file(&skill_md_path, MAX_BYTES) {
+                    Ok(bytes) => match String::from_utf8(bytes) {
+                        Ok(text) => {
+                            if text.trim().is_empty() {
+                                (
+                                    id.clone(),
+                                    String::new(),
+                                    ExternalSkillStatus::InvalidSkill {
+                                        reason: "SKILL.md 内容为空".into(),
+                                    },
+                                    None,
+                                )
+                            } else {
+                                let preview = Some(truncate_utf8(&text, PREVIEW_MAX_BYTES));
+                                match parse_frontmatter_lenient(&text) {
+                                    Ok(Some(fm)) => (
+                                        fm.name.unwrap_or_else(|| id.clone()),
+                                        fm.description.unwrap_or_default(),
+                                        ExternalSkillStatus::Unmanaged,
+                                        preview,
+                                    ),
+                                    Ok(None) => (
+                                        id.clone(),
+                                        String::new(),
+                                        ExternalSkillStatus::Unmanaged,
+                                        preview,
+                                    ),
+                                    Err(e) => (
+                                        id.clone(),
+                                        String::new(),
+                                        ExternalSkillStatus::InvalidSkill {
+                                            reason: e.to_string(),
+                                        },
+                                        preview,
+                                    ),
+                                }
+                            }
+                        }
+                        Err(_) => (
+                            id.clone(),
+                            String::new(),
+                            ExternalSkillStatus::InvalidSkill {
+                                reason: "SKILL.md 不是有效的 UTF-8 文本".into(),
+                            },
+                            None,
+                        ),
+                    },
+                    Err(e) => (
+                        id.clone(),
+                        String::new(),
+                        ExternalSkillStatus::InvalidSkill {
+                            reason: e.to_string(),
+                        },
+                        None,
+                    ),
+                },
+                _ => (
+                    id.clone(),
+                    String::new(),
+                    ExternalSkillStatus::InvalidSkill {
+                        reason: "缺少 SKILL.md".into(),
+                    },
+                    None,
+                ),
+            };
+
+            let already_in_library = registered_ids.contains(&id.to_ascii_lowercase());
+            merged.insert(
+                canonical,
+                ExternalSkill {
+                    id,
+                    name,
+                    description,
+                    primary_path: entry_path,
+                    origins: vec![origin],
+                    status,
+                    file_count,
+                    total_bytes,
+                    already_in_library,
+                    skill_md_preview,
+                },
+            );
+        }
+    }
+
+    let mut out: Vec<ExternalSkill> = merged.into_values().collect();
+    out.extend(broken);
+    out.sort_by(|a, b| {
+        (
+            status_rank(&a.status),
+            a.id.to_ascii_lowercase(),
+            a.primary_path.as_os_str(),
+        )
+            .cmp(&(
+                status_rank(&b.status),
+                b.id.to_ascii_lowercase(),
+                b.primary_path.as_os_str(),
+            ))
+    });
+    Ok(out)
+}
+
+use self::adopt::is_direct_child_of_any_root;
+pub(crate) use self::adopt::{ExternalSkillDirs, adopt_external_skill_with, sanitize_adopted_from};
+
+/// 安全清理位于已知外部技能根目录下的悬空符号链接或失效目录联接点。
+///
+/// 严禁删除任何真实目录、有效链接或外部技能根目录以外的路径。
+pub fn remove_broken_external_link_under(
+    home_dir: &Path,
+    config_dir: Option<&Path>,
+    data_dir: &Path,
+    path: &Path,
+) -> Result<(), HostError> {
+    let roots = external_skill_roots(home_dir, config_dir, data_dir);
+    if !is_direct_child_of_any_root(path, &roots) {
+        return Err(err(format!(
+            "路径 {} 不在已知外部技能根目录下，拒绝清理",
+            path.display()
+        )));
+    }
+    let lmeta = fs::symlink_metadata(path)
+        .map_err(|e| err(format!("无法访问路径 {}: {e}", path.display())))?;
+    let (is_symlink, _) = is_link_entry(path, &lmeta);
+    if !is_symlink {
+        return Err(err(format!(
+            "路径 {} 不是符号链接或联接点，拒绝清理",
+            path.display()
+        )));
+    }
+    if let Ok(meta) = fs::metadata(path)
+        && (!meta.is_dir() || fs::read_dir(path).is_ok())
+    {
+        return Err(err(format!(
+            "路径 {} 指向有效目标，并非失效链接，拒绝清理",
+            path.display()
+        )));
+    }
+    fs::remove_dir(path)
+        .or_else(|_| fs::remove_file(path))
+        .map_err(|e| err(format!("清理失效链接 {} 失败: {e}", path.display())))
+}
+
+/// 更新 `agent-settings.json` 中 `skills` 与 `assignments` 数组，登记刚纳管的本地技能。
+pub(crate) fn upsert_adopted_skill_settings(
+    mut settings: Value,
+    id: &str,
+    name: &str,
+    description: &str,
+    managed_rel_path: &str,
+    adopted_from_logical: &str,
+    assignment: &Assignment,
+) -> Result<Value, HostError> {
+    if !settings.is_object() {
+        settings = json!({});
+    }
+    let obj = settings
+        .as_object_mut()
+        .ok_or_else(|| err("技能设置不是 JSON 对象"))?;
+
+    let skills = obj
+        .entry("skills".to_string())
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| err("设置字段 skills 不是数组"))?;
+    skills.retain(|item| {
+        !item
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|old| old.eq_ignore_ascii_case(id))
+    });
+    skills.push(json!({
+        "id": id,
+        "name": name,
+        "summary": description,
+        "origin": "local",
+        "path": managed_rel_path,
+        "source": {
+            "kind": "local",
+            "adopted_from": adopted_from_logical,
+        },
+    }));
+
+    let assignments = obj
+        .entry("assignments".to_string())
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| err("设置字段 assignments 不是数组"))?;
+    assignments.retain(|item| {
+        !item
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|old| old.eq_ignore_ascii_case(id))
+    });
+    assignments.push(serde_json::to_value(assignment).map_err(io_err)?);
+
+    Ok(settings)
+}

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
+use zenpie_api::TraceToolCall;
 use zenpie_host::wasm::Body;
 
 use super::InferenceProtocol;
@@ -48,6 +49,8 @@ pub(super) struct StreamTelemetryTracker {
     web_search_requests: Option<u32>,
     counted_ws_ids: BTreeSet<String>,
     gemini_ws_counted: bool,
+    seen_tool_call_keys: BTreeSet<String>,
+    tool_calls: Vec<TraceToolCall>,
 }
 
 impl StreamTelemetryTracker {
@@ -80,6 +83,33 @@ impl StreamTelemetryTracker {
             web_search_requests: None,
             counted_ws_ids: BTreeSet::new(),
             gemini_ws_counted: false,
+            seen_tool_call_keys: BTreeSet::new(),
+            tool_calls: Vec::new(),
+        }
+    }
+
+    fn record_tool_call(&mut self, dedup_key: Option<String>, name: &str, kind: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(key) = dedup_key
+            && !self.seen_tool_call_keys.insert(key)
+        {
+            return;
+        }
+        if let Some(existing) = self
+            .tool_calls
+            .iter_mut()
+            .find(|tc| tc.name == name && tc.kind == kind)
+        {
+            existing.count = existing.count.saturating_add(1);
+        } else {
+            self.tool_calls.push(TraceToolCall {
+                name: name.to_string(),
+                kind: kind.to_string(),
+                count: 1,
+            });
         }
     }
 
@@ -245,7 +275,7 @@ impl StreamTelemetryTracker {
             self.served_model = Some(m.to_string());
         }
         if let Some(choices) = val.get("choices").and_then(Value::as_array) {
-            for ch in choices {
+            for (choice_idx, ch) in choices.iter().enumerate() {
                 if let Some(reason) = ch
                     .get("finish_reason")
                     .and_then(Value::as_str)
@@ -261,6 +291,71 @@ impl StreamTelemetryTracker {
                         self.reasoning_observed = true;
                     }
                 }
+                if let Some(tcs) = ch.pointer("/delta/tool_calls").and_then(Value::as_array) {
+                    for (pos, tc) in tcs.iter().enumerate() {
+                        let tc_type = tc.get("type").and_then(Value::as_str);
+                        let kind = if tc_type == Some("custom") {
+                            "custom"
+                        } else {
+                            "function"
+                        };
+                        let Some(name) = tc
+                            .pointer("/function/name")
+                            .or_else(|| tc.pointer("/custom/name"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let key = if let Some(idx) = tc.get("index").and_then(Value::as_u64) {
+                            format!("oai_chat_idx:{choice_idx}:{idx}")
+                        } else if let Some(id) = trimmed_non_empty(tc.get("id")) {
+                            format!("oai_chat_id:{choice_idx}:{id}")
+                        } else {
+                            format!("oai_chat_pos:{choice_idx}:{pos}")
+                        };
+                        self.record_tool_call(Some(key), name, kind);
+                    }
+                }
+                if let Some(tcs) = ch.pointer("/message/tool_calls").and_then(Value::as_array) {
+                    for (pos, tc) in tcs.iter().enumerate() {
+                        let tc_type = tc.get("type").and_then(Value::as_str);
+                        let kind = if tc_type == Some("custom") {
+                            "custom"
+                        } else {
+                            "function"
+                        };
+                        let Some(name) = tc
+                            .pointer("/function/name")
+                            .or_else(|| tc.pointer("/custom/name"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let key = if let Some(id) = trimmed_non_empty(tc.get("id")) {
+                            format!("oai_chat_msg_id:{choice_idx}:{id}")
+                        } else {
+                            format!("oai_chat_msg_pos:{choice_idx}:{pos}")
+                        };
+                        self.record_tool_call(Some(key), name, kind);
+                    }
+                }
+                if let Some(name) = ch
+                    .pointer("/delta/function_call/name")
+                    .or_else(|| ch.pointer("/message/function_call/name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.record_tool_call(
+                        Some(format!("oai_chat_fn:{choice_idx}")),
+                        name,
+                        "function",
+                    );
+                }
             }
         }
         if let Some(kind) = val.get("type").and_then(Value::as_str) {
@@ -271,20 +366,41 @@ impl StreamTelemetryTracker {
             {
                 self.reasoning_observed = true;
             }
-            if kind == "response.output_item.done"
-                && let Some(item) = val.get("item")
-                && item.get("type").and_then(Value::as_str) == Some("web_search_call")
+            if matches!(
+                kind,
+                "response.output_item.added" | "response.output_item.done"
+            ) && let Some(item) = val.get("item")
             {
-                let key = item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("ws_{}", self.counted_ws_ids.len()));
-                if self.counted_ws_ids.insert(key) {
-                    let next = self.counted_ws_ids.len() as u32;
-                    self.web_search_requests =
-                        Some(self.web_search_requests.map_or(next, |p| p.max(next)));
+                let item_type = item.get("type").and_then(Value::as_str);
+                if matches!(item_type, Some("function_call" | "custom_tool_call"))
+                    && let Some(name) = trimmed_non_empty(item.get("name"))
+                {
+                    let tc_kind = if item_type == Some("custom_tool_call") {
+                        "custom"
+                    } else {
+                        "function"
+                    };
+                    let key = if let Some(id) = trimmed_non_empty(item.get("id")) {
+                        format!("oai_resp_id:{id}")
+                    } else if let Some(idx) = val.get("output_index").and_then(Value::as_u64) {
+                        format!("oai_resp_idx:{idx}")
+                    } else {
+                        format!("oai_resp_seq:{}", self.seen_tool_call_keys.len())
+                    };
+                    self.record_tool_call(Some(key), name, tc_kind);
+                }
+                if kind == "response.output_item.done" && item_type == Some("web_search_call") {
+                    let key = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("ws_{}", self.counted_ws_ids.len()));
+                    if self.counted_ws_ids.insert(key) {
+                        let next = self.counted_ws_ids.len() as u32;
+                        self.web_search_requests =
+                            Some(self.web_search_requests.map_or(next, |p| p.max(next)));
+                    }
                 }
             }
             if matches!(
@@ -312,7 +428,23 @@ impl StreamTelemetryTracker {
                 self.reasoning_observed = true;
             }
             for (idx, item) in outputs.iter().enumerate() {
-                if item.get("type").and_then(Value::as_str) == Some("web_search_call") {
+                let item_type = item.get("type").and_then(Value::as_str);
+                if matches!(item_type, Some("function_call" | "custom_tool_call"))
+                    && let Some(name) = trimmed_non_empty(item.get("name"))
+                {
+                    let tc_kind = if item_type == Some("custom_tool_call") {
+                        "custom"
+                    } else {
+                        "function"
+                    };
+                    let key = if let Some(id) = trimmed_non_empty(item.get("id")) {
+                        format!("oai_resp_id:{id}")
+                    } else {
+                        format!("oai_resp_idx:{idx}")
+                    };
+                    self.record_tool_call(Some(key), name, tc_kind);
+                }
+                if item_type == Some("web_search_call") {
                     let key = item
                         .get("id")
                         .and_then(Value::as_str)
@@ -340,48 +472,70 @@ impl StreamTelemetryTracker {
         }
         let usage = val.get("usage").or_else(|| val.pointer("/response/usage"));
         if let Some(u) = usage.filter(|v| v.is_object()) {
-            if let Some(v) = u
-                .get("prompt_tokens")
-                .or_else(|| u.get("input_tokens"))
-                .and_then(Value::as_u64)
-            {
-                self.input_tokens = Some(v);
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.get("prompt_tokens").and_then(Value::as_u64),
+                u.get("input_tokens").and_then(Value::as_u64),
+            ]) {
+                merge_max_u64(&mut self.input_tokens, v);
             }
-            if let Some(v) = u
-                .get("completion_tokens")
-                .or_else(|| u.get("output_tokens"))
-                .and_then(Value::as_u64)
-            {
-                self.output_tokens = Some(v);
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.get("completion_tokens").and_then(Value::as_u64),
+                u.get("output_tokens").and_then(Value::as_u64),
+            ]) {
+                merge_max_u64(&mut self.output_tokens, v);
             }
-            if let Some(v) = u
-                .pointer("/completion_tokens_details/reasoning_tokens")
-                .or_else(|| u.pointer("/output_tokens_details/reasoning_tokens"))
-                .and_then(Value::as_u64)
-            {
-                self.reasoning_tokens = Some(v);
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.pointer("/completion_tokens_details/reasoning_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/output_tokens_details/reasoning_tokens")
+                    .and_then(Value::as_u64),
+            ]) {
+                merge_max_u64(&mut self.reasoning_tokens, v);
                 if v > 0 {
                     self.reasoning_observed = true;
                 }
             }
-            if let Some(v) = u
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .or_else(|| u.pointer("/input_tokens_details/cached_tokens"))
-                .or_else(|| u.get("prompt_cache_hit_tokens"))
-                .or_else(|| u.get("cache_read_input_tokens"))
-                .or_else(|| u.get("cached_tokens"))
-                .and_then(Value::as_u64)
-            {
-                self.cache_read_tokens = Some(v);
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/prompt_tokens_details/cache_read_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/prompt_tokens_details/cache_read_input_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/input_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/input_tokens_details/cache_read_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/input_tokens_details/cache_read_input_tokens")
+                    .and_then(Value::as_u64),
+                u.get("prompt_cache_hit_tokens").and_then(Value::as_u64),
+                u.get("cache_read_input_tokens").and_then(Value::as_u64),
+                u.get("cache_read_tokens").and_then(Value::as_u64),
+                u.get("cached_tokens").and_then(Value::as_u64),
+                u.get("num_cached_tokens").and_then(Value::as_u64),
+            ]) {
+                merge_max_u64(&mut self.cache_read_tokens, v);
             }
-            if let Some(v) = u
-                .pointer("/prompt_tokens_details/cache_creation_tokens")
-                .or_else(|| u.pointer("/input_tokens_details/cache_creation_tokens"))
-                .or_else(|| u.get("cache_creation_input_tokens"))
-                .or_else(|| u.get("cache_write_input_tokens"))
-                .and_then(Value::as_u64)
-            {
-                self.cache_write_tokens = Some(v);
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.pointer("/prompt_tokens_details/cache_write_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/prompt_tokens_details/cache_creation_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/prompt_tokens_details/cache_creation_input_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/input_tokens_details/cache_write_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/input_tokens_details/cache_creation_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/input_tokens_details/cache_creation_input_tokens")
+                    .and_then(Value::as_u64),
+                u.get("cache_creation_input_tokens").and_then(Value::as_u64),
+                u.get("cache_write_input_tokens").and_then(Value::as_u64),
+                u.get("cache_write_tokens").and_then(Value::as_u64),
+                u.get("cache_creation_tokens").and_then(Value::as_u64),
+                ephemeral_cache_creation_sum(u),
+            ]) {
+                merge_max_u64(&mut self.cache_write_tokens, v);
             }
         }
     }
@@ -409,6 +563,24 @@ impl StreamTelemetryTracker {
                 let bty = val.pointer("/content_block/type").and_then(Value::as_str);
                 if matches!(bty, Some("thinking" | "redacted_thinking")) {
                     self.reasoning_observed = true;
+                }
+                if matches!(bty, Some("tool_use" | "server_tool_use"))
+                    && let Some(name) = trimmed_non_empty(val.pointer("/content_block/name"))
+                {
+                    let tc_kind = if bty == Some("server_tool_use") {
+                        "server"
+                    } else {
+                        "function"
+                    };
+                    let key = if let Some(id) = trimmed_non_empty(val.pointer("/content_block/id"))
+                    {
+                        format!("anth_id:{id}")
+                    } else if let Some(idx) = val.get("index").and_then(Value::as_u64) {
+                        format!("anth_idx:{idx}")
+                    } else {
+                        format!("anth_seq:{}", self.seen_tool_call_keys.len())
+                    };
+                    self.record_tool_call(Some(key), name, tc_kind);
                 }
                 if bty == Some("server_tool_use")
                     && matches!(
@@ -441,7 +613,23 @@ impl StreamTelemetryTracker {
                 self.reasoning_observed = true;
             }
             for (idx, b) in blocks.iter().enumerate() {
-                if b.get("type").and_then(Value::as_str) == Some("server_tool_use")
+                let bty = b.get("type").and_then(Value::as_str);
+                if matches!(bty, Some("tool_use" | "server_tool_use"))
+                    && let Some(name) = trimmed_non_empty(b.get("name"))
+                {
+                    let tc_kind = if bty == Some("server_tool_use") {
+                        "server"
+                    } else {
+                        "function"
+                    };
+                    let key = if let Some(id) = trimmed_non_empty(b.get("id")) {
+                        format!("anth_id:{id}")
+                    } else {
+                        format!("anth_idx:{idx}")
+                    };
+                    self.record_tool_call(Some(key), name, tc_kind);
+                }
+                if bty == Some("server_tool_use")
                     && matches!(
                         b.get("name").and_then(Value::as_str),
                         Some("web_search" | "deepseek_web_search")
@@ -477,20 +665,26 @@ impl StreamTelemetryTracker {
             .filter(|v| v.is_object())
         {
             if let Some(v) = u.get("input_tokens").and_then(Value::as_u64) {
-                self.anthropic_uncached_input = Some(v);
+                merge_max_u64(&mut self.anthropic_uncached_input, v);
             }
             if let Some(v) = u.get("output_tokens").and_then(Value::as_u64) {
-                self.output_tokens = Some(self.output_tokens.map_or(v, |prev| prev.max(v)));
+                merge_max_u64(&mut self.output_tokens, v);
             }
-            if let Some(v) = u
-                .get("cache_read_input_tokens")
-                .or_else(|| u.pointer("/prompt_tokens_details/cached_tokens"))
-                .and_then(Value::as_u64)
-            {
-                self.cache_read_tokens = Some(v);
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.get("cache_read_input_tokens").and_then(Value::as_u64),
+                u.pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64),
+                u.get("cache_read_tokens").and_then(Value::as_u64),
+            ]) {
+                merge_max_u64(&mut self.cache_read_tokens, v);
             }
-            if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_u64) {
-                self.cache_write_tokens = Some(v);
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.get("cache_creation_input_tokens").and_then(Value::as_u64),
+                u.get("cache_write_input_tokens").and_then(Value::as_u64),
+                u.get("cache_write_tokens").and_then(Value::as_u64),
+                ephemeral_cache_creation_sum(u),
+            ]) {
+                merge_max_u64(&mut self.cache_write_tokens, v);
             }
             if let Some(ws) = u
                 .pointer("/server_tool_use/web_search_requests")
@@ -528,12 +722,19 @@ impl StreamTelemetryTracker {
                 {
                     self.stop_reason = Some(reason.to_string());
                 }
-                if let Some(parts) = c.pointer("/content/parts").and_then(Value::as_array)
-                    && parts
-                        .iter()
-                        .any(|p| p.get("thought").and_then(Value::as_bool) == Some(true))
-                {
-                    self.reasoning_observed = true;
+                if let Some(parts) = c.pointer("/content/parts").and_then(Value::as_array) {
+                    for p in parts {
+                        if p.get("thought").and_then(Value::as_bool) == Some(true) {
+                            self.reasoning_observed = true;
+                        }
+                        if let Some(fc) = p.get("functionCall").or_else(|| p.get("function_call"))
+                            && let Some(name) = trimmed_non_empty(fc.get("name"))
+                        {
+                            let key =
+                                trimmed_non_empty(fc.get("id")).map(|id| format!("gemini_id:{id}"));
+                            self.record_tool_call(key, name, "function");
+                        }
+                    }
                 }
                 if !self.gemini_ws_counted
                     && let Some(gm) = c
@@ -563,21 +764,24 @@ impl StreamTelemetryTracker {
         }
         if let Some(um) = val.get("usageMetadata").filter(|v| v.is_object()) {
             if let Some(v) = um.get("promptTokenCount").and_then(Value::as_u64) {
-                self.input_tokens = Some(v);
+                merge_max_u64(&mut self.input_tokens, v);
             }
             let cand = um.get("candidatesTokenCount").and_then(Value::as_u64);
             let thoughts = um.get("thoughtsTokenCount").and_then(Value::as_u64);
             if let Some(t) = thoughts {
-                self.reasoning_tokens = Some(t);
+                merge_max_u64(&mut self.reasoning_tokens, t);
                 if t > 0 {
                     self.reasoning_observed = true;
                 }
             }
             if cand.is_some() || thoughts.is_some() {
-                self.output_tokens = Some(cand.unwrap_or(0).saturating_add(thoughts.unwrap_or(0)));
+                merge_max_u64(
+                    &mut self.output_tokens,
+                    cand.unwrap_or(0).saturating_add(thoughts.unwrap_or(0)),
+                );
             }
             if let Some(v) = um.get("cachedContentTokenCount").and_then(Value::as_u64) {
-                self.cache_read_tokens = Some(v);
+                merge_max_u64(&mut self.cache_read_tokens, v);
             }
         }
     }
@@ -599,9 +803,21 @@ impl StreamTelemetryTracker {
                     None
                 }
             }
-            InferenceProtocol::OpenAiChat
-            | InferenceProtocol::OpenAiResponses
-            | InferenceProtocol::Gemini
+            InferenceProtocol::OpenAiChat | InferenceProtocol::OpenAiResponses => {
+                let cache_sum = self
+                    .cache_read_tokens
+                    .unwrap_or(0)
+                    .saturating_add(self.cache_write_tokens.unwrap_or(0));
+                match self.input_tokens {
+                    Some(inp) if cache_sum > 0 && inp < cache_sum => {
+                        Some(inp.saturating_add(cache_sum))
+                    }
+                    Some(inp) => Some(inp),
+                    None if cache_sum > 0 => Some(cache_sum),
+                    None => None,
+                }
+            }
+            InferenceProtocol::Gemini
             | InferenceProtocol::Embeddings
             | InferenceProtocol::Rerank
             | InferenceProtocol::SystemOne => self.input_tokens,
@@ -622,6 +838,7 @@ impl StreamTelemetryTracker {
             stop_reason: self.stop_reason.clone(),
             web_search_requests: self.web_search_requests,
             web_search_mode: None,
+            tool_calls: self.tool_calls.clone(),
         }
     }
 
@@ -668,8 +885,74 @@ impl StreamTelemetryTracker {
             stop_reason: self.stop_reason,
             web_search_requests: self.web_search_requests,
             web_search_mode: None,
+            tool_calls: self.tool_calls,
         }
     }
+}
+
+/// 统计入站推理请求 JSON 中向模型声明的可用工具数量（无工具或 0 个时返回 None）。
+pub(super) fn count_offered_tools(protocol: InferenceProtocol, request: &Value) -> Option<u32> {
+    let tools = request.get("tools").and_then(Value::as_array)?;
+    let total: usize = match protocol {
+        InferenceProtocol::Gemini => tools
+            .iter()
+            .map(|entry| {
+                if let Some(decls) = entry
+                    .get("functionDeclarations")
+                    .or_else(|| entry.get("function_declarations"))
+                    .and_then(Value::as_array)
+                {
+                    decls.len()
+                } else if entry.as_object().is_some_and(|m| !m.is_empty()) {
+                    1
+                } else {
+                    0
+                }
+            })
+            .sum(),
+        InferenceProtocol::OpenAiChat
+        | InferenceProtocol::OpenAiResponses
+        | InferenceProtocol::Anthropic => tools.len(),
+        InferenceProtocol::Embeddings
+        | InferenceProtocol::Rerank
+        | InferenceProtocol::SystemOne => 0,
+    };
+    (total > 0).then(|| total.min(u32::MAX as usize) as u32)
+}
+
+fn merge_max_u64(slot: &mut Option<u64>, v: u64) {
+    *slot = Some(slot.map_or(v, |prev| prev.max(v)));
+}
+
+/// 从一组候选解析值中优先返回首个大于 0 的非零值；若全部为 0 则返回 Some(0)；全缺失/null 返回 None。
+fn pick_u64_prefer_nonzero(candidates: &[Option<u64>]) -> Option<u64> {
+    let mut saw_zero = false;
+    for &cand in candidates {
+        if let Some(v) = cand {
+            if v > 0 {
+                return Some(v);
+            }
+            saw_zero = true;
+        }
+    }
+    saw_zero.then_some(0)
+}
+
+fn ephemeral_cache_creation_sum(u: &Value) -> Option<u64> {
+    let cc = u.get("cache_creation").filter(|v| v.is_object())?;
+    let e5m = cc.get("ephemeral_5m_input_tokens").and_then(Value::as_u64);
+    let e1h = cc.get("ephemeral_1h_input_tokens").and_then(Value::as_u64);
+    if e5m.is_some() || e1h.is_some() {
+        Some(e5m.unwrap_or(0).saturating_add(e1h.unwrap_or(0)))
+    } else {
+        None
+    }
+}
+
+fn trimmed_non_empty(v: Option<&Value>) -> Option<&str> {
+    v.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn non_empty_str(v: Option<&Value>) -> bool {

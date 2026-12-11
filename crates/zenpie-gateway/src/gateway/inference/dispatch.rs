@@ -641,6 +641,11 @@ pub(super) async fn proxy_dispatch(
         extract_inbound_reasoning_effort(protocol, &request)
     };
     tb.trace.reasoning_effort = inbound_effort.clone();
+    tb.trace.tools_offered = if is_passthrough {
+        None
+    } else {
+        super::telemetry::count_offered_tools(protocol, &request)
+    };
     let protocol_str = protocol.as_str();
     let translatable_protocols = if is_passthrough {
         Vec::new()

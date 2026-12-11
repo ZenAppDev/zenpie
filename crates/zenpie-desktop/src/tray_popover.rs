@@ -17,7 +17,7 @@
 //!   `PopoverAnchorEdge::Bottom` -> bottom footer beside `退出` on Windows);
 //! - Reliable blur-to-hide (`observe_window_activation`), Windows foreground-loss & outside-click
 //!   defense-in-depth watcher (paused completely while hidden), and `Esc`-to-hide;
-//! - 3–4 everyday-Chinese Google pill tabs (`AI 工具` / `用量` / `本地服务` / conditional `工具与技能`
+//! - 3–4 everyday-Chinese Google pill tabs (`AI 工具` / `用量` / `请求记录` / conditional `工具与技能`
 //!   which is strictly omitted when both `mcp_enabled` and `skills_enabled` are false).
 
 mod agents_tab;
@@ -73,6 +73,8 @@ static TABULAR_NUMS: LazyLock<FontFeatures> =
 pub const AGENTS_PER_PAGE: usize = 4;
 /// Max provider quota rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const QUOTAS_PER_PAGE: usize = 3;
+/// Max recent request rows rendered per page in the fixed-height tray popover (zero scrolling).
+pub const REQUESTS_PER_PAGE: usize = 4;
 /// Max MCP server rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const MCP_PER_PAGE: usize = 3;
 
@@ -125,8 +127,8 @@ pub enum PopoverTab {
     Agents,
     /// Today's requests / tokens / latency + provider quota progress bars.
     Usage,
-    /// Local gateway live status, one-click endpoint copy, pause/resume, and update check.
-    Gateway,
+    /// Recent local gateway request traces with inline pagination and jump-to-main action.
+    Requests,
     /// MCP & Skills summary — strictly omitted when both `mcp_enabled` and `skills_enabled` are false.
     Tools,
 }
@@ -137,7 +139,7 @@ impl PopoverTab {
         match self {
             Self::Agents => "AI 工具",
             Self::Usage => "用量",
-            Self::Gateway => "本地服务",
+            Self::Requests => "请求记录",
             Self::Tools => "工具与技能",
         }
     }
@@ -147,7 +149,7 @@ impl PopoverTab {
         match self {
             Self::Agents => IconName::Bot,
             Self::Usage => IconName::ChartPie,
-            Self::Gateway => IconName::Globe,
+            Self::Requests => IconName::FileText,
             Self::Tools => IconName::Frame,
         }
     }
@@ -157,7 +159,7 @@ impl PopoverTab {
         match self {
             Self::Agents => "agents",
             Self::Usage => "usage",
-            Self::Gateway => "gateway",
+            Self::Requests => "requests",
             Self::Tools => "tools",
         }
     }
@@ -168,7 +170,7 @@ impl PopoverTab {
 /// Strictly omits [`PopoverTab::Tools`] (`工具与技能`) when BOTH `mcp_enabled` and `skills_enabled`
 /// are `false`.
 pub fn visible_tabs(mcp_enabled: bool, skills_enabled: bool) -> Vec<PopoverTab> {
-    let mut tabs = vec![PopoverTab::Agents, PopoverTab::Usage, PopoverTab::Gateway];
+    let mut tabs = vec![PopoverTab::Agents, PopoverTab::Usage, PopoverTab::Requests];
     if mcp_enabled || skills_enabled {
         tabs.push(PopoverTab::Tools);
     }
@@ -415,6 +417,7 @@ pub struct TrayPopoverView {
     tab: PopoverTab,
     agents_page: usize,
     quotas_page: usize,
+    requests_page: usize,
     mcp_page: usize,
     /// Agent plugin ID whose compact single-row inline context preset bar is currently open.
     context_picker_agent: Option<String>,
@@ -484,6 +487,7 @@ impl TrayPopoverView {
             tab,
             agents_page: 0,
             quotas_page: 0,
+            requests_page: 0,
             mcp_page: 0,
             context_picker_agent: None,
             keep_warm: false,
@@ -816,7 +820,7 @@ impl Render for TrayPopoverView {
         let body: AnyElement = match active_tab {
             PopoverTab::Agents => self.render_agents_tab(&snap, cx).into_any_element(),
             PopoverTab::Usage => self.render_usage_tab(&snap, cx).into_any_element(),
-            PopoverTab::Gateway => self.render_gateway_tab(&snap, cx).into_any_element(),
+            PopoverTab::Requests => self.render_requests_tab(&snap, cx).into_any_element(),
             PopoverTab::Tools => self.render_tools_tab(&snap, cx).into_any_element(),
         };
 

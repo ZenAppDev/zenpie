@@ -6,7 +6,8 @@ use zenpie_api::{
 
 use super::log_parser::{ParsedLogLevel, parse_and_filter_log_tail};
 use super::requests::{
-    format_effort_label, format_trace_protocol, trace_cache_hit_pct, trace_model_callout,
+    format_effort_label, format_tool_calls_badge, format_trace_protocol, trace_cache_hit_pct,
+    trace_has_tool_call, trace_model_callout,
 };
 use super::*;
 use crate::federation::TraceRow;
@@ -244,6 +245,106 @@ fn telemetry_summary_and_trace_helpers_work_cleanly() {
     assert_eq!(format_token_count(2_000_000), "2M");
     assert_eq!(format_duration_ms(420), "420 ms");
     assert_eq!(format_duration_ms(2_400), "2.4 s");
+}
+
+#[core::prelude::v1::test]
+fn telemetry_cache_hit_rate_handles_missing_cache_write_only_and_legacy_unnormalized() {
+    // No cache fields reported -> cache_hit_rate_pct must be None, not 0.0%.
+    let no_cache = vec![TraceRow {
+        request_id: "nc_1".into(),
+        started_at_ms: 1_700_000_100_000,
+        kind: "inference".into(),
+        input_tokens: Some(2_000),
+        output_tokens: Some(300),
+        status: 200,
+        ..TraceRow::default()
+    }];
+    let sum_none = UsageTelemetrySummary::from_traces_at(&no_cache, 1_700_000_500);
+    assert!(!sum_none.has_cache_data);
+    assert_eq!(sum_none.cache_hit_rate_pct, None);
+
+    // Cache write only -> has_cache_data = true, hit rate = 0.0%, write tokens recorded.
+    let write_only = vec![TraceRow {
+        request_id: "wo_1".into(),
+        started_at_ms: 1_700_000_100_000,
+        kind: "inference".into(),
+        input_tokens: Some(1_000),
+        cache_read_tokens: None,
+        cache_write_tokens: Some(600),
+        status: 200,
+        ..TraceRow::default()
+    }];
+    let sum_write = UsageTelemetrySummary::from_traces_at(&write_only, 1_700_000_500);
+    assert!(sum_write.has_cache_data);
+    assert_eq!(sum_write.cache_write_tokens, 600);
+    assert_eq!(sum_write.cache_hit_rate_pct, Some(0.0));
+
+    // Legacy unnormalized record: input_tokens (200) < cache_read (600) + cache_write (200)
+    // Normalized denominator = 200 + 600 + 200 = 1000 -> hit rate = 60.0%.
+    let legacy = vec![TraceRow {
+        request_id: "leg_1".into(),
+        started_at_ms: 1_700_000_100_000,
+        kind: "inference".into(),
+        input_tokens: Some(200),
+        cache_read_tokens: Some(600),
+        cache_write_tokens: Some(200),
+        status: 200,
+        ..TraceRow::default()
+    }];
+    let sum_legacy = UsageTelemetrySummary::from_traces_at(&legacy, 1_700_000_500);
+    assert!(sum_legacy.has_cache_data);
+    assert_eq!(sum_legacy.cache_hit_rate_pct, Some(60.0));
+    assert_eq!(trace_cache_hit_pct(&legacy[0]), Some(60));
+}
+
+#[core::prelude::v1::test]
+fn tool_call_filter_and_badge_cover_model_tool_calls_without_false_positives() {
+    let offered_only = TraceRow {
+        kind: "inference".into(),
+        tools_offered: Some(5),
+        ..TraceRow::default()
+    };
+    assert!(!trace_has_tool_call(&offered_only));
+    assert_eq!(format_tool_calls_badge(&offered_only), None);
+
+    let with_calls = TraceRow {
+        kind: "inference".into(),
+        tools_offered: Some(5),
+        tool_calls: vec![
+            zenpie_api::TraceToolCall {
+                name: "read".into(),
+                kind: "function".into(),
+                count: 2,
+            },
+            zenpie_api::TraceToolCall {
+                name: "grep".into(),
+                kind: "function".into(),
+                count: 1,
+            },
+            zenpie_api::TraceToolCall {
+                name: "edit".into(),
+                kind: "custom".into(),
+                count: 1,
+            },
+        ],
+        ..TraceRow::default()
+    };
+    assert!(trace_has_tool_call(&with_calls));
+    assert_eq!(
+        format_tool_calls_badge(&with_calls).as_deref(),
+        Some("工具 ×4: read, grep +1")
+    );
+
+    let stop_reason_only = TraceRow {
+        kind: "inference".into(),
+        stop_reason: Some("tool_use".into()),
+        ..TraceRow::default()
+    };
+    assert!(trace_has_tool_call(&stop_reason_only));
+    assert_eq!(
+        format_tool_calls_badge(&stop_reason_only).as_deref(),
+        Some("触发工具调用")
+    );
 }
 
 #[core::prelude::v1::test]

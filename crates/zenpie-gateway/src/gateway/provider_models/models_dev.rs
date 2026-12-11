@@ -223,6 +223,27 @@ fn normalize_maker_catalog(vendor: &str) -> Option<&'static str> {
     if matches!(v.as_str(), "stepfun" | "step") {
         return Some("stepfun");
     }
+    if matches!(v.as_str(), "meta" | "meta-models" | "meta-contributor") || v.starts_with("meta-") {
+        return Some("meta");
+    }
+    if v == "upstage" || v.starts_with("upstage-") {
+        return Some("upstage");
+    }
+    if v == "mistral" || v == "mistralai" || v.starts_with("mistral-") {
+        return Some("mistral");
+    }
+    if v == "cohere" || v.starts_with("cohere-") {
+        return Some("cohere");
+    }
+    if v == "perplexity" || v.starts_with("perplexity-") {
+        return Some("perplexity");
+    }
+    if matches!(v.as_str(), "nova" | "amazon" | "amazon-bedrock") || v.starts_with("nova-") {
+        return Some("nova");
+    }
+    if v == "inception" || v.starts_with("inception-") {
+        return Some("inception");
+    }
     None
 }
 
@@ -263,6 +284,33 @@ fn infer_maker_from_bare(bare: &str) -> Option<&'static str> {
     if bare.starts_with("step-") {
         return Some("stepfun");
     }
+    if bare.starts_with("muse-") {
+        return Some("meta");
+    }
+    if bare.starts_with("solar-") {
+        return Some("upstage");
+    }
+    if bare.starts_with("codestral-")
+        || bare.starts_with("ministral-")
+        || bare.starts_with("magistral-")
+        || bare.starts_with("mistral-")
+        || bare.starts_with("pixtral-")
+        || bare.starts_with("devstral-")
+    {
+        return Some("mistral");
+    }
+    if bare.starts_with("command-") {
+        return Some("cohere");
+    }
+    if bare.starts_with("sonar-") {
+        return Some("perplexity");
+    }
+    if bare.starts_with("nova-") {
+        return Some("nova");
+    }
+    if bare.starts_with("mercury-") {
+        return Some("inception");
+    }
     None
 }
 
@@ -280,31 +328,116 @@ fn maker_catalog_keys(maker: &str) -> &'static [&'static str] {
         "xiaomi" => &["xiaomi"],
         "volcengine" => &["volcengine", "bytedance"],
         "stepfun" => &["stepfun"],
+        "meta" => &["meta", "meta-models", "meta-contributor"],
+        "upstage" => &["upstage"],
+        "mistral" => &["mistral"],
+        "cohere" => &["cohere"],
+        "perplexity" => &["perplexity"],
+        "nova" => &["nova", "amazon-bedrock"],
+        "inception" => &["inception"],
         _ => &[],
     }
 }
 
+/// Build ordered vendor catalog keys combining canonical maker aliases and dynamic explicit
+/// vendor prefixes so any un-hardcoded `<vendor>/<model>` in `models.dev` matches automatically.
+fn build_vendor_catalog_keys(
+    explicit_vendor: Option<&str>,
+    makers: &[&'static str],
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    let push_uniq = |list: &mut Vec<String>, val: &str| {
+        if !val.is_empty() && !list.iter().any(|existing| existing == val) {
+            list.push(val.to_string());
+        }
+    };
+    for maker in makers {
+        for &k in maker_catalog_keys(maker) {
+            push_uniq(&mut keys, k);
+        }
+    }
+    if let Some(ev) = explicit_vendor {
+        let ev_lower = ev.trim().to_ascii_lowercase();
+        push_uniq(&mut keys, &ev_lower);
+        for suffix in ["-models", "-contributor", "-ai", "-labs"] {
+            if let Some(head) = ev_lower.strip_suffix(suffix) {
+                push_uniq(&mut keys, head);
+            }
+        }
+    }
+    keys
+}
+
+/// Normalize any `provider_id` into ordered `models.dev` catalog keys, stripping trailing
+/// plan/region suffixes right-to-left (e.g. `zenmux-builder` -> `zenmux`,
+/// `openrouter-enterprise` -> `openrouter`, `minimax-cn-coding-plan` -> `minimax-cn` -> `minimax`).
 fn normalize_provider_catalog_key(provider_id: &str) -> Vec<String> {
     let lower = provider_id.trim().to_ascii_lowercase();
     let mut keys = Vec::new();
     if lower.is_empty() {
         return keys;
     }
-    if lower == "copilot" || lower == "github-copilot" {
-        keys.push("github-copilot".to_string());
+    let push_uniq = |list: &mut Vec<String>, val: &str| {
+        if !val.is_empty() && !list.iter().any(|existing| existing == val) {
+            list.push(val.to_string());
+        }
+    };
+    if lower == "copilot" || lower == "github-copilot" || lower.starts_with("copilot-") {
+        push_uniq(&mut keys, "github-copilot");
     }
     if let Some(maker) = normalize_maker_catalog(&lower) {
         for &k in maker_catalog_keys(maker) {
-            if !keys.iter().any(|existing| existing == k) {
-                keys.push(k.to_string());
-            }
+            push_uniq(&mut keys, k);
         }
     }
-    if !keys.iter().any(|existing| existing == &lower) {
-        keys.push(lower);
+    push_uniq(&mut keys, &lower);
+    let mut cur = lower.as_str();
+    while let Some((prefix, _)) = cur.rsplit_once('-') {
+        if prefix.is_empty() {
+            break;
+        }
+        push_uniq(&mut keys, prefix);
+        if let Some(maker) = normalize_maker_catalog(prefix) {
+            for &k in maker_catalog_keys(maker) {
+                push_uniq(&mut keys, k);
+            }
+        }
+        cur = prefix;
     }
     keys
 }
+
+/// Multi-vendor aggregator catalogs in `models.dev` (deprioritized behind direct maker
+/// catalogs during Priority 4 cross-catalog fallback).
+const AGGREGATOR_CATALOGS: &[&str] = &[
+    "openrouter",
+    "vercel",
+    "cloudflare-ai-gateway",
+    "opencode",
+    "kilo",
+    "nano-gpt",
+    "zenmux",
+    "github-copilot",
+    "github-models",
+    "requesty",
+    "togetherai",
+    "fireworks-ai",
+    "siliconflow",
+    "siliconflow-cn",
+    "poe",
+    "abacus",
+    "302ai",
+];
+
+/// Mainstream aggregator catalogs inspected for `<any_vendor>/<cand>` entries as a last resort.
+const MAJOR_AGGREGATOR_CATALOGS: &[&str] = &[
+    "openrouter",
+    "vercel",
+    "cloudflare-ai-gateway",
+    "opencode",
+    "kilo",
+    "nano-gpt",
+];
 
 /// Swap dot <-> hyphen between adjacent ASCII digits (e.g. `4.7` <-> `4-7`).
 fn swap_version_sep(s: &str, from: u8, to: u8) -> Option<String> {
@@ -548,27 +681,29 @@ impl ModelsDevCache {
             }
         }
 
-        // Priority 1: Maker catalog(s) — always wins over lagging aggregator catalogs like `zenmux`.
-        for maker in &makers {
-            for &cat_key in maker_catalog_keys(maker) {
-                let Some(models) = guard.providers.get(cat_key) else {
-                    continue;
-                };
-                for cand in &cands {
-                    if let Some(found) = models.get(cand) {
+        let vendor_keys = build_vendor_catalog_keys(explicit_vendor, &makers);
+
+        // Priority 1: Maker / dynamic explicit-vendor catalog(s) — always wins over lagging
+        // aggregator catalogs like `zenmux` or `openrouter`.
+        for cat_key in &vendor_keys {
+            let Some(models) = guard.providers.get(cat_key) else {
+                continue;
+            };
+            for cand in &cands {
+                if let Some(found) = models.get(cand) {
+                    return Some(found.to_match());
+                }
+                if let Some(ev) = explicit_vendor {
+                    let qualified = format!("{ev}/{cand}");
+                    if let Some(found) = models.get(&qualified) {
                         return Some(found.to_match());
-                    }
-                    if let Some(ev) = explicit_vendor {
-                        let qualified = format!("{ev}/{cand}");
-                        if let Some(found) = models.get(&qualified) {
-                            return Some(found.to_match());
-                        }
                     }
                 }
             }
         }
 
-        // Priority 2: Provider-specific catalog (e.g. `zenmux`, `github-copilot`, `openrouter`).
+        // Priority 2: Provider-specific catalog (with right-to-left suffix stripping, e.g.
+        // `zenmux-builder` -> `zenmux`, `openrouter-enterprise` -> `openrouter`).
         for prov_key in normalize_provider_catalog_key(provider_id) {
             let Some(models) = guard.providers.get(&prov_key) else {
                 continue;
@@ -591,41 +726,101 @@ impl ModelsDevCache {
             }
         }
 
-        // Priority 3: Versionless kin inheritance inside maker catalog (only from version <= query version,
-        // never for known non-reasoning models).
-        if !matches!(
+        let is_known_non_reasoning = matches!(
             offline_reasoning_profile(&bare),
             Some(OfflineReasoningProfile::NonReasoning)
-        ) && let Some((want_kin, want_ver)) = versionless_kin_and_version(&bare)
+        );
+
+        // Priority 3: Versionless kin inheritance inside maker / dynamic vendor catalog
+        // (only from version <= query version, never for known non-reasoning models).
+        if !is_known_non_reasoning
+            && let Some((want_kin, want_ver)) = versionless_kin_and_version(&bare)
         {
             let mut best: Option<(Vec<u32>, &ModelsDevReasoning)> = None;
-            for maker in &makers {
-                for &cat_key in maker_catalog_keys(maker) {
-                    let Some(models) = guard.providers.get(cat_key) else {
+            for cat_key in &vendor_keys {
+                let Some(models) = guard.providers.get(cat_key) else {
+                    continue;
+                };
+                for (k, entry) in models {
+                    if !entry.is_inheritable_kin() {
+                        continue;
+                    }
+                    let k_bare = bare_model_id(k);
+                    let Some((cand_kin, cand_ver)) = versionless_kin_and_version(&k_bare) else {
                         continue;
                     };
-                    for (k, entry) in models {
-                        if !entry.is_inheritable_kin() {
-                            continue;
-                        }
-                        let k_bare = bare_model_id(k);
-                        let Some((cand_kin, cand_ver)) = versionless_kin_and_version(&k_bare)
-                        else {
-                            continue;
-                        };
-                        if cand_kin != want_kin || cand_ver > want_ver {
-                            continue;
-                        }
-                        if best
-                            .as_ref()
-                            .is_none_or(|(best_ver, _)| cand_ver > *best_ver)
-                        {
-                            best = Some((cand_ver, entry));
-                        }
+                    if cand_kin != want_kin || cand_ver > want_ver {
+                        continue;
+                    }
+                    if best
+                        .as_ref()
+                        .is_none_or(|(best_ver, _)| cand_ver > *best_ver)
+                    {
+                        best = Some((cand_ver, entry));
                     }
                 }
             }
             if let Some((_, entry)) = best {
+                return Some(entry.to_match());
+            }
+        }
+
+        // Priority 4: Cross-catalog global fallback for unprefixed models on custom relays
+        // (`provider-std`, `opendesign`, self-hosted proxies) when neither vendor nor provider
+        // catalog matched directly.
+        if !is_known_non_reasoning {
+            // 4a: Exact bare model key in any catalog; prefer direct maker catalogs over
+            // aggregators, and richer explicit `Effort` ladders over narrower ones.
+            let mut best_bare: Option<((bool, usize), &ModelsDevReasoning)> = None;
+            for (prov_key, models) in &guard.providers {
+                let is_maker_catalog = !AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
+                for cand in &cands {
+                    if let Some(entry @ ModelsDevReasoning::Effort { values }) = models.get(cand)
+                        && !values.is_empty()
+                    {
+                        let rank = (is_maker_catalog, values.len());
+                        if best_bare
+                            .as_ref()
+                            .is_none_or(|(best_rank, _)| rank > *best_rank)
+                        {
+                            best_bare = Some((rank, entry));
+                        }
+                    }
+                }
+            }
+            if let Some((_, entry)) = best_bare {
+                return Some(entry.to_match());
+            }
+
+            // 4b: `<any_vendor>/<cand>` inside mainstream aggregator catalogs, prioritizing exact
+            // explicit_vendor matches over cross-vendor entries even if another vendor has more levels.
+            let mut best_agg: Option<((bool, usize), &ModelsDevReasoning)> = None;
+            for &agg_key in MAJOR_AGGREGATOR_CATALOGS {
+                let Some(models) = guard.providers.get(agg_key) else {
+                    continue;
+                };
+                for (k, entry) in models {
+                    let ModelsDevReasoning::Effort { values } = entry else {
+                        continue;
+                    };
+                    if values.is_empty() {
+                        continue;
+                    }
+                    if let Some((head, tail)) = k.rsplit_once('/')
+                        && cands.iter().any(|c| c == tail)
+                    {
+                        let vendor_match = explicit_vendor.is_some_and(|ev| head == ev);
+                        let rank = (vendor_match, values.len());
+                        if best_agg
+                            .as_ref()
+                            .is_none_or(|(best_rank, _)| rank > *best_rank)
+                        {
+                            best_agg = Some((rank, entry));
+                        }
+                    }
+                }
+            }
+            if let Some((_, entry)) = best_agg {
                 return Some(entry.to_match());
             }
         }
@@ -677,25 +872,47 @@ pub(super) fn enrich_item_reasoning(
         return;
     }
 
-    let is_zenmux = plugin_id == "provider-zenmux" || provider_id.eq_ignore_ascii_case("zenmux");
-    let allow_models_dev_override =
-        is_zenmux || matches!(plugin_id, "provider-std" | "provider-minimax");
+    let provider_lower = provider_id.trim().to_ascii_lowercase();
+    let is_catalog_aggregator = matches!(
+        plugin_id,
+        "provider-zenmux"
+            | "provider-openrouter"
+            | "provider-opendesign"
+            | "provider-std"
+            | "provider-copilot"
+            | "provider-minimax"
+    ) || provider_lower == "zenmux"
+        || provider_lower.starts_with("zenmux-")
+        || provider_lower == "openrouter"
+        || provider_lower.starts_with("openrouter-")
+        || provider_lower == "opendesign"
+        || provider_lower.starts_with("opendesign-")
+        || provider_lower == "copilot"
+        || provider_lower == "github-copilot";
     let existing = normalize_effort_list(&item.reasoning_efforts);
+    let is_generic_fallback = existing.len() == 3
+        && existing[0] == "low"
+        && existing[1] == "medium"
+        && existing[2] == "high";
 
     // 1. Live `models.dev` enrichment (universal across all providers; overrides static fallbacks
-    //    on built-in catalog providers `provider-zenmux` / `provider-std` / `provider-minimax`).
+    //    on multi-vendor aggregator / built-in catalog providers and upgrades stale generic
+    //    `["low", "medium", "high"]` cached entries on every provider).
     if let Some(md_match) = models_dev.and_then(|cache| cache.lookup(provider_id, &item.id)) {
         match md_match {
             ModelsDevMatch::Reasoning { efforts } => {
                 ensure_capabilities_reasoning(&mut item.capabilities, true);
-                if existing.is_empty() || allow_models_dev_override {
+                if existing.is_empty()
+                    || is_catalog_aggregator
+                    || (is_generic_fallback && !efforts.is_empty())
+                {
                     item.reasoning_efforts = efforts;
                 } else {
                     item.reasoning_efforts = existing;
                 }
             }
             ModelsDevMatch::Disabled => {
-                if allow_models_dev_override
+                if is_catalog_aggregator
                     || capabilities_disables_reasoning(&item.capabilities)
                     || existing.is_empty()
                 {
@@ -714,7 +931,7 @@ pub(super) fn enrich_item_reasoning(
 
     // 2. Offline maker-aligned matrix + explicit capabilities guard.
     if capabilities_disables_reasoning(&item.capabilities) {
-        if is_zenmux
+        if is_catalog_aggregator
             && let Some(OfflineReasoningProfile::Reasoning(efforts)) =
                 offline_reasoning_profile(&item.id)
         {
@@ -730,15 +947,23 @@ pub(super) fn enrich_item_reasoning(
         return;
     }
 
-    if existing.is_empty() || is_zenmux {
+    if existing.is_empty() || is_catalog_aggregator || is_generic_fallback {
         match offline_reasoning_profile(&item.id) {
             Some(OfflineReasoningProfile::Reasoning(efforts)) => {
                 ensure_capabilities_reasoning(&mut item.capabilities, true);
-                item.reasoning_efforts = efforts;
+                if existing.is_empty() || is_catalog_aggregator || !efforts.is_empty() {
+                    item.reasoning_efforts = efforts;
+                } else {
+                    item.reasoning_efforts = existing;
+                }
             }
             Some(OfflineReasoningProfile::NonReasoning) => {
-                item.reasoning_efforts.clear();
-                item.default_reasoning_effort = None;
+                if existing.is_empty() || is_catalog_aggregator {
+                    item.reasoning_efforts.clear();
+                    item.default_reasoning_effort = None;
+                } else {
+                    item.reasoning_efforts = existing;
+                }
             }
             None => {
                 if existing.is_empty() {

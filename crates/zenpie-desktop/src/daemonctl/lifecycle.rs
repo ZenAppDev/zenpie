@@ -3,13 +3,33 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
+use zenpie_client::AdminClient;
 use zenpie_x::ipc::Endpoint;
 
-use super::{DaemonError, io};
+use super::{ADMIN_KEY_FILE, DaemonError, io};
+
+/// Graceful wait budget before escalating to OS process termination for a verified daemon PID.
+const GRACEFUL_STOP_BUDGET: Duration = Duration::from_secs(4);
+
+/// Brief settle check after IPC `stop` before falling back to HTTP `POST /admin/shutdown`.
+const IPC_STOP_CONFIRM_WAIT: Duration = Duration::from_millis(350);
+
+/// Bounded timeout for HTTP `POST /admin/shutdown` fallback calls.
+const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Alternate admin key filename checked when `desktop-admin.key` is absent.
+const ALT_ADMIN_KEY_FILE: &str = "admin-key.json";
+
+#[derive(Debug, Deserialize)]
+struct StoredAdminSecret {
+    secret: String,
+}
 
 /// Bounded wait for Windows to unmap an exiting attached `zenpie.exe` image after IPC/ports close.
 const WINDOWS_IMAGE_UNMAP_BUDGET: Duration = Duration::from_secs(3);
@@ -129,6 +149,163 @@ pub(super) fn extract_status_addrs(status: &Value) -> Vec<SocketAddr> {
             .into_iter()
             .filter_map(|k| status.get(k).and_then(Value::as_str)),
     )
+}
+
+pub(super) fn extract_status_admin_addr(status: &Value) -> Option<String> {
+    status
+        .get("admin_addr")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Derive candidate admin key paths (`<root>/data/desktop-admin.key` and
+/// `<root>/data/admin-key.json`) from an instance `<root>/run` directory.
+pub(super) fn derive_admin_key_paths(runtime_dir: &Path) -> Vec<PathBuf> {
+    let Some(root) = runtime_dir.parent() else {
+        return Vec::new();
+    };
+    let data_dir = root.join("data");
+    vec![
+        data_dir.join(ADMIN_KEY_FILE),
+        data_dir.join(ALT_ADMIN_KEY_FILE),
+    ]
+}
+
+fn read_admin_secret_for_runtime(runtime_dir: &Path) -> Option<String> {
+    for path in derive_admin_key_paths(runtime_dir) {
+        let Ok(raw) = std::fs::read(&path) else {
+            continue;
+        };
+        if let Ok(parsed) = serde_json::from_slice::<StoredAdminSecret>(&raw) {
+            let trimmed = parsed.secret.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Best-effort HTTP `POST /admin/shutdown` fallback using the persisted local admin key.
+pub(super) async fn try_http_admin_shutdown(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
+    let Some(secret) = read_admin_secret_for_runtime(runtime_dir) else {
+        return false;
+    };
+    let default_addr = format!("127.0.0.1:{}", zenpie_api::DEFAULT_ADMIN_PORT);
+    let addr = admin_addr
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_addr.as_str());
+    let base_url = if addr.starts_with("http://") || addr.starts_with("https://") {
+        addr.to_string()
+    } else {
+        format!("http://{addr}")
+    };
+    let Ok(client) = AdminClient::new(base_url, &secret) else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT, client.shutdown()).await,
+        Ok(Ok(_))
+    )
+}
+
+/// Safely terminate a verified local daemon process by PID using OS CLI tools (100% safe Rust).
+///
+/// Refuses `pid == 0` and `pid == std::process::id()` so the desktop process can never kill itself.
+pub(super) fn force_terminate_daemon_pid(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("taskkill");
+        zenpie_x::process::configure_no_window(&mut cmd);
+        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.status().is_ok_and(|s| s.success())
+    }
+    #[cfg(not(windows))]
+    {
+        let pid_str = pid.to_string();
+        let term_ok = std::process::Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if term_ok {
+            std::thread::sleep(Duration::from_millis(300));
+            if !zenpie_x::ota::replace::is_pid_alive(pid) {
+                return true;
+            }
+        }
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid_str])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+async fn is_daemon_pid_still_alive(pid: Option<u32>) -> bool {
+    let Some(pid) = pid.filter(|&p| p != 0 && p != std::process::id()) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || zenpie_x::ota::replace::is_pid_alive(pid))
+        .await
+        .unwrap_or(false)
+}
+
+/// Wait gracefully up to `GRACEFUL_STOP_BUDGET` for the daemon to release IPC/ports and exit;
+/// if it is still alive and a verified non-self `prev_pid` is known, force-terminate it safely
+/// and wait for final release within the remaining `deadline`.
+pub(super) async fn wait_graceful_or_force_terminate(
+    endpoint: &Endpoint,
+    prev_addrs: &[SocketAddr],
+    prev_pid: Option<u32>,
+    bin_path: Option<&Path>,
+    deadline: Duration,
+    waited_for_live_child: bool,
+) -> Result<(), DaemonError> {
+    let started = tokio::time::Instant::now();
+    let grace = deadline.min(GRACEFUL_STOP_BUDGET);
+    let graceful_res = wait_for_endpoint_released(
+        endpoint,
+        prev_addrs,
+        prev_pid,
+        bin_path,
+        grace,
+        waited_for_live_child,
+    )
+    .await;
+
+    let still_alive = !waited_for_live_child && is_daemon_pid_still_alive(prev_pid).await;
+    if graceful_res.is_ok() && !still_alive {
+        return Ok(());
+    }
+
+    if let Some(pid) = prev_pid.filter(|&p| p != 0 && p != std::process::id()) {
+        tracing::warn!(
+            pid,
+            graceful_ok = graceful_res.is_ok(),
+            still_alive,
+            "local zenpie daemon did not exit cleanly within grace period; force-terminating PID"
+        );
+        let _ = tokio::task::spawn_blocking(move || force_terminate_daemon_pid(pid)).await;
+    }
+
+    let remaining = deadline
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_secs(2));
+    wait_for_endpoint_released(endpoint, prev_addrs, prev_pid, bin_path, remaining, false).await
 }
 
 /// Check whether `path` is currently sharing/lock-held by a running executable image on Windows.
@@ -311,12 +488,16 @@ pub(super) async fn drain_stale_daemon_for_upgrade(
 ) -> Result<(), DaemonError> {
     let prev_addrs = extract_status_addrs(running_status);
     let prev_pid = extract_status_pid(running_status);
-    if let Err(err) = ipc(endpoint, json!({"cmd": "stop"})).await
-        && matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_))
+    let admin_addr = extract_status_admin_addr(running_status);
+    let runtime_dir = data_dir.parent().map(|root| root.join("run"));
+    let ipc_err = ipc(endpoint, json!({"cmd": "stop"})).await.err();
+    if (ipc_err.is_some() || matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)))
+        && let Some(run_dir) = runtime_dir.as_deref()
     {
-        return Err(err);
+        let _ = try_http_admin_shutdown(run_dir, admin_addr.as_deref()).await;
     }
-    wait_for_endpoint_released(endpoint, &prev_addrs, prev_pid, Some(bin), deadline, false).await?;
+    wait_graceful_or_force_terminate(endpoint, &prev_addrs, prev_pid, Some(bin), deadline, false)
+        .await?;
     let bin_buf = bin.to_path_buf();
     zenpie_x::ota::cleanup_previous_binaries(data_dir, std::slice::from_ref(&bin_buf));
     Ok(())
@@ -390,27 +571,60 @@ pub async fn stop_running_daemon(
     bin_path: Option<&Path>,
     deadline: Duration,
 ) -> Result<bool, DaemonError> {
+    let started = tokio::time::Instant::now();
     let endpoint = Endpoint::for_runtime(runtime_dir);
     match probe_ipc_state(&endpoint).await {
         IpcProbe::Ready(status) => {
             let prev_addrs = extract_status_addrs(&status);
             let prev_pid = extract_status_pid(&status);
-            if let Err(err) = ipc(&endpoint, json!({"cmd": "stop"})).await
-                && matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_))
-            {
-                return Err(err);
+            let admin_addr = extract_status_admin_addr(&status);
+            let ipc_ok = ipc(&endpoint, json!({"cmd": "stop"})).await.is_ok();
+            let need_http_fallback = if !ipc_ok {
+                true
+            } else {
+                tokio::time::sleep(IPC_STOP_CONFIRM_WAIT.min(deadline)).await;
+                matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_))
+            };
+            if need_http_fallback {
+                let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
             }
-            wait_for_endpoint_released(&endpoint, &prev_addrs, prev_pid, bin_path, deadline, false)
-                .await?;
+            wait_graceful_or_force_terminate(
+                &endpoint,
+                &prev_addrs,
+                prev_pid,
+                bin_path,
+                deadline.saturating_sub(started.elapsed()),
+                false,
+            )
+            .await?;
             Ok(true)
         }
         IpcProbe::Starting => {
             let _ = ipc(&endpoint, json!({"cmd": "stop"})).await;
-            wait_for_endpoint_released(&endpoint, &[], None, bin_path, deadline, false).await?;
+            let _ = try_http_admin_shutdown(runtime_dir, None).await;
+            wait_graceful_or_force_terminate(
+                &endpoint,
+                &[],
+                None,
+                bin_path,
+                deadline.saturating_sub(started.elapsed()),
+                false,
+            )
+            .await?;
             Ok(true)
         }
         IpcProbe::Stopping | IpcProbe::Busy => {
-            wait_for_endpoint_released(&endpoint, &[], None, bin_path, deadline, false).await?;
+            let _ = ipc(&endpoint, json!({"cmd": "stop"})).await;
+            let _ = try_http_admin_shutdown(runtime_dir, None).await;
+            wait_graceful_or_force_terminate(
+                &endpoint,
+                &[],
+                None,
+                bin_path,
+                deadline.saturating_sub(started.elapsed()),
+                false,
+            )
+            .await?;
             Ok(true)
         }
         IpcProbe::NotRunning => {

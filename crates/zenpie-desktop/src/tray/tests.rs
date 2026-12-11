@@ -899,3 +899,128 @@ probe_binaries = ["{binary}"]
     assert_eq!(synced_items[0].id, "agent-present");
     assert!(synced_items[0].synced);
 }
+
+#[test]
+fn count_local_skills_ignores_empty_local_container_and_counts_registered_skills() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
+    dirs.ensure().expect("ensure dirs");
+
+    // Empty `data/skills/local/` container must NOT be counted as 1 skill.
+    let local_container = dirs.data.join("skills").join("local");
+    std::fs::create_dir_all(&local_container).expect("mkdir local container");
+    assert_eq!(super::snapshot::count_local_skills(&dirs, None), 0);
+
+    // Real skill subdirectories with `SKILL.md` are counted accurately when no settings exist.
+    for id in ["alpha-skill", "beta-skill"] {
+        let dir = local_container.join(id);
+        std::fs::create_dir_all(&dir).expect("mkdir skill");
+        std::fs::write(dir.join("SKILL.md"), "# Skill").expect("write SKILL.md");
+    }
+    assert_eq!(super::snapshot::count_local_skills(&dirs, None), 2);
+
+    // Authoritative `agent-settings.json` takes precedence when present (even when 0 or 2).
+    std::fs::write(
+        dirs.data.join("agent-settings.json"),
+        serde_json::json!({
+            "skills-hub": {
+                "default": {
+                    "skills": []
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write empty settings");
+    assert_eq!(super::snapshot::count_local_skills(&dirs, None), 0);
+
+    std::fs::write(
+        dirs.data.join("agent-settings.json"),
+        serde_json::json!({
+            "skills-hub": {
+                "default": {
+                    "skills": [
+                        { "id": "alpha-skill", "name": "Alpha" },
+                        { "id": "beta-skill", "name": "Beta" }
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write 2-skill settings");
+    assert_eq!(super::snapshot::count_local_skills(&dirs, None), 2);
+}
+
+#[test]
+fn build_recent_requests_filters_forwarded_hops_and_maps_tool_calls() {
+    let traces = vec![
+        RequestTrace {
+            request_id: "r1".into(),
+            started_at_ms: 1_700_000_000_000,
+            kind: "inference".into(),
+            agent: Some("agent-pi".into()),
+            model: Some("claude-sonnet-4".into()),
+            status: 200,
+            total_ms: 1_450,
+            input_tokens: Some(1_000),
+            output_tokens: Some(500),
+            tool_calls: vec![
+                zenpie_api::TraceToolCall {
+                    name: "read".into(),
+                    kind: "function".into(),
+                    count: 2,
+                },
+                zenpie_api::TraceToolCall {
+                    name: "grep".into(),
+                    kind: "function".into(),
+                    count: 1,
+                },
+            ],
+            ..RequestTrace::default()
+        },
+        RequestTrace {
+            request_id: "r-hop".into(),
+            via: vec!["node-a".into()],
+            model: Some("ignored-hop".into()),
+            status: 200,
+            ..RequestTrace::default()
+        },
+        RequestTrace {
+            request_id: "r2".into(),
+            started_at_ms: 1_700_000_060_000,
+            kind: "inference".into(),
+            agent: Some("claude".into()),
+            model: Some("gpt-5.2".into()),
+            status: 502,
+            total_ms: 320,
+            error_summary: Some("upstream timeout".into()),
+            ..RequestTrace::default()
+        },
+    ];
+
+    let items = super::snapshot::build_recent_requests(&traces, 20);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].request_id, "r1");
+    assert_eq!(items[0].agent_label, "Pi");
+    assert_eq!(items[0].latency_label, "1.4 s");
+    assert_eq!(items[0].tool_call_count, 3);
+    assert!(!items[0].is_error);
+    assert_eq!(items[0].tokens_label.as_deref(), Some("1.50K Token"));
+
+    assert_eq!(items[1].request_id, "r2");
+    assert_eq!(items[1].agent_label, "Claude Code");
+    assert_eq!(items[1].latency_label, "320 ms");
+    assert!(items[1].is_error);
+    assert_eq!(items[1].tool_call_count, 0);
+}
+
+#[test]
+fn quit_scope_all_and_owned_stop_daemon_without_matching_ui_only() {
+    assert!(!QuitScope::UiOnly.should_stop_daemon(true));
+    assert!(!QuitScope::UiOnly.should_stop_daemon(false));
+    assert!(QuitScope::All.should_stop_daemon(true));
+    assert!(QuitScope::All.should_stop_daemon(false));
+    assert!(QuitScope::OwnedOnly.should_stop_daemon(true));
+    assert!(!QuitScope::OwnedOnly.should_stop_daemon(false));
+}

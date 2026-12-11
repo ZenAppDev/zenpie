@@ -576,21 +576,21 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
                                         env!("CARGO_PKG_VERSION"),
                                     );
                                     if pending_ota {
+                                        sync.shutdown_for_quit(
+                                            QuitScope::All,
+                                            Duration::from_secs(10),
+                                        );
                                         let daemon_bin =
                                             zenpie_desktop::daemonctl::DaemonCtl::current_binary();
                                         zenpie_desktop::updater::drain_local_daemon_blocking(
                                             &dirs.runtime,
                                             daemon_bin.as_deref(),
-                                            Duration::from_secs(10),
-                                        );
-                                        sync.shutdown_for_quit(
-                                            QuitScope::UiOnly,
-                                            Duration::from_secs(2),
+                                            Duration::from_secs(6),
                                         );
                                     } else {
                                         sync.shutdown_for_quit(
                                             QuitScope::OwnedOnly,
-                                            Duration::from_secs(3),
+                                            Duration::from_secs(4),
                                         );
                                     }
                                 })

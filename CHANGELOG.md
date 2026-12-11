@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **全局外部技能发现与一键挪入共管**：`zenpie-agent` 与桌面端技能库新增本机多工具全局技能扫描（`~/.agents/skills`、`~/.pi/agent/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.config/opencode/skills`、DSH 等）、去重合并、失效符号链接清理与一键「挪入共管 / 仅复制」（自动快照备份与跨设备逻辑路径规约）；同步新增 `local/skills-manifest.json` 与受管 `local/skills/<id>/**` Git 同步。
+- **四协议模型工具调用追踪与托盘请求记录**：网关与桌面端完整记录并展示 OpenAI Chat / Responses、Anthropic、Gemini 的声明工具数与触发工具调用明细，并将请求记录「工具调用」筛选扩展至模型工具调用；托盘小窗以固定高度分页的「请求记录」页签替换「本地服务」。
+
+### Fixed
+
+- **全部退出与自动 OTA 停服全链路加固**：修复「全部退出」未能彻底停止本地 `zenpie serve` 且在待更新状态下误取消已装弹后台 OTA 替换器的问题；停服流程调整为先断开 SSE 连接再依次执行 IPC `stop` → HTTP `/admin/shutdown` 兜底 → 超时核验非自身 PID 安全终结，并为 `zenpie serve` 退出加上有界 `shutdown_timeout(2s)`，避免 Windows 映像锁阻塞自动 OTA 替换。
+- **全供应商思考强度系统性富化与上下文自动同步**：`models_dev` 补全取消硬编码厂商限制，支持任意 `<vendor>/<model>` 动态查询、计划/区域后缀剥离、跨目录回退、Meta Muse 全族规则与旧兜底缓存升级；桌面端与托盘修改上下文上限后自动重同步已接入 AI 工具配置并提醒已开会话重载生效。
+- **缓存命中与写入统计修复**：统一兼容 `cache_write_tokens` / `cache_creation_tokens` / `cache_creation.ephemeral_*` 等缓存字段别名，采用非零优先与流式单调取大合并防尾包 `0` 覆盖，修正总输入归一化与无缓存数据时的展示口径。
+- **技能库隔离、路由清晰化、实时流图与托盘计数**：按 `Capability` 严格隔离技能库与 MCP 粘贴/手动导入表单；将路由「请求处理顺序」按钮改为明确分段选中态并补充模拟试跑计数说明；请求动态流向画布改为严格实时并在空闲后自动退场；修复托盘技能计数误计空 `local/` 目录问题，并精准静默无害的 `gpui-kit-font-that-is-not-installed` 探针日志告警。
+
 ## [0.0.1] - 2026-12-10
 
 ### Added

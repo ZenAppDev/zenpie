@@ -4,6 +4,7 @@
 //! - `zenpie-decl 1.1` 第三方扩展能力通用视图位于 `ui/matrix/third_party.rs`
 
 mod app_grid;
+mod external_skills;
 mod grid_rows;
 mod inspector;
 mod inspector_search;
@@ -88,6 +89,8 @@ pub(super) struct WorkbenchProps {
     pub(super) keypools: Vec<PoolStatus>,
     pub(super) peers: Vec<PeerInfo>,
     pub(super) skills_checked: BTreeSet<String>,
+    pub(super) external_skills: Vec<zenpie_agent::ExternalSkill>,
+    pub(super) external_skills_loading: bool,
     pub(super) current_entry_id: Option<String>,
     pub(super) live_status: Status,
     pub(super) live_message: Option<String>,
@@ -110,6 +113,8 @@ impl PartialEq for WorkbenchProps {
             && self.keypools == other.keypools
             && self.peers == other.peers
             && self.skills_checked == other.skills_checked
+            && self.external_skills == other.external_skills
+            && self.external_skills_loading == other.external_skills_loading
             && self.current_entry_id == other.current_entry_id
             && self.live_status == other.live_status
             && self.live_message == other.live_message
@@ -157,6 +162,7 @@ pub(super) struct MatrixWorkbenchView {
     pub(super) pending_delete_mcp: Option<String>,
     pub(super) pending_delete_skill: Option<String>,
     pub(super) skill_md_page: usize,
+    pub(super) external_skills_collapsed: bool,
     pub(super) paste_sheet_open: bool,
     paste_sheet_prefill: Option<String>,
     paste_sheet: Option<Entity<paste_import::PasteImportView>>,
@@ -192,6 +198,7 @@ impl MatrixWorkbenchView {
             pending_delete_mcp: None,
             pending_delete_skill: None,
             skill_md_page: 0,
+            external_skills_collapsed: false,
             paste_sheet_open: false,
             paste_sheet_prefill: None,
             paste_sheet: None,
@@ -209,8 +216,12 @@ impl MatrixWorkbenchView {
             self.bulk_popover_col = None;
             self.hovered_col = None;
             self.inspected_entry_id = None;
+            self.last_inspected_entry_id = None;
             self.pending_delete_mcp = None;
             self.pending_delete_skill = None;
+            self.paste_sheet_open = false;
+            self.paste_sheet_prefill = None;
+            self.paste_sheet = None;
         }
         if self.props.as_ref() == Some(&next) {
             return;

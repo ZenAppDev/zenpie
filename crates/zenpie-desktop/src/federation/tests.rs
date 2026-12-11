@@ -138,6 +138,8 @@ fn trace(instance: &str, via: &[&str], hops: Vec<TraceHop>) -> RequestTrace {
         decision: None,
         web_search_requests: None,
         web_search_mode: None,
+        tools_offered: None,
+        tool_calls: Vec::new(),
     }
 }
 

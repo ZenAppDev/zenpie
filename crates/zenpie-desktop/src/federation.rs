@@ -430,6 +430,14 @@ pub struct TraceRow {
     pub cache_write_tokens: Option<u64>,
     /// 上游结束原因。
     pub stop_reason: Option<String>,
+    /// 本次请求声明可供模型调用的工具数量。
+    pub tools_offered: Option<u32>,
+    /// 本次请求实际触发的工具调用列表。
+    pub tool_calls: Vec<zenpie_api::TraceToolCall>,
+    /// 本次请求触发的联网搜索次数。
+    pub web_search_requests: Option<u32>,
+    /// 本次请求生效的联网搜索模式。
+    pub web_search_mode: Option<String>,
     /// 已脱敏错误摘要。
     pub error_summary: Option<String>,
     /// 完整调用链摘要。
@@ -600,6 +608,23 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
             .stop_reason
             .clone()
             .or_else(|| downstream_tel.and_then(|d| d.stop_reason.clone())),
+        tools_offered: entry
+            .tools_offered
+            .or_else(|| downstream_tel.and_then(|d| d.tools_offered)),
+        tool_calls: if !entry.tool_calls.is_empty() {
+            entry.tool_calls.clone()
+        } else {
+            downstream_tel
+                .map(|d| d.tool_calls.clone())
+                .unwrap_or_default()
+        },
+        web_search_requests: entry
+            .web_search_requests
+            .or_else(|| downstream_tel.and_then(|d| d.web_search_requests)),
+        web_search_mode: entry
+            .web_search_mode
+            .clone()
+            .or_else(|| downstream_tel.and_then(|d| d.web_search_mode.clone())),
         error_summary: entry
             .error_summary
             .clone()

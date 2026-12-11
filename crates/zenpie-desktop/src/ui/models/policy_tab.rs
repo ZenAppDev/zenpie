@@ -679,6 +679,11 @@ impl Render for ModelPolicyPanelView {
                 IconName::Settings2,
                 "上下文长度与默认思考深度",
                 Some(save_actions.into_any_element()),
+            ))
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "保存后会自动同步已接入的本机 AI 工具配置；已打开的会话需执行 /reload、重选 /model 或重启工具后生效。",
             ));
         if let Some(err) = &self.error {
             root = root.child(sheet_error_box(err, cx));

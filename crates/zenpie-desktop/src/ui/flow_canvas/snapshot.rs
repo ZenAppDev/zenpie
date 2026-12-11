@@ -4,7 +4,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use zenpie_api::{PoolStatus, ProviderDescriptorInfo};
 
-use super::{LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES, METER_TICK_COUNT};
+use super::engine::FlowFlight;
+use super::{
+    LIVE_ACTIVE_WINDOW_MS, LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES,
+    METER_TICK_COUNT,
+};
 use crate::federation::TraceRow;
 use crate::session::{LiveAgentRow, LiveOverview};
 use crate::ui::state::LiveMatrix;
@@ -64,6 +68,8 @@ pub(crate) struct FlowSnapshot {
     pub(crate) ticker: Vec<TickerItem>,
     /// Most recent observed `(agent_key, provider_key)` pairs for hover route previews.
     pub(crate) recent_edges: Vec<(String, String)>,
+    /// Earliest Unix timestamp (ms) when a currently visible live trace exits `LIVE_ACTIVE_WINDOW_MS`.
+    pub(crate) next_expiry_at_ms: Option<u64>,
 }
 
 impl FlowSnapshot {
@@ -378,6 +384,7 @@ pub(crate) fn compute_telemetry(
 /// Pure input bundle for deriving a [`FlowSnapshot`] from real service state.
 pub(crate) struct FlowSnapshotInput<'a> {
     pub(crate) traces: &'a [TraceRow],
+    pub(crate) active_flights: &'a [FlowFlight],
     pub(crate) agent_rows: &'a [LiveAgentRow],
     pub(crate) providers: &'a [ProviderDescriptorInfo],
     pub(crate) keypools: &'a [PoolStatus],
@@ -390,6 +397,7 @@ pub(crate) struct FlowSnapshotInput<'a> {
 pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
     let FlowSnapshotInput {
         traces,
+        active_flights,
         agent_rows,
         providers,
         keypools,
@@ -409,9 +417,25 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         installed_agent_labels.entry(key).or_insert(label);
     }
 
+    // Strict real-time topology: only traces within LIVE_ACTIVE_WINDOW_MS or currently animating
+    // flights keep nodes on the left/right orbital arcs.
+    let active_cutoff = now_ms.saturating_sub(LIVE_ACTIVE_WINDOW_MS);
+    let mut live_traces: Vec<&TraceRow> = Vec::new();
+    let mut next_expiry_at_ms: Option<u64> = None;
+    for tr in traces.iter().take(60) {
+        if tr.started_at_ms > 0 && tr.started_at_ms >= active_cutoff {
+            live_traces.push(tr);
+            let expires_at = tr.started_at_ms.saturating_add(LIVE_ACTIVE_WINDOW_MS);
+            next_expiry_at_ms = Some(match next_expiry_at_ms {
+                Some(cur) => cur.min(expires_at),
+                None => expires_at,
+            });
+        }
+    }
+
     let mut agent_map: BTreeMap<String, AgentNode> = BTreeMap::new();
     let mut agent_recency: BTreeMap<String, u64> = BTreeMap::new();
-    for tr in traces.iter().take(60) {
+    for tr in &live_traces {
         let key = canonical_agent_key(&tr.agent);
         let entry = agent_map.entry(key.clone()).or_insert_with(|| {
             let label = installed_agent_labels
@@ -428,6 +452,26 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         entry.recent_requests += 1;
         let ts = agent_recency.entry(key).or_insert(0);
         *ts = (*ts).max(tr.started_at_ms);
+    }
+    for fl in active_flights {
+        let key = fl.agent_key.clone();
+        let entry = agent_map.entry(key.clone()).or_insert_with(|| {
+            let label = installed_agent_labels
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| friendly_agent_label(&key));
+            AgentNode {
+                key: key.clone(),
+                label,
+                detected: true,
+                recent_requests: 0,
+            }
+        });
+        if entry.recent_requests == 0 {
+            entry.recent_requests = 1;
+        }
+        let ts = agent_recency.entry(key).or_insert(0);
+        *ts = (*ts).max(now_ms);
     }
 
     let mut agents: Vec<AgentNode> = agent_map.into_values().collect();
@@ -480,7 +524,7 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     let mut recent_edges: Vec<(String, String)> = Vec::new();
     let mut seen_edges: HashSet<(String, String)> = HashSet::new();
 
-    for tr in traces.iter().take(60) {
+    for tr in &live_traces {
         let pkey = if tr.kind == "mcp" {
             "mcp".to_string()
         } else {
@@ -524,6 +568,42 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         entry.recent_requests += 1;
 
         let akey = canonical_agent_key(&tr.agent);
+        if seen_edges.insert((akey.clone(), pkey.clone())) {
+            recent_edges.push((akey, pkey));
+        }
+    }
+    for fl in active_flights {
+        let pkey = fl.provider_key.clone();
+        let model_label = short_model_label(&fl.model_label);
+        let entry = provider_map.entry(pkey.clone()).or_insert_with(|| {
+            let label = descriptor_labels
+                .get(&pkey)
+                .cloned()
+                .unwrap_or_else(|| friendly_provider_label(&pkey, None));
+            let (healthy_keys, total_keys) = pool_counts
+                .get(&pkey)
+                .or_else(|| aux_pool_counts.get(&pkey))
+                .copied()
+                .unwrap_or((0, 0));
+            ProviderNode {
+                key: pkey.clone(),
+                label,
+                latest_model: model_label.clone(),
+                healthy_keys,
+                total_keys,
+                recent_requests: 0,
+            }
+        });
+        if entry.recent_requests == 0 {
+            entry.recent_requests = 1;
+        }
+        if entry.latest_model.is_none() && model_label.is_some() {
+            entry.latest_model = model_label;
+        }
+        let ts = provider_recency.entry(pkey.clone()).or_insert(0);
+        *ts = (*ts).max(now_ms);
+
+        let akey = fl.agent_key.clone();
         if seen_edges.insert((akey.clone(), pkey.clone())) {
             recent_edges.push((akey, pkey));
         }
@@ -576,12 +656,19 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         telemetry,
         ticker,
         recent_edges,
+        next_expiry_at_ms,
     }
 }
 
-pub(super) fn build_snapshot(live: &LiveMatrix, gateway_online: bool, now_ms: u64) -> FlowSnapshot {
+pub(super) fn build_snapshot(
+    live: &LiveMatrix,
+    active_flights: &[FlowFlight],
+    gateway_online: bool,
+    now_ms: u64,
+) -> FlowSnapshot {
     build_snapshot_from_parts(FlowSnapshotInput {
         traces: &live.traces,
+        active_flights,
         agent_rows: &live.agent_rows,
         providers: &live.providers,
         keypools: &live.keypools,

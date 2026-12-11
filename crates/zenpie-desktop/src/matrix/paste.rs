@@ -436,18 +436,29 @@ fn parse_skill_repo_shorthand(raw: &str) -> Option<(String, Option<String>)> {
     None
 }
 
-/// 智能识别用户粘贴或输入的文本（`mcpServers` JSON、裸 `https://.../mcp` URL、`curl` 命令或 `owner/repo` 技能仓库）。
+/// 智能识别用户粘贴或输入的文本，并按当前页面能力（`Capability::Mcp` / `Capability::Skills`）严格隔离。
 pub fn recognize_paste_input(
     raw: &str,
-    _default_capability: Capability,
+    default_capability: Capability,
 ) -> Result<RecognizedPaste, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("请粘贴 mcpServers JSON 配置、远程 MCP 地址（https://...）或 GitHub 技能仓库（owner/repo）".into());
+        return Err(match default_capability {
+            Capability::Skills => {
+                "请粘贴 GitHub 技能仓库地址（owner/repo、https://github.com/owner/repo 或 npx skills add ...）"
+            }
+            Capability::Mcp => {
+                "请粘贴 mcpServers JSON 配置或远程 MCP 地址（https://... / curl 命令）"
+            }
+        }
+        .into());
     }
 
     // 1. JSON object (`mcpServers` / `servers` / `{ "<id>": { "url": ... } }`).
     if trimmed.starts_with('{') {
+        if default_capability == Capability::Skills {
+            return Err("这是 MCP 服务配置，请切换到「MCP 服务」页导入".into());
+        }
         let mut json_val: Value =
             serde_json::from_str(trimmed).map_err(|e| format!("JSON 格式解析失败：{e}"))?;
         let parsed_reqs = parse_mcp_servers_json(trimmed, None, Vec::new())?;
@@ -496,11 +507,17 @@ pub fn recognize_paste_input(
 
     // 2. GitHub `owner/repo` or `https://github.com/owner/repo` skill repository.
     if let Some((repository, skill)) = parse_skill_repo_shorthand(trimmed) {
+        if default_capability == Capability::Mcp {
+            return Err("这是技能仓库地址，请切换到「技能库」页导入".into());
+        }
         return Ok(RecognizedPaste::SkillRepository { repository, skill });
     }
 
     // 3. Raw `https://.../mcp` URL or `curl -H ... https://...` snippet.
     if let Some((clean_url, headers)) = parse_curl_or_raw_url(trimmed) {
+        if default_capability == Capability::Skills {
+            return Err("这是 MCP 服务配置，请切换到「MCP 服务」页导入".into());
+        }
         let had_inline_secrets = !headers.is_empty();
         let label = derive_label_from_url(&clean_url);
         let item = ParsedMcpPasteItem {
@@ -516,7 +533,15 @@ pub fn recognize_paste_input(
         });
     }
 
-    Err("未能识别输入格式：支持粘贴 mcpServers JSON、https:// 远程 MCP 地址，或 owner/repo GitHub 技能仓库".into())
+    Err(match default_capability {
+        Capability::Skills => {
+            "未能识别技能仓库格式：请粘贴 owner/repo、https://github.com/owner/repo 或 npx skills add 命令"
+        }
+        Capability::Mcp => {
+            "未能识别 MCP 配置格式：请粘贴 mcpServers JSON、https:// 远程 MCP 地址或 curl 命令"
+        }
+    }
+    .into())
 }
 
 #[cfg(test)]
@@ -619,7 +644,7 @@ mod tests {
 
         let npx = recognize_paste_input(
             "npx skills add anthropics/skills --skill frontend-design",
-            Capability::Mcp,
+            Capability::Skills,
         )
         .expect("npx");
         assert_eq!(
@@ -629,5 +654,29 @@ mod tests {
                 skill: Some("frontend-design".into()),
             }
         );
+    }
+
+    #[test]
+    fn strictly_isolates_mcp_and_skills_paste_recognition() {
+        let mcp_json = r#"{"mcpServers":{"ctx":{"url":"https://mcp.context7.com/mcp"}}}"#;
+        let err_json = recognize_paste_input(mcp_json, Capability::Skills)
+            .expect_err("skills page must reject mcpServers JSON");
+        assert!(err_json.contains("MCP 服务"), "unexpected err: {err_json}");
+
+        let mcp_url = "https://mcp.context7.com/mcp";
+        let err_url = recognize_paste_input(mcp_url, Capability::Skills)
+            .expect_err("skills page must reject remote MCP URL");
+        assert!(err_url.contains("MCP 服务"), "unexpected err: {err_url}");
+
+        let err_npx = recognize_paste_input(
+            "npx skills add anthropics/skills --skill frontend-design",
+            Capability::Mcp,
+        )
+        .expect_err("mcp page must reject npx skills add");
+        assert!(err_npx.contains("技能库"), "unexpected err: {err_npx}");
+
+        let err_gh = recognize_paste_input("https://github.com/obra/superpowers", Capability::Mcp)
+            .expect_err("mcp page must reject github skill repo");
+        assert!(err_gh.contains("技能库"), "unexpected err: {err_gh}");
     }
 }

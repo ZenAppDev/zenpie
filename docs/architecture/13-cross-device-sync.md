@@ -59,4 +59,4 @@
 由 [`tests/e2e/tests/daemon_sync.rs`](../../tests/e2e/tests/daemon_sync.rs) 完整覆盖（使用 `TempDir` 内本地 `git init --bare` 裸仓模拟双设备，100% 离线）：
 
 - **`E2E-SYNC-001..003`**：双设备配置往返与硬排除资产断言（新设备插件进入待确认态）、`enc:sync:v1:` 密钥加解密/AAD 防置换/未变 0 行 Diff、Windows 与 POSIX 逻辑路径互转及裸绝对路径拦截。
-- **`E2E-SYNC-004..005`**：同文件并发修改 `Conflict` 暂停与逐项裁决（不同文件自动合并）、恶意 Git 钩子零执行及外部 AI 工具原生配置文件未经 Diff 确认零静默改写。
+- **`E2E-SYNC-004..007`**：同文件并发修改 `Conflict` 暂停与逐项裁决（不同文件自动合并）、恶意 Git 钩子零执行及外部 AI 工具原生配置文件未经 Diff 确认零静默改写、全局 `AGENTS.md` 往返同步，以及 `local/skills-manifest.json` 与受管 `local/skills/<id>/**`（含跨 OS 逻辑路径规约与大小/软链守卫）完整双设备往返同步。

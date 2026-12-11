@@ -32,6 +32,10 @@ pub(super) const MAX_PROVIDER_NODES: usize = 7;
 /// Active window (milliseconds) for real-time `tok/s` calculation.
 pub(super) const LIVE_TPS_WINDOW_MS: u64 = 90_000;
 
+/// Strict real-time window (milliseconds) during which a trace keeps its Agent/Provider nodes on
+/// the orbital arcs before smoothly exiting back to standby.
+pub(super) const LIVE_ACTIVE_WINDOW_MS: u64 = 8_000;
+
 /// Traces newer than this threshold when first opening the page receive a subtle settling glow.
 pub(super) const INITIAL_RECENT_TRACE_WINDOW_MS: u64 = 20_000;
 

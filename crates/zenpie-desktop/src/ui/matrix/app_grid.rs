@@ -320,7 +320,24 @@ impl MatrixWorkbenchView {
             && (query.contains("://")
                 || query.trim_start().starts_with('{')
                 || query.contains('/')))
-        .then(|| recognize_paste_input(&query, cap).ok())
+        .then(|| {
+            recognize_paste_input(&query, cap)
+                .ok()
+                .filter(|res| match cap {
+                    Capability::Skills => {
+                        matches!(
+                            res,
+                            crate::matrix::paste::RecognizedPaste::SkillRepository { .. }
+                        )
+                    }
+                    Capability::Mcp => {
+                        matches!(
+                            res,
+                            crate::matrix::paste::RecognizedPaste::McpServers { .. }
+                        )
+                    }
+                })
+        })
         .flatten();
 
         let mut filter_pills = div().flex().items_center().gap(px(6.));
@@ -510,7 +527,83 @@ impl MatrixWorkbenchView {
                     .when_some(skills_bulk_bar, |d, bar| d.child(bar)),
             );
 
+        let show_external_skills = cap == Capability::Skills
+            && props.workspace_is_local
+            && (!props.external_skills.is_empty() || props.external_skills_loading);
+
         if all_display_rows.is_empty() {
+            if show_external_skills {
+                let empty_with_ext = scroll_column("matrix-external-only-scroll")
+                    .px(px(24.))
+                    .py(px(16.))
+                    .gap(px(14.))
+                    .child(self.render_external_skills_section(p, props, cx))
+                    .child(
+                        tonal_section(p)
+                            .p(px(16.))
+                            .border_1()
+                            .border_color(c(p.hairline))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        text(
+                                            type_scale::BODY,
+                                            p.text_primary,
+                                            "还没有纳入 ZenPie 共管的技能",
+                                        )
+                                        .font_weight(weight(600)),
+                                    )
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「发现黄页」/ 粘贴 GitHub 仓库地址添加新技能。",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new("empty-ext-goto-yellow-pages")
+                                            .label("浏览发现黄页")
+                                            .outline()
+                                            .compact()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_active_tab(cap, MatrixPageTab::Directory);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("empty-ext-open-paste")
+                                            .label("+ 粘贴仓库导入")
+                                            .ghost()
+                                            .compact()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_paste_sheet(None, cx);
+                                            })),
+                                    ),
+                            ),
+                    );
+                return div()
+                    .debug_selector(|| "matrix-assigned-grid-root".to_string())
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(toolbar)
+                    .child(empty_with_ext)
+                    .into_any_element();
+            }
             let cta = div()
                 .flex()
                 .items_center()
@@ -783,6 +876,14 @@ impl MatrixWorkbenchView {
             .px(px(24.))
             .pt(px(10.))
             .gap(px(6.));
+
+        if show_external_skills {
+            rows_list = rows_list.child(
+                div()
+                    .pb(px(6.))
+                    .child(self.render_external_skills_section(p, props, cx)),
+            );
+        }
 
         if filtered_rows.is_empty() {
             rows_list = rows_list.child(tonal_section(p).p(px(24.)).items_center().child(text(
