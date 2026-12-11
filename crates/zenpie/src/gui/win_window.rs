@@ -1,9 +1,9 @@
 //! Cross-platform main-window wake channel (`WindowHooks`), CPUI `Waker` bridge, and
 //! Windows native HWND + DWM Mica/Acrylic/DarkMode backdrop control.
 
-use std::sync::{Mutex, OnceLock};
 #[cfg(not(windows))]
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use cpui::Waker;
 use cpui::raw_window_handle::RawWindowHandle;
@@ -44,7 +44,8 @@ mod platform {
     use cpui::raw_window_handle::RawWindowHandle;
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmSetWindowAttribute,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE,
@@ -60,6 +61,21 @@ mod platform {
     const DWMSBT_MAINWINDOW: u32 = 2;
     const DWMSBT_TRANSIENTWINDOW: u32 = 3;
     const DWMSBT_TABBEDWINDOW: u32 = 4;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWCP_ROUND: u32 = 2;
+
+    #[repr(C)]
+    struct DwmMargins {
+        left: i32,
+        right: i32,
+        top: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, margins: *const DwmMargins) -> i32;
+    }
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static FIRST_SHOWN: AtomicBool = AtomicBool::new(true);
@@ -174,18 +190,15 @@ mod platform {
         }
     }
 
-    pub(super) fn apply_backdrop(
-        handle: RawWindowHandle,
-        backdrop: WindowBackdrop,
-        is_dark: bool,
-    ) {
+    pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, is_dark: bool) {
         let RawWindowHandle::Win32(win32) = handle else {
             return;
         };
         let raw = win32.hwnd.get();
         let hwnd = HWND(raw as *mut c_void);
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if (ex_style & WS_EX_TOOLWINDOW.0) == 0 {
+        let is_tool_window = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+        if !is_tool_window {
             MAIN_HWND.store(raw, Ordering::SeqCst);
         }
 
@@ -199,12 +212,46 @@ mod platform {
             )
         };
 
+        let corner_pref = if is_tool_window || matches!(backdrop, WindowBackdrop::Transparent) {
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner_pref).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            )
+        };
+
         let dwm_backdrop = match backdrop {
             WindowBackdrop::Opaque | WindowBackdrop::Transparent => DWMSBT_DISABLE,
             WindowBackdrop::Mica => DWMSBT_MAINWINDOW,
             WindowBackdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
             WindowBackdrop::Blurred => DWMSBT_TRANSIENTWINDOW,
         };
+        if matches!(
+            backdrop,
+            WindowBackdrop::Mica | WindowBackdrop::MicaAlt | WindowBackdrop::Blurred
+        ) {
+            let full = DwmMargins {
+                left: -1,
+                right: -1,
+                top: -1,
+                bottom: -1,
+            };
+            let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd.0, &full) };
+        } else if matches!(backdrop, WindowBackdrop::Opaque) {
+            let zero = DwmMargins {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            };
+            let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd.0, &zero) };
+        }
         let _ = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -275,7 +322,9 @@ mod platform {
 fn backdrop_hook(handle: RawWindowHandle, backdrop: WindowBackdrop, is_dark: bool) {
     #[cfg(windows)]
     platform::apply_backdrop(handle, backdrop, is_dark);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    super::macos_backdrop::apply_backdrop(handle, backdrop, is_dark);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (handle, backdrop, is_dark);
 }
 

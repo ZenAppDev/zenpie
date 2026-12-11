@@ -82,6 +82,69 @@ fn network_zone_inference_matches_spec() {
         NetworkZone::infer_from_url("https://zp.example.com"),
         NetworkZone::External
     );
+    assert_eq!(
+        NetworkZone::infer_from_url("http://app.localhost:3625"),
+        NetworkZone::Local
+    );
+    assert_eq!(
+        NetworkZone::infer_from_url("https://[::ffff:127.0.0.1]:3625"),
+        NetworkZone::Local
+    );
+    assert_eq!(
+        NetworkZone::infer_from_url("https://[::ffff:192.168.1.5]:3625"),
+        NetworkZone::Intranet
+    );
+    assert_eq!(
+        NetworkZone::infer_from_url("https://nas.home.arpa:3625"),
+        NetworkZone::Intranet
+    );
+    assert_eq!(
+        NetworkZone::infer_from_url("https://box.tailnet.ts.net:3625"),
+        NetworkZone::Intranet
+    );
+    assert_eq!(
+        NetworkZone::infer_from_url("http://mac-studio:3625"),
+        NetworkZone::Intranet
+    );
+    assert_eq!(NetworkZone::classify_host(""), NetworkZone::External);
+}
+
+#[test]
+fn effort_ladder_and_mcp_slug_helpers_are_consistent() {
+    assert!(is_canonical_effort("High"));
+    assert!(!is_canonical_effort("turbo"));
+    assert_eq!(effort_rank("off"), Some(0));
+    assert_eq!(effort_rank("max"), Some(EFFORT_ORDER.len() - 1));
+    assert_eq!(
+        normalize_effort_list(&[
+            "HIGH".into(),
+            "default".into(),
+            "low".into(),
+            "high".into(),
+            "".into(),
+            "unknown".into(),
+        ]),
+        vec!["low", "high"]
+    );
+    let supported = vec!["low".to_string(), "high".to_string()];
+    assert_eq!(clamp_effort("medium", &supported).as_deref(), Some("low"));
+    assert_eq!(clamp_effort("xhigh", &supported).as_deref(), Some("high"));
+    assert_eq!(
+        clamp_effort("off", &["none".to_string()]).as_deref(),
+        Some("none")
+    );
+
+    assert!(mcp_registry::is_generic_mcp_slug("mcp"));
+    assert!(!mcp_registry::is_generic_mcp_slug("context7"));
+    assert_eq!(
+        mcp_registry::canonical_mcp_slug("io.github.upstash/context7"),
+        "context7"
+    );
+    assert_eq!(mcp_registry::canonical_mcp_slug("com.notion/mcp"), "notion");
+    assert_eq!(
+        mcp_registry::canonical_mcp_slug("mcp-filesystem-server"),
+        "filesystem"
+    );
 }
 
 #[test]

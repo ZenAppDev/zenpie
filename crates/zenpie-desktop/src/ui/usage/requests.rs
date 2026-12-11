@@ -1,59 +1,558 @@
-//! Phase 0 CPUI compile stub for `ui/usage/requests.rs`.
-//!
-//! Phase 1 (`cpui-overview-usage`) will restore the full request trace table from
-//! `git show main:crates/zenpie-desktop/src/ui/usage/requests.rs`.
+//! `PageId::Requests` (`请求记录`): orbital flow hero, filterable compact trace table,
+//! and right-side 520px trace detail drawer with Escape dismiss.
 
-use cpui::Ui;
+use cpui::{Align, Key, Ui};
+use cpui_icons::IconName;
 
+use super::{
+    effective_gen_ms, format_duration_ms, format_timestamp_hms, format_token_count,
+    normalized_trace_input_tokens,
+};
+use crate::federation::TraceRow;
+use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{label, mono_text, tonal_section};
+use crate::ui::components::{
+    c, c_alpha, dot, empty_state_card, hairline_h, hairline_v, label, mono_text, padded_page,
+    page_header_bar, pointer_on_hover, scroll_column, segmented_control, state_layer_hover,
+    tonal_section, weight,
+};
+
+pub(super) fn trace_output_tps(t: &TraceRow) -> Option<f64> {
+    let out = t.output_tokens?;
+    let gen_ms = effective_gen_ms(t.ttft_ms, t.total_ms);
+    if out > 0 && gen_ms > 0 {
+        Some(out as f64 / (gen_ms as f64 / 1000.0))
+    } else {
+        None
+    }
+}
+
+pub(super) fn trace_cache_hit_pct(t: &TraceRow) -> Option<u32> {
+    let read = t.cache_read_tokens?;
+    let denom = normalized_trace_input_tokens(t);
+    if denom == 0 || read == 0 {
+        return None;
+    }
+    Some(
+        ((read as f64 / denom as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u32,
+    )
+}
+
+pub(super) fn trace_has_tool_call(t: &TraceRow) -> bool {
+    t.kind == "mcp"
+        || !t.tool_calls.is_empty()
+        || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
+}
+
+pub(super) fn format_tool_calls_badge(t: &TraceRow) -> Option<String> {
+    if !t.tool_calls.is_empty() {
+        let total: u32 = t.tool_calls.iter().map(|c| c.count.max(1)).sum();
+        let preview: Vec<&str> = t
+            .tool_calls
+            .iter()
+            .take(2)
+            .map(|c| c.name.as_str())
+            .collect();
+        let mut s = format!("工具 ×{total}: {}", preview.join(", "));
+        if t.tool_calls.len() > 2 {
+            s.push_str(&format!(" +{}", t.tool_calls.len() - 2));
+        }
+        return Some(s);
+    }
+    if t.kind != "mcp" && matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls")) {
+        return Some("触发工具调用".to_string());
+    }
+    None
+}
+
+pub(super) fn trace_model_callout(t: &TraceRow) -> Option<String> {
+    if let Some(served) = t
+        .served_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && served != t.target.trim()
+    {
+        return Some(served.to_string());
+    }
+    if let Some(actual) = t
+        .actual_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && actual != t.target.trim()
+    {
+        return Some(actual.to_string());
+    }
+    None
+}
+
+pub(super) fn trace_status_kind(t: &TraceRow) -> Status {
+    if t.status >= 400 || t.error_summary.is_some() {
+        if t.status == 499 {
+            Status::Warn
+        } else {
+            Status::Error
+        }
+    } else if t.cross_zone_fallback
+        || t.hops
+            .iter()
+            .any(|h| h.outcome == "failed" || h.outcome == "blocked")
+    {
+        Status::Warn
+    } else if (200..300).contains(&t.status) {
+        Status::Ok
+    } else {
+        Status::Idle
+    }
+}
+
+pub(super) fn format_effort_label(effort: &str) -> String {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => "off".into(),
+        "minimal" => "minimal".into(),
+        "low" => "low".into(),
+        "medium" => "medium".into(),
+        "high" => "high".into(),
+        "xhigh" => "xhigh".into(),
+        "max" => "max".into(),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn format_protocol_name(raw: &str) -> String {
+    match crate::agent_sync::normalize_protocol(raw).as_str() {
+        "openai_chat" => "OpenAI".into(),
+        "openai_responses" => "OpenAI Responses".into(),
+        "anthropic" => "Anthropic".into(),
+        "gemini" => "Gemini".into(),
+        "embeddings" => "Embeddings".into(),
+        "rerank" => "Rerank".into(),
+        "systemone" => "SystemOne".into(),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn format_trace_protocol(t: &TraceRow) -> Option<String> {
+    let inbound = t
+        .protocol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(format_protocol_name);
+    let upstream = t
+        .upstream_protocol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(format_protocol_name);
+    match (inbound, upstream, t.translated) {
+        (Some(a), Some(b), true) if a != b => Some(format!("{a} → {b}")),
+        (Some(a), Some(b), _) if a != b => Some(format!("{a} → {b}")),
+        (Some(a), _, _) => Some(a),
+        (None, Some(b), _) => Some(b),
+        (None, None, _) => None,
+    }
+}
 
 impl ShellView {
-    pub(super) fn render_usage_requests_stub(&mut self, ui: &mut Ui<'_>) {
+    /// Render `PageId::Requests` (`请求记录`) with live orbital flow hero, trace list, and detail drawer.
+    pub(super) fn live_requests_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
-        let hide_accounts = self.hide_accounts;
+        let reduce_motion = self.reduce_motion();
+        let hide_accounts = self.hide_accounts();
+        let (_, gw_status) = self.gateway_endpoint_and_status();
+        let gw_online = !matches!(gw_status, Status::Error);
 
-        if let Some(live) = self.live.as_ref() {
-            tonal_section(ui, &p).children(|ui| {
-                self.flow_canvas_state
-                    .render(ui, p, live, hide_accounts);
-            });
-        }
-
-        let traces: Vec<(String, String, String, u16, u64)> = self
+        // Escape dismisses the right-side trace detail drawer when no modal overlay is open.
+        let has_selected = self
             .live
             .as_ref()
-            .map(|l| {
-                l.traces
-                    .iter()
-                    .take(12)
-                    .map(|t| {
-                        (
-                            t.request_id.clone(),
-                            t.agent.clone(),
-                            t.target.clone(),
-                            t.status,
-                            t.total_ms,
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+            .and_then(|l| l.selected_trace_id.as_ref())
+            .is_some();
+        if has_selected && !self.palette_open && !self.remote_sheet_open && ui.take_key(Key::Escape)
+        {
+            self.select_trace(None);
+        }
 
-        tonal_section(ui, &p).children(|ui| {
-            label(ui, type_scale::GROUP, p.text_primary, "最近请求记录");
-            if traces.is_empty() {
-                label(ui, type_scale::SUB, p.text_secondary, "暂无请求记录");
-            } else {
-                for (id, agent, target, status, total_ms) in traces {
-                    mono_text(
-                        ui,
-                        p.text_secondary,
-                        format!("[{status}] {agent} -> {target} · {total_ms}ms · {id}"),
-                    );
+        let mut req_filter = ui.local("requests-filter", || 0usize);
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+
+        let filter_options = [
+            format!("全部 ({})", live.traces.len()),
+            "模型对话".to_string(),
+            "工具调用".to_string(),
+            "异常".to_string(),
+        ];
+
+        let filtered_indices: Vec<usize> = live
+            .traces
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| match req_filter {
+                1 => t.kind != "mcp",
+                2 => trace_has_tool_call(t),
+                3 => t.status >= 400 || t.error_summary.is_some(),
+                _ => true,
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        let selected_id = live.selected_trace_id.clone();
+        let selected_trace = selected_id
+            .as_deref()
+            .and_then(|id| live.traces.iter().find(|t| t.request_id == id))
+            .cloned();
+
+        let mut next_selected: Option<Option<String>> = None;
+        let mut copy_req_id: Option<String> = None;
+
+        ui.row().fill().overflow_hidden().children(|ui| {
+            // Left main column: header + scrollable flow canvas & trace table
+            padded_page(ui).gap(14.0).children(|ui| {
+                page_header_bar(
+                    ui,
+                    &p,
+                    "请求记录",
+                    Some("点击任意一条请求，在右侧查看完整模型路线、Token 明细与转发路径"),
+                    |ui| {
+                        if let Some(picked) = segmented_control(ui, &p, &filter_options, req_filter)
+                        {
+                            req_filter = picked;
+                        }
+                    },
+                );
+
+                scroll_column(ui).gap(14.0).children(|ui| {
+                    if let Some(live) = self.live.as_ref()
+                        && let Some(ticker_req) =
+                            self.flow_canvas_state
+                                .render(ui, p, reduce_motion, live, gw_online)
+                    {
+                        next_selected = Some(Some(ticker_req));
+                    }
+
+                    let Some(live) = self.live.as_ref() else {
+                        return;
+                    };
+
+                    if filtered_indices.is_empty() {
+                        empty_state_card(
+                            ui,
+                            &p,
+                            IconName::FileText,
+                            if live.traces.is_empty() {
+                                "暂无请求记录"
+                            } else {
+                                "当前筛选下暂无匹配请求"
+                            },
+                            if live.traces.is_empty() {
+                                "当 AI 工具通过 ZenPie 发起对话或工具调用时，记录会实时出现在这里。"
+                            } else {
+                                "切换上方筛选条件即可查看其余请求记录。"
+                            },
+                            |_| {},
+                        );
+                    } else {
+                        tonal_section(ui, &p).overflow_hidden().children(|ui| {
+                            for (row_idx, trace_idx) in
+                                filtered_indices.iter().take(120).copied().enumerate()
+                            {
+                                let t = &live.traces[trace_idx];
+                                let selected =
+                                    selected_id.as_deref() == Some(t.request_id.as_str());
+                                if row_idx > 0 {
+                                    hairline_h(ui, &p);
+                                }
+                                if render_request_compact_row(ui, &p, row_idx, t, selected) {
+                                    next_selected = Some(Some(t.request_id.clone()));
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+
+            // Right-side 520px Trace detail drawer
+            if let Some(trace) = &selected_trace {
+                hairline_v(ui, &p);
+                let drawer_out =
+                    super::trace_drawer::render_trace_drawer(ui, &p, trace, hide_accounts);
+                if drawer_out.close_clicked {
+                    next_selected = Some(None);
+                }
+                if let Some(id) = drawer_out.copy_request_id {
+                    copy_req_id = Some(id);
                 }
             }
         });
+
+        ui.local_mut("requests-filter", || 0usize, |slot| *slot = req_filter);
+
+        if let Some(sel) = next_selected {
+            self.select_trace(sel);
+        }
+        if let Some(req_id) = copy_req_id {
+            ui.copy_text(&req_id);
+            if let Some(live) = &mut self.live {
+                live.message = Some("已复制请求编号到剪贴板".into());
+            }
+            self.push_toast("已复制请求编号到剪贴板", false);
+        }
     }
+}
+
+fn render_request_compact_row(
+    ui: &mut Ui<'_>,
+    p: &crate::tokens::Palette,
+    idx: usize,
+    t: &TraceRow,
+    selected: bool,
+) -> bool {
+    let st = trace_status_kind(t);
+    let hover_bg = state_layer_hover(p, selected);
+    let swapped = trace_model_callout(t);
+    let tool_badge = format_tool_calls_badge(t);
+
+    let latency_tps = match trace_output_tps(t) {
+        Some(tps) => format!("{} · {:.0} tok/s", format_duration_ms(t.total_ms), tps),
+        None => format_duration_ms(t.total_ms),
+    };
+    let status_fg = if (200..300).contains(&t.status) {
+        p.ok
+    } else if t.status >= 500 {
+        p.error
+    } else if t.status >= 400 {
+        p.warn
+    } else {
+        p.text_secondary
+    };
+
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(hms) = format_timestamp_hms(t.started_at_ms) {
+        meta_parts.push(hms);
+    }
+    if !t.agent.trim().is_empty() {
+        meta_parts.push(t.agent.clone());
+    }
+    if let Some(proto) = format_trace_protocol(t) {
+        meta_parts.push(proto);
+    }
+    if t.input_tokens.is_some() || t.output_tokens.is_some() {
+        let mut tok = format!(
+            "{} 入 / {} 出",
+            t.input_tokens
+                .map_or_else(|| "0".into(), format_token_count),
+            t.output_tokens
+                .map_or_else(|| "0".into(), format_token_count)
+        );
+        if let Some(r) = t.reasoning_tokens.filter(|&v| v > 0) {
+            tok.push_str(&format!("（含 {} 思考）", format_token_count(r)));
+        } else if t.reasoning_observed {
+            tok.push_str("（含思考）");
+        }
+        meta_parts.push(tok);
+    }
+    match (
+        trace_cache_hit_pct(t),
+        t.cache_write_tokens.filter(|&v| v > 0),
+    ) {
+        (Some(pct), Some(cw)) => {
+            meta_parts.push(format!("缓存 {pct}% · 写入 {}", format_token_count(cw)));
+        }
+        (Some(pct), None) => {
+            meta_parts.push(format!("缓存 {pct}%"));
+        }
+        (None, Some(cw)) => {
+            meta_parts.push(format!("缓存写入 {}", format_token_count(cw)));
+        }
+        (None, None) => {}
+    }
+    if let Some(ttft) = t.ttft_ms {
+        meta_parts.push(format!("首字 {}", format_duration_ms(ttft)));
+    }
+
+    let mut clicked = false;
+    ui.key(("req-row", idx, &t.request_id), |ui| {
+        let (_, resp) = ui
+            .column()
+            .w_fill()
+            .min_h(56.0)
+            .px(16.0)
+            .py(10.0)
+            .justify_center()
+            .gap(4.0)
+            .when(selected, |d| {
+                d.bg(c_alpha(
+                    p.primary_container(),
+                    if p.is_dark() { 0.55 } else { 0.62 },
+                ))
+            })
+            .hover(|s| s.bg(hover_bg))
+            .children_with_response(|ui| {
+                // Line 1: target + badges on left, fixed-width latency + status + chevron on right
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            dot(ui, p, st);
+                            let target_label = if t.kind == "mcp" {
+                                format!("MCP · {}", t.target)
+                            } else {
+                                t.target.clone()
+                            };
+                            label(
+                                ui,
+                                type_scale::BODY,
+                                if selected {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_primary
+                                },
+                                target_label,
+                            )
+                            .font_weight(weight(600))
+                            .truncate();
+
+                            if let Some(actual_or_served) = &swapped {
+                                ui.row()
+                                    .px(6.0)
+                                    .py(1.0)
+                                    .rounded(5.0)
+                                    .bg(c_alpha(p.warn, if p.is_dark() { 0.18 } else { 0.12 }))
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(format!("→ {actual_or_served}"))
+                                            .text_size(12.0)
+                                            .font_weight(weight(500))
+                                            .text_color(c(p.warn))
+                                            .truncate();
+                                    });
+                            }
+
+                            if !t.provider.is_empty() && t.provider != "—" {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                    &t.provider,
+                                )
+                                .truncate();
+                            }
+
+                            if let Some(effort) = t
+                                .reasoning_effort
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.accent_text()
+                                    },
+                                    format!("思考: {}", format_effort_label(effort)),
+                                )
+                                .truncate();
+                            }
+
+                            if let Some(badge) = &tool_badge {
+                                ui.row()
+                                    .px(6.0)
+                                    .py(1.0)
+                                    .rounded(5.0)
+                                    .bg(c_alpha(p.accent, if p.is_dark() { 0.18 } else { 0.11 }))
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(badge)
+                                            .text_size(11.5)
+                                            .font_weight(weight(500))
+                                            .text_color(c(if selected {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.accent_text()
+                                            }))
+                                            .truncate();
+                                    });
+                            }
+                        });
+
+                        // Right fixed-width tabular columns
+                        ui.row().items_center().gap(10.0).children(|ui| {
+                            ui.row().w(124.0).justify_end().children(|ui| {
+                                ui.text(&latency_tps)
+                                    .mono()
+                                    .tabular_nums(true)
+                                    .text_size(12.0)
+                                    .font_weight(weight(500))
+                                    .text_align(Align::End)
+                                    .text_color(c(if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_primary
+                                    }))
+                                    .truncate();
+                            });
+
+                            ui.row()
+                                .w(46.0)
+                                .px(7.0)
+                                .py(1.0)
+                                .rounded_full()
+                                .center()
+                                .bg(c_alpha(status_fg, if p.is_dark() { 0.16 } else { 0.10 }))
+                                .children(|ui| {
+                                    ui.text(t.status)
+                                        .mono()
+                                        .tabular_nums(true)
+                                        .text_size(12.0)
+                                        .font_weight(weight(600))
+                                        .text_color(c(status_fg))
+                                        .truncate();
+                                });
+
+                            ui.row().w(14.0).justify_end().children(|ui| {
+                                ui.icon(IconName::ChevronRight)
+                                    .size(14.0)
+                                    .text_color(c(p.text_tertiary()));
+                            });
+                        });
+                    });
+
+                // Line 2: monospace metadata strip
+                if !meta_parts.is_empty() {
+                    ui.row().w_fill().pl(15.0).children(|ui| {
+                        mono_text(
+                            ui,
+                            if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.text_secondary
+                            },
+                            meta_parts.join("  ·  "),
+                        )
+                        .w_fill()
+                        .truncate();
+                    });
+                }
+            });
+        pointer_on_hover(ui, &resp);
+        clicked = resp.clicked();
+    });
+    clicked
 }

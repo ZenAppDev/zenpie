@@ -40,12 +40,8 @@ impl PathContext {
 }
 
 fn to_posix_clean(raw: &str) -> String {
-    let stripped = raw
-        .trim()
-        .strip_prefix(r"\\?\")
-        .or_else(|| raw.trim().strip_prefix("//?/"))
-        .unwrap_or(raw.trim());
-    let replaced = stripped.replace('\\', "/");
+    let stripped = crate::strip_verbatim_prefix(std::path::Path::new(raw.trim()));
+    let replaced = stripped.to_string_lossy().replace('\\', "/");
     let trimmed = replaced.trim_end_matches('/');
     if trimmed.is_empty() && replaced.starts_with('/') {
         "/".into()

@@ -1,6 +1,6 @@
 # ZenPie CI/CD 发版流水线与单二进制 OTA 自更新规范
 
-> 状态：统一单二进制 `zenpie` 发行矩阵与 OTA（[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)、[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）。
+> 状态：统一单二进制 `zenpie` 发行矩阵与 OTA（[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)、[ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-e2e-testing.md](06-e2e-testing.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
 
 ---
@@ -17,13 +17,13 @@
 ## 2. CI 质量门禁（`.github/workflows/ci.yml` & `harness.yml`）
 
 - **`pull_request`（快速常驻门禁）**：
-  - `context`：PR 标题 Conventional Commits 校验 + `npm run context:check`（`docstrata check` 与 `scripts/context-lint.mjs`）。
-  - `fmt-lint`：`cargo fmt --all -- --check`、`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`。
-  - `deps-guard`：`cargo deny check bans licenses sources` + `cargo test -p zenpie-deps-guard`（架构分层与 C 依赖审计）。
+  - `harness.yml`：PR 标题 Conventional Commits 校验 + `npm run context:test` + `npm run context:check`（`docstrata check` 与 `scripts/context-lint.mjs`）。
+  - `fmt`：`cargo fmt --all --check`。
+  - `deps`：`cargo deny check bans licenses sources` + `cargo test -p zenpie-deps-guard`（架构分层、文件卫生与零 C 依赖审计）。
   - `gateway-zero-c`：`CC=/bin/false CXX=/bin/false cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core`，零豁免验证核心、宿主与网关库真·零 C 编译。
-  - `contract-package`：`cargo package` 验证 5 个独立 `1.x` 契约 crate（`zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`）。
-  - `check-release`：运行 [`scripts/release/`](../../scripts/release/) 全部发版脚本的 `--self-test`。
-- **`workflow_dispatch`（按需完整回归）**：运行工作区单测，勾选 `run_e2e=true` 时执行三平台 `zenpie-e2e`、性能基准冒烟与 `desktop-smoke`。
+  - `publishable`：`cargo package` 验证 5 个独立 `1.x` 契约 crate（`zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`）。
+  - `check-release`：运行 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py) 覆盖 [`scripts/release/`](../../scripts/release/) 全部发版脚本的 `--self-test`。
+- **`workflow_dispatch`（按需完整回归）**：运行 `cargo clippy --workspace --all-targets` 与工作区单测（`test` 作业），勾选 `run_e2e=true` 时额外执行三平台 `zenpie-e2e`、性能基准冒烟与 `desktop-smoke`。
 - **`push`（`main` 串行发版）**：设置 `cancel-in-progress: false` 防止并发发版冲突，直接进入 `release-plan`。
 
 ---

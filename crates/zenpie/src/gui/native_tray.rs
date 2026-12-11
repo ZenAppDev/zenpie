@@ -7,7 +7,7 @@ use cpui::{Bitmap, Waker};
 use cpui_desktop::{Tray, TrayEvent as CpuiTrayEvent, TrayItem, TrayMenu};
 use zenpie_desktop::tray::{
     PopoverAnchorEdge, RectF, TrayAnchor, TraySnapshot, resolve_anchor, tray_gateway_menu_label,
-    tray_tooltip,
+    tray_tooltip, tray_update_phase_label,
 };
 
 static LAST_TRAY_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
@@ -17,8 +17,9 @@ const TRAY_ICON_PNG: &[u8] =
 
 pub(super) const MENU_OPEN: &str = "open";
 pub(super) const MENU_POPOVER: &str = "popover";
+pub(super) const MENU_QUICK_MENU: &str = "quick_menu";
 pub(super) const MENU_TOGGLE_GW: &str = "toggle_gateway";
-pub(super) const MENU_CHECK_UPDATES: &str = "check_updates";
+pub(super) const MENU_UPDATE_NOW: &str = "update_now";
 pub(super) const MENU_QUIT_UI: &str = "quit_ui";
 pub(super) const MENU_QUIT_ALL: &str = "quit_all";
 
@@ -38,15 +39,20 @@ pub(super) fn should_show_main_on_reopen() -> bool {
 
 fn build_tray_menu(snap: &TraySnapshot) -> TrayMenu {
     let gw_label = tray_gateway_menu_label(&snap.summary, snap.gateway_busy);
+    let update_label = tray_update_phase_label(&snap.summary, &snap.update_phase);
     TrayMenu::new()
         .item(TrayItem::new(MENU_OPEN, "打开 ZenPie 主窗口"))
         .item(TrayItem::new(MENU_POPOVER, "状态浮窗"))
+        .item(TrayItem::new(MENU_QUICK_MENU, "快捷操作浮层"))
         .separator()
-        .item(TrayItem::new(MENU_TOGGLE_GW, gw_label))
-        .item(TrayItem::new(MENU_CHECK_UPDATES, "检查更新"))
+        .item(TrayItem::new(MENU_TOGGLE_GW, gw_label).disabled(snap.gateway_busy))
+        .item(TrayItem::new(MENU_UPDATE_NOW, update_label).disabled(snap.update_phase.is_busy()))
         .separator()
-        .item(TrayItem::new(MENU_QUIT_UI, "退出界面（后台继续运行）"))
-        .item(TrayItem::new(MENU_QUIT_ALL, "完全退出"))
+        .item(TrayItem::new(
+            MENU_QUIT_UI,
+            "仅退出界面（保持本地服务运行）",
+        ))
+        .item(TrayItem::new(MENU_QUIT_ALL, "全部退出（含本地服务）"))
 }
 
 pub(super) struct NativeTray {
@@ -55,8 +61,8 @@ pub(super) struct NativeTray {
 
 impl NativeTray {
     pub(super) fn create(initial: &TraySnapshot, waker: Waker) -> Result<Self, String> {
-        let icon = Bitmap::from_png(TRAY_ICON_PNG)
-            .map_err(|e| format!("解码系统托盘图标失败：{e}"))?;
+        let icon =
+            Bitmap::from_png(TRAY_ICON_PNG).map_err(|e| format!("解码系统托盘图标失败：{e}"))?;
         let tray = Tray::new("dev.zenpie.desktop", &icon)
             .map_err(|e| format!("初始化系统托盘图标失败：{e}"))?;
         tray.wake_with(waker);

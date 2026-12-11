@@ -4,6 +4,8 @@
 
 ### Added
 
+- **纯 Rust CPUI 桌面端迁移**：彻底移除 `gpui-kit` 与 `tray-icon`，迁移至纯 Rust CPU 即时模式渲染框架 `cpui` / `cpui-desktop` / `cpui-icons`（`harfrust` + `skrifa` + `zeno` + `winit` + `softbuffer` + `accesskit`），1:1 复刻全部 16 个工作台页面、14 套主题（含 Win11 Mica/Acrylic 与 macOS Vibrancy 透底支持）、3 秒悬浮气泡提示、自绘托盘浮层/右键菜单及基于 `cpui::Offscreen` 的无头预览渲染，消除 GPU 上下文开销。
+
 - **全量跨设备配置同步与端到端加密远程密钥**：同步范围扩展至 `router` / `zone_profiles`、`policy.json`（`model_policy` 与 `web_search_mode`）、`providers.json`（`model_visibility`）、`agent-active.json`、`agent-sync-policies.json` 与白名单过滤非窗口坐标的 `DesktopPrefs`；新增默认 15 分钟双向自动同步（`auto_sync`）与 `latest_wins` 较新优先冲突裁决，并在开启 `sync_secrets` 与 `sync_peers_template` 时支持将转发 `api_key` 及经本机 `MasterKey` 备份在 `desktop-nodes.keys.json` 的远程管理密钥端到端加密同步至私有 Git 仓库。
 - **WebSearch 三模式混合路由与多源混排**：推理面支持模型原生直通厂商差异适配（DeepSeek、OpenRouter、xAI、Volcengine/Ark 等）、`mcp-hub` 内置搜索源（注入 `ctx.now_unix_secs` 与 `ctx.from_inference` 并支持 `SearchSourceDraft.mix` 多源混排）与通过 `search.mcp_tool` 委派至第三方 MCP 工具的三路径路由。
 - **插件市场新供应商生态接入**：官方插件索引新增小米 MiMo（`provider-mimo`）、阶跃星辰 StepFun（`provider-stepfun`）及 Kimi、Qwen、Volcengine、SiliconFlow、xAI、Vercel、Groq、Mistral 等供应商插件（含配额查询与思考强度适配），同步更新 `mcp-hub`、`skills-hub` 与 `middleware-redact`。
@@ -11,6 +13,8 @@
 - **脱敏对比预览面板与 3 秒气泡提示**：插件详情页新增 `middleware-redact` `test_redact` 脱敏前后对比预览卡片（展示原文、脱敏、还原结果、占位符映射与未还原校验）；顶栏状态提示升级为顶栏下方 3 秒自动收起的悬浮气泡提示（Bubble Toast）。
 
 ### Changed
+
+- **全工作区零 C 守门收紧与依赖/代码清理（ADR-0021）**：随着 CPUI 迁移彻底移除全平台 `freetype-sys` 例外与 Linux 图形 `-dev` 编译依赖；推进工作区 crate 与第三方依赖收敛，统一跨 crate 重复公共原语（递归清理、进程终止、推理强度阶梯、MCP 标识归一化、网络区域判定与百分比编码），将 `docstrata` 锁定至 `v3.0.0`，并同步刷新架构文档、架构图与 CI 配置。
 
 - **本机操作系统时区日志与统计对齐**：新增纯 Rust 零 C 零 `unsafe` 本机时区转换（`zenpie-x::local_time`），统一网关 JSONL 审计日志、运行日志按日切分与 7 天清理、`LocalRfc3339Timer` 时间戳及桌面端用量/请求记录/托盘统计至本地 OS 时区。
 - **技能库目录整合与全端 UI 对齐校准**：技能库「发现黄页」合并精选目录、关键词搜索与 `owner/repo` 仓库直查并支持一键清理无效本机空目录；系统校准二维矩阵表头与行内缩进、日志流、请求列表、路由别名、4×4 协议矩阵与脱敏对比面板的列宽及基线对齐。
@@ -45,6 +49,8 @@
 - **单二进制纯 Rust 自更新与跨设备同步**：内置基于四重流式 SHA-256 校验、进程退出等待与三振熔断对账的桌面/本地服务自更新，支持基于系统 `git` 的私有仓库多设备配置同步与本机 AI 工具配置差异预览、保格式写入与回滚。
 
 ### Changed
+
+- **全工作区零 C 守门收紧与依赖/代码清理（ADR-0021）**：随着 CPUI 迁移彻底移除全平台 `freetype-sys` 例外与 Linux 图形 `-dev` 编译依赖；推进工作区 crate 与第三方依赖收敛，统一跨 crate 重复公共原语（递归清理、进程终止、推理强度阶梯、MCP 标识归一化、网络区域判定与百分比编码），将 `docstrata` 锁定至 `v3.0.0`，并同步刷新架构文档、架构图与 CI 配置。
 
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。

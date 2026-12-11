@@ -1,9 +1,84 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{ModelWebSearchCapability, default_true};
+
+/// Canonical reasoning effort ladder ordered from lowest to highest intensity.
+pub const EFFORT_ORDER: &[&str] = &[
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+/// Whether `raw` is a valid canonical reasoning effort level (case-insensitive).
+pub fn is_canonical_effort(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase();
+    EFFORT_ORDER.contains(&norm.as_str())
+}
+
+/// Rank of a canonical reasoning effort level in [`EFFORT_ORDER`] (lowercase exact match).
+pub fn effort_rank(level: &str) -> Option<usize> {
+    EFFORT_ORDER.iter().position(|&e| e == level)
+}
+
+/// Normalize, deduplicate, and sort a reasoning effort list according to [`EFFORT_ORDER`].
+/// Strips empty values and `"default"` (which represents unset/provider default).
+pub fn normalize_effort_list(raw: &[String]) -> Vec<String> {
+    let mut canonical: Vec<(usize, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if norm.is_empty() || norm == "default" {
+            continue;
+        }
+        if let Some(rank) = effort_rank(&norm)
+            && seen.insert(norm.clone())
+        {
+            canonical.push((rank, norm));
+        }
+    }
+    canonical.sort_by_key(|(rank, _)| *rank);
+    canonical.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Clamp `desired` effort onto the closest level supported in `supported`.
+/// On ties, prefers the lower (safer) effort level.
+pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
+    if supported.is_empty() {
+        return None;
+    }
+    let norm = desired.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "default" {
+        return None;
+    }
+    if supported.iter().any(|s| s == &norm) {
+        return Some(norm);
+    }
+    if norm == "off" && supported.iter().any(|s| s == "none") {
+        return Some("none".to_string());
+    }
+    if norm == "none" && supported.iter().any(|s| s == "off") {
+        return Some("off".to_string());
+    }
+    let want_rank = effort_rank(&norm)?;
+    let mut best: Option<(usize, usize, &str)> = None;
+    for candidate in supported {
+        let Some(rank) = effort_rank(candidate) else {
+            continue;
+        };
+        let dist = want_rank.abs_diff(rank);
+        match best {
+            None => best = Some((dist, rank, candidate.as_str())),
+            Some((best_dist, best_rank, _))
+                if dist < best_dist || (dist == best_dist && rank < best_rank) =>
+            {
+                best = Some((dist, rank, candidate.as_str()));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, _, s)| s.to_string())
+}
 
 /// 单个供应商配额查询状态（`GET /api/v1/providers/quota`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

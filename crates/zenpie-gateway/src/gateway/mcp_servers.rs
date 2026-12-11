@@ -89,74 +89,7 @@ pub(super) fn normalize_mcp_url(raw: &str) -> String {
     }
 }
 
-fn slug_core(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in raw.trim().chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_alphanumeric() {
-            out.push(lower);
-            prev_dash = false;
-        } else if !out.is_empty() && !prev_dash {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    let mut s = out.trim_matches('-').to_string();
-    loop {
-        let next = if let Some(rest) = s.strip_prefix("mcp-") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-mcp-server") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-mcp") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-server") {
-            rest.to_string()
-        } else {
-            break;
-        };
-        let trimmed = next.trim_matches('-').to_string();
-        if trimmed.is_empty() || trimmed == s {
-            break;
-        }
-        s = trimmed;
-    }
-    s
-}
-
-fn is_generic_mcp_slug(slug: &str) -> bool {
-    matches!(
-        slug,
-        "" | "mcp"
-            | "server"
-            | "remote"
-            | "api"
-            | "http"
-            | "sse"
-            | "docs"
-            | "client"
-            | "official"
-            | "app"
-    )
-}
-
-/// 从服务 ID、展示名或 Registry 名称（如 `io.github.upstash/context7`、`com.notion/mcp`）提取规范核心标识。
-pub(super) fn canonical_mcp_slug(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some((ns, tail)) = trimmed.rsplit_once('/') {
-        let tail_core = slug_core(tail);
-        if !is_generic_mcp_slug(&tail_core) {
-            return tail_core;
-        }
-        let ns_tail = ns.rsplit('.').next().unwrap_or(ns);
-        let ns_core = slug_core(ns_tail);
-        if !is_generic_mcp_slug(&ns_core) {
-            return ns_core;
-        }
-        return tail_core;
-    }
-    slug_core(trimmed)
-}
+pub(super) use zenpie_api::mcp_registry::{canonical_mcp_slug, is_generic_mcp_slug};
 
 /// 在 `mcp-hub` 设置的 `servers[]` 中检测是否存在重复服务（按规范 ID、规范 URL 或 Registry 名称/核心 slug）。
 pub(super) fn find_duplicate_server(

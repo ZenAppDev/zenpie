@@ -2,6 +2,8 @@
 
 mod launcher;
 #[cfg(target_os = "macos")]
+mod macos_backdrop;
+#[cfg(target_os = "macos")]
 mod macos_login_item;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod native_tray;
@@ -27,9 +29,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use zenpie_desktop::prefs::{DesktopPrefs, WindowPrefs};
 use zenpie_desktop::shell::PageId;
 use zenpie_desktop::tokens::{ThemeMode, size};
-use zenpie_desktop::tray::{CloseAction, CloseDecisionInput, decide_window_close};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use zenpie_desktop::tray::QuitScope;
+use zenpie_desktop::tray::{CloseAction, CloseDecisionInput, decide_window_close};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use zenpie_desktop::tray_memory::should_start_tray_headless;
 use zenpie_desktop::ui::ShellView;
@@ -38,8 +40,7 @@ use zenpie_desktop::win_install::{self, SelfInstallOutcome, WindowCommand};
 use self::launcher::build_main_window_options;
 use self::single_instance::{
     DesktopSingleInstance, SingleInstanceRelease, acquire_desktop_instance,
-    probe_daemon_preexisting, process_memory, signal_existing_instance,
-    stop_owned_daemon_blocking,
+    probe_daemon_preexisting, process_memory, signal_existing_instance, stop_owned_daemon_blocking,
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use self::tray_coordinator::{
@@ -393,11 +394,7 @@ impl App for DesktopApp {
         }
 
         #[cfg(any(target_os = "windows", target_os = "macos"))]
-        let tray_actions = self
-            .tray
-            .as_mut()
-            .map(|t| t.poll(app))
-            .unwrap_or_default();
+        let tray_actions = self.tray.as_mut().map(|t| t.poll(app)).unwrap_or_default();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         for action in tray_actions {
             match action {
@@ -638,9 +635,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    let tray = if tray_runtime_enabled
-        && let Some(dirs) = resolved_dirs.clone()
-    {
+    let tray = if tray_runtime_enabled && let Some(dirs) = resolved_dirs.clone() {
         Some(TrayCoordinator::new(
             dirs,
             Arc::clone(&explicit_quit),

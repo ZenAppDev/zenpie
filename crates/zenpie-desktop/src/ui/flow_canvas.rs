@@ -2,8 +2,8 @@
 //! of the Request Logs (`请求记录`) page.
 //!
 //! Pure 2D geometry (`Vec2`, `CubicBezier`, `TiltedEllipse`, `FlowLayout`) and shared timing
-//! constants live here; topology snapshots, deterministic 4-phase animation, vector painting, and
-//! the GPUI view live in child modules under `ui/flow_canvas/`.
+//! constants live here; topology snapshots, deterministic 4-phase animation, CPUI `Painter` vector
+//! painting, and the interactive flow view live in child modules under `ui/flow_canvas/`.
 
 mod engine;
 mod paint;

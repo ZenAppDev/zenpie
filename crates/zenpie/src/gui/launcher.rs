@@ -5,9 +5,8 @@ use zenpie_desktop::prefs::{DesktopPrefs, WindowPrefs};
 use zenpie_desktop::tokens::{clamp_text_scale, size};
 use zenpie_desktop::ui::{build_font_set, cpui_appearance, theme_pair_for};
 
-const WINDOW_ICON_PNG: &[u8] = include_bytes!(
-    "../../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png"
-);
+const WINDOW_ICON_PNG: &[u8] =
+    include_bytes!("../../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
 
 /// Build CPUI [`Options`] for the main desktop window from saved [`DesktopPrefs`] and geometry.
 pub(super) fn build_main_window_options(
@@ -35,15 +34,16 @@ pub(super) fn build_main_window_options(
         .visible(visible)
         .focused(visible);
 
+    let palette = prefs.resolve_palette(prefs.theme_preset.is_dark());
     if cfg!(target_os = "macos") {
-        opts = opts.integrated_title_bar(true);
+        opts = opts
+            .integrated_title_bar(true)
+            .transparent(palette.is_translucent());
     } else {
         opts = opts.decorations(false);
     }
 
-    if !explicit_size
-        && let (Some(x), Some(y)) = (win_prefs.x, win_prefs.y)
-    {
+    if !explicit_size && let (Some(x), Some(y)) = (win_prefs.x, win_prefs.y) {
         opts = opts.position(x, y);
     } else {
         opts = opts.centered();

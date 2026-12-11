@@ -639,32 +639,19 @@ pub(super) fn resolve_node_display_name(env_label: Option<&str>, zone: &str) -> 
     }
 }
 
-fn percent_encode_bytes(input: &str, allow_url_delims: bool) -> String {
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
-        let url_safe = allow_url_delims && matches!(b, b':' | b'/' | b'[' | b']');
-        if unreserved || url_safe {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 pub(super) fn build_pairing_uri(
     admin_url: &str,
     admin_key: &str,
     api_key: Option<&str>,
     name: &str,
 ) -> String {
-    let enc_url = percent_encode_bytes(admin_url.trim().trim_end_matches('/'), true);
-    let enc_key = percent_encode_bytes(admin_key.trim(), false);
-    let enc_name = percent_encode_bytes(name.trim(), false);
+    let enc_url =
+        zenpie_x::percent_encode_with_allowed(admin_url.trim().trim_end_matches('/'), b":/[]");
+    let enc_key = zenpie_x::percent_encode(admin_key.trim());
+    let enc_name = zenpie_x::percent_encode(name.trim());
     match api_key.map(str::trim).filter(|s| !s.is_empty()) {
         Some(api) => {
-            let enc_api = percent_encode_bytes(api, false);
+            let enc_api = zenpie_x::percent_encode(api);
             format!(
                 "zenpie://connect?url={enc_url}&key={enc_key}&api_key={enc_api}&name={enc_name}"
             )

@@ -1,4 +1,422 @@
-//! Phase 0 CPUI compile stub for `ui/matrix/external_skills.rs`.
-//!
-//! Phase 1 (`cpui-matrix`) will restore external skill scanning UI from
-//! `git show main:crates/zenpie-desktop/src/ui/matrix/external_skills.rs`.
+//! 技能库「本机全局技能（未纳入 ZenPie 共管）」发现与一键纳管卡片区块。
+
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_agent::{
+    AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptMode, ExternalSkill, ExternalSkillStatus,
+};
+use zenpie_decl::{LoadMode, Targets};
+
+use super::{MatrixWorkbenchState, WorkbenchProps};
+use crate::pages::Status;
+use crate::session::Command;
+use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::{c, hairline_h, label, status_pill, tonal_section, weight};
+
+fn format_bytes_compact(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        let m = bytes as f64 / (1024.0 * 1024.0);
+        format!("{m:.1} MB")
+    } else if bytes >= 1024 {
+        let k = bytes as f64 / 1024.0;
+        format!("{k:.1} KB")
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn build_adopt_request(
+    skill: &ExternalSkill,
+    mode: AdoptMode,
+    conflict_policy: AdoptConflictPolicy,
+) -> AdoptExternalSkillRequest {
+    let origins_to_migrate = if mode == AdoptMode::MoveIntoManaged {
+        skill.origins.iter().map(|o| o.path.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    AdoptExternalSkillRequest {
+        source_path: skill.primary_path.clone(),
+        skill_id: Some(skill.id.clone()),
+        desired_id: None,
+        origins_to_migrate,
+        mode,
+        conflict_policy,
+        targets: Targets::Global,
+        load_mode: LoadMode::Dynamic,
+    }
+}
+
+impl MatrixWorkbenchState {
+    pub(super) fn render_external_skills_section(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        props: &WorkbenchProps,
+    ) {
+        let count = props.external_skills.len();
+        let loading = props.external_skills_loading;
+        let collapsed = self.external_skills_collapsed;
+
+        tonal_section(ui, p)
+            .p(14.0)
+            .border(1.0, c(p.hairline))
+            .gap(10.0)
+            .children(|ui| {
+                // Header row
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            ui.icon(IconName::FileText)
+                                .size(15.0)
+                                .text_color(c(p.accent_text));
+                            label(
+                                ui,
+                                type_scale::BODY,
+                                p.text_primary,
+                                format!("本机全局技能（未纳入 ZenPie 共管，{count}）"),
+                            )
+                            .font_weight(weight(600))
+                            .truncate();
+                        });
+
+                        ui.row().items_center().gap(6.0).children(|ui| {
+                            if ui
+                                .button(if loading { "扫描中…" } else { "重新扫描" })
+                                .icon(IconName::Refresh)
+                                .ghost()
+                                .small()
+                                .disabled(loading)
+                                .clicked()
+                            {
+                                let _ = props.tx.send(Command::ScanExternalSkills);
+                            }
+                            if ui
+                                .button(if collapsed { "展开" } else { "收起" })
+                                .ghost()
+                                .small()
+                                .clicked()
+                            {
+                                self.external_skills_collapsed = !self.external_skills_collapsed;
+                            }
+                        });
+                    });
+
+                if self.external_skills_collapsed {
+                    return;
+                }
+
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "已自动扫描本机 ~/.agents、Pi、Claude Code、Codex、OpenCode 等全局技能目录。推荐「挪入共管」：先备份原目录再迁入 ZenPie 受管库，便于统一分发与跨设备同步。",
+                );
+
+                if props.external_skills.is_empty() {
+                    if loading {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_tertiary,
+                            "正在扫描本机全局技能目录…",
+                        );
+                    }
+                    return;
+                }
+
+                // External skills list card
+                ui.column()
+                    .w_fill()
+                    .rounded(size::CONTROL_RADIUS)
+                    .bg(c(p.canvas))
+                    .border(1.0, c(p.hairline))
+                    .overflow_hidden()
+                    .children(|ui| {
+                        for (idx, skill) in props.external_skills.iter().enumerate() {
+                            if idx > 0 {
+                                hairline_h(ui, p);
+                            }
+                            let detail_line = match &skill.status {
+                                ExternalSkillStatus::Unmanaged => {
+                                    if skill.description.trim().is_empty() {
+                                        skill.primary_path.display().to_string()
+                                    } else {
+                                        skill.description.clone()
+                                    }
+                                }
+                                ExternalSkillStatus::BrokenLink { reason } => {
+                                    format!("失效原因：{reason}")
+                                }
+                                ExternalSkillStatus::InvalidSkill { reason } => {
+                                    format!("无法纳管：{reason}")
+                                }
+                            };
+
+                            ui.key(("ext-skill", (idx, skill.id.as_str())), |ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .px(14.0)
+                                    .py(10.0)
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(12.0)
+                                    .children(|ui| {
+                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                            // Title + status badge
+                                            ui.row()
+                                                .w_fill()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(6.0)
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::BODY,
+                                                        p.text_primary,
+                                                        &skill.name,
+                                                    )
+                                                    .font_weight(weight(600));
+                                                    if skill.name != skill.id {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            p.text_tertiary,
+                                                            &skill.id,
+                                                        );
+                                                    }
+                                                    match &skill.status {
+                                                        ExternalSkillStatus::Unmanaged => {
+                                                            if skill.already_in_library {
+                                                                status_pill(
+                                                                    ui,
+                                                                    p,
+                                                                    Status::Warn,
+                                                                    "技能库已有同名",
+                                                                );
+                                                            }
+                                                        }
+                                                        ExternalSkillStatus::BrokenLink {
+                                                            ..
+                                                        } => {
+                                                            status_pill(
+                                                                ui,
+                                                                p,
+                                                                Status::Error,
+                                                                "失效链接",
+                                                            );
+                                                        }
+                                                        ExternalSkillStatus::InvalidSkill {
+                                                            ..
+                                                        } => {
+                                                            status_pill(
+                                                                ui,
+                                                                p,
+                                                                Status::Warn,
+                                                                "无效技能",
+                                                            );
+                                                        }
+                                                    }
+                                                });
+
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                &detail_line,
+                                            )
+                                            .truncate();
+
+                                            // Origin chips + file count/size
+                                            ui.row()
+                                                .w_fill()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(5.0)
+                                                .children(|ui| {
+                                                    for origin in &skill.origins {
+                                                        let chip_label = if origin.is_symlink {
+                                                            format!("{} · 软链", origin.source_label)
+                                                        } else {
+                                                            origin.source_label.clone()
+                                                        };
+                                                        ui.row()
+                                                            .px(6.0)
+                                                            .py(1.0)
+                                                            .rounded(4.0)
+                                                            .bg(c(p.surface_container_high))
+                                                            .children(|ui| {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    p.text_secondary,
+                                                                    &chip_label,
+                                                                );
+                                                            });
+                                                    }
+                                                    if matches!(
+                                                        skill.status,
+                                                        ExternalSkillStatus::Unmanaged
+                                                    ) {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            p.text_tertiary,
+                                                            format!(
+                                                                "{} 个文件 · {}",
+                                                                skill.file_count,
+                                                                format_bytes_compact(
+                                                                    skill.total_bytes
+                                                                )
+                                                            ),
+                                                        );
+                                                    }
+                                                });
+                                        });
+
+                                        // Right action buttons
+                                        ui.row().items_center().gap(6.0).children(|ui| {
+                                            match &skill.status {
+                                                ExternalSkillStatus::Unmanaged => {
+                                                    if skill.already_in_library {
+                                                        if ui
+                                                            .button("改名挪入")
+                                                            .primary()
+                                                            .small()
+                                                            .clicked()
+                                                        {
+                                                            let req = build_adopt_request(
+                                                                skill,
+                                                                AdoptMode::MoveIntoManaged,
+                                                                AdoptConflictPolicy::Rename,
+                                                            );
+                                                            let _ = props.tx.send(
+                                                                Command::AdoptExternalSkill(req),
+                                                            );
+                                                        }
+                                                        if ui
+                                                            .button("覆盖本地")
+                                                            .outline()
+                                                            .small()
+                                                            .clicked()
+                                                        {
+                                                            let req = build_adopt_request(
+                                                                skill,
+                                                                AdoptMode::MoveIntoManaged,
+                                                                AdoptConflictPolicy::OverwriteLocal,
+                                                            );
+                                                            let _ = props.tx.send(
+                                                                Command::AdoptExternalSkill(req),
+                                                            );
+                                                        }
+                                                        if ui
+                                                            .button("改名复制")
+                                                            .ghost()
+                                                            .small()
+                                                            .clicked()
+                                                        {
+                                                            let req = build_adopt_request(
+                                                                skill,
+                                                                AdoptMode::CopyOnly,
+                                                                AdoptConflictPolicy::Rename,
+                                                            );
+                                                            let _ = props.tx.send(
+                                                                Command::AdoptExternalSkill(req),
+                                                            );
+                                                        }
+                                                    } else {
+                                                        if ui
+                                                            .button("挪入共管（推荐）")
+                                                            .primary()
+                                                            .small()
+                                                            .clicked()
+                                                        {
+                                                            let req = build_adopt_request(
+                                                                skill,
+                                                                AdoptMode::MoveIntoManaged,
+                                                                AdoptConflictPolicy::Reject,
+                                                            );
+                                                            let _ = props.tx.send(
+                                                                Command::AdoptExternalSkill(req),
+                                                            );
+                                                        }
+                                                        if ui
+                                                            .button("仅复制")
+                                                            .outline()
+                                                            .small()
+                                                            .clicked()
+                                                        {
+                                                            let req = build_adopt_request(
+                                                                skill,
+                                                                AdoptMode::CopyOnly,
+                                                                AdoptConflictPolicy::Reject,
+                                                            );
+                                                            let _ = props.tx.send(
+                                                                Command::AdoptExternalSkill(req),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                ExternalSkillStatus::BrokenLink { .. } => {
+                                                    let link_path = skill
+                                                        .origins
+                                                        .first()
+                                                        .map(|o| o.path.clone())
+                                                        .unwrap_or_else(|| {
+                                                            skill.primary_path.clone()
+                                                        });
+                                                    if ui
+                                                        .button("清理失效链接")
+                                                        .danger()
+                                                        .small()
+                                                        .clicked()
+                                                    {
+                                                        let _ = props.tx.send(
+                                                            Command::RemoveBrokenExternalLink(
+                                                                link_path,
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                                ExternalSkillStatus::InvalidSkill { .. } => {
+                                                    if let Some(local_origin) =
+                                                        skill.origins.iter().find(|o| {
+                                                            o.agent_id.is_none()
+                                                                && o.source_label == "本机目录"
+                                                        })
+                                                    {
+                                                        let dir_path = local_origin.path.clone();
+                                                        if ui
+                                                            .button("删除无效目录")
+                                                            .danger()
+                                                            .small()
+                                                            .clicked()
+                                                        {
+                                                            let _ = props.tx.send(
+                                                                Command::RemoveInvalidLocalSkill(
+                                                                    dir_path,
+                                                                ),
+                                                            );
+                                                        }
+                                                    } else {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            p.text_tertiary,
+                                                            "不可直接纳管",
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                            });
+                        }
+                    });
+            });
+    }
+}

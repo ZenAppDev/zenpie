@@ -77,6 +77,25 @@ fn discover_available_fonts() -> BTreeSet<String> {
 }
 
 impl ShellView {
+    /// Configure theme preset, appearance mode, accent, and motion flags for headless previews
+    /// and offscreen visual tests without persisting to disk.
+    pub fn with_preview_appearance(
+        mut self,
+        preset: ThemePreset,
+        appearance_mode: AppearanceMode,
+        accent: AccentPreset,
+        reduce_motion: bool,
+    ) -> Self {
+        self.theme_preset = preset;
+        self.appearance_mode = appearance_mode;
+        self.accent = accent;
+        self.reduce_motion = reduce_motion;
+        self.system_is_dark = appearance_mode.resolve_dark(preset, preset.is_dark());
+        self.refresh_palette();
+        self.theme_sync_needed = true;
+        self
+    }
+
     pub(in crate::ui) fn hydrate_prefs(&mut self, prefs: &DesktopPrefs) {
         self.theme_preset = prefs.theme_preset;
         self.appearance_mode = prefs.appearance_mode;

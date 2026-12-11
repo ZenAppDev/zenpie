@@ -401,9 +401,7 @@ pub fn unwrap_result(value: Value) -> Result<Value, PluginError> {
 }
 
 fn epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    zenpie_x::now_unix_ms()
 }
 
 impl WasmPlugin {

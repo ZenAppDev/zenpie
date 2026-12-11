@@ -26,7 +26,7 @@ created: 2026-12-10
 - **在插件里运行模型**：读一个 512 词片段的窗口估计要 80 秒左右 [推断]，8 个实例要各装一份模型，插件也读不到模型文件。估算方法见附录。
 - **放开中间件连回环地址、连本机模型服务**：所有中间件都能访问本机端口，违背 [03-plugin-abi.md](../architecture/03-plugin-abi.md) §7 Stage 5 的出站边界。
 - **等 Track B 原生插件**：要放开 `unsafe` 并维护多目标原生构建，ADR-0006 已推迟到 1.0 之后。
-- **官方接 Privacy Filter**：它有 15 亿参数，q8 文件按每参数 1 字节估算约 1.5 GB [推断]，[PRODUCT.md](../../PRODUCT.md) 不收 GB 级本地模型推理；它依赖 privacy-filter.cpp（C++），违背 [ADR-0012](0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)。
+- **官方接 Privacy Filter**：它有 15 亿参数，q8 文件按每参数 1 字节估算约 1.5 GB [推断]，[PRODUCT.md](../../PRODUCT.md) 不收 GB 级本地模型推理；它依赖 privacy-filter.cpp（C++），违背 [ADR-0021](0021-Use-CPUI-with-zero-C-guard.md)。
 - **用通用 ONNX 运行时（`tract`）**：`tract-linalg` 的构建脚本用 `cc` 汇编矩阵内核，过不了 `CC=/bin/false`；int8 模型还含 ONNX Runtime 专有的 `QAttention` 等算子，`tract` 不支持。测试条件见附录。
 - **把晚到的值套到全部历史上（magpie 的做法）**：首条用户消息一变，`first_user_hash` 就变，决策路由会重新选模，上游提示词缓存也从变化处失效。
 - **用 `regex-lite` 匹配自定义正则**：没命中字段缓存时，10 条正则处理一次请求要 2.2–2.9 秒，超过中间件默认超时 2000 ms。同样条件下 `regex` 库用 0.5 秒。测试条件见附录。

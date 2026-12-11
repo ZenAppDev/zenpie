@@ -55,8 +55,9 @@ pub use state::{
     pipeline_status_to_config, unified_diff_lines,
 };
 pub use theme_sync::{
-    BackdropHook, apply_theme_to_ui, build_font_set, cached_font_file_count, cpui_appearance,
-    palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
+    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set,
+    cached_font_file_count, cpui_appearance, palette_to_cpui_theme, register_backdrop_hook,
+    theme_pair_for,
 };
 
 const BRAND_ICON_LIGHT_PNG: &[u8] =
@@ -384,6 +385,7 @@ impl ShellView {
         // Floating overlays & toasts
         self.command_palette_overlay(ui);
         self.remote_pairing_sheet_overlay(ui);
+        self.render_key_sheets_overlay(ui);
         self.flush_toasts(ui);
         self.schedule_pending_timers(ui);
     }

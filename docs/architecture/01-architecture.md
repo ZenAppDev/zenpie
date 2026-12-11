@@ -1,6 +1,6 @@
 # ZenPie 总体架构：纯 Rust 插件加载器与多 AI 工具接入工作台
 
-> 官网：<https://zenappdev.com/> · 核心决策见 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)（统一单二进制 `zenpie` 与三 crate 分层）、[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)（纯插件化中枢与混合联网搜索）、[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)（核心零 C 编译守门）。
+> 官网：<https://zenappdev.com/> · 核心决策见 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)（统一单二进制 `zenpie` 与三 crate 分层）、[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)（纯插件化中枢与混合联网搜索）、[ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)（CPUI 桌面端与核心零 C 编译守门）。
 > 配套规范：[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[04-cicd-ota.md](04-cicd-ota.md)、[06-e2e-testing.md](06-e2e-testing.md)、[07-websearch.md](07-websearch.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[09-mcp-hub.md](09-mcp-hub.md)、[10-skills-hub.md](10-skills-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)、[12-middleware-and-observer.md](12-middleware-and-observer.md)、[13-cross-device-sync.md](13-cross-device-sync.md)、[14-protocol-translation.md](14-protocol-translation.md)。
 
 ---
@@ -14,7 +14,7 @@
 | D3 | **全界面闭环与二维分配矩阵**：`MCP 服务` 与 `技能库` 将「页内发现黄页一键添加 + 已添加与分配二维矩阵（行 = 服务/技能，列 = 已装 AI 工具）+ 常驻直出（`static`）与按需披露（`dynamic`）」统一在桌面端闭环呈现，零手调管理接口 |
 | D4 | **多密钥调度原语**：模型 `provider` 与 `mcp` 联网搜索工具共用宿主两层调度（跨源备用 + 单源多密钥轮换），支持 `random`、`round_robin`、`failover` 与 `429`/`5xx` 自动冷却（[03-plugin-abi.md §2.3](03-plugin-abi.md)） |
 | D5 | **统一单二进制与双进程边界（[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)）**：全仓仅产出唯一可执行文件 `zenpie`（默认 CLI/后台服务，`--gui` 打开桌面工作台并拉起同份二进制的 `serve`）；`zenpie serve`（`zenpie-gateway` 库）绝不触碰本机 AI 工具配置目录，桌面端（`zenpie-desktop` 库）内嵌 `zenpie-agent` 运行 `skills` 与 `agent.*` 插件（§2） |
-| D6 | **核心零 C 编译 + 入口审计白名单（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）**：`zenpie-core`、`zenpie-host`、`zenpie-gateway`（含 `wasmi` 与纯 Rust TLS）100% 零 C 编译（CI `CC=/bin/false` 断言）；`zenpie` 入口按白名单启用 `mimalloc`（Windows MSVC 另启用零 `cc` 的 `vc-ltl`），桌面 `gui` 特性按平台白名单放行 `gpui` 图形依赖；全仓封禁 `ring`（无头侧）、`aws-lc-*`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys` |
+| D6 | **核心零 C 编译 + CPUI 桌面收口（[ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)）**：`zenpie-core`、`zenpie-host`、`zenpie-gateway`（含 `wasmi` 与纯 Rust TLS）100% 零 C 编译（CI `CC=/bin/false` 断言）；`zenpie` 入口按白名单启用 `mimalloc`（Windows MSVC 另启用零 `cc` 的 `vc-ltl`），桌面 `gui` 特性采用纯 Rust CPU 渲染的 `cpui`（全仓零 `freetype-sys` 例外，仅 Linux 桌面放行 `wayland-backend` 日志垫片）；全仓封禁 `ring`、`aws-lc-*`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`、`freetype-sys` |
 | D7 | **纯 Rust `tokio` HTTP 栈**：服务端用 `axum` + `hyper` + `tower`；客户端用关闭默认特性的 `reqwest` 注入纯 Rust `rustls` 提供方，统一代理、域名白名单与凭据脱敏 |
 | D8 | **静态 `registry.json` 分发与权限变更确认（[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)）**：官方与社区插件经 [`ZenAppDev/zenpie-plugins`](https://github.com/ZenAppDev/zenpie-plugins) 及任意 GitHub 仓库分发 `.zenpie-plugin`，依靠来源绑定 URL、双 SHA-256 与安装前权限变更人工确认守门 |
 | D9 | **`wasmi` Core Wasm `1.x` 稳定基线（[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）**：主力运行时采用 `wasmi` 执行 `wasm32-unknown-unknown` Core Wasm（当前 ABI `1.1`，向下兼容 `1.0`）；原生动态库 `rust-dylib` 延后至 1.0 之后 |
@@ -80,7 +80,7 @@
 | 维度 | macOS（原生桌面 + CLI） | Windows（原生桌面 + CLI） | Linux（Docker 远程服务器） |
 | --- | --- | --- | --- |
 | **官方发行物** | `.dmg`（`ZenPie.app`）+ `.tar.gz` | `.zip`（首次 GUI 启动免 UAC 自安装至 `%USERPROFILE%\.zenpie\bin\zenpie.exe` 并建 `--gui` 快捷方式） | 多架构镜像 `ghcr.io/zenappdev/zenpie`（`linux/amd64` + `linux/arm64`，`--no-default-features`） |
-| **图形与驻留** | Metal + CoreText；菜单栏托盘与用户级自启 | DirectX + DirectWrite（RDP/VM 回退 WARP）；PE GUI 子系统（交互终端自动挂接控制台）+ 系统托盘与注册表自启 | 纯无头服务（零 X11/Wayland/Vulkan 依赖；源码开发构建见 [dev-environment.md](../guides/dev-environment.md)） |
+| **图形与驻留** | 纯 Rust CPU 渲染（`cpui` + `softbuffer` / `winit`，零 GPU 上下文）；菜单栏托盘与用户级自启 | 纯 Rust CPU 渲染（`cpui` + `softbuffer` / `winit`，零 GPU 上下文）；PE GUI 子系统（交互终端自动挂接控制台）+ 系统托盘与注册表自启 | 纯无头服务（零 X11/Wayland/Vulkan 依赖；源码开发构建见 [dev-environment.md](../guides/dev-environment.md)） |
 | **数据根目录** | `~/.zenpie/`（`0700`，支持 `ZENPIE_HOME`） | `%USERPROFILE%\.zenpie\`（剥离 `\\?\`，支持 `ZENPIE_HOME`） | 容器挂载卷 `/data`（`ZENPIE_HOME=/data`，`0700`） |
 | **本机 IPC** | Unix Domain Socket（`0600`） | 当前用户 SID Named Pipe | Unix Domain Socket（`0600`） |
 | **密钥存储** | Keychain + `enc:v1:` | DPAPI / Credential Manager + `enc:v1:` | `ZENPIE_MASTER_KEY` 或 `<data-dir>/master.key`（`0600`）+ `enc:v1:` |
@@ -104,7 +104,7 @@
 | TLS、密码学与压缩 | `rustls` + `graviola` / `rustls-graviola` + `rustls-native-certs` + `webpki-roots` + `subtle`；`tar` + `flate2` + 纯 Rust `zip`（严禁 `openssl-sys`、`aws-lc-*`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`） |
 | 插件沙箱 | `wasmi` Core Wasm 解释器 + [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)（无 JIT、零 C 编译） |
 | 编辑与系统原语 | `zenpie-edit`（TOML / JSONC / YAML 保格式编辑与受管 Markdown 块）；`zenpie-x`（原子写盘、代理、日志、Git 同步与单二进制 OTA） |
-| 桌面界面（`gui` 特性） | `gpui-kit`（`gpui` + 组件与弹簧/过渡动效）、`tray-icon`（GPUI 自绘磨砂浮层与右键菜单，无原生 OS 灰色菜单库）、`keyring`、`usvg`/`resvg` |
+| 桌面界面（`gui` 特性） | `cpui` + `cpui-desktop` + `cpui-icons`（纯 Rust 即时模式 CPU 渲染：`harfrust` + `skrifa` + `zeno` + `winit` + `softbuffer` + `accesskit`，自绘托盘浮层与右键菜单，无原生 OS 灰色菜单库）、`keyring` |
 
 ### 4.2 双仓库目录与架构守门（`tests/deps`）
 

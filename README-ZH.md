@@ -93,7 +93,7 @@ zenpie key add --api --label laptop
 | 运行模式 | 核心职责 |
 | --- | --- |
 | **`zenpie --gui`**（`zenpie-desktop`） | 内嵌 `zenpie-agent` 运行本机 `skills` 与 `agent.*` 插件（只读 `$ZENPIE_SKILLS/**`、固定提交安全审阅与保格式 `SyncExecutor`），渲染 `zenpie-decl 1.1` 插件设置面板，支持顶栏在「本机」与「远程服务器」工作区间即时切换，并自动通过同份程序拉起本地 `zenpie serve`。 |
-| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 接口与 `/mcp`，在 `:3626` 提供需密钥鉴权的管理接口。内置模型路由、四格式兜底转换、多密钥加密轮换与有界联网搜索模拟循环，承载网关侧 7 类插件槽位（`router`、`mcp`、`protocol`、`provider`、`tools`、`middleware`、`observer`）。`zenpie-core`、`zenpie-host`、`zenpie-gateway` 保持严格 100% 零 C 编译；`zenpie` 入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），并支持 `--no-default-features` 无头构建。[零 C 依赖决策](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [单二进制决策](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
+| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 接口与 `/mcp`，在 `:3626` 提供需密钥鉴权的管理接口。内置模型路由、四格式兜底转换、多密钥加密轮换与有界联网搜索模拟循环，承载网关侧 7 类插件槽位（`router`、`mcp`、`protocol`、`provider`、`tools`、`middleware`、`observer`）。`zenpie-core`、`zenpie-host`、`zenpie-gateway` 保持严格 100% 零 C 编译；`zenpie` 入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），并支持 `--no-default-features` 无头构建。[零 C 依赖决策](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [单二进制决策](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## 插件生态（9 类槽位 · 7 类管理分类）
 
@@ -102,7 +102,7 @@ zenpie key add --api --label laptop
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust（仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 固定 `nightly` 渠道与 `wasm32-unknown-unknown` 目标）。各系统图形开发包安装步骤见[开发环境搭建](docs/guides/dev-environment.md)。
+通过 `rustup` 安装 Rust（仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 固定 `nightly` 渠道与 `wasm32-unknown-unknown` 目标）。各平台开发配置与测试命令见[开发环境搭建](docs/guides/dev-environment.md)。
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git
@@ -120,7 +120,7 @@ cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway 
 <summary><strong>贡献者检查命令与代码目录</strong></summary>
 
 ```bash
-npm install --allow-remote=all
+npm install
 npm run context:check
 
 cargo fmt --all -- --check

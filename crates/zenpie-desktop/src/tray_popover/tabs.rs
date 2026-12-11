@@ -1,4 +1,587 @@
-//! Phase 0 CPUI compile stub for `tray_popover/tabs.rs`.
-//!
-//! Phase 1 (`cpui-tray-preview`) will restore detailed Usage / Requests / Tools tab layouts from
-//! `git show main:crates/zenpie-desktop/src/tray_popover/tabs.rs`.
+//! `用量`, `请求记录`, and conditional `工具与技能` tabs inside [`TrayPopoverView`].
+
+use cpui::{Rect, Sizing, Ui};
+use cpui_icons::IconName;
+
+use crate::shell::PageId;
+use crate::tokens::Palette;
+use crate::tray::{TrayEvent, TrayQuotaItem, TrayRequestItem, TraySnapshot, format_compact_tokens};
+use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
+
+use super::chrome::PagerAction;
+use super::{
+    MCP_PER_PAGE, QUOTAS_PER_PAGE, REQUESTS_PER_PAGE, TrayPopoverView, mask_if_hidden,
+    paginate_slice,
+};
+
+impl TrayPopoverView {
+    pub(super) fn render_usage_tab(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
+        let hover_bg = state_layer_hover(p, false);
+        let hide_accounts = self.prefs.hide_accounts;
+        let latency_text = snap
+            .summary
+            .avg_latency_ms
+            .map(|ms| format!("{ms} ms"))
+            .unwrap_or_else(|| "—".into());
+
+        let (page_quotas, quota_page, quota_total_pages) =
+            paginate_slice(&snap.quotas, self.quotas_page, QUOTAS_PER_PAGE);
+        self.quotas_page = quota_page;
+
+        let mut pager_action = PagerAction::None;
+        let mut refresh_quotas = false;
+
+        ui.column().w_fill().gap(8.0).children(|ui| {
+            // 3-column KPI strip
+            Self::tonal_panel(ui, p).children(|ui| {
+                ui.row().w_fill().items_stretch().children(|ui| {
+                    Self::render_kpi_cell(
+                        ui,
+                        p,
+                        "今日请求",
+                        &snap.summary.today_requests.to_string(),
+                    );
+                    ui.column().w(1.0).h_fill().bg(c_alpha(p.hairline, 0.65));
+                    Self::render_kpi_cell(
+                        ui,
+                        p,
+                        "今日 Token",
+                        &format_compact_tokens(snap.summary.today_tokens),
+                    );
+                    ui.column().w(1.0).h_fill().bg(c_alpha(p.hairline, 0.65));
+                    Self::render_kpi_cell(ui, p, "平均耗时", &latency_text);
+                });
+            });
+
+            // Provider quota header
+            ui.row()
+                .w_fill()
+                .h(24.0)
+                .mt(2.0)
+                .px(2.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.text("模型供应商额度")
+                        .text_size(12.5)
+                        .font_weight(weight(600))
+                        .line_height(16.0)
+                        .text_color(c(p.text_primary))
+                        .truncate();
+
+                    ui.row().items_center().gap(6.0).children(|ui| {
+                        pager_action = Self::render_pager(ui, p, quota_page, quota_total_pages);
+                        let (_, ref_resp) = ui
+                            .row()
+                            .h(24.0)
+                            .px(8.0)
+                            .rounded_full()
+                            .hover(|s| s.bg(hover_bg))
+                            .items_center()
+                            .gap(4.0)
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::Refresh)
+                                    .size(12.0)
+                                    .text_color(c(p.accent_text));
+                                ui.text(if snap.quotas_loading {
+                                    "刷新中…"
+                                } else {
+                                    "刷新"
+                                })
+                                .text_size(12.0)
+                                .font_weight(weight(500))
+                                .line_height(16.0)
+                                .text_color(c(p.accent_text))
+                                .truncate();
+                            });
+                        pointer_on_hover(ui, &ref_resp);
+                        if ref_resp.clicked() {
+                            refresh_quotas = true;
+                        }
+                    });
+                });
+
+            // Quota rows or empty state
+            Self::tonal_panel(ui, p).children(|ui| {
+                if snap.quotas.is_empty() {
+                    ui.column()
+                        .w_fill()
+                        .px(14.0)
+                        .py(16.0)
+                        .items_center()
+                        .gap(4.0)
+                        .children(|ui| {
+                            ui.text(if snap.quotas_loading {
+                                "正在查询供应商额度…"
+                            } else {
+                                "暂无额度进度数据"
+                            })
+                            .text_size(13.0)
+                            .font_weight(weight(500))
+                            .line_height(18.0)
+                            .text_color(c(p.text_primary));
+                            ui.text("点击右侧「刷新」按需获取各模型供应商剩余额度")
+                                .text_size(12.0)
+                                .line_height(16.0)
+                                .text_color(c(p.text_secondary));
+                        });
+                } else {
+                    for (offset, quota) in page_quotas.iter().enumerate() {
+                        if offset > 0 {
+                            ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
+                        }
+                        Self::render_quota_row(ui, p, quota, hide_accounts);
+                    }
+                }
+            });
+        });
+
+        match pager_action {
+            PagerAction::Prev if self.quotas_page > 0 => self.quotas_page -= 1,
+            PagerAction::Next if self.quotas_page + 1 < quota_total_pages => self.quotas_page += 1,
+            _ => {}
+        }
+        if refresh_quotas {
+            self.emit(TrayEvent::RefreshQuotas);
+        }
+    }
+
+    fn render_kpi_cell(ui: &mut Ui<'_>, p: &Palette, title: &str, value: &str) {
+        ui.column()
+            .w_fill()
+            .h(56.0)
+            .px(14.0)
+            .py(8.0)
+            .justify_center()
+            .gap(2.0)
+            .children(|ui| {
+                ui.text(title)
+                    .text_size(11.5)
+                    .line_height(15.0)
+                    .text_color(c(p.text_secondary))
+                    .truncate();
+                ui.text(value)
+                    .w_fill()
+                    .text_size(16.0)
+                    .font_weight(weight(600))
+                    .line_height(20.0)
+                    .tabular_nums(true)
+                    .text_color(c(p.text_primary))
+                    .truncate();
+            });
+    }
+
+    fn render_quota_row(ui: &mut Ui<'_>, p: &Palette, quota: &TrayQuotaItem, hide_accounts: bool) {
+        let masked_label = mask_if_hidden(&quota.label, hide_accounts);
+        let pct = quota.used_pct.unwrap_or(0.0).clamp(0.0, 100.0);
+        let fill_hex = if !quota.healthy || pct >= 90.0 {
+            p.error
+        } else if pct >= 75.0 {
+            p.warn
+        } else {
+            p.accent
+        };
+        let track_color = c(p.surface_container_high);
+        let fill_color = c(fill_hex);
+
+        ui.column()
+            .w_fill()
+            .min_h(if quota.used_pct.is_some() { 44.0 } else { 36.0 })
+            .px(14.0)
+            .py(7.0)
+            .justify_center()
+            .gap(5.0)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                            ui.text(&masked_label)
+                                .text_size(13.0)
+                                .font_weight(weight(500))
+                                .text_color(c(p.text_primary))
+                                .truncate();
+                            if let Some(hint) = &quota.reset_hint {
+                                ui.text(hint)
+                                    .text_size(11.5)
+                                    .text_color(c(p.text_tertiary))
+                                    .truncate();
+                            }
+                        });
+                        ui.text(&quota.remaining_text)
+                            .text_size(12.0)
+                            .font_weight(weight(500))
+                            .tabular_nums(true)
+                            .text_color(c(p.text_secondary))
+                            .truncate();
+                    });
+
+                if quota.used_pct.is_some() {
+                    ui.canvas(Sizing::FILL, 6.0).paint(move |painter| {
+                        let (w, h) = painter.size();
+                        let r = h * 0.5;
+                        painter.rounded(Rect::new(0.0, 0.0, w, h), r, track_color);
+                        let fill_w = (w * (pct / 100.0)).clamp(0.0, w);
+                        if fill_w > 0.5 {
+                            painter.rounded(Rect::new(0.0, 0.0, fill_w.max(h), h), r, fill_color);
+                        }
+                    });
+                }
+            });
+    }
+
+    pub(super) fn render_requests_tab(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        snap: &TraySnapshot,
+    ) {
+        let hover_bg = state_layer_hover(p, false);
+        let (page_reqs, req_page, req_total_pages) =
+            paginate_slice(&snap.recent_requests, self.requests_page, REQUESTS_PER_PAGE);
+        self.requests_page = req_page;
+
+        let mut pager_action = PagerAction::None;
+        let mut open_requests = false;
+
+        ui.column().w_fill().gap(6.0).children(|ui| {
+            // Section header
+            ui.row()
+                .w_fill()
+                .h(24.0)
+                .px(2.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    let heading = if snap.recent_requests.is_empty() {
+                        "最近请求".to_string()
+                    } else {
+                        format!("最近请求（{}）", snap.recent_requests.len())
+                    };
+                    ui.text(&heading)
+                        .text_size(12.5)
+                        .font_weight(weight(600))
+                        .line_height(16.0)
+                        .text_color(c(p.text_primary))
+                        .truncate();
+
+                    ui.row().items_center().gap(6.0).children(|ui| {
+                        pager_action = Self::render_pager(ui, p, req_page, req_total_pages);
+                        let (_, all_resp) = ui
+                            .row()
+                            .h(24.0)
+                            .px(8.0)
+                            .rounded_full()
+                            .hover(|s| s.bg(hover_bg))
+                            .items_center()
+                            .gap(3.0)
+                            .children_with_response(|ui| {
+                                ui.text("查看全部")
+                                    .text_size(12.0)
+                                    .font_weight(weight(500))
+                                    .text_color(c(p.accent_text))
+                                    .truncate();
+                                ui.icon(IconName::ChevronRight)
+                                    .size(12.0)
+                                    .text_color(c(p.accent_text));
+                            });
+                        pointer_on_hover(ui, &all_resp);
+                        if all_resp.clicked() {
+                            open_requests = true;
+                        }
+                    });
+                });
+
+            // List panel
+            Self::tonal_panel(ui, p).children(|ui| {
+                if snap.recent_requests.is_empty() {
+                    ui.column()
+                        .w_fill()
+                        .px(14.0)
+                        .py(28.0)
+                        .items_center()
+                        .gap(4.0)
+                        .children(|ui| {
+                            ui.text("暂无请求记录")
+                                .text_size(13.0)
+                                .font_weight(weight(500))
+                                .line_height(18.0)
+                                .text_color(c(p.text_primary));
+                            ui.text("AI 工具经本地网关发起请求后会实时显示在这里")
+                                .text_size(12.0)
+                                .line_height(16.0)
+                                .text_color(c(p.text_secondary));
+                        });
+                } else {
+                    for (offset, req) in page_reqs.iter().enumerate() {
+                        if offset > 0 {
+                            ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
+                        }
+                        if Self::render_request_row(ui, p, req) {
+                            open_requests = true;
+                        }
+                    }
+                }
+            });
+        });
+
+        match pager_action {
+            PagerAction::Prev if self.requests_page > 0 => self.requests_page -= 1,
+            PagerAction::Next if self.requests_page + 1 < req_total_pages => {
+                self.requests_page += 1;
+            }
+            _ => {}
+        }
+        if open_requests {
+            self.emit(TrayEvent::OpenMainWindow(Some(PageId::Requests)));
+            self.dismiss(ui);
+        }
+    }
+
+    fn render_request_row(ui: &mut Ui<'_>, p: &Palette, req: &TrayRequestItem) -> bool {
+        let hover_bg = state_layer_hover(p, false);
+        let dot_color = if req.is_error { p.error } else { p.ok };
+        let tool_badge_bg = c_alpha(p.primary_container, if p.is_dark() { 0.72 } else { 0.86 });
+        let sub_text = match &req.tokens_label {
+            Some(tok) => format!("{} · {tok}", req.agent_label),
+            None => req.agent_label.clone(),
+        };
+
+        let (_, resp) = ui
+            .row()
+            .w_fill()
+            .h(44.0)
+            .px(12.0)
+            .hover(|s| s.bg(hover_bg))
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children_with_response(|ui| {
+                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                    Self::render_status_dot(ui, dot_color);
+                    ui.column().w_fill().gap(1.0).children(|ui| {
+                        ui.row().w_fill().items_center().gap(5.0).children(|ui| {
+                            ui.text(&req.target)
+                                .text_size(12.5)
+                                .font_weight(weight(500))
+                                .line_height(16.0)
+                                .text_color(c(if req.is_error {
+                                    p.error
+                                } else {
+                                    p.text_primary
+                                }))
+                                .truncate();
+                            if req.tool_call_count > 0 {
+                                ui.row()
+                                    .h(16.0)
+                                    .px(5.0)
+                                    .rounded_full()
+                                    .bg(tool_badge_bg)
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(format_args!("工具 ×{}", req.tool_call_count))
+                                            .text_size(10.5)
+                                            .font_weight(weight(500))
+                                            .text_color(c(p.on_primary_container))
+                                            .truncate();
+                                    });
+                            }
+                        });
+                        ui.text(&sub_text)
+                            .w_fill()
+                            .text_size(11.5)
+                            .line_height(15.0)
+                            .text_color(c(p.text_secondary))
+                            .truncate();
+                    });
+                });
+
+                ui.column().items_end().gap(1.0).children(|ui| {
+                    ui.text(&req.latency_label)
+                        .text_size(12.0)
+                        .font_weight(weight(500))
+                        .line_height(16.0)
+                        .tabular_nums(true)
+                        .text_color(c(if req.is_error {
+                            p.error
+                        } else {
+                            p.text_primary
+                        }))
+                        .truncate();
+                    ui.text(&req.time_label)
+                        .text_size(11.0)
+                        .line_height(14.0)
+                        .tabular_nums(true)
+                        .text_color(c(p.text_tertiary))
+                        .truncate();
+                });
+            });
+        pointer_on_hover(ui, &resp);
+        resp.clicked()
+    }
+
+    pub(super) fn render_tools_tab(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
+        let hover_bg = state_layer_hover(p, false);
+        let (page_servers, mcp_page, mcp_total_pages) =
+            paginate_slice(&snap.mcp_servers, self.mcp_page, MCP_PER_PAGE);
+        self.mcp_page = mcp_page;
+
+        let mut pager_action = PagerAction::None;
+        let mut open_page: Option<PageId> = None;
+
+        Self::tonal_panel(ui, p).children(|ui| {
+            let mut has_section = false;
+
+            if snap.summary.mcp_enabled {
+                has_section = true;
+                let mcp_count = snap.mcp_servers.len();
+                ui.column()
+                    .w_fill()
+                    .px(14.0)
+                    .py(11.0)
+                    .gap(7.0)
+                    .children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .children(|ui| {
+                                ui.row().items_center().gap(7.0).children(|ui| {
+                                    ui.icon(IconName::Globe)
+                                        .size(14.0)
+                                        .text_color(c(p.accent_text));
+                                    ui.text("MCP 工具")
+                                        .text_size(13.0)
+                                        .font_weight(weight(600))
+                                        .text_color(c(p.text_primary))
+                                        .truncate();
+                                    ui.text(format_args!("已启用 · {mcp_count} 个服务"))
+                                        .text_size(12.0)
+                                        .tabular_nums(true)
+                                        .text_color(c(p.text_secondary))
+                                        .truncate();
+                                });
+
+                                ui.row().items_center().gap(6.0).children(|ui| {
+                                    pager_action =
+                                        Self::render_pager(ui, p, mcp_page, mcp_total_pages);
+                                    let (_, resp) = ui
+                                        .row()
+                                        .px(8.0)
+                                        .py(2.0)
+                                        .rounded_full()
+                                        .hover(|s| s.bg(hover_bg))
+                                        .items_center()
+                                        .children_with_response(|ui| {
+                                            ui.text("管理 →")
+                                                .text_size(12.0)
+                                                .font_weight(weight(500))
+                                                .text_color(c(p.accent_text))
+                                                .truncate();
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        open_page = Some(PageId::Mcp);
+                                    }
+                                });
+                            });
+
+                        if snap.mcp_servers.is_empty() {
+                            ui.text("内置联网搜索可用，尚未添加外部 MCP 服务")
+                                .text_size(12.0)
+                                .text_color(c(p.text_tertiary));
+                        } else {
+                            for srv in page_servers {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                                            Self::render_status_dot(ui, p.ok);
+                                            ui.text(&srv.label)
+                                                .w_fill()
+                                                .text_size(12.5)
+                                                .text_color(c(p.text_primary))
+                                                .truncate();
+                                        });
+                                        ui.row().max_w(160.0).children(|ui| {
+                                            ui.text(&srv.id)
+                                                .text_size(11.5)
+                                                .text_color(c(p.text_tertiary))
+                                                .truncate();
+                                        });
+                                    });
+                            }
+                        }
+                    });
+            }
+
+            if snap.summary.skills_enabled {
+                if has_section {
+                    ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
+                }
+                let skills_count = snap.skills_count;
+                ui.row()
+                    .w_fill()
+                    .px(14.0)
+                    .py(12.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .children(|ui| {
+                        ui.row().items_center().gap(7.0).children(|ui| {
+                            ui.icon(IconName::FileMarkdown)
+                                .size(14.0)
+                                .text_color(c(p.accent_text));
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text("技能库")
+                                    .text_size(13.0)
+                                    .font_weight(weight(600))
+                                    .text_color(c(p.text_primary))
+                                    .truncate();
+                                ui.text(format_args!("已启用 · {skills_count} 项本地技能"))
+                                    .text_size(12.0)
+                                    .tabular_nums(true)
+                                    .text_color(c(p.text_secondary))
+                                    .truncate();
+                            });
+                        });
+
+                        let (_, resp) = ui
+                            .row()
+                            .px(8.0)
+                            .py(2.0)
+                            .rounded_full()
+                            .hover(|s| s.bg(hover_bg))
+                            .items_center()
+                            .children_with_response(|ui| {
+                                ui.text("管理 →")
+                                    .text_size(12.0)
+                                    .font_weight(weight(500))
+                                    .text_color(c(p.accent_text))
+                                    .truncate();
+                            });
+                        pointer_on_hover(ui, &resp);
+                        if resp.clicked() {
+                            open_page = Some(PageId::Skills);
+                        }
+                    });
+            }
+        });
+
+        match pager_action {
+            PagerAction::Prev if self.mcp_page > 0 => self.mcp_page -= 1,
+            PagerAction::Next if self.mcp_page + 1 < mcp_total_pages => self.mcp_page += 1,
+            _ => {}
+        }
+        if let Some(page) = open_page {
+            self.emit(TrayEvent::OpenMainWindow(Some(page)));
+            self.dismiss(ui);
+        }
+    }
+}

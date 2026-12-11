@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-preview"
-description = "插件声明式界面离线预览与校验 CLI（03-plugin-abi.md §9）"
+description = "插件声明式界面离线校验与 CPUI 无头页面截图预览 CLI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,9 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+cpui = { workspace = true }
 zenpie-decl = { workspace = true }
+zenpie-desktop = { workspace = true }
 zenpie-host = { workspace = true }
 clap.workspace = true
 serde.workspace = true

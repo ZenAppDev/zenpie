@@ -93,7 +93,7 @@ zenpie key add --api --label laptop
 | Runtime mode | Responsibility |
 | --- | --- |
 | **`zenpie --gui`** (`zenpie-desktop`) | Hosts `zenpie-agent` for local `skills` and `agent.*` plugins (read-only `$ZENPIE_SKILLS/**`, pinned-commit safety review, format-preserving `SyncExecutor`), renders `zenpie-decl 1.1` plugin views, switches seamlessly between Local and Remote Server workspaces, and spawns local `zenpie serve` from the same binary. |
-| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. Ships built-in routing, 4-format fallback translation, encrypted multi-key pools, and bounded WebSearch emulation, and runs 7 gateway plugin slots (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Zero-C ADR](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
+| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. Ships built-in routing, 4-format fallback translation, encrypted multi-key pools, and bounded WebSearch emulation, and runs 7 gateway plugin slots (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Zero-C ADR](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## Plugin ecosystem (9 slots · 7 categories)
 
@@ -102,7 +102,7 @@ zenpie key add --api --label laptop
 
 ## Development guide
 
-Install Rust via `rustup` (uses the pinned `nightly` channel and `wasm32-unknown-unknown` target in [`rust-toolchain.toml`](rust-toolchain.toml)). See [Development environment](docs/guides/dev-environment.md) for OS graphics dependencies.
+Install Rust via `rustup` (uses the pinned `nightly` channel and `wasm32-unknown-unknown` target in [`rust-toolchain.toml`](rust-toolchain.toml)). See [Development environment](docs/guides/dev-environment.md) for platform setup and test commands.
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git
@@ -120,7 +120,7 @@ cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway 
 <summary><strong>Contributor checks and repository map</strong></summary>
 
 ```bash
-npm install --allow-remote=all
+npm install
 npm run context:check
 
 cargo fmt --all -- --check

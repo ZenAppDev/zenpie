@@ -4,23 +4,22 @@
 
 安装 Git 和 `rustup`。进入仓库后，`rustup` 会按根目录的 [`rust-toolchain.toml`](../../rust-toolchain.toml) 安装 `nightly` 渠道的 Rust、`rustfmt`、`clippy`，以及端到端测试用于编译夹具的 `wasm32-unknown-unknown` 目标。nightly 跟随渠道浮动，`rustup update` 会一并更新它。运行文档检查还需要 Node.js 18 或更高版本。[项目工具配置](../../package.json)
 
-核心、宿主与网关库（`zenpie-core` / `zenpie-host` / `zenpie-gateway`）可在没有 C/C++ 编译器的环境里构建；统一入口 `zenpie` 经审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），默认启用的 `gui` 特性依赖 `gpui-kit` 并需要对应平台的图形开发环境，使用 `--no-default-features` 可跳过图形依赖构建无头 `zenpie`。[构建依赖审计](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [单二进制决策](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)
+核心、宿主与网关库（`zenpie-core` / `zenpie-host` / `zenpie-gateway`）可在没有 C/C++ 编译器的环境里构建；统一入口 `zenpie` 经审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），默认启用的 `gui` 特性采用纯 Rust CPU 渲染的 `cpui`（零 GPU 着色器与 FreeType 依赖），使用 `--no-default-features` 可跳过图形依赖构建无头 `zenpie`。[构建依赖审计](../adr/0021-Use-CPUI-with-zero-C-guard.md) · [单二进制决策](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)
 
 ### macOS
 
-安装 Apple Command Line Tools 以提供 macOS SDK 和链接工具。可用 `xcode-select --install` 安装，使用 `xcrun --show-sdk-path` 检查 SDK 路径。当前桌面依赖启用了 `gpui-pre` 的 `runtime_shaders`，着色器由应用在运行时编译。
+安装 Apple Command Line Tools 以提供 macOS SDK 和链接工具。可用 `xcode-select --install` 安装，使用 `xcrun --show-sdk-path` 检查 SDK 路径。`cpui` 在 CPU 侧完成排版与光栅化，不依赖 Metal 着色器编译。
 
 ### Linux
 
-Linux 官方仅发布零图形依赖的多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（内部以 `--no-default-features` 构建无头 `zenpie`）。在 Linux 上直接编译或调试无头服务无需图形库；若要在本地从源码编译带 `--gui` 的桌面模式或运行 CI 窗口冒烟测试，在 Debian 或 Ubuntu 上安装以下开发包：
+Linux 官方仅发布零图形依赖的多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（内部以 `--no-default-features` 构建无头 `zenpie`）。在 Linux 上直接编译或调试无头服务无需图形库；得益于 `cpui` 采用纯 Rust `x11rb` 及运行时 `dlopen`（`fontconfig` / `xkbcommon`），源码编译含 `--gui` 的桌面模式也不需要安装 `libfontconfig-dev`、`libwayland-dev`、`libx11-xcb-dev`、`libxkbcommon-dev` 或 `libvulkan1`。若要在无显示器环境运行桌面单测或离线截图，按需安装系统字体与会话总线即可：
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-  libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+sudo apt-get install -y fonts-dejavu-core fonts-noto-cjk
 ```
 
-要在无显示器的 Linux 环境运行 CI 同款窗口冒烟测试，再安装 `mesa-vulkan-drivers`、`xvfb`、`imagemagick` 和 `fonts-noto-cjk`。[CI](../../.github/workflows/ci.yml)
+要在无显示器的 Linux 环境运行真实窗口冒烟测试，再安装 `xvfb` 和 `imagemagick`。[CI](../../.github/workflows/ci.yml)
 
 ### Windows
 
@@ -88,10 +87,12 @@ cargo test --locked -p zenpie-e2e
 首次协作时初始化项目级 docstrata，之后用 `context:check` 校验文档和 ADR 索引。分支、PR 和评审流程见[协作指南](../../CONTRIBUTING.md)。
 
 ```bash
-npm install --allow-remote=all
+npm install
 npm run context:setup
 npm run context:check
 ```
+
+若使用较新版 `npm`（11+）拉取 `package.json` 中的 GitHub tarball 依赖时遇到 `EALLOWREMOTE`，改用 `npm install --allow-remote=all`。
 
 ## 常用开发命令
 

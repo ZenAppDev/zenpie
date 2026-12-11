@@ -1,26 +1,189 @@
-//! Shared provider secret-pool discovery helpers (pure Rust) and Phase 0 CPUI modal stubs.
-//!
-//! Phase 1 (`cpui-models` / `cpui-matrix`) will restore the interactive key/MCP sheets from
-//! `git show main:crates/zenpie-desktop/src/ui/key_sheet.rs`.
+//! Shared single-key / MCP / WebSearch CPUI sheets, async `Hub` call helper, and pure provider
+//! secret-pool discovery & model formatting utilities.
 
 mod mcp_sheets;
 pub(in crate::ui) mod secret_modal;
 
 use std::collections::BTreeSet;
+use std::fmt::Display;
+use std::time::Duration;
 
+use cpui::Ui;
 use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_api::{
     KeyPoolSpec, PluginUiDescribe, PoolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderQuotaResponse,
+    ProviderQuotaResponse, UpdateProviderModelsSelectionRequest,
 };
 use zenpie_decl::{DeclNode, FieldKind};
 
-/// Derive effective extra secret pools for a provider without hardcoding any plugin ID.
-pub(in crate::ui) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<KeyPoolSpec> {
-    let mut out: Vec<KeyPoolSpec> = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    seen.insert(cap.provider_id.clone());
+use crate::hub::{Request, Response};
+use crate::session::Command;
+use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::{c, c_alpha, label, weight};
 
+pub(in crate::ui) use mcp_sheets::KeySheetHost;
+
+/// Lightweight non-blocking handle for an in-flight `Command::Hub` round-trip.
+///
+/// Schedules a short `60ms` repaint strictly while in-flight (`0.0%` idle CPU once resolved).
+pub(in crate::ui) struct PendingHubCall {
+    rx: UnboundedReceiver<(bool, Result<Response, String>)>,
+}
+
+impl std::fmt::Debug for PendingHubCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingHubCall").finish_non_exhaustive()
+    }
+}
+
+impl PendingHubCall {
+    /// Dispatch `request` over `tx` and return a receiver handle for polling in CPUI frames.
+    pub(in crate::ui) fn start(tx: &UnboundedSender<Command>, request: Request) -> Self {
+        let (reply, rx) = unbounded_channel();
+        if tx
+            .send(Command::Hub {
+                request: Box::new(request),
+                reply,
+            })
+            .is_err()
+        {
+            let (err_tx, err_rx) = unbounded_channel();
+            let _ = err_tx.send((true, Err("本地服务连接已断开".into())));
+            return Self { rx: err_rx };
+        }
+        Self { rx }
+    }
+
+    /// Poll for completion; requests a repaint while still waiting so results display promptly.
+    pub(in crate::ui) fn poll(&mut self, ui: &mut Ui<'_>) -> Option<Result<Response, String>> {
+        loop {
+            match self.rx.try_recv() {
+                Ok((true, res)) => return Some(res),
+                Ok((false, _)) => continue,
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    ui.request_repaint_after(Duration::from_millis(60));
+                    return None;
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    return Some(Err("本地服务连接已断开".into()));
+                }
+            }
+        }
+    }
+}
+
+/// Safely open an external `http://` or `https://` URL in the user's default browser.
+pub(in crate::ui) fn open_external_url(url: &str) {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let cmd = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = "xdg-open";
+    let _ = std::process::Command::new(cmd).arg(trimmed).spawn();
+}
+
+/// Standard two-part form field label (`label` on left, optional muted `hint` on right).
+pub(in crate::ui) fn field_label(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: impl Display,
+    hint: Option<&str>,
+) {
+    ui.row()
+        .w_fill()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .children(|ui| {
+            label(ui, type_scale::SUB, p.text_primary, title).font_weight(weight(500));
+            if let Some(h) = hint {
+                label(ui, type_scale::CAPTION, p.text_secondary, h);
+            }
+        });
+}
+
+fn sheet_tinted_box(ui: &mut Ui<'_>, bg: u32, fg: u32, msg: &str) {
+    ui.row()
+        .w_fill()
+        .px(12.0)
+        .py(9.0)
+        .rounded(size::CARD_RADIUS)
+        .bg(c(bg))
+        .border(1.0, c_alpha(fg, 0.25))
+        .children(|ui| {
+            label(ui, type_scale::SUB, fg, msg);
+        });
+}
+
+/// Soft-tinted error banner used inside sheets and inline editors.
+pub(in crate::ui) fn sheet_error_box(ui: &mut Ui<'_>, p: &Palette, err: &str) {
+    sheet_tinted_box(ui, p.error_soft, p.error, err);
+}
+
+/// Soft-tinted success notice banner used inside sheets and inline editors.
+pub(in crate::ui) fn sheet_ok_box(ui: &mut Ui<'_>, p: &Palette, msg: &str) {
+    sheet_tinted_box(ui, p.ok_soft, p.ok, msg);
+}
+
+/// Neutral informational strip used inside sheets and inline editors.
+pub(in crate::ui) fn sheet_info_bar(ui: &mut Ui<'_>, p: &Palette, msg: impl Display) {
+    ui.row()
+        .w_fill()
+        .px(12.0)
+        .py(9.0)
+        .rounded(size::CARD_RADIUS)
+        .bg(c(p.surface_container_high))
+        .children(|ui| {
+            label(ui, type_scale::SUB, p.text_secondary, msg);
+        });
+}
+
+// =========================================================================
+// Generic provider secret-pool discovery & model formatting helpers
+// =========================================================================
+
+fn make_pool_spec(
+    pool: &str,
+    label: String,
+    description: Option<String>,
+    purpose: Option<String>,
+    optional: bool,
+) -> KeyPoolSpec {
+    KeyPoolSpec {
+        pool: pool.to_string(),
+        label,
+        description,
+        purpose,
+        optional,
+        prefixes: Vec::new(),
+        console_url: None,
+    }
+}
+
+fn push_or_enrich_pool(seen: &mut BTreeSet<String>, out: &mut Vec<KeyPoolSpec>, spec: KeyPoolSpec) {
+    if seen.insert(spec.pool.clone()) {
+        out.push(spec);
+    } else if let Some(existing) = out.iter_mut().find(|s| s.pool == spec.pool) {
+        if existing.description.is_none() {
+            existing.description = spec.description;
+        }
+        if existing.purpose.is_none() {
+            existing.purpose = spec.purpose;
+        }
+    }
+}
+
+fn append_declared_extra_pools(
+    cap: &ProviderCapabilityInfo,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<KeyPoolSpec>,
+) {
     for spec in &cap.extra_pools {
         let pool = spec.pool.trim();
         if pool.is_empty() || !seen.insert(pool.to_string()) {
@@ -33,7 +196,13 @@ pub(in crate::ui) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<
         }
         out.push(normalized);
     }
+}
 
+/// Derive effective extra secret pools for a provider without hardcoding any plugin ID.
+pub(in crate::ui) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<KeyPoolSpec> {
+    let mut out: Vec<KeyPoolSpec> = Vec::new();
+    let mut seen: BTreeSet<String> = [cap.provider_id.clone()].into_iter().collect();
+    append_declared_extra_pools(cap, &mut seen, &mut out);
     if let Some(qp) = cap
         .quota_pool
         .as_deref()
@@ -41,15 +210,13 @@ pub(in crate::ui) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<
         .filter(|q| !q.is_empty())
         && seen.insert(qp.to_string())
     {
-        out.push(KeyPoolSpec {
-            pool: qp.to_string(),
-            label: "用量与额度密钥".to_string(),
-            description: Some("用于查询账户余额与订阅用量，不影响正常模型调用".to_string()),
-            purpose: Some("quota".to_string()),
-            optional: true,
-            prefixes: Vec::new(),
-            console_url: None,
-        });
+        out.push(make_pool_spec(
+            qp,
+            "用量与额度密钥".to_string(),
+            Some("用于查询账户余额与订阅用量，不影响正常模型调用".to_string()),
+            Some("quota".to_string()),
+            true,
+        ));
     }
     out
 }
@@ -57,36 +224,25 @@ pub(in crate::ui) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<
 fn infer_secret_pool_purpose(
     pool: &str,
     key: &str,
-    label: &str,
+    label_txt: &str,
     desc: Option<&str>,
 ) -> Option<String> {
-    let hay = format!(
-        "{} {} {} {}",
-        pool.to_ascii_lowercase(),
-        key.to_ascii_lowercase(),
-        label.to_ascii_lowercase(),
-        desc.unwrap_or_default().to_ascii_lowercase(),
-    );
-    if hay.contains("quota")
-        || hay.contains("额度")
-        || hay.contains("配额")
-        || hay.contains("余额")
-        || hay.contains("用量")
+    let hay = format!("{pool} {key} {label_txt} {}", desc.unwrap_or_default()).to_ascii_lowercase();
+    if ["quota", "额度", "配额", "余额", "用量"]
+        .iter()
+        .any(|k| hay.contains(k))
     {
-        return Some("quota".to_string());
-    }
-    if hay.contains("billing") || hay.contains("账单") {
-        return Some("billing".to_string());
-    }
-    if hay.contains("mgmt")
-        || hay.contains("management")
-        || hay.contains("mgr")
-        || hay.contains("admin")
-        || hay.contains("管理")
+        Some("quota".to_string())
+    } else if ["billing", "账单"].iter().any(|k| hay.contains(k)) {
+        Some("billing".to_string())
+    } else if ["mgmt", "management", "mgr", "admin", "管理"]
+        .iter()
+        .any(|k| hay.contains(k))
     {
-        return Some("management".to_string());
+        Some("management".to_string())
+    } else {
+        None
     }
-    None
 }
 
 /// Collect primary inference secret names owned by `plugin_id` so extra-key discovery never
@@ -188,7 +344,7 @@ fn record_decl_node_pool_token(
         infer_secret_pool_purpose(pool_name, label_hint, ctx.section_title, Some(value_text));
     let clean_label = label_hint.trim();
     let token = format!("{}/{pool_name}", ctx.plugin_id);
-    let label = if !clean_label.is_empty()
+    let label_str = if !clean_label.is_empty()
         && clean_label.chars().count() <= 36
         && !clean_label.contains(&token)
     {
@@ -206,24 +362,11 @@ fn record_decl_node_pool_token(
             None
         }
     };
-    if seen.insert(pool_name.to_string()) {
-        out.push(KeyPoolSpec {
-            pool: pool_name.to_string(),
-            label,
-            description,
-            purpose,
-            optional: true,
-            prefixes: Vec::new(),
-            console_url: None,
-        });
-    } else if let Some(existing) = out.iter_mut().find(|s| s.pool == pool_name) {
-        if existing.description.is_none() {
-            existing.description = description;
-        }
-        if existing.purpose.is_none() {
-            existing.purpose = purpose;
-        }
-    }
+    push_or_enrich_pool(
+        seen,
+        out,
+        make_pool_spec(pool_name, label_str, description, purpose, true),
+    );
 }
 
 fn collect_decl_node_extra_pools(
@@ -259,11 +402,11 @@ fn collect_decl_node_extra_pools(
                     out,
                 );
             }
-            DeclNode::KeyValue { label, value } => {
+            DeclNode::KeyValue { label: lbl, value } => {
                 for pool in extract_plugin_pool_tokens(plugin_id, value) {
-                    record_decl_node_pool_token(&ctx, &pool, label, value, seen, out);
+                    record_decl_node_pool_token(&ctx, &pool, lbl, value, seen, out);
                 }
-                for pool in extract_plugin_pool_tokens(plugin_id, label) {
+                for pool in extract_plugin_pool_tokens(plugin_id, lbl) {
                     record_decl_node_pool_token(&ctx, &pool, section_title, value, seen, out);
                 }
             }
@@ -301,18 +444,7 @@ pub(in crate::ui) fn resolve_extra_pools(
     excluded.insert(cap.provider_id.clone());
     let mut seen: BTreeSet<String> = excluded.clone();
 
-    for spec in &cap.extra_pools {
-        let pool = spec.pool.trim();
-        if pool.is_empty() || !seen.insert(pool.to_string()) {
-            continue;
-        }
-        let mut normalized = spec.clone();
-        normalized.pool = pool.to_string();
-        if normalized.label.trim().is_empty() {
-            normalized.label = pool.to_string();
-        }
-        out.push(normalized);
-    }
+    append_declared_extra_pools(cap, &mut seen, &mut out);
 
     if let Some(schema) = plugin_ui.and_then(|d| d.config_schema.as_ref()) {
         for field in &schema.fields {
@@ -327,7 +459,7 @@ pub(in crate::ui) fn resolve_extra_pools(
             if pool_name.is_empty() || excluded.contains(pool_name) {
                 continue;
             }
-            let label = if field.label.trim().is_empty() {
+            let lbl = if field.label.trim().is_empty() {
                 pool_name.to_string()
             } else {
                 field.label.trim().to_string()
@@ -339,34 +471,27 @@ pub(in crate::ui) fn resolve_extra_pools(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let inferred_purpose =
-                infer_secret_pool_purpose(pool_name, &field.key, &label, description.as_deref());
-            if seen.insert(pool_name.to_string()) {
-                out.push(KeyPoolSpec {
-                    pool: pool_name.to_string(),
-                    label,
+                infer_secret_pool_purpose(pool_name, &field.key, &lbl, description.as_deref());
+            push_or_enrich_pool(
+                &mut seen,
+                &mut out,
+                make_pool_spec(
+                    pool_name,
+                    lbl,
                     description,
-                    purpose: inferred_purpose,
-                    optional: !field.required,
-                    prefixes: Vec::new(),
-                    console_url: None,
-                });
-            } else if let Some(existing) = out.iter_mut().find(|s| s.pool == pool_name) {
-                if existing.description.is_none() {
-                    existing.description = description;
-                }
-                if existing.purpose.is_none() {
-                    existing.purpose = inferred_purpose;
-                }
-            }
+                    inferred_purpose,
+                    !field.required,
+                ),
+            );
         }
     }
 
-    if let Some(ui) = plugin_ui
-        && !ui.nodes.is_empty()
+    if let Some(ui_desc) = plugin_ui
+        && !ui_desc.nodes.is_empty()
     {
         collect_decl_node_extra_pools(
             &cap.plugin_id,
-            &ui.nodes,
+            &ui_desc.nodes,
             "",
             &excluded,
             &mut seen,
@@ -376,21 +501,17 @@ pub(in crate::ui) fn resolve_extra_pools(
 
     let mut merge_quota_pool = |qp_opt: Option<&str>| {
         if let Some(qp) = qp_opt.map(str::trim).filter(|q| !q.is_empty()) {
-            if seen.insert(qp.to_string()) {
-                out.push(KeyPoolSpec {
-                    pool: qp.to_string(),
-                    label: "用量与额度密钥".to_string(),
-                    description: Some("用于查询账户余额与订阅用量，不影响正常模型调用".to_string()),
-                    purpose: Some("quota".to_string()),
-                    optional: true,
-                    prefixes: Vec::new(),
-                    console_url: None,
-                });
-            } else if let Some(existing) = out.iter_mut().find(|s| s.pool == qp)
-                && existing.purpose.is_none()
-            {
-                existing.purpose = Some("quota".to_string());
-            }
+            push_or_enrich_pool(
+                &mut seen,
+                &mut out,
+                make_pool_spec(
+                    qp,
+                    "用量与额度密钥".to_string(),
+                    Some("用于查询账户余额与订阅用量，不影响正常模型调用".to_string()),
+                    Some("quota".to_string()),
+                    true,
+                ),
+            );
         }
     };
 
@@ -412,19 +533,176 @@ pub(in crate::ui) fn resolve_extra_pools(
             continue;
         }
         let purpose = infer_secret_pool_purpose(pool_name, pool_name, pool_name, None);
-        let label = default_label_for_pool_purpose(purpose.as_deref(), pool_name);
-        out.push(KeyPoolSpec {
-            pool: pool_name.to_string(),
-            label,
-            description: Some("已保存的专用密钥".to_string()),
+        let lbl = default_label_for_pool_purpose(purpose.as_deref(), pool_name);
+        out.push(make_pool_spec(
+            pool_name,
+            lbl,
+            Some("已保存的专用密钥".to_string()),
             purpose,
-            optional: true,
-            prefixes: Vec::new(),
-            console_url: None,
-        });
+            true,
+        ));
     }
 
     out
+}
+
+pub(in crate::ui) fn purpose_label_zh(purpose: &str) -> Option<&'static str> {
+    match purpose.trim().to_ascii_lowercase().as_str() {
+        "quota" => Some("用量/额度查询"),
+        "billing" => Some("账单与余额"),
+        "admin" | "management" => Some("管理接口"),
+        _ => None,
+    }
+}
+
+pub(in crate::ui) fn format_extra_pool_subtitle(spec: &KeyPoolSpec) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if spec.optional {
+        parts.push("选填".into());
+    }
+    if let Some(p) = spec.purpose.as_deref().and_then(purpose_label_zh) {
+        parts.push(p.into());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+pub(in crate::ui) fn format_context_tokens(tokens: u64) -> String {
+    match tokens {
+        1_048_576 | 1_000_000 => "1M".into(),
+        2_097_152 | 2_000_000 => "2M".into(),
+        524_288 | 512_000 => "512K".into(),
+        262_144 | 256_000 => "256K".into(),
+        200_000 => "200K".into(),
+        131_072 | 128_000 => "128K".into(),
+        65_536 | 64_000 => "64K".into(),
+        32_768 | 32_000 => "32K".into(),
+        16_384 | 16_000 => "16K".into(),
+        8_192 | 8_000 => "8K".into(),
+        v if v >= 1_000_000 && v.is_multiple_of(1_000_000) => format!("{}M", v / 1_000_000),
+        v if v >= 1_000_000 => format!("{:.1}M", v as f64 / 1_000_000.0),
+        v if v >= 1_000 => format!("{}K", (v + 500) / 1_000),
+        v => v.to_string(),
+    }
+}
+
+pub(in crate::ui) fn effort_label_zh(effort: &str) -> Option<&'static str> {
+    Some(match effort.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => "off",
+        "minimal" => "minimal",
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "xhigh" => "xhigh",
+        "max" => "max",
+        _ => return None,
+    })
+}
+
+pub(in crate::ui) fn format_reasoning_summary(efforts: &[String]) -> Option<String> {
+    let mut labels: Vec<&'static str> = Vec::new();
+    for raw in efforts {
+        if let Some(lbl) = effort_label_zh(raw)
+            && !labels.contains(&lbl)
+        {
+            labels.push(lbl);
+        }
+    }
+    (!labels.is_empty()).then(|| format!("思考深度: {}", labels.join("/")))
+}
+
+pub(in crate::ui) fn format_protocol_name(proto: &str) -> &'static str {
+    match crate::agent_sync::normalize_protocol(proto).as_str() {
+        "openai_chat" => "OpenAI",
+        "openai_responses" => "OpenAI Responses",
+        "anthropic" => "Claude",
+        "gemini" => "Gemini",
+        "embeddings" => "Embeddings",
+        "rerank" => "Rerank",
+        "systemone" => "SystemOne",
+        _ => "兼容接口",
+    }
+}
+
+pub(in crate::ui) fn format_protocols_line(protocols: &[String]) -> String {
+    let mut names: Vec<&'static str> = Vec::new();
+    for proto in protocols {
+        let lbl = format_protocol_name(proto);
+        if !names.contains(&lbl) {
+            names.push(lbl);
+        }
+    }
+    if names.is_empty() {
+        "OpenAI".to_string()
+    } else {
+        names.join(" · ")
+    }
+}
+
+/// Compute smart `UpdateProviderModelsSelectionRequest` switching cleanly between `"all"` and
+/// `"allowlist"` so cherry-picking models from large catalogs stays stable across refreshes.
+pub(in crate::ui) fn compute_model_selection_request(
+    plugin_id: &str,
+    provider_id: &str,
+    prefer_allowlist: bool,
+    all_model_ids: &[String],
+    enabled_set: &BTreeSet<String>,
+) -> UpdateProviderModelsSelectionRequest {
+    let total = all_model_ids.len();
+    let enabled_in_catalog: Vec<String> = all_model_ids
+        .iter()
+        .filter(|id| enabled_set.contains(*id))
+        .cloned()
+        .collect();
+    let disabled_in_catalog: Vec<String> = all_model_ids
+        .iter()
+        .filter(|id| !enabled_set.contains(*id))
+        .cloned()
+        .collect();
+
+    if !prefer_allowlist && disabled_in_catalog.is_empty() {
+        return UpdateProviderModelsSelectionRequest {
+            plugin_id: plugin_id.to_string(),
+            provider_id: provider_id.to_string(),
+            mode: "all".to_string(),
+            enabled: Vec::new(),
+            disabled: Vec::new(),
+        };
+    }
+
+    let use_allowlist = prefer_allowlist || (total >= 6 && enabled_in_catalog.len() * 2 < total);
+    if use_allowlist {
+        UpdateProviderModelsSelectionRequest {
+            plugin_id: plugin_id.to_string(),
+            provider_id: provider_id.to_string(),
+            mode: "allowlist".to_string(),
+            enabled: enabled_in_catalog,
+            disabled: Vec::new(),
+        }
+    } else {
+        UpdateProviderModelsSelectionRequest {
+            plugin_id: plugin_id.to_string(),
+            provider_id: provider_id.to_string(),
+            mode: "all".to_string(),
+            enabled: Vec::new(),
+            disabled: disabled_in_catalog,
+        }
+    }
+}
+
+pub(in crate::ui) fn secret_placeholder_for_prefixes(prefixes: &[String], is_edit: bool) -> String {
+    if is_edit {
+        return "留空保留当前密钥，填入新值将立即替换并恢复可用状态".into();
+    }
+    if prefixes.is_empty() {
+        return "粘贴 API 密钥（本地加密保存）".into();
+    }
+    let sample = prefixes
+        .iter()
+        .take(2)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" / ");
+    format!("粘贴密钥（前缀如 {sample}…，本地加密保存）")
 }
 
 #[cfg(test)]
@@ -432,17 +710,14 @@ mod tests {
     use super::*;
 
     #[core::prelude::v1::test]
-    fn resolves_extra_pools_from_legacy_decl_nodes() {
+    fn extra_pools_and_selection_helpers_use_plain_chinese_and_smart_allowlist() {
         let cap = ProviderCapabilityInfo {
             plugin_id: "provider-zenmux".into(),
             provider_id: "zenmux-builder".into(),
             name: "ZenMux Builder Plan".into(),
             ..ProviderCapabilityInfo::default()
         };
-        let mut primary_pools = BTreeSet::new();
-        primary_pools.insert("zenmux-builder".to_string());
-        primary_pools.insert("zenmux-payg".to_string());
-
+        let primary: BTreeSet<String> = ["zenmux-builder".into(), "zenmux-payg".into()].into();
         let legacy_describe = PluginUiDescribe {
             nodes: vec![DeclNode::Section {
                 title: "额度与管理".into(),
@@ -454,9 +729,17 @@ mod tests {
             }],
             ..PluginUiDescribe::default()
         };
-        let extras = resolve_extra_pools(&cap, &primary_pools, Some(&legacy_describe), None, &[]);
+        let extras = resolve_extra_pools(&cap, &primary, Some(&legacy_describe), None, &[]);
         assert_eq!(extras.len(), 1);
         assert_eq!(extras[0].pool, "zenmux-management");
         assert_eq!(extras[0].purpose.as_deref(), Some("quota"));
+        assert_eq!(format_context_tokens(131_072), "128K");
+        assert_eq!(format_context_tokens(1_048_576), "1M");
+        assert_eq!(format_protocol_name("anthropic"), "Claude");
+        let all: Vec<String> = (1..=10).map(|i| format!("m-{i}")).collect();
+        let set_few: BTreeSet<String> = ["m-1".into(), "m-3".into()].into();
+        let req = compute_model_selection_request("p", "prov", false, &all, &set_few);
+        assert_eq!(req.mode, "allowlist");
+        assert_eq!(req.enabled, vec!["m-1", "m-3"]);
     }
 }

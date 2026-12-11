@@ -348,7 +348,7 @@ fn prune_stale_adopt_staging_dirs(local_root: &Path) {
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age.as_secs() >= 600);
         if is_empty || is_stale {
-            let _ = adopt::remove_dir_all_resilient(&path);
+            let _ = zenpie_x::remove_dir_all_resilient(&path);
         }
     }
 }
@@ -730,7 +730,7 @@ pub fn remove_invalid_local_skill_under(
             .or_else(|_| fs::remove_file(path))
             .map_err(|e| err(format!("清理无效本地技能链接 {} 失败: {e}", path.display())))
     } else {
-        adopt::remove_dir_all_resilient(path)
+        zenpie_x::remove_dir_all_resilient(path)
             .map_err(|e| err(format!("删除无效本地技能目录 {} 失败: {e}", path.display())))
     }
 }

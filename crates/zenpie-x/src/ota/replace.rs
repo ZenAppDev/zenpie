@@ -13,8 +13,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use crate::{suffixed, unique_stamp};
 
 use super::archive::sha256_file;
 use super::{APPLY_ARG, OtaError, PendingManifest};
@@ -24,16 +25,6 @@ const REPLACE_MAX_RETRIES: u32 = 30;
 const CLEANUP_MAX_RETRIES: u32 = 10;
 const COPY_MAX_RETRIES: u32 = 10;
 const BRIEF_CLEANUP_RETRIES: u32 = 5;
-
-/// 同进程内单调序号，避免 Windows 系统时钟粒度较粗时同纳秒构造出重复临时文件名。
-static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn unique_stamp() -> String {
-    let pid = std::process::id();
-    let ns = now_nanos();
-    let seq = UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{pid}-{ns}-{seq}")
-}
 
 /// `--zenpie-apply-update` 辅助模式解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,15 +134,7 @@ fn record_apply_diagnostic(manifest_path: &Path, res: &Result<(), OtaError>) {
 
 /// 持久化更新锁路径（永不 unlink，确保并发兄弟替换器锁住同一内核对象）。
 pub fn lock_path_for(target: &Path) -> PathBuf {
-    let mut os = target.as_os_str().to_os_string();
-    os.push(".zenpie-update-lock");
-    PathBuf::from(os)
-}
-
-fn suffixed(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
+    suffixed(target, ".zenpie-update-lock")
 }
 
 /// 检查目标目录是否可写（只读挂载 `.dmg` 或系统目录 `/usr/bin` 提前返回清晰错误）。
@@ -665,12 +648,6 @@ fn arm_windows_helper(
         _keep_stdin: keep_stdin,
         _child: Some(child),
     })
-}
-
-fn now_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos())
 }
 
 fn copy_file_synced(src: &Path, dst: &Path) -> Result<(), OtaError> {

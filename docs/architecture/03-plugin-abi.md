@@ -10,7 +10,7 @@
 
 ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）：宿主内置模型路由与四协议兜底转换，并保留多密钥轮换、权限校验、配置落盘执行器与技能安全审阅原语；`mcp` 与 `skills` 不保留宿主内置运行时回退，统一通过公开 ABI 运行独立插件。
 
-1. **核心、宿主与网关库零 C 编译**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；`zenpie-core`、`zenpie-host`、`zenpie-gateway` 与插件链路不引入 `cc` / `cmake` / NASM 依赖（由 `deny.toml`、`tests/deps` 与 `gateway-zero-c` 守门，见 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）。
+1. **核心、宿主与网关库零 C 编译**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；`zenpie-core`、`zenpie-host`、`zenpie-gateway` 与插件链路不引入 `cc` / `cmake` / NASM 依赖（由 `deny.toml`、`tests/deps` 与 `gateway-zero-c` 守门，见 [ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)）。
 2. **控制面与数据面分离**：元信息、声明式 UI（`zenpie-decl`）、配置、路由上下文、搜索参数、分配策略与 `SyncPlan` 一律以 UTF-8 JSON 字节过边界，字段演进不破坏二进制 ABI；流式 LLM 推理与大体积 HTTP 响应体经宿主 `BodyHandle`（`u32`）零拷贝直通。
 3. **官方与社区同权**：官方插件位于独立仓库 [`ZenAppDev/zenpie-plugins`](https://github.com/ZenAppDev/zenpie-plugins)，与社区插件一样只依赖公开的 `zenpie-plugin` 与 `zenpie-decl`，无内核特权通道。
 
@@ -220,7 +220,7 @@ cargo build --target wasm32-unknown-unknown --release
 `.zenpie-plugin` 为标准 `.tar.gz` 归档，由 `zenpie plugins pack <dir>` 使用纯 Rust `tar` + `flate2` 打包与校验（[`crates/zenpie-host/src/package.rs`](../../crates/zenpie-host/src/package.rs)）：
 
 - **解压安全守门**：拒绝含 `..`、绝对路径、盘符前缀或越界符号链接的条目；限制总文件数（默认 `<= 512`）与总解压体积（默认 `<= 64 MiB`）。
-- **平铺目录**：安装至 `<plugins-dir>/<id>/`，包含 `plugin.toml`（必选）、`plugin.wasm`（`wasm` 必选）、可选 `icon.svg`（`<= 32 KB`，经 `usvg` 清洗去脚本与外链）、可选 `assets/` 与运行期按需创建的 `data/`。
+- **平铺目录**：安装至 `<plugins-dir>/<id>/`，包含 `plugin.toml`（必选）、`plugin.wasm`（`wasm` 必选）、可选 `icon.svg`（`<= 32 KB`，校验不含脚本与外链）、可选 `assets/` 与运行期按需创建的 `data/`。
 - **`mem.*` 易失内存存储**：当 `capabilities.storage = true` 时，键名以 `mem.` 开头的 `storage-*` 调用直接读写宿主进程内该插件隔离的内存表（不落盘、同插件多实例共享、停用或重载时清空；`\x00ZPCAS01` + 8 字节小端版本号前缀支持原子 CAS，版本失配返回 `state-mismatch`）。
 
 ### 6.2 `registry.json` 分发与 `plugin.toml` 约束

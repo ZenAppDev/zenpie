@@ -1,10 +1,21 @@
-//! CPUI System Tray Mini Popover (`440px` wide × fixed `392px` at `1.0x`) and Right-Click Quick
-//! Menu (`248px` wide × `220..340px`).
+//! Material Design 3 System Tray Mini Popover (`440px` wide × fixed `392px` at `1.0x`)
+//! and Right-Click Quick Menu (`248px` wide × `220..340px`) in CPUI immediate mode.
 //!
-//! 100% safe Rust (`#![forbid(unsafe_code)]`) preserving all pure layout, pagination, backdrop,
-//! and privacy-mask invariants while delegating rendering to CPUI immediate mode.
-//! Phase 1 (`cpui-tray-preview`) will expand full tab detail rows and pixel-exact styling from
-//! `git show main:crates/zenpie-desktop/src/tray_popover.rs`.
+//! 100% safe Rust (`#![forbid(unsafe_code)]`) featuring:
+//! - Crisp rounded window compositing across platforms:
+//!   - macOS: native frosted vibrancy (`WindowBackdrop::Blurred` / `Mica` / `MicaAlt`) paired
+//!     with semi-transparent CPUI surfaces;
+//!   - Windows (10 & 11): per-pixel transparent window (`WindowBackdrop::Transparent`) with the
+//!     implicit `WS_CAPTION` frame stripped once to borderless `WS_POPUP`, eliminating square/8px
+//!     DWM corner artifacts outside our `16px`/`14px` rounded cards;
+//! - Fixed popover height across every tab and snapshot update with zero vertical scrollbars and
+//!   compact inline pagination (`‹ 1/N ›`), eliminating tab-click screen-position drift completely;
+//! - Edge-aware `打开主窗口` placement (`PopoverAnchorEdge::Top` -> top header on macOS;
+//!   `PopoverAnchorEdge::Bottom` -> bottom footer beside `退出 ▾` on Windows);
+//! - Reliable blur-to-hide (`ui.window_focused()`), Windows foreground-loss & outside-click
+//!   defense-in-depth watcher (`sample_popup_focus` + `PopupDismissTracker`), and `Esc`-to-hide;
+//! - 3–4 everyday-Chinese pill tabs (`AI 工具` / `用量` / `请求记录` / conditional `工具与技能`
+//!   which is strictly omitted when both `mcp_enabled` and `skills_enabled` are false).
 
 mod agents_tab;
 mod chrome;
@@ -14,19 +25,29 @@ mod tabs;
 mod tests;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use cpui::{Color, Key, Ui};
+use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use cpui::{Bitmap, Color, Gradient, Key, Ui};
 use cpui_icons::IconName;
 
 use crate::prefs::DesktopPrefs;
-use crate::tokens::{Palette, WindowBackdrop, clamp_text_scale, type_scale};
+use crate::tokens::{Palette, WindowBackdrop, clamp_text_scale};
 use crate::tray::{
-    POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT, PopoverAnchorEdge, TrayEvent,
-    TraySnapshot, TrayStore,
+    POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT, POPUP_OUTSIDE_CLICK_GRACE,
+    PopoverAnchorEdge, PopupDismissDecision, PopupDismissTracker, TrayAnchor, TrayEvent,
+    TraySnapshot, TrayStore, compute_popover_placement, configure_popup_hwnd_with_bounds,
+    hide_popup_window, logical_rect_to_physical, sample_popup_focus,
 };
-use crate::ui::components::{c, c_alpha, hairline_h, label, segmented_control};
+use crate::ui::apply_window_backdrop;
+use crate::ui::components::c_alpha;
 
 pub use self::menu::{TrayMenuView, desired_quick_menu_height};
+
+const BRAND_ICON_LIGHT_PNG: &[u8] =
+    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
+const BRAND_ICON_DARK_PNG: &[u8] =
+    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
 
 /// Max AI tool rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const AGENTS_PER_PAGE: usize = 4;
@@ -55,7 +76,7 @@ pub fn paginate_slice<T>(items: &[T], page: usize, per_page: usize) -> (&[T], us
 /// Pill tabs inside the mini tray popover (everyday Chinese copy, zero jargon).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PopoverTab {
-    /// Detected AI tools with active model and provider badge.
+    /// Detected AI tools with active model, sync mode, and inline context-cap picker.
     #[default]
     Agents,
     /// Today's requests / tokens / latency + provider quota progress bars.
@@ -77,7 +98,7 @@ impl PopoverTab {
         }
     }
 
-    /// Matching Lucide icon from `cpui-icons`.
+    /// Matching icon from `cpui-icons`.
     pub const fn icon(self) -> IconName {
         match self {
             Self::Agents => IconName::Terminal,
@@ -124,6 +145,9 @@ pub const fn normalize_tab(
 }
 
 /// Compute the fixed mini popover height from user `text_scale` (`392px` at `1.0x`).
+///
+/// Intentionally independent of active tab and snapshot item counts so switching tabs or
+/// receiving asynchronous quota/snapshot updates never resizes or shifts the popup window.
 pub fn fixed_popover_height(text_scale: f32) -> f32 {
     let scale = clamp_text_scale(text_scale);
     (POPOVER_FIXED_HEIGHT * (0.72 + 0.28 * scale))
@@ -146,6 +170,12 @@ pub fn desired_popover_height(_snapshot: &TraySnapshot, _tab: PopoverTab) -> f32
 }
 
 /// Resolve the tray popup [`WindowBackdrop`] for a given target OS.
+///
+/// - **Windows (`is_windows = true`)**: always uses [`WindowBackdrop::Transparent`] so per-pixel
+///   alpha clips cleanly to our exact `16px`/`14px` rounded card contour without DWM rectangular
+///   or 8px corner bleed on Windows 10/11.
+/// - **Non-Windows (macOS)**: uses at least [`WindowBackdrop::Blurred`] so native `NSVisualEffectView`
+///   frosted vibrancy stays active even when the main window uses a solid preset.
 pub const fn popover_backdrop_for_os(palette: &Palette, is_windows: bool) -> WindowBackdrop {
     if is_windows {
         WindowBackdrop::Transparent
@@ -199,7 +229,10 @@ pub fn popup_border_color(palette: &Palette, is_windows: bool) -> Color {
             if palette.is_dark() { 0.58 } else { 0.68 },
         )
     } else {
-        c_alpha(palette.hairline, if palette.is_dark() { 0.72 } else { 0.85 })
+        c_alpha(
+            palette.hairline,
+            if palette.is_dark() { 0.72 } else { 0.85 },
+        )
     }
 }
 
@@ -230,16 +263,70 @@ pub type PopoverEventCallback = Arc<dyn Fn(TrayEvent) + Send + Sync>;
 /// Callback invoked whenever the popover hides itself (blur, Esc, or action-induced dismiss).
 pub type PopoverDismissCallback = Arc<dyn Fn() + Send + Sync>;
 
-/// CPUI immediate-mode system tray mini popover view.
+pub(super) fn strip_leading_v(ver: &str) -> &str {
+    ver.trim().trim_start_matches('v')
+}
+
+pub(super) fn status_dot_color(palette: &Palette, snap: &TraySnapshot) -> u32 {
+    if snap.gateway_busy {
+        palette.warn
+    } else if snap.summary.gateway_running {
+        palette.ok
+    } else {
+        palette.text_tertiary
+    }
+}
+
+pub(super) fn popup_gradient(palette: &Palette, is_windows: bool) -> Option<Gradient> {
+    palette.shell_gradient.map(|grad| {
+        Gradient::linear(
+            grad.angle_deg,
+            c_alpha(
+                grad.start_rgb,
+                popup_gradient_alpha(grad.start_alpha, is_windows),
+            ),
+            c_alpha(
+                grad.end_rgb,
+                popup_gradient_alpha(grad.end_alpha, is_windows),
+            ),
+        )
+    })
+}
+
+pub(super) fn extract_win32_hwnd(ui: &Ui<'_>) -> isize {
+    if let Ok(handle) = ui.window_handle()
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+    {
+        win32.hwnd.get()
+    } else {
+        0
+    }
+}
+
+/// CPUI immediate-mode system tray mini popover view (`440px × 392px` at `1.0x`, zero scroll).
 pub struct TrayPopoverView {
     store: TrayStore,
     prefs: DesktopPrefs,
+    anchor: Option<TrayAnchor>,
     anchor_edge: PopoverAnchorEdge,
     tab: PopoverTab,
     agents_page: usize,
     quotas_page: usize,
     requests_page: usize,
     mcp_page: usize,
+    /// Agent plugin ID whose compact single-row inline context preset bar is currently open.
+    context_picker_agent: Option<String>,
+    brand_light: Option<Bitmap>,
+    brand_dark: Option<Bitmap>,
+    copied_endpoint: bool,
+    copied_until: Option<Instant>,
+    was_focused: bool,
+    window_placed: bool,
+    dismissed: bool,
+    popup_hwnd: isize,
+    opened_at: Instant,
+    dismiss_tracker: PopupDismissTracker,
+    applied_backdrop: Option<(WindowBackdrop, bool)>,
     on_event: PopoverEventCallback,
     on_dismiss: PopoverDismissCallback,
 }
@@ -249,6 +336,7 @@ impl std::fmt::Debug for TrayPopoverView {
         f.debug_struct("TrayPopoverView")
             .field("anchor_edge", &self.anchor_edge)
             .field("tab", &self.tab)
+            .field("dismissed", &self.dismissed)
             .finish_non_exhaustive()
     }
 }
@@ -262,18 +350,45 @@ impl TrayPopoverView {
         on_event: PopoverEventCallback,
         on_dismiss: PopoverDismissCallback,
     ) -> Self {
+        let snap = store.snapshot();
+        let tab = normalize_tab(
+            PopoverTab::Agents,
+            snap.summary.mcp_enabled,
+            snap.summary.skills_enabled,
+        );
         Self {
             store,
             prefs,
+            anchor: None,
             anchor_edge,
-            tab: PopoverTab::Agents,
+            tab,
             agents_page: 0,
             quotas_page: 0,
             requests_page: 0,
             mcp_page: 0,
+            context_picker_agent: None,
+            brand_light: Bitmap::from_png(BRAND_ICON_LIGHT_PNG).ok(),
+            brand_dark: Bitmap::from_png(BRAND_ICON_DARK_PNG).ok(),
+            copied_endpoint: false,
+            copied_until: None,
+            was_focused: false,
+            window_placed: false,
+            dismissed: false,
+            popup_hwnd: 0,
+            opened_at: Instant::now(),
+            dismiss_tracker: PopupDismissTracker::new(),
+            applied_backdrop: None,
             on_event,
             on_dismiss,
         }
+    }
+
+    /// Attach the resolved [`TrayAnchor`] so Windows snaps the borderless popup accurately
+    /// to the taskbar work-area edge across DPI scales.
+    pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
+        self.anchor_edge = anchor.edge;
+        self.anchor = Some(anchor);
+        self
     }
 
     /// Update active preferences (theme, font, privacy mask).
@@ -281,176 +396,212 @@ impl TrayPopoverView {
         self.prefs = prefs;
     }
 
-    /// Render the CPUI tray mini popover into `ui`.
-    pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
-        if ui.take_key(Key::Escape) {
-            (self.on_dismiss)();
+    /// Active popover tab.
+    pub const fn active_tab(&self) -> PopoverTab {
+        self.tab
+    }
+
+    /// Programmatically select a tab (used in headless tests).
+    pub fn set_tab(&mut self, tab: PopoverTab) {
+        let snap = self.store.snapshot();
+        self.tab = normalize_tab(tab, snap.summary.mcp_enabled, snap.summary.skills_enabled);
+        self.context_picker_agent = None;
+    }
+
+    fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let anchor = self.anchor?;
+        let desired_h = fixed_popover_height(self.prefs.text_scale);
+        let placed = compute_popover_placement(&anchor, desired_h);
+        Some(logical_rect_to_physical(placed.bounds, anchor.scale_factor))
+    }
+
+    pub(super) fn emit(&self, event: TrayEvent) {
+        (self.on_event)(event);
+    }
+
+    pub(super) fn dismiss(&mut self, ui: &mut Ui<'_>) {
+        if self.dismissed {
             return;
         }
+        self.dismissed = true;
+        self.context_picker_agent = None;
+        hide_popup_window(self.popup_hwnd);
+        (self.on_dismiss)();
+        ui.close_window();
+    }
+
+    pub(super) fn copy_endpoint(&mut self, url: String, ui: &mut Ui<'_>) {
+        ui.copy_text(url);
+        self.copied_endpoint = true;
+        let deadline = Instant::now() + Duration::from_millis(1800);
+        self.copied_until = Some(deadline);
+        ui.request_repaint_after(Duration::from_millis(1800));
+    }
+
+    pub(super) fn select_tab(&mut self, tab: PopoverTab, snap: &TraySnapshot) {
+        let next = normalize_tab(tab, snap.summary.mcp_enabled, snap.summary.skills_enabled);
+        if self.tab != next {
+            self.tab = next;
+            self.context_picker_agent = None;
+            if next == PopoverTab::Usage
+                && snap.quotas.is_empty()
+                && !snap.quotas_loading
+                && !snap.demo_mode
+                && snap.summary.gateway_running
+            {
+                self.emit(TrayEvent::RefreshQuotas);
+            }
+        }
+    }
+
+    fn poll_window_lifecycle(&mut self, ui: &mut Ui<'_>) -> bool {
+        if self.dismissed {
+            return false;
+        }
+
+        if let Some(until) = self.copied_until {
+            let now = Instant::now();
+            if now >= until {
+                self.copied_endpoint = false;
+                self.copied_until = None;
+            } else {
+                ui.request_repaint_after(until.saturating_duration_since(now));
+            }
+        }
+
+        if self.popup_hwnd == 0 {
+            self.popup_hwnd = extract_win32_hwnd(ui);
+        }
+        if !self.window_placed {
+            self.window_placed = true;
+            if self.popup_hwnd != 0 {
+                let hwnd = configure_popup_hwnd_with_bounds(
+                    self.popup_hwnd,
+                    self.target_physical_rect(),
+                    true,
+                );
+                if hwnd != 0 {
+                    self.popup_hwnd = hwnd;
+                }
+            }
+        }
+
+        // Key::Escape excludes open nested popovers (such as the Windows `退出 ▾` menu),
+        // so Escape closes the nested menu first and the whole tray popover on the next press.
+        if ui.key_pressed(Key::Escape) {
+            self.dismiss(ui);
+            return false;
+        }
+
+        if ui.window_focused() {
+            self.was_focused = true;
+        } else if self.was_focused && self.opened_at.elapsed() >= POPUP_OUTSIDE_CLICK_GRACE {
+            self.dismiss(ui);
+            return false;
+        }
+
+        if self.popup_hwnd != 0
+            && let Some(sample) = sample_popup_focus(self.popup_hwnd)
+        {
+            match self
+                .dismiss_tracker
+                .evaluate(self.opened_at.elapsed(), sample)
+            {
+                PopupDismissDecision::KeepOpen => {
+                    ui.request_repaint_after(Duration::from_millis(60));
+                }
+                PopupDismissDecision::DismissForegroundLost
+                | PopupDismissDecision::DismissOutsideClick => {
+                    self.dismiss(ui);
+                    return false;
+                }
+            }
+        }
+
+        true
+    }
+
+    fn handle_tab_number_keys(&mut self, ui: &Ui<'_>, snap: &TraySnapshot) {
+        let text = &ui.input().text;
+        if text.is_empty() {
+            return;
+        }
+        let tabs = visible_tabs(snap.summary.mcp_enabled, snap.summary.skills_enabled);
+        for ch in text.chars() {
+            let idx = match ch {
+                '1' => Some(0),
+                '2' => Some(1),
+                '3' => Some(2),
+                '4' => Some(3),
+                _ => None,
+            };
+            if let Some(i) = idx
+                && let Some(&tab) = tabs.get(i)
+            {
+                self.select_tab(tab, snap);
+            }
+        }
+    }
+
+    /// Render the CPUI tray mini popover into `ui`.
+    pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
+        if !self.poll_window_lifecycle(ui) {
+            return;
+        }
+
         let snap = self.store.snapshot();
-        let palette = self.prefs.resolve_palette(self.prefs.theme_preset.is_dark());
+        let system_is_dark = ui.theme().is_dark();
+        let palette = self.prefs.resolve_palette(system_is_dark);
+        let desired_backdrop = (popover_backdrop(&palette), palette.is_dark());
+        if self.applied_backdrop != Some(desired_backdrop) {
+            apply_window_backdrop(ui, desired_backdrop.0, desired_backdrop.1);
+            self.applied_backdrop = Some(desired_backdrop);
+        }
         self.tab = normalize_tab(
             self.tab,
             snap.summary.mcp_enabled,
             snap.summary.skills_enabled,
         );
-        let tabs = visible_tabs(snap.summary.mcp_enabled, snap.summary.skills_enabled);
-        let labels: Vec<&str> = tabs.iter().map(|t| t.label()).collect();
-        let active_idx = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
-        let bg = c_alpha(
-            palette.canvas,
-            popup_surface_alpha(&palette, false, cfg!(target_os = "windows")),
-        );
-        let border = popup_border_color(&palette, cfg!(target_os = "windows"));
+        self.handle_tab_number_keys(ui, &snap);
+
+        let is_windows = cfg!(target_os = "windows");
+        let frosted_alpha = popup_surface_alpha(&palette, false, is_windows);
+        let grad = popup_gradient(&palette, is_windows);
+        let solid_bg = c_alpha(palette.sidebar, frosted_alpha);
+        let border = popup_border_color(&palette, is_windows);
+
+        let mut quit_trigger = None;
 
         ui.column()
             .w_fill()
             .h_fill()
-            .bg(bg)
-            .border(1.0, border)
             .rounded(16.0)
-            .p(14.0)
-            .gap(10.0)
+            .overflow_hidden()
+            .border(1.0, border)
+            .when_some(grad, |col, g| col.bg_gradient(g))
+            .when(grad.is_none(), |col| col.bg(solid_bg))
             .children(|ui| {
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    let dot_col = if snap.summary.gateway_running {
-                        c(palette.ok)
-                    } else {
-                        c(palette.warn)
-                    };
-                    ui.row().w(8.0).h(8.0).bg(dot_col).rounded(4.0);
-                    label(ui, type_scale::GROUP, palette.text_primary, "ZenPie 本地网关");
-                    ui.spacer();
-                    if self.anchor_edge == PopoverAnchorEdge::Top
-                        && ui.button("打开主窗口").ghost().clicked()
-                    {
-                        (self.on_event)(TrayEvent::OpenMainWindow(None));
-                        (self.on_dismiss)();
-                    }
-                });
+                self.render_header(ui, &palette, &snap);
+                self.render_tabs(ui, &palette, &snap);
 
-                if let Some(picked) = segmented_control(ui, &palette, &labels, active_idx)
-                    && let Some(&tab) = tabs.get(picked)
-                {
-                    self.tab = tab;
-                }
+                ui.column()
+                    .w_fill()
+                    .h_fill()
+                    .overflow_hidden()
+                    .px(16.0)
+                    .pb(10.0)
+                    .children(|ui| match self.tab {
+                        PopoverTab::Agents => self.render_agents_tab(ui, &palette, &snap),
+                        PopoverTab::Usage => self.render_usage_tab(ui, &palette, &snap),
+                        PopoverTab::Requests => self.render_requests_tab(ui, &palette, &snap),
+                        PopoverTab::Tools => self.render_tools_tab(ui, &palette, &snap),
+                    });
 
-                ui.column().w_fill().h_fill().gap(6.0).children(|ui| match self.tab {
-                    PopoverTab::Agents => {
-                        let (slice, page, total) =
-                            paginate_slice(&snap.agents, self.agents_page, AGENTS_PER_PAGE);
-                        self.agents_page = page;
-                        if slice.is_empty() {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                palette.text_secondary,
-                                "暂未检测到已配置的 AI 工具",
-                            );
-                        } else {
-                            for item in slice {
-                                label(
-                                    ui,
-                                    type_scale::BODY,
-                                    palette.text_primary,
-                                    format!("{} · {}", item.name, item.active_model),
-                                );
-                            }
-                            if total > 1 {
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    palette.text_tertiary,
-                                    format!("第 {}/{total} 页", page + 1),
-                                );
-                            }
-                        }
-                    }
-                    PopoverTab::Usage => {
-                        let (slice, page, _) =
-                            paginate_slice(&snap.quotas, self.quotas_page, QUOTAS_PER_PAGE);
-                        self.quotas_page = page;
-                        label(
-                            ui,
-                            type_scale::BODY,
-                            palette.text_primary,
-                            format!(
-                                "今日 {} 次请求 · {} Tokens",
-                                snap.summary.today_requests, snap.summary.today_tokens
-                            ),
-                        );
-                        for q in slice {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                palette.text_secondary,
-                                format!(
-                                    "{} · {}",
-                                    mask_if_hidden(&q.label, self.prefs.hide_accounts),
-                                    q.used_pct
-                                        .map(|pct| format!("{pct:.0}%"))
-                                        .unwrap_or_else(|| "—".into())
-                                ),
-                            );
-                        }
-                    }
-                    PopoverTab::Requests => {
-                        let (slice, page, _) = paginate_slice(
-                            &snap.recent_requests,
-                            self.requests_page,
-                            REQUESTS_PER_PAGE,
-                        );
-                        self.requests_page = page;
-                        if slice.is_empty() {
-                            label(ui, type_scale::SUB, palette.text_secondary, "暂无近期请求");
-                        } else {
-                            for r in slice {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    palette.text_secondary,
-                                    format!("{} · {} ({})", r.time_label, r.target, r.latency_label),
-                                );
-                            }
-                        }
-                    }
-                    PopoverTab::Tools => {
-                        let (slice, page, _) =
-                            paginate_slice(&snap.mcp_servers, self.mcp_page, MCP_PER_PAGE);
-                        self.mcp_page = page;
-                        label(
-                            ui,
-                            type_scale::BODY,
-                            palette.text_primary,
-                            format!(
-                                "MCP {} 台 · 技能 {} 项",
-                                snap.mcp_servers.len(),
-                                snap.skills_count
-                            ),
-                        );
-                        for s in slice {
-                            label(ui, type_scale::SUB, palette.text_secondary, &s.label);
-                        }
-                    }
-                });
-
-                hairline_h(ui, &palette);
-                ui.row().w_fill().gap(8.0).items_center().children(|ui| {
-                    if self.anchor_edge == PopoverAnchorEdge::Bottom
-                        && ui
-                            .button("打开主窗口")
-                            .icon(IconName::ExternalLink)
-                            .clicked()
-                    {
-                        (self.on_event)(TrayEvent::OpenMainWindow(None));
-                        (self.on_dismiss)();
-                    }
-                    ui.spacer();
-                    if ui.button("退出").icon(IconName::LogOut).ghost().clicked() {
-                        (self.on_event)(TrayEvent::QuitAll);
-                        (self.on_dismiss)();
-                    }
-                });
+                quit_trigger = self.render_footer(ui, &palette, &snap);
             });
+
+        if let Some(trigger) = quit_trigger {
+            self.render_quit_menu_popover(ui, &palette, &trigger);
+        }
     }
 }

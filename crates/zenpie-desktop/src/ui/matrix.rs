@@ -1,8 +1,7 @@
-//! Phase 0 CPUI compile stub for MCP & Skills Capability Matrix (`工具与技能`).
-//!
-//! Keeps pure [`skill_meta`] 100% untouched.
-//! Phase 1 (`cpui-matrix`) will restore the full 1:1 matrix & directory views from
-//! `git show main:crates/zenpie-desktop/src/ui/matrix.rs`.
+//! `MCP 服务` 与 `技能库` 工作台顶层容器：
+//! - 顶部弹簧分段切换（`已添加与分配 (N)` | `发现黄页`）+ 右侧 `+ 手动添加 / 粘贴导入`
+//! - `ShellView::live_matrix` 路由与缺失核心组件引导位于 `ui/matrix/shell_entry.rs`
+//! - `zenpie-decl 1.1` 第三方扩展能力通用视图位于 `ui/matrix/third_party.rs`
 
 mod app_grid;
 mod external_skills;
@@ -11,7 +10,7 @@ mod inspector;
 mod inspector_search;
 mod mcp_directory;
 mod mcp_guided_sheet;
-mod paste_import;
+pub(super) mod paste_import;
 mod paste_skill_steps;
 mod shell_entry;
 mod skill_meta;
@@ -21,201 +20,448 @@ mod skills_repo_sheet;
 mod tests;
 mod third_party;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_decl::LoadMode;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{McpServerInfo, McpServerTestResult, PeerInfo, PoolKeyStatus, PoolStatus};
 
-use crate::hub::{
-    SEARCH_KIND_SPECS, already_added_single_instance_names, canonical_mcp_slug,
-    default_add_search_kind_index, default_search_base_url, default_search_pool_for,
-    find_installed_mcp_server, is_search_kind_added, next_unique_search_source_id,
-    normalize_mcp_url, prepare_search_source_with_initial_key, search_kind_spec,
-    selectable_search_kinds, validate_and_build_search_source,
-};
-use crate::session::Command;
-use crate::tokens::type_scale;
-use crate::ui::ShellView;
-use crate::ui::components::{label, padded_page, page_header_bar, tonal_section};
-use skill_meta::{
-    WEBSEARCH_FETCH_ID, WEBSEARCH_PRIMARY_ID, cached_skill_meta,
-    effective_search_sources_from_json, friendly_tool_label, invalidate_skill_meta_cache,
-    is_builtin_search_id, load_mode_label, load_mode_short_label, parse_skills_metadata_from_json,
-    send_save_search_sources, short_tool_column_label, visible_matrix_entry_count,
-    websearch_group_summary,
-};
+use self::skill_meta::*;
+use super::components::{c, hairline_h, label, segmented_control};
+use super::hub_drawer::MatrixModalSheets;
+use crate::hub::SearchSourceDraft;
+use crate::matrix::{Capability, MatrixFilter, MatrixRow};
+use crate::pages::Status;
+use crate::session::{Command, WorkspaceTarget};
+use crate::tokens::{Palette, size, type_scale};
 
-/// Window-scoped search/filter store for the Capability Matrix views.
-#[derive(Debug, Default)]
-pub(super) struct MatrixSearchStore {
-    pub(super) query: String,
+pub(super) const INSPECTOR_SHEET_KEY: &str = "matrix-detail-inspector";
+pub(super) const PASTE_IMPORT_SHEET_KEY: &str = "matrix-paste-import-sheet";
+
+/// 页内顶部主切换页签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum MatrixPageTab {
+    /// 已添加与分配（全宽二维 AI 工具激活矩阵）。
+    #[default]
+    Assigned,
+    /// 发现黄页（页内可浏览 MCP / 技能目录卡片网格）。
+    Directory,
 }
 
-impl ShellView {
-    /// Render the MCP & Skills Capability Matrix page for `plugin_id`.
-    pub(super) fn live_matrix(&mut self, ui: &mut Ui<'_>, plugin_id: &str) {
-        let p = self.palette;
-        let mut refresh = false;
-        let mut save_default_search = false;
-        let ext_count = self.external_skills.len();
-        let ext_loading = self.external_skills_loading;
-        let query = self.matrix_search.query.clone();
+/// 窗口作用域的搜索与矩阵工作台状态容器（挂在 `ShellView.matrix_search`，随托盘隐藏自动释放）。
+#[derive(Default)]
+pub(super) struct MatrixSearchStore {
+    workbench: MatrixWorkbenchState,
+    third_party_action: Option<third_party::ThirdPartyPendingAction>,
+    modal_sheets: MatrixModalSheets,
+}
 
-        padded_page(ui).children(|ui| {
-            let title = if plugin_id == "mcp-hub" {
-                "工具（MCP）"
-            } else if plugin_id == "skills-hub" {
-                "技能（Skills）"
-            } else {
-                plugin_id
-            };
-            page_header_bar(
-                ui,
-                &p,
-                title,
-                Some("集中管理 MCP 工具服务器、内置联网搜索与 AI 技能分配"),
-                |ui| {
-                    if ui.button("刷新").icon(IconName::Refresh).clicked() {
-                        refresh = true;
-                    }
-                },
-            );
+/// 二维矩阵的一列已检测（或待清理残留分配的）AI 工具描述。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AgentColumnSpec {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) short_label: String,
+    pub(super) stale_uninstalled: bool,
+    pub(super) incompatible_reason: Option<String>,
+}
 
-            let Some(live) = self.live.as_ref() else {
-                tonal_section(ui, &p).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "正在连接本地网关…");
-                });
-                return;
-            };
+#[derive(Clone)]
+pub(super) struct WorkbenchProps {
+    pub(super) palette: Palette,
+    pub(super) hide_accounts: bool,
+    pub(super) workspace_is_local: bool,
+    pub(super) capability: Capability,
+    pub(super) plugin_id: String,
+    pub(super) tx: UnboundedSender<Command>,
+    pub(super) rows: Vec<MatrixRow>,
+    pub(super) agent_columns: Vec<AgentColumnSpec>,
+    pub(super) mcp_servers: Vec<McpServerInfo>,
+    pub(super) mcp_settings: serde_json::Value,
+    pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
+    pub(super) keypools: Vec<PoolStatus>,
+    pub(super) peers: Vec<PeerInfo>,
+    pub(super) skills_checked: BTreeSet<String>,
+    pub(super) external_skills: Vec<zenpie_agent::ExternalSkill>,
+    pub(super) external_skills_loading: bool,
+    pub(super) current_entry_id: Option<String>,
+    pub(super) live_status: Status,
+    pub(super) live_message: Option<String>,
+}
 
-            let plugin_rows: Vec<&_> = live
-                .rows
-                .iter()
-                .filter(|r| r.plugin_id == plugin_id)
-                .collect();
-            let cap_kind = plugin_rows.first().map(|r| r.capability);
-            let visible_count = visible_matrix_entry_count(cap_kind, &plugin_rows);
-            let sources = effective_search_sources_from_json(&live.mcp_settings);
-            let search_row = live
-                .rows
-                .iter()
-                .find(|r| r.plugin_id == "mcp-hub" && r.assignment.id == WEBSEARCH_PRIMARY_ID)
-                .map(|r| &r.assignment);
-            let fetch_row = live
-                .rows
-                .iter()
-                .find(|r| r.plugin_id == "mcp-hub" && r.assignment.id == WEBSEARCH_FETCH_ID)
-                .map(|r| &r.assignment);
-            let search_summary = websearch_group_summary(search_row, fetch_row, &sources);
-            let first_kind = SEARCH_KIND_SPECS
-                .first()
-                .map_or("tavily", |spec| spec.kind);
-            let built_source = validate_and_build_search_source(
-                &sources, None, first_kind, "", "", "", true,
-            );
-            let _ = (
-                is_builtin_search_id(WEBSEARCH_PRIMARY_ID),
-                is_builtin_search_id(WEBSEARCH_FETCH_ID),
-                load_mode_label(LoadMode::Static),
-                load_mode_short_label(LoadMode::Static),
-                parse_skills_metadata_from_json(None, Some(&live.mcp_settings), plugin_id),
-                already_added_single_instance_names(&sources, None),
-                default_add_search_kind_index(&sources, None),
-                default_search_base_url(first_kind),
-                default_search_pool_for(first_kind, "default"),
-                is_search_kind_added(&sources, first_kind, None),
-                next_unique_search_source_id(&sources, first_kind),
-                search_kind_spec(first_kind).map(|s| s.supports_extract),
-                sources.first().map(|s| s.supports_extract()),
-                normalize_mcp_url("https://example.com/mcp/"),
-                canonical_mcp_slug("demo"),
-                find_installed_mcp_server(
-                    &live.mcp_servers,
-                    Some("demo"),
-                    Some("https://example.com"),
-                    None,
-                    None,
-                ),
-                selectable_search_kinds(&sources, None),
-                built_source.map(|draft| prepare_search_source_with_initial_key(draft, true, None)),
-                &live.selected,
-                &live.drafts,
-                &live.skills_checked,
-                &live.mcp_test_results,
-                &live.pending_delete_mcp,
-                &query,
-            );
+#[derive(Clone)]
+pub(super) struct InFlightCell {
+    pub(super) expected_rows: Vec<MatrixRow>,
+    pub(super) started_at: Instant,
+}
 
-            tonal_section(ui, &p).children(|ui| {
-                label(
-                    ui,
-                    type_scale::GROUP,
-                    p.text_primary,
-                    format!(
-                        "{title} · 共 {visible_count} 项能力 · {ext_count} 个外部技能（加载中：{ext_loading}）"
-                    ),
-                );
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    format!(
-                        "联网搜索：{search_summary} · 已接入 {} 台 MCP 服务器 · {} 个 AI 工具列",
-                        live.mcp_servers.len(),
-                        live.agents.len()
-                    ),
-                );
-                if ui
-                    .button("同步默认搜索源")
-                    .icon(IconName::Search)
-                    .ghost()
-                    .clicked()
-                {
-                    save_default_search = true;
-                }
+#[derive(Clone)]
+pub(super) struct FailedCellToggle {
+    pub(super) retry_rows: Vec<MatrixRow>,
+    pub(super) reason: String,
+}
 
-                for agent in live.agents.iter().take(6) {
-                    let full = friendly_tool_label(agent);
-                    let short = short_tool_column_label(agent);
-                    label(
-                        ui,
-                        type_scale::CAPTION,
-                        p.text_tertiary,
-                        format!("工具列：{full} ({short})"),
-                    );
-                }
+/// 从矩阵内部回调冒泡给 `ShellView` 执行的状态变更与弹窗请求。
+pub(super) enum MatrixSideEffect {
+    MutateRows {
+        cell_key: Option<(String, String)>,
+        batch: Vec<MatrixRow>,
+    },
+    SaveSearchSources {
+        plugin_id: String,
+        sources: Vec<SearchSourceDraft>,
+    },
+    OpenAddKey {
+        plugin: String,
+        pool: String,
+        title: String,
+    },
+    OpenEditKey {
+        plugin: String,
+        pool: String,
+        key: PoolKeyStatus,
+    },
+    OpenEditMcpServer(McpServerInfo),
+    OpenSearchSource {
+        plugin_id: String,
+        existing: Vec<SearchSourceDraft>,
+        edit_index: Option<usize>,
+        preset_kind: Option<&'static str>,
+    },
+}
 
-                for row in live
+/// `MCP 服务` 与 `技能库` 即时模式工作台全部状态。
+#[derive(Default)]
+pub(super) struct MatrixWorkbenchState {
+    last_capability: Option<Capability>,
+    mcp_tab: MatrixPageTab,
+    skills_tab: MatrixPageTab,
+    mcp_filter: MatrixFilter,
+    skills_filter: MatrixFilter,
+    mcp_query: String,
+    skills_query: String,
+    hovered_col: Option<String>,
+    bulk_popover_col: Option<String>,
+    status_hint: Option<String>,
+    in_flight_cells: BTreeMap<(String, String), InFlightCell>,
+    failed_cells: BTreeMap<(String, String), FailedCellToggle>,
+    inspected_entry_id: Option<String>,
+    last_inspected_entry_id: Option<String>,
+    pending_delete_mcp: Option<String>,
+    pending_delete_skill: Option<String>,
+    skill_md_page: usize,
+    external_skills_collapsed: bool,
+    paste_sheet: Option<paste_import::PasteImportState>,
+    mcp_directory: mcp_directory::McpDirectoryState,
+    skills_directory: skills_directory::SkillsDirectoryState,
+    #[cfg(test)]
+    test_probes: MatrixAlignmentProbes,
+}
+
+/// Offscreen alignment & geometry probes populated only during `#[cfg(test)]` runs.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct MatrixAlignmentProbes {
+    pub(super) header_col_centers: BTreeMap<String, f32>,
+    pub(super) cell_centers: BTreeMap<(String, String), f32>,
+    pub(super) row_ids_rendered: Vec<String>,
+    pub(super) mcp_dir_categories_rendered: Vec<String>,
+    pub(super) skills_dir_card_count: usize,
+}
+
+impl MatrixWorkbenchState {
+    pub(super) fn sync_with_props(&mut self, props: &WorkbenchProps, ui: &mut Ui<'_>) {
+        if self.last_capability.is_some_and(|prev| prev != props.capability) {
+            self.bulk_popover_col = None;
+            self.hovered_col = None;
+            self.inspected_entry_id = None;
+            self.last_inspected_entry_id = None;
+            self.pending_delete_mcp = None;
+            self.pending_delete_skill = None;
+            self.paste_sheet = None;
+            ui.close_dialog(INSPECTOR_SHEET_KEY);
+            ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
+        }
+        self.last_capability = Some(props.capability);
+
+        let now = Instant::now();
+        let mut resolved_keys = Vec::new();
+        let mut earliest_dim_delay: Option<Duration> = None;
+
+        for (key, inflight) in &self.in_flight_cells {
+            let all_landed = inflight.expected_rows.iter().all(|exp| {
+                props
                     .rows
                     .iter()
-                    .filter(|r| r.plugin_id == plugin_id)
-                    .take(10)
-                {
-                    let meta = cached_skill_meta(&row.plugin_id, &row.assignment.id);
-                    let origin = meta.source_chip_label();
-                    let _ = (meta.is_remote(), meta.commit_short());
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        format!(
-                            "{} ({origin}) · {}",
-                            row.assignment.id,
-                            load_mode_short_label(row.assignment.load_mode)
-                        ),
-                    );
+                    .any(|r| r.plugin_id == exp.plugin_id && r.assignment == exp.assignment)
+            });
+            if all_landed {
+                resolved_keys.push((key.clone(), None));
+            } else if props.live_status == Status::Error {
+                let err_msg = props
+                    .live_message
+                    .clone()
+                    .unwrap_or_else(|| "同步失败，点击重试".into());
+                resolved_keys.push((key.clone(), Some((inflight.expected_rows.clone(), err_msg))));
+            } else {
+                let elapsed = now.saturating_duration_since(inflight.started_at);
+                let dim_threshold = Duration::from_millis(300);
+                if elapsed < dim_threshold {
+                    let rem = dim_threshold - elapsed;
+                    earliest_dim_delay = Some(match earliest_dim_delay {
+                        Some(cur) => cur.min(rem),
+                        None => rem,
+                    });
+                }
+            }
+        }
+        for (k, err_opt) in resolved_keys {
+            self.in_flight_cells.remove(&k);
+            if let Some((retry_rows, reason)) = err_opt {
+                self.failed_cells
+                    .insert(k, FailedCellToggle { retry_rows, reason });
+            }
+        }
+        if let Some(delay) = earliest_dim_delay {
+            ui.request_repaint_after(delay);
+        }
+    }
+
+    pub(super) fn cell_is_busy_dimmed(&self, key: &(String, String)) -> bool {
+        self.in_flight_cells
+            .get(key)
+            .is_some_and(|f| f.started_at.elapsed() >= Duration::from_millis(300))
+    }
+
+    pub(super) fn active_tab(&self, cap: Capability) -> MatrixPageTab {
+        match cap {
+            Capability::Mcp => self.mcp_tab,
+            Capability::Skills => self.skills_tab,
+        }
+    }
+
+    pub(super) fn set_active_tab(&mut self, cap: Capability, tab: MatrixPageTab) {
+        match cap {
+            Capability::Mcp => self.mcp_tab = tab,
+            Capability::Skills => self.skills_tab = tab,
+        }
+        self.bulk_popover_col = None;
+    }
+
+    pub(super) fn active_filter(&self, cap: Capability) -> MatrixFilter {
+        match cap {
+            Capability::Mcp => self.mcp_filter,
+            Capability::Skills => self.skills_filter,
+        }
+    }
+
+    pub(super) fn set_active_filter(&mut self, cap: Capability, filter: MatrixFilter) {
+        match cap {
+            Capability::Mcp => self.mcp_filter = filter,
+            Capability::Skills => self.skills_filter = filter,
+        }
+        self.bulk_popover_col = None;
+    }
+
+    pub(super) fn active_query_mut(&mut self, cap: Capability) -> &mut String {
+        match cap {
+            Capability::Mcp => &mut self.mcp_query,
+            Capability::Skills => &mut self.skills_query,
+        }
+    }
+
+    pub(super) fn open_inspector(&mut self, ui: &mut Ui<'_>, entry_id: String) {
+        self.last_inspected_entry_id = Some(entry_id.clone());
+        self.inspected_entry_id = Some(entry_id);
+        self.pending_delete_mcp = None;
+        self.pending_delete_skill = None;
+        self.skill_md_page = 0;
+        self.bulk_popover_col = None;
+        ui.open_dialog(INSPECTOR_SHEET_KEY);
+    }
+
+    pub(super) fn open_paste_sheet(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        prefill: Option<String>,
+    ) {
+        let agents: Vec<String> = props
+            .agent_columns
+            .iter()
+            .filter(|c| !c.stale_uninstalled)
+            .map(|c| c.id.clone())
+            .collect();
+        self.paste_sheet = Some(paste_import::PasteImportState::new(
+            props.capability,
+            props.plugin_id.clone(),
+            agents,
+            prefill,
+        ));
+        self.bulk_popover_col = None;
+        ui.open_dialog(PASTE_IMPORT_SHEET_KEY);
+    }
+
+    pub(super) fn jump_to_assigned_entry(
+        &mut self,
+        ui: &mut Ui<'_>,
+        cap: Capability,
+        entry_id: String,
+    ) {
+        self.set_active_tab(cap, MatrixPageTab::Assigned);
+        self.paste_sheet = None;
+        ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
+        self.open_inspector(ui, entry_id);
+    }
+
+    pub(super) fn record_cell_dispatch(
+        &mut self,
+        cell_key: Option<(String, String)>,
+        batch: &[MatrixRow],
+        send_ok: bool,
+    ) {
+        if let Some(key) = cell_key {
+            self.failed_cells.remove(&key);
+            if !send_ok {
+                self.failed_cells.insert(
+                    key,
+                    FailedCellToggle {
+                        retry_rows: batch.to_vec(),
+                        reason: "本地服务连接已断开，点击重试".into(),
+                    },
+                );
+                self.status_hint = Some("本地服务连接已断开，点击 ⚠ 单元格可重试保存".into());
+                return;
+            }
+            self.in_flight_cells.insert(
+                key,
+                InFlightCell {
+                    expected_rows: batch.to_vec(),
+                    started_at: Instant::now(),
+                },
+            );
+        }
+    }
+
+    /// 渲染 `MCP 服务` / `技能库` 完整工作台并返回需要 `ShellView` 处理的副作用列表。
+    pub(super) fn render(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+    ) -> Vec<MatrixSideEffect> {
+        self.sync_with_props(props, ui);
+
+        #[cfg(test)]
+        {
+            self.test_probes = MatrixAlignmentProbes::default();
+        }
+
+        let p = props.palette;
+        let cap = props.capability;
+        let active_tab = self.active_tab(cap);
+        let row_refs: Vec<&MatrixRow> = props.rows.iter().collect();
+        let entry_count = visible_matrix_entry_count(Some(cap), &row_refs);
+        let mut effects = Vec::new();
+        let mut open_paste_empty = false;
+
+        ui.column().fill().children(|ui| {
+            // Top bar: page title + segmented toggle (`已添加与分配 (N)` | `发现黄页`) + `+ 手动添加 / 粘贴导入`
+            ui.row()
+                .w_fill()
+                .px(24.0)
+                .py(14.0)
+                .items_center()
+                .justify_between()
+                .gap(16.0)
+                .children(|ui| {
+                    ui.row().items_center().gap(16.0).children(|ui| {
+                        label(ui, type_scale::H1, p.text_primary, cap.page_title());
+                        let tab_opts = [
+                            format!("已添加与分配 ({entry_count})"),
+                            "发现黄页".to_string(),
+                        ];
+                        if let Some(idx) = segmented_control(
+                            ui,
+                            &p,
+                            &tab_opts,
+                            usize::from(active_tab == MatrixPageTab::Directory),
+                        ) {
+                            let next = if idx == 1 {
+                                MatrixPageTab::Directory
+                            } else {
+                                MatrixPageTab::Assigned
+                            };
+                            self.set_active_tab(cap, next);
+                        }
+                    });
+                    if ui.button("+ 手动添加 / 粘贴导入").primary().small().clicked() {
+                        open_paste_empty = true;
+                    }
+                });
+            hairline_h(ui, &p);
+
+            // Remote skills workspace notice banner
+            if cap == Capability::Skills && !props.workspace_is_local {
+                ui.row()
+                    .w_fill()
+                    .mx(24.0)
+                    .mt(12.0)
+                    .px(14.0)
+                    .py(9.0)
+                    .rounded(size::CARD_RADIUS)
+                    .bg(c(p.primary_container))
+                    .border(1.0, c(p.hairline))
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            ui.icon(IconName::Server)
+                                .size(14.0)
+                                .text_color(c(p.on_primary_container));
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.on_primary_container,
+                                "正在管理远程服务器技能库：技能检索与安全审计在本地完成，安装、分配与删除直接写入当前远程服务器。",
+                            )
+                            .w_fill();
+                        });
+                        if ui.button("切回本机").outline().small().clicked() {
+                            let _ = props
+                                .tx
+                                .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
+                        }
+                    });
+            }
+
+            // Main tab body
+            let active_tab_now = self.active_tab(cap);
+            ui.column().fill().children(|ui| match (cap, active_tab_now) {
+                (_, MatrixPageTab::Assigned) => {
+                    self.render_app_grid(ui, props, &mut effects);
+                }
+                (Capability::Mcp, MatrixPageTab::Directory) => {
+                    self.render_mcp_directory_tab(ui, props, &mut effects);
+                }
+                (Capability::Skills, MatrixPageTab::Directory) => {
+                    self.render_skills_directory_tab(ui, props, &mut effects);
                 }
             });
         });
 
-        if refresh {
-            invalidate_skill_meta_cache();
-            if let Some(live) = &self.live {
-                let _ = live.tx.send(Command::RefreshWorkspaceServers);
-            }
+        if open_paste_empty {
+            self.open_paste_sheet(ui, props, None);
         }
-        if save_default_search && let Some(live) = &mut self.live {
-            let sources = effective_search_sources_from_json(&live.mcp_settings);
-            send_save_search_sources(live, plugin_id, sources);
-        }
+
+        // Slide-over 480px Detail Inspector sheet
+        self.render_inspector_sheet(ui, props, &mut effects);
+
+        // 520px Paste-Import / Manual-Add sheet
+        self.render_paste_import_sheet(ui, props, &mut effects);
+
+        effects
     }
 }

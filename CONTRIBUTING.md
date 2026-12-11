@@ -33,7 +33,7 @@ npm run context:setup
 当前处于 `0.x` 迭代期，目标是**强留痕、强 CI、软审批、高节奏**。待进入稳定版并开放外部社区贡献时，升级为强制至少 1 人 Approve。
 
 - **分支保护**：禁止直接向 `main` 推送，所有改动均通过分支 + PR 合入，统一使用 **`Squash and merge`**。
-- **分支命名**：`<type>/<short-slug>`，例如 `feat/zenpie-http`、`fix/wasm-timeout`、`docs/adr-plugin-abi`、`spike/gpui-windows`。
+- **分支命名**：`<type>/<short-slug>`，例如 `feat/zenpie-http`、`fix/wasm-timeout`、`docs/adr-plugin-abi`、`spike/cpui-windows`。
 - **PR 标题（Commit 规范）**：本地分支提交不限制；**PR 标题必须使用 Conventional Commits 英文前缀**（`feat:`、`fix:`、`docs:`、`refactor:`、`test:`、`perf:`、`build:`、`ci:`、`chore:`、`revert:`），描述**中文优先，兼容英文**（例如 `feat: 新增流式 HTTP 客户端封装`）。
 
 ### 分档共识机制

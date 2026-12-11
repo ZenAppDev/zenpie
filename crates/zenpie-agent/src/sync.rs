@@ -422,9 +422,7 @@ impl SyncExecutor {
                 p = d.parent();
             }
         }
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
+        let millis = zenpie_x::now_unix_ms();
         // 同一毫秒内连续落盘（如同步后立即解绑）时加序号，绝不覆盖已有快照
         let mut seq = 0u32;
         let (id, snap_dir) = loop {

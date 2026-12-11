@@ -33,6 +33,50 @@ pub fn configure_tokio_no_window(
     cmd
 }
 
+/// 按 PID 安全强制结束本地子进程（100% 纯安全 Rust，拒绝 `pid == 0` 或当前自身 PID）。
+///
+/// - Windows：`taskkill /PID <pid> /F /T`（附加 `CREATE_NO_WINDOW` 避免弹黑框）；
+/// - Unix：先 `kill -TERM`，若 300ms 内仍存活再 `kill -KILL`。
+pub fn force_terminate_pid(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("taskkill");
+        configure_no_window(&mut cmd);
+        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.status().is_ok_and(|s| s.success())
+    }
+    #[cfg(not(windows))]
+    {
+        let pid_str = pid.to_string();
+        let term_ok = std::process::Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if term_ok {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if !crate::ota::replace::is_pid_alive(pid) {
+                return true;
+            }
+        }
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid_str])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,6 +84,8 @@ mod tests {
     #[test]
     fn create_no_window_matches_win32_constant() {
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        assert!(!force_terminate_pid(0));
+        assert!(!force_terminate_pid(std::process::id()));
     }
 
     #[test]

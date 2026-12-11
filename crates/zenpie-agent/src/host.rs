@@ -228,10 +228,6 @@ pub(super) fn host_version() -> Version {
         .unwrap_or(Version::new(0, 0, 0))
 }
 
-pub(super) fn read_manifest(dir: &Path) -> Option<Manifest> {
-    Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
-}
-
 /// 本机插件宿主。
 pub struct LocalHost {
     pub(super) dirs: Dirs,

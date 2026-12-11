@@ -368,7 +368,7 @@ fn validate_and_seal_preview(
     let unavailable: Vec<String> = unavailable_set.into_iter().collect();
     let bytes = serde_json::to_vec(&(&listing, &endpoints, &unavailable, &attribution))
         .map_err(|e| registry_error(e.to_string()))?;
-    let sha256 = zenpie_host::package::sha256_hex(&bytes);
+    let sha256 = zenpie_x::crypto::sha256_hex(&bytes);
     Ok(api::Preview {
         listing,
         endpoints,

@@ -11,6 +11,10 @@ use zenpie_api::{PoolStatus, ProtocolCapabilities, ProtocolStatus, ProviderCapab
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 
+#[cfg(test)]
+pub(in crate::ui) use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
+#[cfg(test)]
+pub(in crate::ui) use snippets::PROTOCOL_MATRIX_ROW_LABEL_W;
 pub(in crate::ui) use snippets::ProtocolSnippetsView;
 
 /// Built-in native codec identifier returned by `GET /api/v1/protocol`.

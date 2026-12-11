@@ -1,16 +1,36 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use cpui::{App, Context, Offscreen, Theme, Ui};
+use cpui::{App, Context, Key, Offscreen, Snapshot, Ui};
 
 use crate::prefs::DesktopPrefs;
-use crate::tokens::{AccentPreset, Palette, ThemePreset, WindowBackdrop};
+use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemePreset, WindowBackdrop};
 use crate::tray::{
     OpenButtonPlacement, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
-    POPOVER_WIDTH, PopoverAnchorEdge, QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT,
-    QUICK_MENU_WIDTH, TraySnapshot, TrayStore, open_button_placement,
+    POPOVER_WIDTH, POPUP_OUTSIDE_CLICK_GRACE, PopoverAnchorEdge, QUICK_MENU_MAX_HEIGHT,
+    QUICK_MENU_MIN_HEIGHT, QUICK_MENU_WIDTH, TrayAgentItem, TrayRequestItem, TraySnapshot,
+    TrayStore, open_button_placement,
 };
+use crate::ui::{build_font_set, palette_to_cpui_theme};
 
 use super::*;
+
+fn snapshot_stats(snap: &Snapshot) -> (usize, usize) {
+    let Some(&corner) = snap.pixels.first() else {
+        return (0, 0);
+    };
+    let mut distinct = BTreeSet::new();
+    let mut non_corner = 0usize;
+    for &px in &snap.pixels {
+        if px != corner {
+            non_corner += 1;
+        }
+        distinct.insert(px & 0x00FF_FFFF);
+    }
+    (distinct.len(), non_corner)
+}
 
 #[core::prelude::v1::test]
 fn strictly_omits_tools_tab_when_both_mcp_and_skills_disabled() {
@@ -184,33 +204,280 @@ impl App for MenuApp {
 }
 
 #[core::prelude::v1::test]
-fn cpui_tray_popover_and_quick_menu_render_offscreen() {
-    let store = TrayStore::new(TraySnapshot::demo());
-    let prefs = DesktopPrefs::default();
+fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
+    let fonts = build_font_set(None, None);
+    let h = fixed_popover_height(1.0);
+    let mut many_items = TraySnapshot::demo();
+    many_items.agents = (0..10)
+        .map(|i| TrayAgentItem {
+            id: format!("agent-{i}"),
+            agent_id: format!("{i}"),
+            name: format!("AI Tool {i}"),
+            active_model: "claude-sonnet-4".into(),
+            provider_badge: "Anthropic".into(),
+            synced: true,
+            mode_label: "合并同步".into(),
+            context_cap: (i % 2 == 0).then_some(262_144),
+            global_context_cap: Some(524_288),
+        })
+        .collect();
+    many_items.recent_requests = (0..6)
+        .map(|i| TrayRequestItem {
+            request_id: format!("req-{i}"),
+            time_label: format!("14:30:0{i}"),
+            target: format!("claude-sonnet-{i}"),
+            agent_label: "Claude Code".into(),
+            latency_label: "420 ms".into(),
+            status: 200,
+            is_error: false,
+            tokens_label: Some("1.20K Token".into()),
+            tool_call_count: if i % 2 == 0 { 2 } else { 0 },
+        })
+        .collect();
 
-    let mut pop_app = PopoverApp(TrayPopoverView::new(
-        store.clone(),
-        prefs.clone(),
+    let mut theme_pixels: Vec<Vec<u32>> = Vec::new();
+    for (preset, mode) in [
+        (ThemePreset::GraphiteLight, AppearanceMode::Light),
+        (ThemePreset::GraphiteDark, AppearanceMode::Dark),
+        (ThemePreset::SakuraGlass, AppearanceMode::Light),
+        (ThemePreset::FrostedObsidian, AppearanceMode::Dark),
+    ] {
+        let prefs = DesktopPrefs {
+            theme_preset: preset,
+            appearance_mode: mode,
+            reduce_motion: true,
+            ..DesktopPrefs::default()
+        };
+        let palette = prefs.resolve_palette(mode == AppearanceMode::Dark);
+        let cpui_theme = palette_to_cpui_theme(&palette, true);
+
+        for (tab, snap, edge) in [
+            (
+                PopoverTab::Agents,
+                TraySnapshot::default(),
+                PopoverAnchorEdge::Bottom,
+            ),
+            (
+                PopoverTab::Agents,
+                many_items.clone(),
+                PopoverAnchorEdge::Bottom,
+            ),
+            (
+                PopoverTab::Usage,
+                many_items.clone(),
+                PopoverAnchorEdge::Top,
+            ),
+            (
+                PopoverTab::Requests,
+                many_items.clone(),
+                PopoverAnchorEdge::Bottom,
+            ),
+            (
+                PopoverTab::Tools,
+                many_items.clone(),
+                PopoverAnchorEdge::Top,
+            ),
+        ] {
+            let mut view = TrayPopoverView::new(
+                TrayStore::new(snap),
+                prefs.clone(),
+                edge,
+                Arc::new(|_| {}),
+                Arc::new(|| {}),
+            );
+            view.set_tab(tab);
+            let mut app = PopoverApp(view);
+            let mut target = Offscreen::with_fonts(POPOVER_WIDTH, h, 1.0, &fonts)
+                .expect("popover offscreen")
+                .transparent(true);
+            let mut ctx = Context::new(cpui_theme);
+            ctx.frame(&mut target, &mut app);
+            ctx.frame(&mut target, &mut app);
+
+            let rendered = target.snapshot();
+            assert_eq!((rendered.width, rendered.height), (440, 392));
+            // 16px rounded card leaves the outer (0, 0) corner transparent.
+            assert_eq!(rendered.pixels[0] >> 24, 0, "rounded corner must be clear");
+            let (colors, non_corner) = snapshot_stats(rendered);
+            assert!(
+                colors >= 5 && non_corner > 10_000,
+                "popover {preset:?}/{tab:?}/{edge:?} rendered blank: colors={colors}, non_corner={non_corner}"
+            );
+
+            // Every accessible node stays inside the fixed 440x392 bounds (zero overflow).
+            for (_, node) in &ctx.accessibility().nodes {
+                if let Some(b) = node.bounds() {
+                    assert!(
+                        b.x0 >= -1.0
+                            && b.y0 >= -1.0
+                            && b.x1 <= f64::from(POPOVER_WIDTH) + 1.0
+                            && b.y1 <= f64::from(h) + 1.0,
+                        "node out of 440x392 popover bounds in {preset:?}/{tab:?}: {b:?}"
+                    );
+                }
+            }
+
+            if tab == PopoverTab::Agents
+                && edge == PopoverAnchorEdge::Bottom
+                && !app.0.store.snapshot().agents.is_empty()
+            {
+                theme_pixels.push(rendered.pixels.clone());
+            }
+        }
+    }
+
+    assert_eq!(theme_pixels.len(), 4);
+    for i in 0..theme_pixels.len() {
+        for j in (i + 1)..theme_pixels.len() {
+            assert_ne!(
+                theme_pixels[i], theme_pixels[j],
+                "themes {i} and {j} must produce distinct rendered frames"
+            );
+        }
+    }
+}
+
+#[core::prelude::v1::test]
+fn cpui_tray_popover_handles_number_keys_escape_and_blur_dismiss() {
+    let fonts = build_font_set(None, None);
+    let h = fixed_popover_height(1.0);
+    let dismiss_count = Arc::new(AtomicUsize::new(0));
+    let dismiss_cb = Arc::clone(&dismiss_count);
+
+    let view = TrayPopoverView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        DesktopPrefs::default(),
         PopoverAnchorEdge::Bottom,
         Arc::new(|_| {}),
-        Arc::new(|| {}),
-    ));
-    let mut pop_target =
-        Offscreen::new(POPOVER_WIDTH, fixed_popover_height(1.0), 1.0).expect("popover offscreen");
-    let mut pop_ctx = Context::new(Theme::light());
-    pop_ctx.frame(&mut pop_target, &mut pop_app);
-    assert!(!pop_target.snapshot().pixels.is_empty());
+        Arc::new(move || {
+            dismiss_cb.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let mut app = PopoverApp(view);
+    let mut target = Offscreen::with_fonts(POPOVER_WIDTH, h, 1.0, &fonts)
+        .expect("offscreen")
+        .transparent(true);
+    let mut ctx = Context::new(cpui::Theme::light());
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Agents);
 
-    let mut menu_app = MenuApp(TrayMenuView::new(
-        store,
-        prefs,
+    // Keys 2 -> 3 -> 4 -> 1 switch tabs cleanly.
+    ctx.input.text.push('2');
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Usage);
+
+    ctx.input.text.push('3');
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Requests);
+
+    ctx.input.text.push('4');
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Tools);
+
+    // Escape dismisses idempotently (on_dismiss called once, requests window close).
+    ctx.input.keys.push(Key::Escape);
+    let out = ctx.frame(&mut target, &mut app);
+    assert!(out.close_window);
+    assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
+
+    ctx.input.keys.push(Key::Escape);
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
+
+    // Separate instance verifies blur-to-hide after grace window.
+    let blur_count = Arc::new(AtomicUsize::new(0));
+    let blur_cb = Arc::clone(&blur_count);
+    let mut blur_view = TrayPopoverView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        DesktopPrefs::default(),
+        PopoverAnchorEdge::Bottom,
         Arc::new(|_| {}),
-        Arc::new(|| {}),
+        Arc::new(move || {
+            blur_cb.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    blur_view.opened_at = Instant::now() - POPUP_OUTSIDE_CLICK_GRACE - Duration::from_millis(50);
+    let mut blur_app = PopoverApp(blur_view);
+    let mut blur_ctx = Context::new(cpui::Theme::light());
+    blur_ctx.set_window_focused(true);
+    blur_ctx.frame(&mut target, &mut blur_app);
+    assert_eq!(blur_count.load(Ordering::SeqCst), 0);
+
+    blur_ctx.set_window_focused(false);
+    let blur_out = blur_ctx.frame(&mut target, &mut blur_app);
+    assert!(blur_out.close_window);
+    assert_eq!(blur_count.load(Ordering::SeqCst), 1);
+}
+
+#[core::prelude::v1::test]
+fn cpui_tray_quick_menu_renders_themes_and_dismisses_on_escape() {
+    let fonts = build_font_set(None, None);
+    let h = desired_quick_menu_height(1.0);
+    let dismiss_count = Arc::new(AtomicUsize::new(0));
+    let dismiss_cb = Arc::clone(&dismiss_count);
+
+    let mut light_pixels = Vec::new();
+    let mut dark_pixels = Vec::new();
+
+    for (preset, mode, slot) in [
+        (
+            ThemePreset::GraphiteLight,
+            AppearanceMode::Light,
+            &mut light_pixels,
+        ),
+        (
+            ThemePreset::FrostedObsidian,
+            AppearanceMode::Dark,
+            &mut dark_pixels,
+        ),
+    ] {
+        let prefs = DesktopPrefs {
+            theme_preset: preset,
+            appearance_mode: mode,
+            reduce_motion: true,
+            ..DesktopPrefs::default()
+        };
+        let palette = prefs.resolve_palette(mode == AppearanceMode::Dark);
+        let mut app = MenuApp(TrayMenuView::new(
+            TrayStore::new(TraySnapshot::demo()),
+            prefs,
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
+        ));
+        let mut target = Offscreen::with_fonts(QUICK_MENU_WIDTH, h, 1.0, &fonts)
+            .expect("menu offscreen")
+            .transparent(true);
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let snap = target.snapshot();
+        assert_eq!((snap.width, snap.height), (248, 252));
+        assert_eq!(
+            snap.pixels[0] >> 24,
+            0,
+            "14px rounded menu corner must be clear"
+        );
+        let (colors, non_corner) = snapshot_stats(snap);
+        assert!(colors >= 4 && non_corner > 5_000);
+        *slot = snap.pixels.clone();
+    }
+    assert_ne!(light_pixels, dark_pixels);
+
+    let mut app = MenuApp(TrayMenuView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        DesktopPrefs::default(),
+        Arc::new(|_| {}),
+        Arc::new(move || {
+            dismiss_cb.fetch_add(1, Ordering::SeqCst);
+        }),
     ));
-    let mut menu_target =
-        Offscreen::new(QUICK_MENU_WIDTH, desired_quick_menu_height(1.0), 1.0)
-            .expect("menu offscreen");
-    let mut menu_ctx = Context::new(Theme::light());
-    menu_ctx.frame(&mut menu_target, &mut menu_app);
-    assert!(!menu_target.snapshot().pixels.is_empty());
+    let mut target = Offscreen::with_fonts(QUICK_MENU_WIDTH, h, 1.0, &fonts)
+        .expect("menu offscreen")
+        .transparent(true);
+    let mut ctx = Context::new(cpui::Theme::light());
+    ctx.frame(&mut target, &mut app);
+    ctx.input.keys.push(Key::Escape);
+    let out = ctx.frame(&mut target, &mut app);
+    assert!(out.close_window);
+    assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
 }

@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use zenpie_api::{NetworkZone, PeerHealth, TraceHop, federation_headers};
 use zenpie_host::bus::PluginError;
@@ -606,12 +605,12 @@ pub(super) async fn dispatch_peer_candidate(
                 out_headers.append(k.clone(), v.clone());
             }
             let (tx, body_stream) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-            let mut byte_stream = resp.bytes_stream();
+            let mut resp = resp;
             let shared_stream = Arc::clone(s);
             let cand_stream = candidate.clone();
             let sess_stream = outcome_session.clone();
             tokio::spawn(async move {
-                while let Some(item) = byte_stream.next().await {
+                while let Some(item) = resp.chunk().await.transpose() {
                     match item {
                         Ok(chunk) => {
                             if tx.send(Ok(chunk)).await.is_err() {
