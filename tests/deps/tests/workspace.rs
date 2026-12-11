@@ -165,6 +165,24 @@ fn workspace_contains_the_expected_crates() {
             "旧拆仓 crate `{removed}` 不应再存在，当前成员：{names:?}"
         );
     }
+    let root_version = md
+        .packages
+        .iter()
+        .find(|p| p.name.as_str() == "zenpie")
+        .expect("工作区必须包含 zenpie")
+        .version
+        .clone();
+    for pkg in md
+        .packages
+        .iter()
+        .filter(|p| md.workspace_members.contains(&p.id))
+    {
+        assert_eq!(
+            pkg.version, root_version,
+            "工作区所有 crate 必须统一使用相同版本号（{} 为 {}，期望 {root_version}）",
+            pkg.name, pkg.version
+        );
+    }
 }
 
 #[test]

@@ -2780,7 +2780,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2982,9 +2982,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -2992,18 +2992,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4666,7 +4666,7 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zenpie"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "cpui",
@@ -4691,14 +4691,14 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "1.1.0"
+version = "0.0.3"
 dependencies = [
  "wit-parser",
 ]
 
 [[package]]
 name = "zenpie-agent"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "futures-util",
  "jsonc-parser",
@@ -4717,7 +4717,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-api"
-version = "1.1.0"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64",
  "reqwest",
@@ -4741,7 +4741,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "1.0.0"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4750,7 +4750,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-deps-guard"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cargo_metadata",
  "serde_json",
@@ -4758,7 +4758,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-desktop"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cpui",
  "cpui-icons",
@@ -4778,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-e2e"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axum",
  "bytes",
@@ -4807,7 +4807,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-gateway"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "arc-swap",
  "axum",
@@ -4829,7 +4829,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "arc-swap",
  "base64",
@@ -4854,7 +4854,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "1.1.0"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4864,7 +4864,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-preview"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "cpui",
@@ -4878,7 +4878,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64",
  "dunce",

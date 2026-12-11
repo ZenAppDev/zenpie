@@ -133,7 +133,7 @@ cargo test --locked --workspace --exclude zenpie-e2e
 | Unified `zenpie` binary (CLI default, `--gui` desktop) | [`crates/zenpie`](crates/zenpie) |
 | Desktop workspace UI and local AI tool sync | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) |
 | Zero-C gateway, routing, and Wasm plugin host | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) · [`crates/zenpie-x`](crates/zenpie-x) |
-| Public `1.x` contracts and SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
+| Public contracts and SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
 | E2E verification and architecture guards | [`tests/e2e`](tests/e2e) · [`tests/deps`](tests/deps) · [Contributing](CONTRIBUTING.md) · [Docs index](docs/INDEX.md) |
 
 </details>

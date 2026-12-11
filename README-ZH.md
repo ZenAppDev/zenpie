@@ -133,7 +133,7 @@ cargo test --locked --workspace --exclude zenpie-e2e
 | 统一 `zenpie` 入口（默认 CLI，`--gui` 桌面） | [`crates/zenpie`](crates/zenpie) |
 | 桌面工作台界面与本机 AI 工具配置同步 | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) |
 | 零 C 网关、路由原语与 Wasm 插件加载器 | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) · [`crates/zenpie-x`](crates/zenpie-x) |
-| 公开 `1.x` 契约与插件 SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
+| 公开契约与插件 SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
 | 端到端测试与依赖架构守门 | [`tests/e2e`](tests/e2e) · [`tests/deps`](tests/deps) · [贡献指南](CONTRIBUTING.md) · [文档索引](docs/INDEX.md) |
 
 </details>

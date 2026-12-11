@@ -276,9 +276,9 @@ def self_test() -> None:
         assert git(["rev-parse", "refs/heads/main"], cwd=bare) == head, "main 绝不能被改动"
         lock = git(["show", f"{r['sha']}:Cargo.lock"], cwd=work)
         assert 'name = "serde"\nversion = "1.0.200"' in lock, "第三方依赖版本不得改动"
-        assert 'name = "contract"\nversion = "1.0.0"' in lock, "独立发版的契约 crate 不跟随宿主版本"
+        assert 'name = "contract"\nversion = "0.1.0"' in lock, "全部工作区 crate 统一跟随宿主版本"
         toml = git(["show", f"{r['sha']}:Cargo.toml"], cwd=work)
-        assert 'contract = { version = "1.0.0", path = "contract" }' in toml, toml
+        assert 'contract = { version = "0.1.0", path = "contract" }' in toml, toml
         changelog = git(["show", f"{r['sha']}:CHANGELOG.md"], cwd=work)
         assert "## [Unreleased]\n\n## [0.1.0] - 2026-01-02" in changelog, changelog
         assert "[0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0" in changelog, changelog
@@ -346,6 +346,7 @@ def self_test() -> None:
 
         # 9. PATCH 满 9 进位 MINOR（0.4.9 → 0.5.0；MINOR 不自动越过 1.0.0）
         case("PATCH 满 9 进位 MINOR 且不自动跨主版本")
+        assert choose_version((0, 0, 3), [(0, 0, 1), (0, 0, 2)]) == (0, 0, 3)
         assert choose_version((0, 4, 0), [(0, 4, 0)]) == (0, 4, 1)
         assert choose_version((0, 4, 8), [(0, 4, 8)]) == (0, 4, 9)
         assert choose_version((0, 4, 9), [(0, 4, 9)]) == (0, 5, 0)

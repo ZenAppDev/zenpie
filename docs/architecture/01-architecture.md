@@ -109,11 +109,11 @@
 ### 4.2 双仓库目录与架构守门（`tests/deps`）
 
 ```text
-# 仓库 1：ZenAppDev/zenpie（微内核底座、1.x 契约与桌面端）
+# 仓库 1：ZenAppDev/zenpie（微内核底座、公开契约与桌面端）
 zenpie/
 ├── deny.toml & wit/zenpie-plugin.wit
 ├── crates/
-│   ├── zenpie-decl/ zenpie-abi/ zenpie-api/ zenpie-plugin/                      # 独立 1.x 契约与 SDK（含 testing 特性）
+│   ├── zenpie-decl/ zenpie-abi/ zenpie-api/ zenpie-plugin/                      # 公开契约与 SDK（跟随工作区统一版本，含 testing 特性）
 │   ├── zenpie-x/ zenpie-host/ zenpie-core/ zenpie-gateway/                      # 零 C 系统原语、插件加载器与网关库
 │   ├── zenpie-agent/ zenpie-desktop/                                            # 本机插件宿主（含 edit）与 #![forbid(unsafe_code)] 桌面库（含 client）
 │   └── zenpie/                                                                  # 唯一 [[bin]] zenpie（default=["gui"]）

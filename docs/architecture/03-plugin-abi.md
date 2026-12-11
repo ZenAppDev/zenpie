@@ -196,7 +196,7 @@ WIT 中出现上表以外的类型（`variant`、`flags`、`resource`、`stream`
 
 ---
 
-## 5. 插件作者 SDK（`zenpie-plugin` `1.1.0`）
+## 5. 插件作者 SDK（`zenpie-plugin`）
 
 `zenpie-plugin` 封装全部线性内存分配、收件箱读取与提前返回细节，源码见 [`crates/zenpie-plugin/src/lib.rs`](../../crates/zenpie-plugin/src/lib.rs) 与 [`crates/zenpie-plugin/src/guest.rs`](../../crates/zenpie-plugin/src/guest.rs)：
 
@@ -259,7 +259,7 @@ cargo build --target wasm32-unknown-unknown --release
 | `LEGACY_1_0` | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `1.0` 稳定代插件免重编兼容 |
 
 - **严格同代一致性**：同一模块不得混用不同代的导入/导出命名；未登记的代（含已退役的 `0.1`）或与 `plugin.toml` `abi_version` 不一致的模块均以 `abi_incompatible` 拒绝。后续若引入本机识别模型宿主导入（如 `host-detect`，见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)），同样按 `1.x` 新代加法扩展。
-- **4 个公开契约 crate 独立 `1.x` 版本**：`zenpie-decl`（`1.0.0`，`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`（`1.1.0`，含可选 `testing` 合规测试特性）独立于宿主工作区版本号（`0.0.1`+），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
+- **4 个公开契约 crate 统一跟随工作区版本**：`zenpie-decl`（`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`（含可选 `testing` 合规测试特性）自 `0.0.3` 起与宿主工作区共享统一版本号（`version.workspace = true`），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 
 ### 8.2 插件一致性测试套件（`zenpie-plugin::testing`）
 
