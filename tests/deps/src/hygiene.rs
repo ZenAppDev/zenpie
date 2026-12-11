@@ -13,20 +13,15 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "zip", "gz", "exe", "dll", "so", "dylib", "pdf",
 ];
 
-/// Returns `true` if `rel_path` is under a transitional exemption scope while the global
-/// desktop UI/UX overhaul awaits its architectural file-splitting pass, or is a vendored skill.
+/// Returns `true` if `rel_path` is a vendored skill under `.agents/skills/`.
 fn is_vendored_skill_path(normalized: &str) -> bool {
     normalized.starts_with(".agents/skills/")
-}
-
-fn is_desktop_ui_overhaul_transitional(normalized: &str) -> bool {
-    normalized.starts_with("crates/zenpie-desktop/")
 }
 
 /// Returns `true` if `rel_path` is excluded from the text line-count ceiling.
 pub fn is_line_limit_excluded(rel_path: &str) -> bool {
     let normalized = rel_path.replace('\\', "/");
-    if is_vendored_skill_path(&normalized) || is_desktop_ui_overhaul_transitional(&normalized) {
+    if is_vendored_skill_path(&normalized) {
         return true;
     }
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
@@ -77,7 +72,7 @@ pub fn check_tracked_file(rel_path: &str, bytes: &[u8]) -> Vec<Violation> {
         }
     }
 
-    if file_name.ends_with(".rs") && !is_desktop_ui_overhaul_transitional(&normalized) {
+    if file_name.ends_with(".rs") {
         for line in find_forbidden_allow_attr_lines(text) {
             out.push(Violation {
                 rule: "no-allow-attr",
@@ -388,5 +383,20 @@ mod tests {
         );
         let v3 = check_tracked_file("crates/foo/src/mac.rs", cfg_attr.as_bytes());
         assert_eq!(v3.len(), 1);
+    }
+
+    #[test]
+    fn enforces_line_limit_and_no_allow_on_zenpie_desktop() {
+        let target = "crates/zenpie-desktop/src/ui/models.rs";
+
+        let bad_1101 = "x\n".repeat(MAX_TRACKED_FILE_LINES + 1);
+        let line_violations = check_tracked_file(target, bad_1101.as_bytes());
+        assert_eq!(line_violations.len(), 1);
+        assert_eq!(line_violations[0].rule, "file-line-limit");
+
+        let allow_src = concat!("#[", "allow(dead_code)]\nfn desktop_item() {}\n");
+        let allow_violations = check_tracked_file(target, allow_src.as_bytes());
+        assert_eq!(allow_violations.len(), 1);
+        assert_eq!(allow_violations[0].rule, "no-allow-attr");
     }
 }
