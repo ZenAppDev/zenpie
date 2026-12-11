@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（13 条）
+## ADR（14 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -19,6 +19,7 @@
 - [ADR-0014](adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
 - [ADR-0015](adr/0015-Redact-then-restore-values-in-middleware-redact.md) Redact then restore values in middleware-redact · 重查：the host adds a random-number import or a middleware-private context field, or mem.* storage from #42 is merged
 - [ADR-0016](adr/0016-Keep-desktop-single-workbench-with-tray-close-an.md) Keep desktop single-workbench with tray close and full quit · 重查：desktop needs multi-server fleet ops without local agents, or OS daemon lifecycle rules change
+- [ADR-0017](adr/0017-Keep-desktop-on-gpui-kit-GPU-rendering-instead-o.md) Keep desktop on gpui-kit GPU rendering instead of migrating to CPUI · 重查：ZenPie targets VMs, remote desktops or GPU-less machines as a primary scene, or CPUI ships spring motion, reduced-motion API and image painting at a stable release
 
 ## 按代码位置
 
@@ -38,9 +39,9 @@
 - `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-core/src/router.rs`：ADR-0014
 - `crates/zenpie-decl/src/schema.rs`：ADR-0014
-- `crates/zenpie-desktop/Cargo.toml`：ADR-0005
+- `crates/zenpie-desktop/Cargo.toml`：ADR-0005、ADR-0017
 - `crates/zenpie-desktop/src/`
-  - `**`：ADR-0016
+  - `**`：ADR-0016、ADR-0017
   - `federation.rs`：ADR-0005
   - `win_install.rs`：ADR-0014
 - `crates/zenpie-gateway/src/gateway/`
