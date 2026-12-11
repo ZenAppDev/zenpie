@@ -8,15 +8,15 @@ use zenpie_api::{
 
 use super::remote_peers::{PeerFormState, render_peer_sheet};
 use super::sheets_sync::{SyncSheetsState, render_sync_sheets};
-use super::{centered_settings_scroll, truncate_preview, truncating_mono_chip};
+use super::{truncate_preview, truncating_mono_chip};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, hairline_h, label, mask_account, mono_chip, mono_text, page_header_bar,
-    section_heading, status_pill, subtle_pill, tonal_section,
+    c, c_alpha, hairline_h, label, mask_account, mono_chip, mono_text, padded_page,
+    page_header_bar, scroll_column, section_heading, status_pill, subtle_pill, tonal_section,
 };
 use crate::ui::state::{format_bytes, format_synced_ago};
 
@@ -37,10 +37,12 @@ impl ShellView {
         let mut state: SyncPageState =
             ui.local_mut(SYNC_PAGE_STATE_KEY, SyncPageState::default, std::mem::take);
 
-        centered_settings_scroll(ui, 840.0, 20.0, |ui| {
+        padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(ui, &p, title, Some(subtitle), |_| {});
-            self.settings_sync_card(ui, &mut state.sheets, &mut state.reveal_generated_key);
-            self.settings_federation_card(ui, &mut state.peer_sheet);
+            scroll_column(ui).gap(16.0).children(|ui| {
+                self.settings_sync_card(ui, &mut state.sheets, &mut state.reveal_generated_key);
+                self.settings_federation_card(ui, &mut state.peer_sheet);
+            });
         });
 
         render_sync_sheets(ui, &p, &mut state.sheets, tx.as_ref());

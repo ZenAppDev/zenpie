@@ -188,22 +188,6 @@ pub(super) fn open_external_url(url: &str) {
     }
 }
 
-/// Centered scrolling wrapper for Settings & Gateway pages (`max_w` centered cleanly).
-pub(super) fn centered_settings_scroll(
-    ui: &mut Ui<'_>,
-    max_w: f32,
-    gap: f32,
-    f: impl FnOnce(&mut Ui<'_>),
-) {
-    padded_page(ui).children(|ui| {
-        scroll_column(ui).children(|ui| {
-            ui.column().w_fill().items_center().children(|ui| {
-                ui.column().w_fill().max_w(max_w).gap(gap).children(f);
-            });
-        });
-    });
-}
-
 impl ShellView {
     /// Dispatcher for 2nd-level Settings sub-pages (`Appearance` / `Network` / `General` / `Sync` / `Storage`).
     pub(super) fn live_settings_section(&mut self, ui: &mut Ui<'_>, section: SettingsSection) {
@@ -221,10 +205,12 @@ impl ShellView {
 
         let p = self.palette;
         if self.live.is_none() {
-            centered_settings_scroll(ui, 840.0, 20.0, |ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
                 page_header_bar(ui, &p, section.label(), None, |_| {});
-                tonal_section(ui, &p).p(20.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                    });
                 });
             });
             return;
@@ -251,9 +237,9 @@ impl ShellView {
             return;
         }
 
-        centered_settings_scroll(ui, 840.0, 20.0, |ui| {
+        padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(ui, &p, title, Some(subtitle), |_| {});
-            match section {
+            scroll_column(ui).gap(16.0).children(|ui| match section {
                 SettingsSection::General => {
                     self.settings_startup_tray_card(ui);
                     self.settings_websearch_mode_card(ui);
@@ -266,7 +252,7 @@ impl ShellView {
                     self.settings_ota_card(ui);
                 }
                 SettingsSection::Appearance | SettingsSection::Network | SettingsSection::Sync => {}
-            }
+            });
         });
     }
 

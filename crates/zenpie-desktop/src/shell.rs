@@ -240,7 +240,7 @@ pub enum PageId {
     Usage,
     /// 使用情况 · 请求记录.
     Requests,
-    /// 使用情况 · 运行日志.
+    /// 设置 · 日志与调试.
     Logs,
     /// 扩展 · 插件管理.
     Plugins,
@@ -280,7 +280,7 @@ impl PageId {
             "gateway" => PageId::Gateway,
             "usage" => PageId::Usage,
             "requests" => PageId::Requests,
-            "logs" => PageId::Logs,
+            "logs" | "settings:logs" => PageId::Logs,
             "plugins" => PageId::Plugins,
             "settings" => PageId::Settings(SettingsSection::Appearance),
             other => {
@@ -300,8 +300,8 @@ impl PageId {
             PageId::Providers | PageId::Routing | PageId::Gateway => {
                 Some(NavGroupId::ModelsGateway)
             }
-            PageId::Usage | PageId::Requests | PageId::Logs => Some(NavGroupId::Insights),
-            PageId::Settings(_) => Some(NavGroupId::Settings),
+            PageId::Usage | PageId::Requests => Some(NavGroupId::Insights),
+            PageId::Logs | PageId::Settings(_) => Some(NavGroupId::Settings),
             PageId::Overview | PageId::Agents | PageId::Plugins => None,
         }
     }
@@ -329,7 +329,7 @@ pub enum NavSection {
     Work,
     /// 模型与服务 (`模型供应商`, `路由与限制`, `服务与密钥`).
     ModelsGateway,
-    /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
+    /// 使用情况 (`用量与额度`, `请求记录`).
     Insights,
     /// 扩展 (`插件管理`).
     Extend,
@@ -355,7 +355,7 @@ pub enum NavGroupId {
     Capabilities,
     /// 模型与服务 (`模型供应商`, `路由与限制`, `服务与密钥`).
     ModelsGateway,
-    /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
+    /// 使用情况 (`用量与额度`, `请求记录`).
     Insights,
     /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `多设备同步`, `存储与更新`).
     Settings,
@@ -572,7 +572,6 @@ impl NavModel {
             children: vec![
                 leaf(PageId::Usage, "用量与额度", "用", NavSection::Insights),
                 leaf(PageId::Requests, "请求记录", "请", NavSection::Insights),
-                leaf(PageId::Logs, "运行日志", "日", NavSection::Insights),
             ],
         }));
 
@@ -583,28 +582,31 @@ impl NavModel {
             NavSection::Extend,
         )));
 
+        let mut settings_children: Vec<NavItem> = SettingsSection::ALL
+            .iter()
+            .map(|&sec| {
+                let glyph = sec
+                    .label()
+                    .chars()
+                    .next()
+                    .map(|c| c.to_string())
+                    .unwrap_or_default();
+                leaf(
+                    PageId::Settings(sec),
+                    sec.label(),
+                    &glyph,
+                    NavSection::Footer,
+                )
+            })
+            .collect();
+        settings_children.push(leaf(PageId::Logs, "日志与调试", "日", NavSection::Footer));
+
         nodes.push(NavNode::Group(NavGroup {
             id: NavGroupId::Settings,
             label: "设置".into(),
             section: NavSection::Footer,
             default_page: PageId::Settings(SettingsSection::Appearance),
-            children: SettingsSection::ALL
-                .iter()
-                .map(|&sec| {
-                    let glyph = sec
-                        .label()
-                        .chars()
-                        .next()
-                        .map(|c| c.to_string())
-                        .unwrap_or_default();
-                    leaf(
-                        PageId::Settings(sec),
-                        sec.label(),
-                        &glyph,
-                        NavSection::Footer,
-                    )
-                })
-                .collect(),
+            children: settings_children,
         }));
 
         let mut items = Vec::new();
@@ -681,7 +683,7 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
         PageId::Gateway => "服务与密钥".into(),
         PageId::Usage => "用量与额度".into(),
         PageId::Requests => "请求记录".into(),
-        PageId::Logs => "运行日志".into(),
+        PageId::Logs => "日志与调试".into(),
         PageId::Plugins => "插件管理".into(),
         PageId::Settings(sec) => format!("设置 · {}", sec.label()),
         PageId::Capability(_) => "未知页面".into(),
@@ -731,6 +733,8 @@ mod tests {
         );
         assert_eq!(PageId::parse("capability:mcp-hub"), Some(PageId::Mcp));
         assert_eq!(PageId::parse("capability:skills-hub"), Some(PageId::Skills));
+        assert_eq!(PageId::parse("settings:logs"), Some(PageId::Logs));
+        assert_eq!(PageId::Logs.parent_group(), Some(NavGroupId::Settings));
         assert_eq!(PageId::parse("nope"), None);
     }
 

@@ -8,8 +8,8 @@ use cpui::{Appearance, Color, FontKind, FontSet, FontSpec, FontStack, TextScale,
 use cpui_icons::IconName;
 
 use super::components::{
-    c, c_alpha, gradient_from_spec, label, mono_text, padded_page, pointer_on_hover, scroll_column,
-    segmented_control, state_layer_hover, tonal_section, weight,
+    c, c_alpha, gradient_from_spec, label, mono_text, padded_page, page_header_bar,
+    pointer_on_hover, scroll_column, segmented_control, state_layer_hover, tonal_section, weight,
 };
 use super::{ShellView, font_store};
 use crate::tokens::{
@@ -233,290 +233,131 @@ impl ShellView {
         let mut reduce_motion = self.reduce_motion;
         let mut hide_accounts = self.hide_accounts;
 
-        padded_page(ui).children(|ui| {
-            scroll_column(ui).pb(16.0).children(|ui| {
-                ui.column().w_fill().max_w(860.0).gap(12.0).children(|ui| {
-                    // Header
-                    ui.row().items_baseline().gap(10.0).children(|ui| {
-                        label(ui, type_scale::H1, p.text_primary, "外观与字体");
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "主题风格、强调色、字体方案与界面偏好",
-                        );
-                    });
-
-                    // Section 1: Polarity + Accents + 14-theme 7x2 grid
-                    tonal_section(ui, &p).p(12.0).gap(10.0).children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(10.0)
-                            .children(|ui| {
-                                ui.row().items_center().gap(10.0).children(|ui| {
-                                    ui.row().items_center().gap(6.0).children(|ui| {
-                                        ui.icon(IconName::Palette)
-                                            .size(14.0)
-                                            .text_color(c(p.text_secondary));
-                                        label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
-                                    });
-                                    if let Some(idx) =
-                                        segmented_control(ui, &p, &mode_options, mode_idx)
-                                        && let Some(&mode) = AppearanceMode::ALL.get(idx)
-                                    {
-                                        picked_mode = Some(mode);
-                                    }
-                                });
-
-                                // 10 circular accent dots + active label
-                                ui.row().items_center().gap(5.0).children(|ui| {
-                                    for &acc in AccentPreset::ALL {
-                                        let active = self.accent == acc;
-                                        let (_, resp) = ui
-                                            .row()
-                                            .size(20.0, 20.0)
-                                            .rounded_full()
-                                            .bg(c(acc.swatch()))
-                                            .when(active, |r| r.border(2.0, c(p.text_primary)))
-                                            .center()
-                                            .children_with_response(|ui| {
-                                                if active {
-                                                    ui.icon(IconName::Check)
-                                                        .size(10.0)
-                                                        .text_color(c(0xFFFFFF));
-                                                }
-                                            });
-                                        pointer_on_hover(ui, &resp);
-                                        if resp.clicked() {
-                                            picked_accent = Some(acc);
-                                        }
-                                    }
-                                    ui.row()
-                                        .ml(3.0)
-                                        .px(7.0)
-                                        .py(2.0)
-                                        .rounded_full()
-                                        .bg(c(p.surface_container_high))
-                                        .children(|ui| {
-                                            ui.text(self.accent.label())
-                                                .text_size(11.0)
-                                                .font_medium()
-                                                .text_color(c(p.text_secondary))
-                                                .truncate();
-                                        });
-                                });
-                            });
-
-                        // 7x2 ThemePreset swatch grid
-                        ui.grid_cols(7).w_fill().gap(7.0).children(|ui| {
-                            for &preset in ThemePreset::ALL {
-                                let active = self.theme_preset == preset;
-                                let (shell_rgb, canvas_rgb, pill_rgb) =
-                                    preset.preview_colors(dark_preview);
-                                let preview_grad = preset.preview_gradient(dark_preview);
-                                let hover_bg = state_layer_hover(&p, active);
-
-                                let (_, resp) = ui
-                                    .column()
-                                    .w_fill()
-                                    .p(6.0)
-                                    .gap(5.0)
-                                    .rounded(size::CARD_RADIUS)
-                                    .bg(c(if active {
-                                        p.primary_container
-                                    } else {
-                                        p.surface_container
-                                    }))
-                                    .border(1.0, c(if active { p.accent } else { p.hairline }))
-                                    .hover(|s| s.bg(hover_bg))
-                                    .children_with_response(|ui| {
-                                        ui.row()
-                                            .w_fill()
-                                            .h(22.0)
-                                            .rounded(6.0)
-                                            .p(2.5)
-                                            .gap(3.0)
-                                            .items_center()
-                                            .border(1.0, c_alpha(p.hairline, 0.6))
-                                            .when_some(preview_grad, |r, grad| {
-                                                r.bg_gradient(gradient_from_spec(grad))
-                                            })
-                                            .when(preview_grad.is_none(), |r| r.bg(c(shell_rgb)))
-                                            .children(|ui| {
-                                                ui.row()
-                                                    .size(14.0, 6.0)
-                                                    .rounded_full()
-                                                    .bg(c(pill_rgb));
-                                                ui.row()
-                                                    .w_fill()
-                                                    .h_fill()
-                                                    .rounded(4.0)
-                                                    .bg(c(canvas_rgb));
-                                            });
-
-                                        ui.row()
-                                            .w_fill()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(3.0)
-                                            .children(|ui| {
-                                                ui.text(preset.label())
-                                                    .w_fill()
-                                                    .text_size(11.5)
-                                                    .font_weight(weight(if active {
-                                                        600
-                                                    } else {
-                                                        500
-                                                    }))
-                                                    .line_height(15.0)
-                                                    .text_color(c(if active {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_primary
-                                                    }))
-                                                    .truncate();
-                                                if active {
-                                                    ui.icon(IconName::Check)
-                                                        .size(11.0)
-                                                        .text_color(c(p.on_primary_container));
-                                                }
-                                            });
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    picked_preset = Some(preset);
-                                }
-                            }
-                        });
-                    });
-
-                    // Section 2: Typography & Text Scale
-                    tonal_section(ui, &p).p(12.0).gap(9.0).children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(10.0)
-                            .children(|ui| {
-                                ui.row().items_center().gap(10.0).children(|ui| {
-                                    ui.row().items_center().gap(6.0).children(|ui| {
-                                        ui.icon(IconName::Type)
-                                            .size(14.0)
-                                            .text_color(c(p.text_secondary));
-                                        label(ui, type_scale::GROUP, p.text_primary, "字体与缩放");
-                                    });
-                                    if let Some(idx) =
-                                        segmented_control(ui, &p, &scale_options, scale_idx)
-                                        && let Some(&scale) = TEXT_SCALE_STEPS.get(idx)
-                                    {
-                                        picked_scale = Some(scale);
-                                    }
-                                });
-
-                                let custom_hover = state_layer_hover(&p, false);
-                                let (_, toggle_resp) = ui
-                                    .row()
-                                    .h(26.0)
-                                    .px(10.0)
-                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                    .bg(c(p.surface_container_high))
-                                    .hover(|s| s.bg(custom_hover))
-                                    .items_center()
-                                    .gap(4.0)
-                                    .children_with_response(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            if self.custom_fonts_expanded {
-                                                "收起自定义"
-                                            } else {
-                                                "自定义字体"
-                                            },
-                                        );
-                                        ui.icon(if self.custom_fonts_expanded {
-                                            IconName::ChevronUp
-                                        } else {
-                                            IconName::ChevronDown
-                                        })
-                                        .size(12.0)
+        padded_page(ui).gap(16.0).children(|ui| {
+            page_header_bar(
+                ui,
+                &p,
+                "外观与字体",
+                Some("主题风格、强调色、字体方案与界面偏好"),
+                |_| {},
+            );
+            scroll_column(ui).gap(12.0).children(|ui| {
+                // Section 1: Polarity + Accents + 14-theme 7x2 grid
+                tonal_section(ui, &p).p(12.0).gap(10.0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(10.0)
+                        .children(|ui| {
+                            ui.row().items_center().gap(10.0).children(|ui| {
+                                ui.row().items_center().gap(6.0).children(|ui| {
+                                    ui.icon(IconName::Palette)
+                                        .size(14.0)
                                         .text_color(c(p.text_secondary));
-                                    });
-                                pointer_on_hover(ui, &toggle_resp);
-                                if toggle_resp.clicked() {
-                                    toggle_custom_fonts = true;
+                                    label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
+                                });
+                                if let Some(idx) =
+                                    segmented_control(ui, &p, &mode_options, mode_idx)
+                                    && let Some(&mode) = AppearanceMode::ALL.get(idx)
+                                {
+                                    picked_mode = Some(mode);
                                 }
                             });
 
-                        // 7 FontScheme cards (4 columns)
-                        ui.grid_cols(4).w_fill().gap(8.0).children(|ui| {
-                            for &scheme in fonts::FontScheme::ALL {
-                                let active = scheme
-                                    .matches(self.ui_font.as_deref(), self.mono_font.as_deref());
-                                let downloading = self.is_scheme_downloading(scheme);
-                                let needs_download = font_store::missing_downloadables_for_scheme(
-                                    scheme,
-                                    &self.installed_fonts,
-                                )
-                                .is_ok_and(|list| !list.is_empty());
-                                let hover_bg = state_layer_hover(&p, active);
-                                let meta_tag = if downloading {
-                                    "下载中…"
-                                } else if needs_download {
-                                    "点击下载"
-                                } else if scheme.is_downloadable_scheme() {
-                                    "已就绪"
+                            // 10 circular accent dots + active label
+                            ui.row().items_center().gap(5.0).children(|ui| {
+                                for &acc in AccentPreset::ALL {
+                                    let active = self.accent == acc;
+                                    let (_, resp) = ui
+                                        .row()
+                                        .size(20.0, 20.0)
+                                        .rounded_full()
+                                        .bg(c(acc.swatch()))
+                                        .when(active, |r| r.border(2.0, c(p.text_primary)))
+                                        .center()
+                                        .children_with_response(|ui| {
+                                            if active {
+                                                ui.icon(IconName::Check)
+                                                    .size(10.0)
+                                                    .text_color(c(0xFFFFFF));
+                                            }
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        picked_accent = Some(acc);
+                                    }
+                                }
+                                ui.row()
+                                    .ml(3.0)
+                                    .px(7.0)
+                                    .py(2.0)
+                                    .rounded_full()
+                                    .bg(c(p.surface_container_high))
+                                    .children(|ui| {
+                                        ui.text(self.accent.label())
+                                            .text_size(11.0)
+                                            .font_medium()
+                                            .text_color(c(p.text_secondary))
+                                            .truncate();
+                                    });
+                            });
+                        });
+
+                    // 7x2 ThemePreset swatch grid
+                    ui.grid_cols(7).w_fill().gap(7.0).children(|ui| {
+                        for &preset in ThemePreset::ALL {
+                            let active = self.theme_preset == preset;
+                            let (shell_rgb, canvas_rgb, pill_rgb) =
+                                preset.preview_colors(dark_preview);
+                            let preview_grad = preset.preview_gradient(dark_preview);
+                            let hover_bg = state_layer_hover(&p, active);
+
+                            let (_, resp) = ui
+                                .column()
+                                .w_fill()
+                                .p(6.0)
+                                .gap(5.0)
+                                .rounded(size::CARD_RADIUS)
+                                .bg(c(if active {
+                                    p.primary_container
                                 } else {
-                                    "系统内置"
-                                };
+                                    p.surface_container
+                                }))
+                                .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                .hover(|s| s.bg(hover_bg))
+                                .children_with_response(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .h(22.0)
+                                        .rounded(6.0)
+                                        .p(2.5)
+                                        .gap(3.0)
+                                        .items_center()
+                                        .border(1.0, c_alpha(p.hairline, 0.6))
+                                        .when_some(preview_grad, |r, grad| {
+                                            r.bg_gradient(gradient_from_spec(grad))
+                                        })
+                                        .when(preview_grad.is_none(), |r| r.bg(c(shell_rgb)))
+                                        .children(|ui| {
+                                            ui.row().size(14.0, 6.0).rounded_full().bg(c(pill_rgb));
+                                            ui.row()
+                                                .w_fill()
+                                                .h_fill()
+                                                .rounded(4.0)
+                                                .bg(c(canvas_rgb));
+                                        });
 
-                                let (_, resp) = ui
-                                    .row()
-                                    .w_fill()
-                                    .h(42.0)
-                                    .px(8.0)
-                                    .gap(8.0)
-                                    .items_center()
-                                    .rounded(size::CARD_RADIUS)
-                                    .bg(c(if active {
-                                        p.primary_container
-                                    } else {
-                                        p.surface_container
-                                    }))
-                                    .border(1.0, c(if active { p.accent } else { p.hairline }))
-                                    .hover(|s| s.bg(hover_bg))
-                                    .children_with_response(|ui| {
-                                        ui.row()
-                                            .size(26.0, 26.0)
-                                            .rounded(size::CONTROL_RADIUS)
-                                            .bg(if active {
-                                                c_alpha(
-                                                    p.canvas,
-                                                    if p.is_dark() { 0.35 } else { 0.78 },
-                                                )
-                                            } else {
-                                                c(p.surface_container_high)
-                                            })
-                                            .center()
-                                            .children(|ui| {
-                                                ui.text("Aa")
-                                                    .font(font_scheme_preview_kind(scheme))
-                                                    .text_size(12.5)
-                                                    .font_semibold()
-                                                    .text_color(c(if active {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_primary
-                                                    }));
-                                            });
-
-                                        ui.column().w_fill().gap(1.0).children(|ui| {
-                                            ui.text(scheme.label())
-                                                .text_size(12.0)
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(3.0)
+                                        .children(|ui| {
+                                            ui.text(preset.label())
+                                                .w_fill()
+                                                .text_size(11.5)
                                                 .font_weight(weight(if active { 600 } else { 500 }))
                                                 .line_height(15.0)
                                                 .text_color(c(if active {
@@ -525,123 +366,266 @@ impl ShellView {
                                                     p.text_primary
                                                 }))
                                                 .truncate();
-                                            ui.text(meta_tag)
-                                                .text_size(10.5)
-                                                .line_height(13.0)
-                                                .text_color(c(if active {
-                                                    p.on_primary_container
-                                                } else if needs_download || downloading {
-                                                    p.accent_text
-                                                } else {
-                                                    p.text_tertiary
-                                                }))
-                                                .truncate();
+                                            if active {
+                                                ui.icon(IconName::Check)
+                                                    .size(11.0)
+                                                    .text_color(c(p.on_primary_container));
+                                            }
                                         });
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                picked_preset = Some(preset);
+                            }
+                        }
+                    });
+                });
 
-                                        if active {
-                                            ui.icon(IconName::Check)
-                                                .size(13.0)
-                                                .text_color(c(p.on_primary_container));
-                                        } else if downloading {
-                                            ui.icon(IconName::Loader)
-                                                .size(12.0)
-                                                .text_color(c(p.accent_text));
-                                        } else if needs_download {
-                                            ui.icon(IconName::ArrowDown)
-                                                .size(12.0)
-                                                .text_color(c(p.accent_text));
-                                        }
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    picked_scheme = Some(scheme);
+                // Section 2: Typography & Text Scale
+                tonal_section(ui, &p).p(12.0).gap(9.0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(10.0)
+                        .children(|ui| {
+                            ui.row().items_center().gap(10.0).children(|ui| {
+                                ui.row().items_center().gap(6.0).children(|ui| {
+                                    ui.icon(IconName::Type)
+                                        .size(14.0)
+                                        .text_color(c(p.text_secondary));
+                                    label(ui, type_scale::GROUP, p.text_primary, "字体与缩放");
+                                });
+                                if let Some(idx) =
+                                    segmented_control(ui, &p, &scale_options, scale_idx)
+                                    && let Some(&scale) = TEXT_SCALE_STEPS.get(idx)
+                                {
+                                    picked_scale = Some(scale);
                                 }
+                            });
+
+                            let custom_hover = state_layer_hover(&p, false);
+                            let (_, toggle_resp) = ui
+                                .row()
+                                .h(26.0)
+                                .px(10.0)
+                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                .bg(c(p.surface_container_high))
+                                .hover(|s| s.bg(custom_hover))
+                                .items_center()
+                                .gap(4.0)
+                                .children_with_response(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        if self.custom_fonts_expanded {
+                                            "收起自定义"
+                                        } else {
+                                            "自定义字体"
+                                        },
+                                    );
+                                    ui.icon(if self.custom_fonts_expanded {
+                                        IconName::ChevronUp
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .size(12.0)
+                                    .text_color(c(p.text_secondary));
+                                });
+                            pointer_on_hover(ui, &toggle_resp);
+                            if toggle_resp.clicked() {
+                                toggle_custom_fonts = true;
                             }
                         });
 
-                        if let Some(err) = &self.font_download_error {
-                            label(ui, type_scale::SUB, p.error, err);
-                        }
+                    // 7 FontScheme cards (4 columns)
+                    ui.grid_cols(4).w_fill().gap(8.0).children(|ui| {
+                        for &scheme in fonts::FontScheme::ALL {
+                            let active =
+                                scheme.matches(self.ui_font.as_deref(), self.mono_font.as_deref());
+                            let downloading = self.is_scheme_downloading(scheme);
+                            let needs_download = font_store::missing_downloadables_for_scheme(
+                                scheme,
+                                &self.installed_fonts,
+                            )
+                            .is_ok_and(|list| !list.is_empty());
+                            let hover_bg = state_layer_hover(&p, active);
+                            let meta_tag = if downloading {
+                                "下载中…"
+                            } else if needs_download {
+                                "点击下载"
+                            } else if scheme.is_downloadable_scheme() {
+                                "已就绪"
+                            } else {
+                                "系统内置"
+                            };
 
-                        // Live typography preview strip
-                        ui.row()
-                            .w_fill()
-                            .px(10.0)
-                            .py(6.0)
-                            .rounded(size::COMPACT_TRACK_RADIUS)
-                            .bg(c(p.surface_container))
-                            .items_center()
-                            .justify_between()
-                            .gap(12.0)
-                            .children(|ui| {
-                                ui.text("Aa 简体中文 0123 · Ctrl/Cmd + / - / 0 随时缩放")
-                                    .w_fill()
-                                    .text_size(12.5)
-                                    .font_medium()
-                                    .text_color(c(p.text_primary))
-                                    .truncate();
-                                mono_text(ui, p.accent_text, "claude-sonnet-4 · 128K").truncate();
-                            });
+                            let (_, resp) = ui
+                                .row()
+                                .w_fill()
+                                .h(42.0)
+                                .px(8.0)
+                                .gap(8.0)
+                                .items_center()
+                                .rounded(size::CARD_RADIUS)
+                                .bg(c(if active {
+                                    p.primary_container
+                                } else {
+                                    p.surface_container
+                                }))
+                                .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                .hover(|s| s.bg(hover_bg))
+                                .children_with_response(|ui| {
+                                    ui.row()
+                                        .size(26.0, 26.0)
+                                        .rounded(size::CONTROL_RADIUS)
+                                        .bg(if active {
+                                            c_alpha(p.canvas, if p.is_dark() { 0.35 } else { 0.78 })
+                                        } else {
+                                            c(p.surface_container_high)
+                                        })
+                                        .center()
+                                        .children(|ui| {
+                                            ui.text("Aa")
+                                                .font(font_scheme_preview_kind(scheme))
+                                                .text_size(12.5)
+                                                .font_semibold()
+                                                .text_color(c(if active {
+                                                    p.on_primary_container
+                                                } else {
+                                                    p.text_primary
+                                                }));
+                                        });
 
-                        // Collapsible custom font chips drawer
-                        if self.custom_fonts_expanded {
-                            ui.column().w_fill().pt(8.0).gap(8.0).children(|ui| {
-                                super::components::hairline_h(ui, &p);
-                                if let Some(choice) = self.render_font_preset_chips(ui, &p, false) {
-                                    picked_ui_font = Some(choice);
-                                }
-                                if let Some(choice) = self.render_font_preset_chips(ui, &p, true) {
-                                    picked_mono_font = Some(choice);
-                                }
-                            });
+                                    ui.column().w_fill().gap(1.0).children(|ui| {
+                                        ui.text(scheme.label())
+                                            .text_size(12.0)
+                                            .font_weight(weight(if active { 600 } else { 500 }))
+                                            .line_height(15.0)
+                                            .text_color(c(if active {
+                                                p.on_primary_container
+                                            } else {
+                                                p.text_primary
+                                            }))
+                                            .truncate();
+                                        ui.text(meta_tag)
+                                            .text_size(10.5)
+                                            .line_height(13.0)
+                                            .text_color(c(if active {
+                                                p.on_primary_container
+                                            } else if needs_download || downloading {
+                                                p.accent_text
+                                            } else {
+                                                p.text_tertiary
+                                            }))
+                                            .truncate();
+                                    });
+
+                                    if active {
+                                        ui.icon(IconName::Check)
+                                            .size(13.0)
+                                            .text_color(c(p.on_primary_container));
+                                    } else if downloading {
+                                        ui.icon(IconName::Loader)
+                                            .size(12.0)
+                                            .text_color(c(p.accent_text));
+                                    } else if needs_download {
+                                        ui.icon(IconName::ArrowDown)
+                                            .size(12.0)
+                                            .text_color(c(p.accent_text));
+                                    }
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                picked_scheme = Some(scheme);
+                            }
                         }
                     });
 
-                    // Section 3: Motion & Privacy switches
-                    tonal_section(ui, &p)
-                        .px(14.0)
-                        .py(10.0)
-                        .flex_row()
+                    if let Some(err) = &self.font_download_error {
+                        label(ui, type_scale::SUB, p.error, err);
+                    }
+
+                    // Live typography preview strip
+                    ui.row()
+                        .w_fill()
+                        .px(10.0)
+                        .py(6.0)
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .bg(c(p.surface_container))
                         .items_center()
-                        .gap(16.0)
+                        .justify_between()
+                        .gap(12.0)
                         .children(|ui| {
-                            ui.row()
+                            ui.text("Aa 简体中文 0123 · Ctrl/Cmd + / - / 0 随时缩放")
                                 .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(10.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().children(|ui| {
-                                        label(ui, type_scale::BODY, p.text_primary, "减弱界面动效");
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            "关闭页面与浮层过渡动画",
-                                        );
-                                    });
-                                    ui.switch(&mut reduce_motion, "");
-                                });
-                            ui.column().w(1.0).h(28.0).bg(c(p.hairline));
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(10.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().children(|ui| {
-                                        label(ui, type_scale::BODY, p.text_primary, "隐私模式");
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            "遮罩账号邮箱与敏感密钥备注",
-                                        );
-                                    });
-                                    ui.switch(&mut hide_accounts, "");
-                                });
+                                .text_size(12.5)
+                                .font_medium()
+                                .text_color(c(p.text_primary))
+                                .truncate();
+                            mono_text(ui, p.accent_text, "claude-sonnet-4 · 128K").truncate();
                         });
+
+                    // Collapsible custom font chips drawer
+                    if self.custom_fonts_expanded {
+                        ui.column().w_fill().pt(8.0).gap(8.0).children(|ui| {
+                            super::components::hairline_h(ui, &p);
+                            if let Some(choice) = self.render_font_preset_chips(ui, &p, false) {
+                                picked_ui_font = Some(choice);
+                            }
+                            if let Some(choice) = self.render_font_preset_chips(ui, &p, true) {
+                                picked_mono_font = Some(choice);
+                            }
+                        });
+                    }
                 });
+
+                // Section 3: Motion & Privacy switches
+                tonal_section(ui, &p)
+                    .px(14.0)
+                    .py(10.0)
+                    .flex_row()
+                    .items_center()
+                    .gap(16.0)
+                    .children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(10.0)
+                            .children(|ui| {
+                                ui.column().w_fill().children(|ui| {
+                                    label(ui, type_scale::BODY, p.text_primary, "减弱界面动效");
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "关闭页面与浮层过渡动画",
+                                    );
+                                });
+                                ui.switch(&mut reduce_motion, "");
+                            });
+                        ui.column().w(1.0).h(28.0).bg(c(p.hairline));
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(10.0)
+                            .children(|ui| {
+                                ui.column().w_fill().children(|ui| {
+                                    label(ui, type_scale::BODY, p.text_primary, "隐私模式");
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "遮罩账号邮箱与敏感密钥备注",
+                                    );
+                                });
+                                ui.switch(&mut hide_accounts, "");
+                            });
+                    });
             });
         });
 

@@ -182,12 +182,6 @@ impl ShellView {
                 action: PaletteAction::Goto(PageId::Requests),
             },
             PaletteItem {
-                title: "运行日志".into(),
-                subtitle: "查看当前服务的实时运行日志与排查信息".into(),
-                keywords: "logs stream tail diagnostics".into(),
-                action: PaletteAction::Goto(PageId::Logs),
-            },
-            PaletteItem {
                 title: "插件管理 · 已安装".into(),
                 subtitle: "管理已安装的核心组件与扩展插件，支持更新、权限设置与回退".into(),
                 keywords: "plugins installed manage update rollback uninstall".into(),
@@ -228,6 +222,12 @@ impl ShellView {
                 subtitle: "查看本地占用空间、清理缓存与检查软件更新".into(),
                 keywords: "settings storage cache ota update version".into(),
                 action: PaletteAction::Goto(PageId::Settings(SettingsSection::Storage)),
+            },
+            PaletteItem {
+                title: "设置 · 日志与调试".into(),
+                subtitle: "查看当前服务的实时运行日志与排查信息".into(),
+                keywords: "settings logs debug stream tail diagnostics".into(),
+                action: PaletteAction::Goto(PageId::Logs),
             },
             PaletteItem {
                 title: "切换浅色 / 深色模式".into(),

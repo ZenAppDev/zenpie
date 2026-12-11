@@ -1,4 +1,4 @@
-//! `PageId::Logs` (`运行日志`) workspace view: live stream & local rolling log file browser
+//! `PageId::Logs` (`日志与调试`) workspace view: live stream & local rolling log file browser
 //! with fixed timestamp / level badge / source column widths and local-timezone timestamps.
 
 use cpui::Ui;
@@ -69,7 +69,7 @@ enum LogsAction {
 }
 
 impl ShellView {
-    /// Render `PageId::Logs` (`运行日志`): live stream & local rolling file browser.
+    /// Render `PageId::Logs` (`日志与调试`): live stream & local rolling file browser.
     pub(super) fn live_logs_page(&mut self, ui: &mut Ui<'_>) {
         let Some(live) = self.live.as_ref() else {
             return;
@@ -103,7 +103,7 @@ impl ShellView {
             page_header_bar(
                 ui,
                 &p,
-                "运行日志",
+                "日志与调试",
                 Some("查看本地服务实时日志流，或浏览保存于本机的历史日志文件"),
                 |ui| {
                     if sse_connected {

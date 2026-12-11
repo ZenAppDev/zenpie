@@ -5,15 +5,14 @@ use cpui_icons::IconName;
 use zenpie_api::{NetworkConfigDto, NetworkTestResultDto};
 
 use super::{
-    DEFAULT_PROXY_TEST_URL, centered_settings_scroll, friendly_proxy_source, network_index_to_mode,
-    network_mode_to_index,
+    DEFAULT_PROXY_TEST_URL, friendly_proxy_source, network_index_to_mode, network_mode_to_index,
 };
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c_alpha, hairline_h, label, mono_text, page_header_bar, section_heading, segmented_control,
-    tonal_section,
+    c_alpha, hairline_h, label, mono_text, padded_page, page_header_bar, scroll_column,
+    section_heading, segmented_control, tonal_section,
 };
 use crate::ui::state::LiveMatrix;
 
@@ -128,7 +127,7 @@ impl ShellView {
     pub(super) fn live_network_settings_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
-            centered_settings_scroll(ui, 840.0, 18.0, |ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -136,8 +135,10 @@ impl ShellView {
                     Some("统一配置本地服务、模型供应商请求、插件下载与软件更新的网络代理"),
                     |_| {},
                 );
-                tonal_section(ui, &p).p(20.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                    });
                 });
             });
             return;
@@ -169,7 +170,7 @@ impl ShellView {
         let mut save_cmd: Option<NetworkConfigDto> = None;
         let mut test_cmd: Option<(NetworkConfigDto, Option<String>)> = None;
 
-        centered_settings_scroll(ui, 840.0, 18.0, |ui| {
+        padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(
                 ui,
                 &p,
@@ -178,7 +179,8 @@ impl ShellView {
                 |_| {},
             );
 
-            tonal_section(ui, &p).p(20.0).gap(16.0).children(|ui| {
+            scroll_column(ui).gap(16.0).children(|ui| {
+                tonal_section(ui, &p).p(20.0).gap(16.0).children(|ui| {
                 section_heading(ui, &p, IconName::Globe, "代理连接模式", |ui| {
                     label(ui, type_scale::SUB, p.text_secondary, &effective_summary);
                 });
@@ -416,6 +418,7 @@ impl ShellView {
                     p.text_secondary,
                     "仅保存在本机 ~/.zenpie/config/network.toml，不会同步到其他电脑；保存后本地服务、更新检查与插件下载立即生效。",
                 );
+            });
             });
         });
 
