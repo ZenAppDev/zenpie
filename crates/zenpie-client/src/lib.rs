@@ -1,17 +1,19 @@
 //! 管理 API 的纯 Rust `reqwest` 客户端（桌面端与 e2e 共用）。
 //!
-//! 只依赖 `zenpie-api` 契约；远端 HTTPS 同样注入纯 Rust `rustls-graviola` provider（ADR-0004）。
+//! 依赖 `zenpie-api` 契约，并统一复用 `zenpie_x::tls::client_config` 注入纯 Rust `rustls-graviola` provider（ADR-0012）。
 
 #![forbid(unsafe_code)]
 
+mod discovery_sync;
 pub mod manager;
+mod sse;
 
 pub use manager::{
     DiscoveredPeerHint, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
     NodeTrace,
 };
+pub use sse::EventStream;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -19,21 +21,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_api::{
-    ADMIN_HEADER, AddMcpServerRequest, AddPeerRequest, AddPoolKeyRequest, ApiError,
-    ApplyUpdateResult, CacheMode, ClearCacheResult, ConfirmRequest, DiscoverResponse, Event,
-    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse, McpConfigDto,
-    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
-    NetworkTestResultDto, NewKeyRequest, NewKeyResponse, ObserverFlushResult, PeerInfo,
-    PipelineConfig, PipelineStatus, PluginCatalogResponse, PluginInfo, PluginSyncRequest,
-    PluginSyncResponse, PluginUiDescribe, PluginUpdateDiff, PluginUpdateStatus, PoolStatus,
-    ProtocolConfig, ProtocolStatus, ProviderAuthorizeRequest, ProviderCapabilityInfo,
-    ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
-    RefreshProviderModelsRequest, RequestTrace, RollbackResult, RouterConfigDto, SearchConfigDto,
-    SkillsConfigDto, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
-    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
-    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
-    SyncStatus, UpdateMcpConfigRequest, UpdateMcpServerRequest, UpdatePeerRequest,
-    UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, ZoneProfile, paths,
+    ADMIN_HEADER, AddMcpServerRequest, AddPoolKeyRequest, ApiError, ConfirmRequest,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse, McpServerInfo,
+    McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
+    NetworkTestResultDto, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus,
+    ProviderAuthorizeRequest, ProviderCapabilityInfo, ProviderDescriptorInfo,
+    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
+    RefreshProviderModelsRequest, RequestTrace, RouterConfigDto, Status, UpdateMcpServerRequest,
+    UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
 };
 pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
@@ -68,7 +63,7 @@ fn json_body<B: Serialize + ?Sized>(
 }
 
 /// 查询参数百分号编码（只保留 RFC 3986 非保留字符）。
-fn encode_query(raw: &str) -> String {
+pub(crate) fn encode_query(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -80,27 +75,13 @@ fn encode_query(raw: &str) -> String {
     out
 }
 
-fn http_err(e: &reqwest::Error) -> ClientError {
+pub(crate) fn http_err(e: &reqwest::Error) -> ClientError {
     ClientError::Http(e.to_string())
 }
 
-/// 管理面客户端。
-#[derive(Debug, Clone)]
-pub struct AdminClient {
-    base: String,
-    admin_key: String,
-    http: reqwest::Client,
-}
-
-fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
-    let provider = Arc::new(rustls_graviola::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| ClientError::Http(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+pub(crate) fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
+    let tls = zenpie_x::tls::client_config(true, &[], false)
+        .map_err(|e| ClientError::Http(e.to_string()))?;
     let mut b = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .no_proxy()
@@ -109,6 +90,14 @@ fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError>
         b = b.timeout(t);
     }
     b.build().map_err(|e| http_err(&e))
+}
+
+/// 管理面客户端。
+#[derive(Debug, Clone)]
+pub struct AdminClient {
+    pub(crate) base: String,
+    pub(crate) admin_key: String,
+    pub(crate) http: reqwest::Client,
 }
 
 impl AdminClient {
@@ -202,7 +191,14 @@ impl AdminClient {
         Ok(resp.status().is_success())
     }
 
-    /// 搜索 Official MCP Registry 或只读取网关缓存。
+    /// 列出活跃 `Slot::Mcp` 插件支持的多源 MCP 黄页来源状态。
+    pub async fn mcp_registry_sources(
+        &self,
+    ) -> Result<Vec<zenpie_api::mcp_registry::SourceDescriptor>, ClientError> {
+        self.get(paths::MCP_REGISTRY_SOURCES).await
+    }
+
+    /// 搜索多源 MCP 黄页（委托给活跃 `Slot::Mcp` 插件）。
     pub async fn mcp_registry_search(
         &self,
         request: &zenpie_api::mcp_registry::Search,
@@ -473,34 +469,17 @@ impl AdminClient {
         self.put(paths::ROUTER, cfg).await
     }
 
-    /// Read the built-in MCP Hub overview (`GET /api/v1/mcp/config`).
-    pub async fn mcp_config(&self) -> Result<McpConfigDto, ClientError> {
-        self.get(paths::MCP_CONFIG).await
+    /// 读取全局及按供应商的推理期联网搜索策略（`GET /api/v1/web-search/policy`）。
+    pub async fn web_search_policy(&self) -> Result<WebSearchPolicyDto, ClientError> {
+        self.get(paths::WEB_SEARCH_POLICY).await
     }
 
-    /// Update built-in MCP assignments and/or search sources (`PUT /api/v1/mcp/config`).
-    pub async fn put_mcp_config(&self, req: &UpdateMcpConfigRequest) -> Result<Value, ClientError> {
-        self.put(paths::MCP_CONFIG, req).await
-    }
-
-    /// Read the built-in WebSearch/Fetch source configuration (`GET /api/v1/mcp/search`).
-    pub async fn mcp_search(&self) -> Result<SearchConfigDto, ClientError> {
-        self.get(paths::MCP_SEARCH).await
-    }
-
-    /// Update the built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
-    pub async fn put_mcp_search(&self, cfg: &SearchConfigDto) -> Result<Value, ClientError> {
-        self.put(paths::MCP_SEARCH, cfg).await
-    }
-
-    /// Read the built-in Skills Hub configuration (`GET /api/v1/skills/config`).
-    pub async fn skills_config(&self) -> Result<SkillsConfigDto, ClientError> {
-        self.get(paths::SKILLS_CONFIG).await
-    }
-
-    /// Update the built-in Skills Hub configuration (`PUT /api/v1/skills/config`).
-    pub async fn put_skills_config(&self, cfg: &SkillsConfigDto) -> Result<Value, ClientError> {
-        self.put(paths::SKILLS_CONFIG, cfg).await
+    /// 更新全局及按供应商的推理期联网搜索策略（`PUT /api/v1/web-search/policy`）。
+    pub async fn put_web_search_policy(
+        &self,
+        policy: &WebSearchPolicyDto,
+    ) -> Result<WebSearchPolicyDto, ClientError> {
+        self.put(paths::WEB_SEARCH_POLICY, policy).await
     }
 
     /// 全部活跃供应商的配额与余额聚合快照（`GET /api/v1/providers/quota`，按需触发）。
@@ -705,427 +684,5 @@ impl AdminClient {
             path.push_str(&encode_query(id));
         }
         self.get(&path).await
-    }
-
-    /// 查询当前独占路由插件的动态决策窗口、熔断器与会话亲和统计。
-    pub async fn router_status(&self) -> Result<RouterStatus, ClientError> {
-        self.get(paths::ROUTER_STATUS).await
-    }
-
-    /// 列出安全域 Profile。
-    pub async fn zone_profiles(&self) -> Result<Vec<ZoneProfile>, ClientError> {
-        self.get(paths::ZONE_PROFILES).await
-    }
-
-    /// 新建安全域 Profile。
-    pub async fn add_zone_profile(
-        &self,
-        profile: &ZoneProfile,
-    ) -> Result<ZoneProfile, ClientError> {
-        self.post(paths::ZONE_PROFILES, profile).await
-    }
-
-    /// 修改安全域 Profile（绑定它的全部 API Key 立即按新规则收窄）。
-    pub async fn update_zone_profile(
-        &self,
-        profile: &ZoneProfile,
-    ) -> Result<ZoneProfile, ClientError> {
-        self.put(&paths::zone_profile(&profile.id), profile).await
-    }
-
-    /// 删除安全域 Profile（仍被 API Key 绑定时网关拒绝）。
-    pub async fn remove_zone_profile(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&paths::zone_profile(id)).await
-    }
-
-    /// 读取中间件与观察者执行管线配置及运行态（12 规范 §5.2）。
-    pub async fn pipeline(&self) -> Result<PipelineStatus, ClientError> {
-        self.get(paths::PIPELINE).await
-    }
-
-    /// 原子更新中间件编排与观察者订阅配置（12 规范 §5.2）。
-    pub async fn put_pipeline(&self, cfg: &PipelineConfig) -> Result<PipelineStatus, ClientError> {
-        self.put(paths::PIPELINE, cfg).await
-    }
-
-    /// 读取独占 `protocol` 协议转换槽位配置与运行态（14 规范 §7.2）。
-    pub async fn protocol(&self) -> Result<ProtocolStatus, ClientError> {
-        self.get(paths::PROTOCOL).await
-    }
-
-    /// 原子更新协议转换配置（`lossy_mode` / `expose_warning_header` / `max_instances`，14 规范 §7.2）。
-    pub async fn put_protocol(&self, cfg: &ProtocolConfig) -> Result<ProtocolStatus, ClientError> {
-        self.put(paths::PROTOCOL, cfg).await
-    }
-
-    /// 手动触发指定观察者的 `flush()`（12 规范 §5.2）。
-    pub async fn flush_observer(&self, id: &str) -> Result<ObserverFlushResult, ClientError> {
-        self.post(&paths::observer_flush(id), &json!({})).await
-    }
-
-    /// 请求网关排空退出。
-    pub async fn shutdown(&self) -> Result<Value, ClientError> {
-        self.post(paths::SHUTDOWN, &json!({})).await
-    }
-
-    /// 订阅源清单。
-    pub async fn sources(&self) -> Result<SourcesList, ClientError> {
-        self.get(paths::SOURCES).await
-    }
-
-    /// 添加订阅源。
-    pub async fn add_source(
-        &self,
-        id: &str,
-        repository: &str,
-        index_url: Option<&str>,
-    ) -> Result<SourceInfo, ClientError> {
-        self.post(
-            paths::SOURCES,
-            &json!({"id": id, "repository": repository, "index_url": index_url}),
-        )
-        .await
-    }
-
-    /// 删除订阅源。
-    pub async fn remove_source(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&format!("{}/{id}", paths::SOURCES)).await
-    }
-
-    /// 纯本地只读索引目录（零外网请求，11 规范 §4.3）。
-    pub async fn plugin_catalog(
-        &self,
-        source: Option<&str>,
-        mark_seen: bool,
-    ) -> Result<PluginCatalogResponse, ClientError> {
-        let mut qs = Vec::new();
-        if let Some(src) = source {
-            qs.push(format!("source={}", encode_query(src)));
-        }
-        if mark_seen {
-            qs.push("mark_seen=true".into());
-        }
-        let path = if qs.is_empty() {
-            paths::PLUGIN_CATALOG.to_string()
-        } else {
-            format!("{}?{}", paths::PLUGIN_CATALOG, qs.join("&"))
-        };
-        self.get(&path).await
-    }
-
-    /// 纯本地只读更新比对（基于本地缓存索引，零外网请求，11 规范 §4.3）。
-    pub async fn plugin_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
-        self.get(paths::PLUGIN_UPDATES).await
-    }
-
-    /// 显式异步同步插件索引（Fresh TTL + Single-Flight + ETag，11 规范 §4.3）。
-    pub async fn sync_plugins(
-        &self,
-        req: &PluginSyncRequest,
-    ) -> Result<PluginSyncResponse, ClientError> {
-        self.post(paths::PLUGIN_SYNC, req).await
-    }
-
-    /// 刷新索引自发现目录（绝不自动安装）。
-    pub async fn discover(
-        &self,
-        source: Option<&str>,
-        mark_seen: bool,
-    ) -> Result<DiscoverResponse, ClientError> {
-        self.post(
-            paths::DISCOVER,
-            &json!({"source": source, "mark_seen": mark_seen}),
-        )
-        .await
-    }
-
-    /// 按指定缓存模式读取或刷新索引自发现目录（11 规范 §4.3）。
-    pub async fn discover_with_mode(
-        &self,
-        source: Option<&str>,
-        mark_seen: bool,
-        cache_mode: CacheMode,
-    ) -> Result<DiscoverResponse, ClientError> {
-        self.post(
-            paths::DISCOVER,
-            &json!({"source": source, "mark_seen": mark_seen, "cache_mode": cache_mode}),
-        )
-        .await
-    }
-
-    /// 检查已安装插件更新。
-    pub async fn check_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
-        self.post(paths::CHECK_UPDATES, &json!({})).await
-    }
-
-    /// 按指定缓存模式检查已安装插件更新（11 规范 §4.3）。
-    pub async fn check_updates_with_mode(
-        &self,
-        cache_mode: CacheMode,
-    ) -> Result<Vec<PluginUpdateStatus>, ClientError> {
-        self.post(paths::CHECK_UPDATES, &json!({"cache_mode": cache_mode}))
-            .await
-    }
-
-    /// 查询存储目录与缓存占用统计（11 规范 §5.3）。
-    pub async fn storage_stats(&self) -> Result<StorageStats, ClientError> {
-        self.get(paths::STORAGE).await
-    }
-
-    /// 清理可重建缓存（仅清空 `cache/`，11 规范 §5.3）。
-    pub async fn clear_cache(&self) -> Result<ClearCacheResult, ClientError> {
-        self.post(paths::STORAGE_CLEAR_CACHE, &json!({})).await
-    }
-
-    /// 从索引暂存安装并返回 Stage 0 权限 Diff。
-    pub async fn install_preview(
-        &self,
-        id: &str,
-        source: Option<&str>,
-    ) -> Result<PluginUpdateDiff, ClientError> {
-        self.post(paths::INSTALL, &json!({"id": id, "source": source}))
-            .await
-    }
-
-    /// 从无 `registry.json` 的社区单插件仓库直接暂存安装并返回 Stage 0 权限 Diff。
-    pub async fn install_repo_preview(
-        &self,
-        repository: &str,
-        release_api_url: Option<&str>,
-    ) -> Result<PluginUpdateDiff, ClientError> {
-        self.post(
-            paths::INSTALL,
-            &json!({"repository": repository, "release_api_url": release_api_url}),
-        )
-        .await
-    }
-
-    /// 原子切换独占槽位到指定插件（停用同槽位旧插件并激活新插件）。
-    pub async fn activate_exclusive(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "activate-exclusive"), &json!({}))
-            .await
-    }
-
-    /// 列出已关联的对等联邦节点。
-    pub async fn peers(&self) -> Result<Vec<PeerInfo>, ClientError> {
-        self.get(paths::PEERS).await
-    }
-
-    /// 添加一个对等联邦节点（推理 API Key 立即加密落盘）。
-    pub async fn add_peer(&self, req: &AddPeerRequest) -> Result<PeerInfo, ClientError> {
-        self.post(paths::PEERS, req).await
-    }
-
-    /// 更新对等联邦节点配置。
-    pub async fn update_peer(
-        &self,
-        id: &str,
-        req: &UpdatePeerRequest,
-    ) -> Result<PeerInfo, ClientError> {
-        self.put(&paths::peer(id), req).await
-    }
-
-    /// 移除对等联邦节点。
-    pub async fn remove_peer(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&paths::peer(id)).await
-    }
-
-    /// 立即探活对等联邦节点并刷新对方自有能力目录。
-    pub async fn probe_peer(&self, id: &str) -> Result<PeerInfo, ClientError> {
-        self.post(&paths::peer_probe(id), &json!({})).await
-    }
-
-    /// 暂存已安装网关插件的更新并返回 Stage 0 权限 Diff。
-    pub async fn update_preview(&self, id: &str) -> Result<PluginUpdateDiff, ClientError> {
-        self.post(&paths::plugin(id, "update/preview"), &json!({}))
-            .await
-    }
-
-    /// 携带用户确认的联合 SHA-256 应用更新并热重载。
-    pub async fn update_apply(
-        &self,
-        id: &str,
-        expected_combined_sha256: &str,
-    ) -> Result<ApplyUpdateResult, ClientError> {
-        self.post(
-            &paths::plugin(id, "update/apply"),
-            &json!({"expected_combined_sha256": expected_combined_sha256}),
-        )
-        .await
-    }
-
-    /// 回退插件到上一版本快照。
-    pub async fn rollback_plugin(&self, id: &str) -> Result<RollbackResult, ClientError> {
-        self.post(&paths::plugin(id, "rollback"), &json!({})).await
-    }
-
-    /// 锁定插件版本。
-    pub async fn pin_plugin(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "pin"), &json!({})).await
-    }
-
-    /// 解除插件版本锁定。
-    pub async fn unpin_plugin(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "unpin"), &json!({})).await
-    }
-
-    /// 读取跨设备同步状态（13 规范 §8.2）。
-    pub async fn sync_status(&self) -> Result<SyncStatus, ClientError> {
-        self.get(paths::SYNC_STATUS).await
-    }
-
-    /// 更新跨设备同步配置（可同时录入或生成 `SyncKey`）。
-    pub async fn put_sync_config(
-        &self,
-        cfg: &SyncConfigDto,
-    ) -> Result<SyncConfigUpdateResponse, ClientError> {
-        self.put(paths::SYNC_CONFIG, cfg).await
-    }
-
-    /// 从网关导出规范 `gateway/*` 快照（单写者边界）。
-    pub async fn sync_export(
-        &self,
-        include_secrets: bool,
-    ) -> Result<SyncGatewaySnapshot, ClientError> {
-        let path = if include_secrets {
-            format!("{}?include_secrets=true", paths::SYNC_EXPORT)
-        } else {
-            paths::SYNC_EXPORT.to_string()
-        };
-        self.get(&path).await
-    }
-
-    /// 向网关导入规范 `gateway/*` 快照（单写者边界，由 `zenpied` 原子写盘并用本机 `MasterKey` 重加密凭据）。
-    pub async fn sync_import(
-        &self,
-        snapshot: &SyncGatewaySnapshot,
-    ) -> Result<SyncImportResult, ClientError> {
-        self.post(paths::SYNC_IMPORT, snapshot).await
-    }
-
-    /// 仅执行只读 `git fetch` 并计算三方哈希差异，不修改本地配置。
-    pub async fn sync_fetch(&self) -> Result<SyncStatus, ClientError> {
-        self.post(paths::SYNC_FETCH, &json!({})).await
-    }
-
-    /// 预览或应用无冲突的远端同步变更。
-    pub async fn sync_pull(&self, apply: bool) -> Result<SyncPullResult, ClientError> {
-        self.post(paths::SYNC_PULL, &SyncPullRequest { apply })
-            .await
-    }
-
-    /// 规范导出并提交推送本地配置变更（遇远端非快进且修改不同文件时自动无冲突合并）。
-    pub async fn sync_push(&self, message: Option<&str>) -> Result<SyncPushResult, ClientError> {
-        self.post(
-            paths::SYNC_PUSH,
-            &SyncPushRequest {
-                message: message.map(str::to_string),
-            },
-        )
-        .await
-    }
-
-    /// 逐项裁决三方并发冲突。
-    pub async fn sync_resolve(
-        &self,
-        path: &str,
-        choice: SyncResolutionChoice,
-    ) -> Result<SyncStatus, ClientError> {
-        self.post(
-            paths::SYNC_RESOLVE,
-            &SyncResolveRequest {
-                path: path.to_string(),
-                choice,
-            },
-        )
-        .await
-    }
-
-    /// 订阅事件流（SSE）。
-    pub async fn events(&self) -> Result<EventStream, ClientError> {
-        let resp = build_http(None)?
-            .get(format!("{}{}", self.base, paths::EVENTS))
-            .header(ADMIN_HEADER, &self.admin_key)
-            .header("accept", "text/event-stream")
-            .send()
-            .await
-            .map_err(|e| http_err(&e))?;
-        if !resp.status().is_success() {
-            return Err(ClientError::Api {
-                status: resp.status().as_u16(),
-                code: "events_failed".into(),
-                message: "无法订阅事件流".into(),
-            });
-        }
-        Ok(EventStream {
-            resp,
-            buf: Vec::new(),
-        })
-    }
-}
-
-/// SSE 事件流。
-#[derive(Debug)]
-pub struct EventStream {
-    resp: reqwest::Response,
-    buf: Vec<u8>,
-}
-
-impl EventStream {
-    /// 下一条事件；连接结束返回 `None`。
-    pub async fn next(&mut self) -> Option<Result<Event, ClientError>> {
-        loop {
-            if let Some(pos) = find_frame_end(&self.buf) {
-                let frame: Vec<u8> = self.buf.drain(..pos).collect();
-                // 吃掉分隔空行
-                while self.buf.first().is_some_and(|b| *b == b'\n' || *b == b'\r') {
-                    self.buf.remove(0);
-                }
-                if let Some(ev) = parse_frame(&frame) {
-                    return Some(ev);
-                }
-                continue;
-            }
-            match self.resp.chunk().await {
-                Ok(Some(chunk)) => self.buf.extend_from_slice(&chunk),
-                Ok(None) => return None,
-                Err(e) => return Some(Err(http_err(&e))),
-            }
-        }
-    }
-}
-
-fn find_frame_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(2)
-        .position(|w| w == b"\n\n")
-        .or_else(|| buf.windows(4).position(|w| w == b"\r\n\r\n"))
-}
-
-fn parse_frame(frame: &[u8]) -> Option<Result<Event, ClientError>> {
-    let text = String::from_utf8_lossy(frame);
-    let data: Vec<&str> = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("data:").map(str::trim_start))
-        .collect();
-    if data.is_empty() {
-        return None; // 注释 / keep-alive
-    }
-    Some(
-        serde_json::from_str::<Event>(&data.join("\n"))
-            .map_err(|e| ClientError::Decode(e.to_string())),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sse_frames() {
-        let f = b"event: config.changed\ndata: {\"event\":\"config.changed\",\"revision\":3,\"data\":{}}";
-        let ev = parse_frame(f).expect("frame").expect("event");
-        assert_eq!(ev.revision, 3);
-        assert!(parse_frame(b": keep-alive").is_none());
-        assert_eq!(find_frame_end(b"a\n\nb"), Some(1));
     }
 }

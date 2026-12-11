@@ -49,7 +49,11 @@ fn check(filter: impl Fn(&Violation) -> bool) -> Vec<String> {
 }
 
 /// `cargo tree --target <triple>`（resolver v2，与真实构建一致）。
-fn cargo_tree(triple: &str, packages: &[&str]) -> zenpie_deps_guard::tree::TreeGraph {
+fn cargo_tree(
+    triple: &str,
+    packages: &[&str],
+    no_default_features: bool,
+) -> zenpie_deps_guard::tree::TreeGraph {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = std::process::Command::new(cargo);
     cmd.arg("tree").arg("--manifest-path").arg(manifest());
@@ -58,6 +62,9 @@ fn cargo_tree(triple: &str, packages: &[&str]) -> zenpie_deps_guard::tree::TreeG
     } else {
         for p in packages {
             cmd.args(["-p", p]);
+        }
+        if no_default_features {
+            cmd.arg("--no-default-features");
         }
         cmd.args(["-e", "normal,build"]);
     }
@@ -75,9 +82,9 @@ fn cargo_tree(triple: &str, packages: &[&str]) -> zenpie_deps_guard::tree::TreeG
 fn workspace_builds_with_zero_c_dependencies() {
     let mut violations = Vec::new();
     for (triple, os) in PLATFORMS {
-        let core_host = cargo_tree(triple, zenpie_deps_guard::CORE_ZERO_C_ROOTS);
-        let gateway = cargo_tree(triple, zenpie_deps_guard::GATEWAY_ROOTS);
-        let workspace = cargo_tree(triple, &[]);
+        let core_host = cargo_tree(triple, zenpie_deps_guard::CORE_ZERO_C_ROOTS, false);
+        let headless_bin = cargo_tree(triple, &[zenpie_deps_guard::HEADLESS_BIN_ROOT], true);
+        let workspace = cargo_tree(triple, &[], false);
         for v in zenpie_deps_guard::tree::check_zero_c_scope(
             &core_host,
             os,
@@ -85,7 +92,7 @@ fn workspace_builds_with_zero_c_dependencies() {
         )
         .into_iter()
         .chain(zenpie_deps_guard::tree::check_zero_c_scope(
-            &gateway,
+            &headless_bin,
             os,
             zenpie_deps_guard::tree::TreeScope::GatewayBin,
         ))
@@ -106,7 +113,17 @@ fn workspace_builds_with_zero_c_dependencies() {
 
 #[test]
 fn workspace_respects_module_layering() {
-    let violations = check(|v| v.rule == "layering" || v.rule == "headless-daemon");
+    let mut violations = check(|v| v.rule == "layering" || v.rule == "headless-daemon");
+    for (triple, os) in PLATFORMS {
+        let headless_bin = cargo_tree(triple, &[zenpie_deps_guard::HEADLESS_BIN_ROOT], true);
+        for v in zenpie_deps_guard::tree::check_headless(
+            &headless_bin,
+            os,
+            "zenpie --no-default-features",
+        ) {
+            violations.push(format!("[{os}][{}] {}", v.rule, v.detail));
+        }
+    }
     assert!(
         violations.is_empty(),
         "工作区违反 §8 分层约束：\n{}",
@@ -129,13 +146,73 @@ fn workspace_contains_the_expected_crates() {
         "zenpie-x",
         "zenpie-host",
         "zenpie-core",
-        "zenpied",
+        "zenpie-gateway",
         "zenpie-agent",
-        "desktop",
+        "zenpie-desktop",
+        "zenpie",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
             "§8 布局缺少 crate `{expected}`，当前成员：{names:?}"
         );
     }
+    for removed in ["zenpied", "desktop"] {
+        assert!(
+            !names.iter().any(|n| n == removed),
+            "旧拆仓 crate `{removed}` 不应再存在，当前成员：{names:?}"
+        );
+    }
+}
+
+#[test]
+fn workspace_enforces_hygiene_and_file_size_redlines() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo_root)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .output()
+        .expect("无法运行 git ls-files");
+    assert!(
+        out.status.success(),
+        "git ls-files 失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let tracked: Vec<&str> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| std::str::from_utf8(s).expect("git ls-files 路径必须是有效 UTF-8"))
+        .collect();
+    assert!(
+        tracked.len() >= 100,
+        "git ls-files 返回文件数异常偏少（{}），疑似未在仓库根运行",
+        tracked.len()
+    );
+
+    let mut violations = Vec::new();
+    for rel in tracked {
+        let full = repo_root.join(rel);
+        let Ok(bytes) = std::fs::read(&full) else {
+            // Unstaged deletions in a dirty worktree are skipped; existing tracked files are checked.
+            continue;
+        };
+        for v in zenpie_deps_guard::hygiene::check_tracked_file(rel, &bytes) {
+            violations.push(format!("[{}] {}", v.rule, v.detail));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "仓库违反代码红线（0 mod.rs / 单文件 <= {} 行 / 0 allow 属性）：\n{}",
+        zenpie_deps_guard::hygiene::MAX_TRACKED_FILE_LINES,
+        violations.join("\n")
+    );
 }

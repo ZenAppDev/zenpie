@@ -2,7 +2,7 @@
 // sync-icons.mjs：零手绘三层图标体系的 Tier 1A + Tier 1B 同步脚本。
 //
 // 从锁定版本的 npm 包拉取白名单品牌 SVG，归一化为单色 `currentColor`（24×24，显式 viewBox），
-// 写入 `crates/desktop/assets/icons/` 并同步许可文本，同时清理不在白名单中的手绘 SVG。
+// 写入 `crates/zenpie-desktop/assets/icons/` 并同步许可文本，同时清理不在白名单中的手绘 SVG。
 //
 // 用法：
 //   node scripts/sync-icons.mjs           拉取并同步全部白名单品牌 SVG 与许可文本
@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
-const ICONS_DIR = join(REPO_ROOT, "crates/desktop/assets/icons");
+const ICONS_DIR = join(REPO_ROOT, "crates/zenpie-desktop/assets/icons");
 
 // 锁定上游精确版本，保证同步结果可复现
 const LOBEHUB_VERSION = "1.107.0";

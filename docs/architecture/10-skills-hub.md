@@ -16,7 +16,7 @@
 | 纯 Rust `skills.sh` / GitHub Monorepo 发现、commit SHA 锁定、限流解压与静态风险扫描 | [skills_discovery.rs](../../crates/zenpie-agent/src/skills_discovery.rs) |
 | `~/.zenpie/data/skills/`（远端 `<id>/` 与本地 `local/<id>/`）、POSIX 相对路径与 `skills-lock.json` 原子入库 | [skills_library.rs](../../crates/zenpie-agent/src/skills_library.rs) |
 | 拷贝模式 `SyncSkill`、`.zenpie-managed.json` 漂移检测与快照回滚 | [sync.rs](../../crates/zenpie-agent/src/sync.rs)、[sync_executor.rs](../../crates/zenpie-agent/tests/sync_executor.rs) |
-| 桌面端无头目录服务与端到端同步测试 | [hub.rs](../../crates/desktop/src/hub.rs)、[inproc_agent.rs](../../tests/e2e/tests/inproc_agent.rs)、[desktop_agent_sync.rs](../../tests/e2e/tests/desktop_agent_sync.rs) |
+| 桌面端无头目录服务与端到端同步测试 | [hub.rs](../../crates/zenpie-desktop/src/hub.rs)、[inproc_agent.rs](../../tests/e2e/tests/inproc_agent.rs)、[desktop_agent_sync.rs](../../tests/e2e/tests/desktop_agent_sync.rs) |
 
 ---
 

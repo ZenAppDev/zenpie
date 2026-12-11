@@ -112,6 +112,7 @@ fn parses_local_agent_example() {
 
 #[test]
 fn slot_cardinality_is_a_host_rule() {
+    assert_eq!(Slot::ALL.len(), 9);
     for exclusive in [Slot::Router, Slot::Mcp, Slot::Skills, Slot::Protocol] {
         assert_eq!(exclusive.cardinality(), Cardinality::Exclusive);
     }
@@ -120,9 +121,73 @@ fn slot_cardinality_is_a_host_rule() {
         Slot::Agent,
         Slot::Middleware,
         Slot::Observer,
+        Slot::Tools,
     ] {
         assert_eq!(multi.cardinality(), Cardinality::Multi);
     }
+    assert_eq!(Slot::Tools.as_str(), "tools");
+    assert_eq!(Slot::parse("tools"), Some(Slot::Tools));
+}
+
+#[test]
+fn plugin_kind_as_str_matches_kebab_case_serde() {
+    for (kind, expected) in [
+        (PluginKind::Declarative, "declarative"),
+        (PluginKind::Wasm, "wasm"),
+        (PluginKind::RustDylib, "rust-dylib"),
+    ] {
+        assert_eq!(kind.as_str(), expected);
+        let serialized = serde_json::to_value(kind).expect("serialize kind");
+        assert_eq!(serialized, serde_json::Value::String(expected.to_string()));
+    }
+}
+
+#[test]
+fn parses_and_validates_tools_slot_manifest() {
+    let tools_manifest = r#"
+schema_version = 1
+id = "tool-cleaner"
+name = "Cache & Plugin Cleaner"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "清理残留插件缓存与孤儿快照的维护工具"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+
+[capabilities]
+storage = true
+"#;
+    let m = parse_ok(tools_manifest);
+    assert_eq!(m.primary_slot(), Some(Slot::Tools));
+    assert_eq!(m.modules[0].cardinality, Cardinality::Multi);
+
+    let bad_exclusive =
+        tools_manifest.replace(r#"cardinality = "multi""#, r#"cardinality = "exclusive""#);
+    let err = Manifest::parse(&bad_exclusive)
+        .expect("parse")
+        .validate(&HostPolicy::default())
+        .expect_err("tools 伪报为 exclusive 必须拒绝");
+    assert!(matches!(err, ManifestError::CardinalityMismatch { .. }));
+
+    let bad_nav = tools_manifest.replace(
+        "nav_slot = \"none\"",
+        "nav_slot = \"capability\"\nlayout = \"dashboard\"",
+    );
+    let err_nav = Manifest::parse(&bad_nav)
+        .expect("parse")
+        .validate(&HostPolicy::default())
+        .expect_err("tools 多例槽位不得进入能力中心侧栏");
+    assert!(matches!(err_nav, ManifestError::InvalidNavSlot { .. }));
 }
 
 #[test]
@@ -141,6 +206,7 @@ fn local_slots_do_not_run_in_gateway() {
     assert!(Slot::Provider.runs_in_gateway());
     assert!(Slot::Mcp.runs_in_gateway());
     assert!(Slot::Protocol.runs_in_gateway());
+    assert!(Slot::Tools.runs_in_gateway());
 }
 
 // ---------- 版本兼容 ----------
@@ -541,4 +607,62 @@ fn combined_hash_is_deterministic_across_scans() {
     let second = read(&dir);
     assert_eq!(first, second);
     assert_eq!(first.len(), 64, "SHA-256 十六进制应为 64 字符");
+}
+
+#[test]
+fn accepts_valid_replaces_and_rejects_self_or_invalid_id() {
+    let valid = format!("replaces = [\"legacy-mcp\"]\n{MCP_HUB}");
+    let m = parse_ok(&valid);
+    assert_eq!(m.replaces, vec!["legacy-mcp".to_string()]);
+
+    let self_rep = format!("replaces = [\"mcp-hub\"]\n{MCP_HUB}");
+    let m_self = Manifest::parse(&self_rep).expect("parse");
+    assert!(matches!(
+        m_self.validate(&HostPolicy::default()).expect_err("self replace"),
+        ManifestError::InvalidField { field, .. } if field == "replaces"
+    ));
+
+    let bad_rep = format!("replaces = [\"BAD_ID\"]\n{MCP_HUB}");
+    let m_bad = Manifest::parse(&bad_rep).expect("parse");
+    assert!(matches!(
+        m_bad.validate(&HostPolicy::default()).expect_err("bad replace id"),
+        ManifestError::InvalidField { field, .. } if field == "replaces"
+    ));
+}
+
+#[test]
+fn zenpie_skills_virtual_root_is_restricted_to_skills_slot() {
+    let skills_manifest = r#"
+schema_version = 1
+id = "skills-hub"
+name = "Skills Hub"
+version = "1.1.0"
+abi_version = "1.0"
+decl_version = "1.0"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Skills hub with read-only lazy skill store access"
+
+[[modules]]
+slot = "skills"
+name = "default"
+cardinality = "exclusive"
+
+[capabilities]
+agent_paths = ["$ZENPIE_SKILLS/**"]
+"#;
+    parse_ok(skills_manifest);
+
+    // agent 槽位不得声明 $ZENPIE_SKILLS/
+    let agent_with_skills_root = AGENT_CODEX.replace(
+        r#"agent_paths = ["$HOME/.codex/**"]"#,
+        r#"agent_paths = ["$HOME/.codex/**", "$ZENPIE_SKILLS/**"]"#,
+    );
+    let m = Manifest::parse(&agent_with_skills_root).expect("parse");
+    assert!(matches!(
+        m.validate(&HostPolicy::default())
+            .expect_err("agent cannot claim $ZENPIE_SKILLS"),
+        ManifestError::CapabilityNotAllowedForSlot { .. }
+    ));
 }

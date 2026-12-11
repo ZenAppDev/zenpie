@@ -1,4 +1,4 @@
-//! Core Wasm ABI 常量表（[`docs/specs/core-wasm-abi.md`](../../../docs/specs/core-wasm-abi.md)）。
+//! Core Wasm ABI 常量表（[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) §4）。
 //!
 //! 规范 §8 第 2 条：「由 WIT 机械推导每个函数的 Core 名称与签名，生成常量表，
 //! 宿主链接器与 SDK 宏都只读这张表」。这里就是那张表：
@@ -34,7 +34,7 @@ pub const HOST_MODULE: &str = "zenpie:plugin/host@1.1.0";
 /// 本地只读探测导入模块：`zenpie:plugin/host-local-probe@1.1.0`（仅 `local-base` 系列 world）。
 pub const LOCAL_PROBE_MODULE: &str = "zenpie:plugin/host-local-probe@1.1.0";
 
-/// 宿主兼容的一个 ABI 版本：同一张函数表在 Core 层的全部命名（core-wasm-abi.md §8 第 4 条）。
+/// 宿主兼容的一个 ABI 版本：同一张函数表在 Core 层的全部命名（`03-plugin-abi.md` §8.1）。
 ///
 /// 同主版本下的 `1.x` 次版本复用同一套基础函数表与 JSON 编码，仅模块名与导出名里的版本号不同，
 /// 因此宿主把同一套导入实现按代别名挂载即可兼容同主版本下的多个次版本。

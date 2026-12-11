@@ -13,13 +13,22 @@ use crate::{Cardinality, ManifestError, Slot};
 pub enum PluginKind {
     /// 纯声明包（无代码）。
     Declarative,
-    /// WebAssembly 组件（`wasm32-wasip2`）。
+    /// Core WebAssembly 插件（`wasm32-unknown-unknown` + `wasmi`）。
     Wasm,
     /// 纯 Rust 稳定 ABI 动态库。
     RustDylib,
 }
 
 impl PluginKind {
+    /// 线上形态的固定 `kebab-case` 字符串（与 `#[serde(rename_all = "kebab-case")]` 完全一致）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PluginKind::Declarative => "declarative",
+            PluginKind::Wasm => "wasm",
+            PluginKind::RustDylib => "rust-dylib",
+        }
+    }
+
     /// 该形态对应的产物文件名；`declarative` 没有单一产物。
     pub const fn entry_name(self) -> Option<&'static str> {
         match self {
@@ -160,6 +169,9 @@ pub struct Manifest {
     /// 最低宿主版本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_host_version: Option<String>,
+    /// 该插件改名取代的旧插件 ID 列表（供 `registry.json` 与宿主提示迁移）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
     /// 模块声明，至少 1 项。
     #[serde(default = "Vec::new")]
     pub modules: Vec<ModuleDecl>,
@@ -244,6 +256,14 @@ impl Manifest {
                 actual: self.id.clone(),
                 reason: "只允许小写字母、数字与连字符，且以字母或数字开头".to_string(),
             });
+        }
+        for old_id in &self.replaces {
+            if !valid_id(old_id) || old_id == &self.id {
+                return Err(ManifestError::InvalidField {
+                    field: "replaces".to_string(),
+                    reason: format!("无效的替代目标插件 id `{old_id}`"),
+                });
+            }
         }
         if self.name.is_empty() || self.name.chars().count() > 64 {
             return Err(ManifestError::InvalidField {
@@ -356,10 +376,21 @@ impl Manifest {
             }
         }
 
+        let has_skills_slot = slots.contains(&Slot::Skills);
         for path in &self.capabilities.agent_paths {
-            let known = ["$HOME/", "~/", "$CONFIG_DIR/", "$WORKSPACE/"];
-            if !known.iter().any(|k| path.starts_with(k)) {
-                return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+            if path.starts_with("$ZENPIE_SKILLS/") {
+                if !has_skills_slot {
+                    return Err(ManifestError::CapabilityNotAllowedForSlot {
+                        capability: "agent_paths($ZENPIE_SKILLS/)".to_string(),
+                        slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
+                        allowed: vec![Slot::Skills.as_str().to_string()],
+                    });
+                }
+            } else {
+                let known = ["$HOME/", "~/", "$CONFIG_DIR/", "$WORKSPACE/"];
+                if !known.iter().any(|k| path.starts_with(k)) {
+                    return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+                }
             }
             if path.contains("..") {
                 return Err(ManifestError::InvalidAgentPath { path: path.clone() });

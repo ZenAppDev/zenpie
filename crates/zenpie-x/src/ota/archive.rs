@@ -1,19 +1,18 @@
 //! OTA 归档校验与安全解压（04-cicd-ota.md §5.3）。
 //!
-//! 全部纯 Rust（`sha2` + `tar`/`flate2` + `zip`）；拒绝路径穿越、符号链接、硬链接、
+//! 全部纯 Rust（`graviola` + `tar`/`flate2` + `zip`）；拒绝路径穿越、符号链接、硬链接、
 //! 盘符注入、非白名单可执行文件，并按实际写入字节数拦截压缩炸弹。
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use crate::archive::{
-    ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, copy_limited_with_sha256,
-    extract_tar_gz_with, validate_dir_path, validate_relative_path,
+    ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, extract_tar_gz_with,
 };
+#[cfg(any(windows, test))]
+use crate::archive::{copy_limited_with_sha256, validate_dir_path, validate_relative_path};
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError};
 
@@ -23,7 +22,7 @@ pub(crate) const HASH_CHUNK_BYTES: usize = STREAM_CHUNK_BYTES;
 /// 单个解压出的目标二进制文件及其 SHA-256。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedBinary {
-    /// 逻辑二进制名（如 `zenpie-desktop`、`zenpied.exe`）。
+    /// 逻辑二进制名（如 `zenpie`、`zenpie.exe`）。
     pub name: String,
     /// 解压落盘路径（临时目录内）。
     pub path: PathBuf,
@@ -35,25 +34,7 @@ pub struct ExtractedBinary {
 
 /// 流式计算文件 SHA-256（64 KiB 分块，零整包内存驻留）。
 pub fn sha256_file(path: &Path) -> Result<String, OtaError> {
-    let file = File::open(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
-    let mut reader = BufReader::with_capacity(HASH_CHUNK_BYTES, file);
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; HASH_CHUNK_BYTES];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-/// 将 32 字节摘要转为 64 位小写十六进制字符串。
-pub(crate) fn hex_lower(bytes: &[u8]) -> String {
-    crate::archive::hex_lower(bytes)
+    crate::crypto::sha256_file(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))
 }
 
 /// 解析 `.sha256` sidecar（格式：`<64位十六进制>  <filename>` 或纯 64 位十六进制）。
@@ -117,6 +98,7 @@ fn map_archive_error(err: ArchiveError) -> OtaError {
 }
 
 /// 校验归档条目路径安全，并返回末级文件名（用于白名单匹配）。
+#[cfg(any(windows, test))]
 fn validate_entry_path(raw: &str) -> Result<String, OtaError> {
     let rel = validate_relative_path(raw).map_err(map_archive_error)?;
     rel.file_name()
@@ -140,12 +122,21 @@ pub fn extract_verified_binaries(
         .map_err(|e| OtaError::Io(format!("{}: {e}", dest_dir.display())))?;
 
     let mut extracted = if is_zip {
-        extract_zip(archive_path, &expected_set, dest_dir, max_binary_bytes)?
+        #[cfg(any(windows, test))]
+        {
+            extract_zip(archive_path, &expected_set, dest_dir, max_binary_bytes)?
+        }
+        #[cfg(not(any(windows, test)))]
+        {
+            return Err(OtaError::UnsafeArchive(
+                "当前平台仅支持 .tar.gz 更新归档".into(),
+            ));
+        }
     } else {
         extract_tar_gz(archive_path, &expected_set, dest_dir, max_binary_bytes)?
     };
 
-    // 确认白名单内的全部目标二进制均已找到（桌面套件必须同时含 zenpie-desktop 与 zenpied）
+    // 确认白名单内的目标二进制已找到（单二进制 `zenpie`）
     let found_names: BTreeSet<&str> = extracted.iter().map(|e| e.name.as_str()).collect();
     for want in &expected {
         if !found_names.contains(want.as_str()) {
@@ -221,6 +212,7 @@ fn extract_tar_gz(
         .collect()
 }
 
+#[cfg(any(windows, test))]
 fn extract_zip(
     archive_path: &Path,
     expected: &BTreeSet<&str>,
@@ -270,16 +262,4 @@ fn extract_zip(
         });
     }
     Ok(out)
-}
-
-/// 辅助：检查读取并哈希内存字节（仅用于内部校验与测试）。
-#[allow(dead_code)]
-pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
-    hex_lower(&Sha256::digest(bytes))
-}
-
-/// 把 `io::Error` 映射为 `OtaError::Io`。
-#[allow(dead_code)]
-pub(crate) fn map_io(path: &Path, e: io::Error) -> OtaError {
-    OtaError::Io(format!("{}: {e}", path.display()))
 }

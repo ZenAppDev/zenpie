@@ -280,10 +280,14 @@ pub fn validate_module(
         }
     }
     let wants_ui = manifest.ui.is_some() || manifest.decl_version.is_some();
+    let mut ui_validated = false;
     for (_, world) in &required {
         for iface in world.exports {
-            if iface.name == core::UI_DECL.name && !wants_ui {
-                continue;
+            if iface.name == core::UI_DECL.name {
+                if !wants_ui {
+                    continue;
+                }
+                ui_validated = true;
             }
             for f in iface.functions {
                 let name = generation.export_name(iface.name, f);
@@ -292,6 +296,15 @@ pub fn validate_module(
                 if !func_matches(&ty, SIG_JSON) {
                     return Err(LoadError::AbiExportSignature(name));
                 }
+            }
+        }
+    }
+    if wants_ui && !ui_validated {
+        for f in core::UI_DECL.functions {
+            let name = generation.export_name(core::UI_DECL.name, f);
+            let ty = export_ty(&name).ok_or_else(|| LoadError::AbiExportMissing(name.clone()))?;
+            if !func_matches(&ty, SIG_JSON) {
+                return Err(LoadError::AbiExportSignature(name));
             }
         }
     }

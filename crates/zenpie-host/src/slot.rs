@@ -1,4 +1,4 @@
-//! 8 类槽位与基数约束（01-architecture.md §1.1、14-protocol-translation.md）。
+//! 9 类槽位与基数约束（01-architecture.md §1.1、14-protocol-translation.md）。
 //!
 //! 联网搜索不单设槽位：`web_search` / `fetch` 反射为 MCP 工具，由独占 `mcp` 槽位统一承载（07-websearch.md）。
 
@@ -25,11 +25,13 @@ pub enum Slot {
     Middleware,
     /// 只读账本与指标（可多例）。
     Observer,
+    /// 独立工具插件（清理、迁移与维护等，可多例，与 MCP 无关）。
+    Tools,
 }
 
 impl Slot {
-    /// 全部 8 类槽位。
-    pub const ALL: [Slot; 8] = [
+    /// 全部 9 类槽位。
+    pub const ALL: [Slot; 9] = [
         Slot::Router,
         Slot::Mcp,
         Slot::Skills,
@@ -38,6 +40,7 @@ impl Slot {
         Slot::Agent,
         Slot::Middleware,
         Slot::Observer,
+        Slot::Tools,
     ];
 
     /// 从线上形态的字符串解析（总线的 `bus-invoke(slot: string, ..)` 用）。
@@ -52,7 +55,9 @@ impl Slot {
     pub const fn cardinality(self) -> Cardinality {
         match self {
             Slot::Router | Slot::Mcp | Slot::Skills | Slot::Protocol => Cardinality::Exclusive,
-            Slot::Provider | Slot::Agent | Slot::Middleware | Slot::Observer => Cardinality::Multi,
+            Slot::Provider | Slot::Agent | Slot::Middleware | Slot::Observer | Slot::Tools => {
+                Cardinality::Multi
+            }
         }
     }
 
@@ -75,6 +80,7 @@ impl Slot {
             Slot::Agent => "agent",
             Slot::Middleware => "middleware",
             Slot::Observer => "observer",
+            Slot::Tools => "tools",
         }
     }
 }

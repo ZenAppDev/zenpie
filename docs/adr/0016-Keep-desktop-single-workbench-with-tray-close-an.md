@@ -1,5 +1,5 @@
 ---
-sources: [DESIGN.md, "crates/desktop/src/**"]
+sources: [DESIGN.md, "crates/zenpie-desktop/src/**"]
 recheck-when: "desktop needs multi-server fleet ops without local agents, or OS daemon lifecycle rules change"
 created: 2026-12-10
 ---

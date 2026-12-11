@@ -5,25 +5,25 @@
 
 ## 1. 职责边界与已落地实现
 
-- **内置开箱可用 + 独占 `mcp` 槽位覆写（D2 / D5 / [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：`zenpied` 内置纯 Rust MCP 与联网搜索中枢（[mcp_hub.rs](../../crates/zenpied/src/gateway/mcp_hub.rs)），零外部插件即可对外提供 `/mcp`、`zenpied mcp` stdio 桥接及内置 5 种搜索/抓取源（`anysearch`/`tavily`/`exa`/`brave`/`searxng` + SSRF 防护），并经直接管理端点 `GET/PUT /api/v1/mcp/config`、`GET/PUT /api/v1/mcp/search` 读写（替代历史 `ui-decl#invoke-action` 绕路）。显式安装激活外部 `Slot::Mcp` 插件时由外部插件优先接管；关闭内置 MCP 时 `Status.mcp_enabled = false`，桌面端同步隐藏对应导航与快捷入口。
+- **内置开箱可用 + 独占 `mcp` 槽位覆写（D2 / D5 / [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：`zenpied` 内置纯 Rust MCP 与联网搜索中枢（[mcp_hub.rs](../../crates/zenpie-gateway/src/gateway/mcp_servers.rs)），零外部插件即可对外提供 `/mcp`、`zenpied mcp` stdio 桥接及内置 5 种搜索/抓取源（`anysearch`/`tavily`/`exa`/`brave`/`searxng` + SSRF 防护），并经直接管理端点 `GET/PUT /api/v1/mcp/config`、`GET/PUT /api/v1/mcp/search` 读写（替代历史 `ui-decl#invoke-action` 绕路）。显式安装激活外部 `Slot::Mcp` 插件时由外部插件优先接管；关闭内置 MCP 时 `Status.mcp_enabled = false`，桌面端同步隐藏对应导航与快捷入口。
 - **只读索引、零静默执行**：外部目录只拉取元数据，不自动安装或运行任何 MCP 服务，也不下载 Node.js、Python、`uv` 或 Docker。
 - **全 GUI 闭环与服务端强隔离**：日常增删改查与三维分配在桌面端原生完成（零手调 API 空状态，界面交互由 [DESIGN.md](../../DESIGN.md) 统一定义）；新条目不自动放宽受限 Agent 白名单，权限裁剪由 `zenpied` 强制执行。
 - **目录收拢**：配置、凭据密文与黄页缓存默认位于 `~/.zenpie/config/mcp-registries.toml`、`~/.zenpie/data/` 与 `~/.zenpie/cache/mcp-registries/`（支持 `ZENPIE_HOME` 覆写）。
 
 | 已落地能力 | 源码真源 |
 | --- | --- |
-| 内置纯 Rust MCP Hub、5 种内置搜索/抓取源与 `/api/v1/mcp/config` / `search` 端点 | [mcp_hub.rs](../../crates/zenpied/src/gateway/mcp_hub.rs)、[admin.rs](../../crates/zenpied/src/gateway/admin.rs) |
-| Streamable HTTP CRUD、`KeyPool` 加密、`409 Conflict` 去重与探活 | [mcp_servers.rs](../../crates/zenpied/src/gateway/mcp_servers.rs) |
-| Official MCP Registry 检索、预览与确认（`stdio` 当前标为不可用） | [mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs)、[mcp_registry.rs (api)](../../crates/zenpie-api/src/mcp_registry.rs) |
-| 桌面端无头目录服务与三维矩阵控制器 | [hub.rs](../../crates/desktop/src/hub.rs)、[matrix.rs](../../crates/desktop/src/matrix.rs) |
-| `/mcp`、`zenpie_find_tools` / `zenpie_call_tool`、`web_search`/`fetch` 与 Peer MCP | [inference.rs](../../crates/zenpied/src/gateway/inference.rs) |
+| 内置纯 Rust MCP Hub、5 种内置搜索/抓取源与 `/api/v1/mcp/config` / `search` 端点 | [mcp_hub.rs](../../crates/zenpie-gateway/src/gateway/mcp_servers.rs)、[admin.rs](../../crates/zenpie-gateway/src/gateway/admin.rs) |
+| Streamable HTTP CRUD、`KeyPool` 加密、`409 Conflict` 去重与探活 | [mcp_servers.rs](../../crates/zenpie-gateway/src/gateway/mcp_servers.rs) |
+| Official MCP Registry 检索、预览与确认（`stdio` 当前标为不可用） | [mcp_registry.rs](../../crates/zenpie-gateway/src/gateway/mcp_registry.rs)、[mcp_registry.rs (api)](../../crates/zenpie-api/src/mcp_registry.rs) |
+| 桌面端无头目录服务与三维矩阵控制器 | [hub.rs](../../crates/zenpie-desktop/src/hub.rs)、[matrix.rs](../../crates/zenpie-desktop/src/matrix.rs) |
+| `/mcp`、`zenpie_find_tools` / `zenpie_call_tool`、`web_search`/`fetch` 与 Peer MCP | [inference.rs](../../crates/zenpie-gateway/src/gateway/inference.rs) |
 | 社区 Wasm MCP 插件发现与安装审核 | [03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs) |
 
 ---
 
 ## 2. 待落地契约一：本机 `stdio` MCP 子进程池
 
-当前 [mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs) 将 `stdio` 标为不可用，[process.rs](../../crates/zenpie-x/src/process.rs) 仅设置了 Windows `CREATE_NO_WINDOW`。落地时必须遵守：
+当前 [mcp_registry.rs](../../crates/zenpie-gateway/src/gateway/mcp_registry.rs) 将 `stdio` 标为不可用，[process.rs](../../crates/zenpie-x/src/process.rs) 仅设置了 Windows `CREATE_NO_WINDOW`。落地时必须遵守：
 
 1. **禁止 Shell 拼接**：只接受结构化 `(program, args[])` 直接 `exec`，严禁经 `sh -c` 或 `cmd /c` 执行。
 2. **只读运行时预检**：添加前只读检查 `PATH` 是否存在 `npx`、`uvx`、`docker` 等程序；缺失时提示用户自行安装或改用远程端点，不在后台下载。

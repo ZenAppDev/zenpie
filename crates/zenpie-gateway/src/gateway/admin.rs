@@ -1,0 +1,370 @@
+//! 管理面（`127.0.0.1:3626`）：`X-Zenpie-Admin-Key` 常量时间哈希鉴权（§6）。
+
+mod config_routes;
+mod keys;
+mod providers;
+#[cfg(test)]
+mod tests;
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use zenpie_api::{ADMIN_HEADER, ApiError, ConfirmRequest, Status, paths};
+use zenpie_core::crypto::verify_secret;
+use zenpie_core::router::RouterConfig;
+use zenpie_host::bus::CallContext;
+use zenpie_host::wasm::{CallError, unwrap_result};
+
+use self::config_routes::{
+    add_zone_profile, clear_cache, flush_observer, get_grants, get_model_policy, get_network,
+    get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
+    list_zone_profiles, logs, put_grants, put_model_policy, put_network, put_pipeline,
+    put_protocol, put_router, put_web_search_policy, remove_zone_profile, requests, storage_stats,
+    tail_log_file, test_network, update_zone_profile,
+};
+pub(crate) use self::config_routes::{api_web_search_mode, router_status};
+pub(crate) use self::keys::{
+    ApiKeySpec, create_admin_key, create_api_key, delete_admin_key, delete_api_key,
+    pool_key_statuses,
+};
+use self::keys::{
+    add_admin_key, add_api_key, add_pool_key, authorize, finish, keypools, list_admin_keys,
+    list_api_keys, remove_admin_key, remove_api_key, remove_pool_key, set_strategy,
+    update_pool_key,
+};
+use self::providers::{list_providers, providers_quota};
+pub(crate) use self::providers::{parse_provider_descriptors, redact_quota_message};
+use super::{GatewayError, Shared, discovery};
+
+/// 管理面错误响应。
+#[derive(Debug)]
+pub(crate) struct AdminError(StatusCode, String, String);
+
+impl AdminError {
+    pub(crate) fn new(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
+        Self(status, code.to_string(), msg.into())
+    }
+}
+
+impl IntoResponse for AdminError {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            Json(ApiError {
+                code: self.1,
+                message: self.2,
+            }),
+        )
+            .into_response()
+    }
+}
+
+impl From<GatewayError> for AdminError {
+    fn from(e: GatewayError) -> Self {
+        match &e {
+            GatewayError::NotFound(_) => {
+                Self::new(StatusCode::NOT_FOUND, "not_found", e.to_string())
+            }
+            GatewayError::Invalid(_) => {
+                Self::new(StatusCode::BAD_REQUEST, "invalid_input", e.to_string())
+            }
+            _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
+        }
+    }
+}
+
+pub(crate) type AdminResult<T> = Result<Json<T>, AdminError>;
+
+async fn admin_root() -> Json<Value> {
+    Json(json!({
+        "service": "zenpied",
+        "surface": "admin",
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "healthz": paths::HEALTHZ,
+        "api_prefix": "/api/v1",
+        "auth_header": ADMIN_HEADER,
+    }))
+}
+
+pub(crate) fn router(shared: Arc<Shared>) -> Router {
+    let api = Router::new()
+        .route(paths::STATUS, get(status))
+        .route(paths::EVENTS, get(events))
+        .route(paths::PLUGINS, get(plugins))
+        .route("/api/v1/plugins/{id}/confirm", post(confirm))
+        .route("/api/v1/plugins/{id}/enable", post(enable))
+        .route("/api/v1/plugins/{id}/disable", post(disable))
+        .route("/api/v1/plugins/{id}/reload", post(reload))
+        .route("/api/v1/plugins/{id}/ui/{method}", post(ui_call))
+        .route(
+            "/api/v1/plugins/{id}/settings/{module}",
+            get(get_settings).put(put_settings),
+        )
+        .route(
+            "/api/v1/plugins/{id}/granted-hosts",
+            get(get_grants).put(put_grants),
+        )
+        .route(paths::ADMIN_KEYS, get(list_admin_keys).post(add_admin_key))
+        .route("/api/v1/admin-keys/{id}", delete(remove_admin_key))
+        .route(paths::API_KEYS, get(list_api_keys).post(add_api_key))
+        .route("/api/v1/api-keys/{id}", delete(remove_api_key))
+        .route(paths::KEYPOOLS, get(keypools))
+        .route("/api/v1/keypools/{plugin}/{pool}/keys", post(add_pool_key))
+        .route(
+            "/api/v1/keypools/{plugin}/{pool}/keys/{key}",
+            put(update_pool_key).delete(remove_pool_key),
+        )
+        .route(
+            "/api/v1/keypools/{plugin}/{pool}/strategy",
+            put(set_strategy),
+        )
+        .route(paths::PROVIDERS, get(list_providers))
+        .route(paths::PROVIDERS_QUOTA, get(providers_quota))
+        .route(
+            "/api/v1/providers/{plugin}/{provider}/authorize",
+            post(authorize),
+        )
+        .route("/api/v1/providers/{plugin}/{provider}/finish", post(finish))
+        .route(paths::SHUTDOWN, post(shutdown))
+        .route(paths::LOGS, get(logs))
+        .route(paths::LOGS_FILES, get(list_log_files))
+        .route(paths::LOGS_TAIL, get(tail_log_file))
+        .route(
+            paths::MODELS_POLICY,
+            get(get_model_policy).put(put_model_policy),
+        )
+        .route(paths::NETWORK, get(get_network).put(put_network))
+        .route(paths::NETWORK_TEST, post(test_network))
+        .route(paths::STORAGE, get(storage_stats))
+        .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
+        .route(paths::REQUESTS, get(requests))
+        .route(paths::ROUTER_STATUS, get(router_status))
+        .route(
+            paths::ZONE_PROFILES,
+            get(list_zone_profiles).post(add_zone_profile),
+        )
+        .route(
+            "/api/v1/zone-profiles/{id}",
+            put(update_zone_profile).delete(remove_zone_profile),
+        )
+        .route(paths::PIPELINE, get(get_pipeline).put(put_pipeline))
+        .route(paths::PROTOCOL, get(get_protocol).put(put_protocol))
+        .route(paths::ROUTER, get(get_router).put(put_router))
+        .route(
+            paths::WEB_SEARCH_POLICY,
+            get(get_web_search_policy).put(put_web_search_policy),
+        )
+        .route("/api/v1/observers/{id}/flush", post(flush_observer))
+        .merge(discovery::admin_routes())
+        .merge(super::federation::admin_routes())
+        .merge(super::sync::admin_routes())
+        .merge(super::mcp_registry::routes())
+        .merge(super::mcp_servers::routes())
+        .merge(super::provider_models::admin_routes())
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&shared),
+            require_admin,
+        ));
+    Router::new()
+        .route("/", get(admin_root))
+        .route(paths::HEALTHZ, get(|| async { Json(json!({"ok": true})) }))
+        .merge(api)
+        .with_state(shared)
+}
+
+async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Next) -> Response {
+    let presented = req
+        .headers()
+        .get(ADMIN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let ok = presented.is_some_and(|k| {
+        shared
+            .config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admin_keys
+            .iter()
+            .any(|r| verify_secret(&k, &r.sha256))
+    });
+    if ok {
+        next.run(req).await
+    } else {
+        AdminError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "缺少管理密钥或密钥无效",
+        )
+        .into_response()
+    }
+}
+
+async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
+    let cfg = s.config();
+    Json(Status {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        instance_id: s.instance_id().to_string(),
+        zone: zenpie_api::NetworkZone::parse_lossy(&cfg.zone),
+        federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
+        inference_addr: super::lock(&s.inference_addr).clone(),
+        admin_addr: super::lock(&s.admin_addr).clone(),
+        uptime_secs: s.started.elapsed().as_secs(),
+        safe_mode: s.safe_mode,
+        revision: s.revision(),
+        mcp_enabled: s.mcp_enabled(),
+        skills_enabled: false,
+        web_search_mode: api_web_search_mode(cfg.web_search_mode),
+    })
+}
+
+async fn events(
+    State(s): State<Arc<Shared>>,
+) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>> {
+    let rx = s.events.subscribe();
+    let hello = zenpie_api::Event {
+        event: "hello".into(),
+        revision: s.revision(),
+        data: Value::Null,
+    };
+    let stop = s.shutdown.subscribe();
+    // 停机时结束事件流，否则长连接会让优雅停机一直等下去
+    let stream = futures_util::stream::unfold(
+        (Some(hello), rx, stop),
+        |(first, mut rx, mut stop)| async move {
+            let ev = match first {
+                Some(ev) => ev,
+                None => tokio::select! {
+                    _ = stop.wait_for(|v| *v) => return None,
+                    received = rx.recv() => match received {
+                        Ok(ev) => ev,
+                        // 落后太多：告诉客户端整体刷新
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            zenpie_api::Event { event: "resync".into(), revision: 0, data: Value::Null }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    },
+                },
+            };
+            let data = serde_json::to_string(&ev).unwrap_or_default();
+            Some((
+                Ok(SseEvent::default().event(ev.event).data(data)),
+                (None, rx, stop),
+            ))
+        },
+    );
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+async fn plugins(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::PluginInfo>> {
+    Json(s.plugin_infos())
+}
+
+async fn confirm(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+    Json(req): Json<ConfirmRequest>,
+) -> AdminResult<Value> {
+    s.confirm_plugin(&id, &req.expected_sha256).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn enable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
+    s.set_enabled(&id, true).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn disable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
+    s.set_enabled(&id, false).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn reload(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
+    s.reload_plugin(&id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// 声明式界面调用：`describe` / `render-view` / `invoke-action`（桌面端渲染插件页面用）。
+async fn ui_call(
+    State(s): State<Arc<Shared>>,
+    Path((id, method)): Path<(String, String)>,
+    Json(args): Json<Value>,
+) -> AdminResult<Value> {
+    if !["describe", "render-view", "invoke-action"].contains(&method.as_str()) {
+        return Err(AdminError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("未知方法 {method}"),
+        ));
+    }
+    let plugin = s.loader.plugin(&id).await.map_err(|e| {
+        AdminError::new(StatusCode::BAD_REQUEST, "plugin_unavailable", e.to_string())
+    })?;
+    let out = plugin
+        .call(
+            &CallContext::host().with_budget(Duration::from_secs(15)),
+            "ui-decl",
+            &method,
+            serde_json::to_vec(&args).unwrap_or_default(),
+        )
+        .await
+        .map_err(|e: CallError| {
+            AdminError::new(StatusCode::BAD_GATEWAY, "plugin_error", e.to_string())
+        })?;
+    let value = unwrap_result(out.value.unwrap_or(Value::Null))
+        .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, e.code.as_wit(), e.message))?;
+    Ok(Json(value))
+}
+
+async fn get_settings(
+    State(s): State<Arc<Shared>>,
+    Path((id, module)): Path<(String, String)>,
+) -> Json<Value> {
+    let cfg = s.config();
+    Json(super::state::synthesize_router_settings(
+        &cfg, &s.bus, &id, &module,
+    ))
+}
+
+async fn put_settings(
+    State(s): State<Arc<Shared>>,
+    Path((id, module)): Path<(String, String)>,
+    Json(value): Json<Value>,
+) -> AdminResult<Value> {
+    if !value.is_object() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "设置必须是 JSON 对象",
+        ));
+    }
+    s.mutate_config("plugin.settings", |cfg| {
+        if module == "default" && id == "router-core" {
+            cfg.router = RouterConfig::from_legacy_value(&value);
+        }
+        cfg.plugin_settings
+            .entry(id.clone())
+            .or_default()
+            .insert(module.clone(), value);
+        Ok(())
+    })?;
+    s.emit(
+        "plugin.settings_changed",
+        json!({"id": id, "module": module}),
+    );
+    Ok(Json(json!({"ok": true, "revision": s.revision()})))
+}
+
+async fn shutdown(State(s): State<Arc<Shared>>) -> Json<Value> {
+    s.request_shutdown();
+    Json(json!({"ok": true}))
+}

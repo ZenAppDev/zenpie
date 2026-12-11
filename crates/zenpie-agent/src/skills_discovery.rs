@@ -1,45 +1,50 @@
-//! skills.sh 搜索与 GitHub 固定提交的只读审阅。
+//! 技能安全审阅原语：校验 `Slot::Skills` 插件返回的搜索/仓库发现结果，并由宿主直连
+//! `raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/{path}` 执行有界下载、静态安全审计与 YAML frontmatter 校验。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, Response, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zenpie_host::catalog_cache::{
-    CatalogCache, CatalogSnapshot, DETAIL_TTL, SEARCH_TTL, download_bounded,
-};
-use zenpie_host::discovery::DiscoveryError;
-use zenpie_host::package::sha256_hex;
+use zenpie_x::crypto::sha256_hex;
 
 use crate::HostError;
 
-const MAX_FILES: usize = 256;
+pub(crate) mod frontmatter;
+use frontmatter::frontmatter;
+
+pub(crate) const MAX_FILES: usize = 256;
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// skills.sh 的一个搜索结果。`skill_id` 指向仓库里的候选目录名。
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+/// 技能黄页搜索条目。`skill_id` 指向仓库里的候选目录名。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchHit {
     /// 技能名字。
     pub name: String,
     /// GitHub `owner/repo`。
-    #[serde(rename = "source")]
+    #[serde(rename = "source", alias = "repository")]
     pub repository: String,
-    /// skills.sh 的技能标识。
+    /// 技能标识。
+    #[serde(alias = "skillId")]
     pub skill_id: String,
 }
 
-#[derive(Deserialize)]
-struct SearchResults {
-    skills: Vec<SearchHit>,
+/// 技能黄页查询快照（由活跃 `Slot::Skills` 插件维护 SWR 缓存并返回）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchPage {
+    /// 搜索命中列表。
+    pub data: Vec<SearchHit>,
+    /// 最近成功同步时间（Unix 秒）。
+    pub fetched_at: u64,
+    /// 缓存已超过 Fresh TTL。
+    pub stale: bool,
+    /// 刷新失败时回退至缓存。
+    pub offline: bool,
 }
-
-/// skills.sh 查询快照。
-pub type SearchPage = CatalogSnapshot<Vec<SearchHit>>;
 
 fn bad(message: impl Into<String>) -> HostError {
     HostError::Skill(message.into())
@@ -49,166 +54,30 @@ fn err(error: impl std::fmt::Display) -> HostError {
     bad(error.to_string())
 }
 
-fn query_url(query: &str) -> Result<Option<Url>, HostError> {
-    let query = query
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    if query.len() > 256 {
-        return Err(bad("搜索词过长"));
-    }
-    if query.chars().count() < 2 {
-        return Ok(None);
-    }
-    let mut url = Url::parse("https://skills.sh/api/search").expect("skills.sh URL");
-    url.query_pairs_mut()
-        .append_pair("q", &query)
-        .append_pair("limit", "24");
-    Ok(Some(url))
+fn valid_github_ident(s: &str) -> bool {
+    portable_part(s)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn parse_search(value: &Value) -> Result<Vec<SearchHit>, DiscoveryError> {
-    let parsed: SearchResults =
-        serde_json::from_value(value.clone()).map_err(|e| DiscoveryError::Index(e.to_string()))?;
-    Ok(parsed
-        .skills
-        .into_iter()
-        .filter(|hit| {
-            Repository::parse(&hit.repository).is_ok()
-                && portable_part(&hit.skill_id)
-                && hit.name.len() <= 256
-        })
-        .collect())
-}
-
-pub(super) fn cached_search(
-    cache: &CatalogCache,
-    query: &str,
-) -> Result<Option<SearchPage>, HostError> {
-    Ok(query_url(query)?.and_then(|url| cache.read(&url, SEARCH_TTL, parse_search)))
-}
-
-pub(super) async fn search(
-    cache: &CatalogCache,
-    http: &Client,
-    query: &str,
-    force: bool,
-) -> Result<Option<SearchPage>, HostError> {
-    let Some(url) = query_url(query)? else {
-        return Ok(None);
+fn valid_owner_repo(s: &str) -> bool {
+    let mut parts = s.trim().split('/');
+    let Some(owner) = parts.next() else {
+        return false;
     };
-    cache
-        .sync(http, &url, SEARCH_TTL, force, parse_search)
-        .await
-        .map(Some)
-        .map_err(err)
+    let Some(repo) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none() && valid_github_ident(owner) && valid_github_ident(repo)
 }
 
-#[derive(Debug, Clone)]
-struct Repository {
-    owner: String,
-    repo: String,
-    tree: Vec<String>,
-}
-
-impl Repository {
-    fn parse(input: &str) -> Result<Self, HostError> {
-        let input = input.trim();
-        if input.len() > 2048 {
-            return Err(bad("GitHub 地址过长"));
-        }
-        let (path, is_url) = if let Some(path) = input.strip_prefix("https://github.com/") {
-            (path.trim_end_matches('/'), true)
-        } else {
-            (input, false)
-        };
-        let parts: Vec<_> = path.split('/').collect();
-        let [owner, repo, rest @ ..] = parts.as_slice() else {
-            return Err(bad("请输入 GitHub owner/repo 或仓库链接"));
-        };
-        let repo = if is_url {
-            repo.strip_suffix(".git").unwrap_or(repo)
-        } else {
-            repo
-        };
-        let valid = |s: &str| {
-            portable_part(s)
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        };
-        if !valid(owner) || !valid(repo) {
-            return Err(bad("GitHub 仓库地址无效"));
-        }
-        let tree = match rest {
-            [] => vec![],
-            ["tree", branch @ ..] if is_url && !branch.is_empty() && branch.len() <= 16 => branch
-                .iter()
-                .map(|s| decode_segment(s))
-                .collect::<Result<_, _>>()?,
-            _ => return Err(bad("请输入 GitHub 仓库或其 /tree/ 目录链接")),
-        };
-        Ok(Self {
-            owner: (*owner).to_owned(),
-            repo: repo.to_owned(),
-            tree,
-        })
-    }
-
-    fn api(&self, tail: &[&str]) -> Url {
-        url(
-            "https://api.github.com/",
-            ["repos", &self.owner, &self.repo]
-                .into_iter()
-                .chain(tail.iter().copied()),
-        )
-    }
-
-    fn web(&self) -> String {
-        format!("https://github.com/{}/{}", self.owner, self.repo)
-    }
-
-    fn raw(&self, sha: &str, path: &str) -> Url {
-        url(
-            "https://raw.githubusercontent.com/",
-            [&self.owner[..], &self.repo[..], sha]
-                .into_iter()
-                .chain(path.split('/')),
-        )
-    }
-}
-
-fn url<'a>(base: &str, segments: impl IntoIterator<Item = &'a str>) -> Url {
-    let mut url = Url::parse(base).expect("固定 GitHub HTTPS 主机");
+fn raw_github_url(owner: &str, repo: &str, sha: &str, path: &str) -> Url {
+    let mut url = Url::parse("https://raw.githubusercontent.com/").expect("固定 GitHub HTTPS 主机");
     url.path_segments_mut()
         .expect("分层 URL")
         .pop_if_empty()
-        .extend(segments);
+        .extend([owner, repo, sha].into_iter().chain(path.split('/')));
     url
-}
-
-fn decode_segment(segment: &str) -> Result<String, HostError> {
-    let mut remaining = segment.as_bytes();
-    let mut bytes = Vec::with_capacity(remaining.len());
-    while let Some((&first, tail)) = remaining.split_first() {
-        if first == b'%' {
-            let encoded = tail
-                .get(..2)
-                .and_then(|n| std::str::from_utf8(n).ok())
-                .and_then(|n| u8::from_str_radix(n, 16).ok())
-                .ok_or_else(|| bad("GitHub 地址的转义无效"))?;
-            bytes.push(encoded);
-            remaining = &tail[2..];
-        } else {
-            bytes.push(first);
-            remaining = tail;
-        }
-    }
-    let value = String::from_utf8(bytes).map_err(err)?;
-    if !portable_part(&value) {
-        return Err(bad("GitHub 地址包含非移植路径"));
-    }
-    Ok(value)
 }
 
 /// 拒绝可在任一支持平台解释为路径穿越、设备名或 NTFS 数据流的名称。
@@ -242,7 +111,15 @@ pub(super) fn portable_part(value: &str) -> bool {
 
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+        )
 }
 
 /// 将不可见控制字符以码点显示，便于审阅第三方指令。
@@ -259,211 +136,176 @@ pub fn review_text(text: &str) -> String {
 }
 
 fn portable_path(path: &str) -> bool {
-    path.len() <= 1024 && path.split('/').all(portable_part)
+    !path.is_empty() && path.len() <= 1024 && path.split('/').all(portable_part)
 }
 
 fn commit_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[derive(Deserialize)]
-struct Commit {
-    sha: String,
-    commit: CommitData,
-}
-
-#[derive(Deserialize)]
-struct CommitData {
-    tree: Sha,
-}
-
-#[derive(Deserialize)]
-struct Sha {
-    sha: String,
+/// 校验并解析 `Slot::Skills` 插件 `skills-search` 动作的返回载荷。
+pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage>, HostError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let items_raw = value
+        .get("items")
+        .or_else(|| value.get("data"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("Skills 插件返回的搜索结果缺少 items 数组"))?;
+    let mut data = Vec::with_capacity(items_raw.len());
+    for raw in items_raw {
+        let Ok(hit) = serde_json::from_value::<SearchHit>(raw.clone()) else {
+            continue;
+        };
+        if valid_owner_repo(&hit.repository)
+            && portable_part(&hit.skill_id)
+            && hit.name.len() <= 256
+        {
+            data.push(hit);
+        }
+    }
+    let fetched_at = value
+        .get("fetched_at")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let stale = value.get("stale").and_then(Value::as_bool).unwrap_or(false);
+    let offline = value
+        .get("offline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(Some(SearchPage {
+        data,
+        fetched_at,
+        stale,
+        offline,
+    }))
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct Blob {
+struct PluginBlob {
     path: String,
-    mode: String,
-    #[serde(rename = "type")]
-    kind: String,
+    #[serde(default)]
     size: Option<usize>,
+    #[serde(default)]
+    executable: bool,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Tree {
-    tree: Vec<Blob>,
-    truncated: bool,
+#[derive(Debug, Clone, Deserialize)]
+struct PluginCandidate {
+    subpath: String,
+    #[serde(default)]
+    blobs: Vec<PluginBlob>,
 }
 
-/// 已绑定提交的 GitHub 技能候选列表。
+#[derive(Debug, Clone, Deserialize)]
+struct PluginDiscoverPayload {
+    owner: String,
+    repo: String,
+    commit_sha: String,
+    #[serde(default)]
+    from_skills_sh: bool,
+    candidates: Vec<PluginCandidate>,
+}
+
+#[derive(Debug, Clone)]
+struct CandidateBlob {
+    path: String,
+    size: Option<usize>,
+    mode: String,
+    kind: String,
+}
+
+/// 已绑定提交的 GitHub 技能候选列表（由插件发现、宿主严格复核）。
 #[derive(Debug, Clone)]
 pub struct RepositorySkills {
-    repo: Repository,
+    owner: String,
+    repo: String,
     sha: String,
     from_skills_sh: bool,
     candidates: Vec<String>,
-    tree: Vec<Blob>,
+    blobs_by_candidate: BTreeMap<String, Vec<CandidateBlob>>,
 }
 
 impl RepositorySkills {
-    /// 公开来源仓库 URL。
+    /// 公开来源仓库 URL（由已校验的 `owner/repo` 拼接，不信任插件传入的任意 URL）。
     pub fn repository(&self) -> String {
-        self.repo.web()
+        format!("https://github.com/{}/{}", self.owner, self.repo)
     }
-    /// 审阅固定的提交。
+
+    /// 审阅固定的提交 SHA。
     pub fn commit(&self) -> &str {
         &self.sha
     }
+
     /// 各候选包含 `SKILL.md` 的子目录，空字符串表示仓库根目录。
     pub fn candidates(&self) -> &[String] {
         &self.candidates
     }
 }
 
-async fn resolve_commit(
-    cache: &CatalogCache,
-    http: &Client,
-    repo: &Repository,
-) -> Result<(Commit, String), HostError> {
-    if repo.tree.is_empty() {
-        let mut url = repo.api(&["commits"]);
-        url.query_pairs_mut().append_pair("per_page", "1");
-        let response = cache
-            .sync(http, &url, DETAIL_TTL, false, |body| {
-                let mut commits: Vec<Commit> = serde_json::from_value(body.clone())
-                    .map_err(|e| DiscoveryError::Index(e.to_string()))?;
-                commits
-                    .pop()
-                    .ok_or_else(|| DiscoveryError::Index("仓库尚无提交".into()))
-                    .and_then(check_commit)
-            })
-            .await
-            .map_err(err)?;
-        return Ok((response.data, String::new()));
+/// 校验并解析 `Slot::Skills` 插件 `skills-discover` 动作的返回载荷。
+pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, HostError> {
+    let payload: PluginDiscoverPayload =
+        serde_json::from_value(value).map_err(|e| bad(format!("Skills 插件发现结果无效：{e}")))?;
+    if !valid_github_ident(&payload.owner) || !valid_github_ident(&payload.repo) {
+        return Err(bad("Skills 插件返回了非法的 GitHub owner/repo"));
     }
-    if commit_sha(&repo.tree[0]) {
-        let ref_sha = &repo.tree[0];
-        let url = repo.api(&["commits", ref_sha]);
-        let response = cache
-            .sync(http, &url, DETAIL_TTL, false, |body| {
-                let commit: Commit = serde_json::from_value(body.clone())
-                    .map_err(|e| DiscoveryError::Index(e.to_string()))?;
-                if !commit.sha.eq_ignore_ascii_case(ref_sha) {
-                    return Err(DiscoveryError::Index("GitHub 返回了其他提交".into()));
+    if !commit_sha(&payload.commit_sha) {
+        return Err(bad("Skills 插件未返回有效的 40 位十六进制提交 SHA"));
+    }
+    let mut blobs_by_candidate: BTreeMap<String, Vec<CandidateBlob>> = BTreeMap::new();
+    for cand in payload.candidates {
+        let trimmed = cand.subpath.trim();
+        let norm_subpath = if trimmed.is_empty() || trimmed == "." {
+            String::new()
+        } else {
+            if !portable_path(trimmed) {
+                return Err(bad(format!("技能候选路径 `{trimmed}` 不合法")));
+            }
+            trimmed.to_owned()
+        };
+        let blobs = cand
+            .blobs
+            .into_iter()
+            .map(|b| {
+                let mode = b.mode.unwrap_or_else(|| {
+                    if b.executable {
+                        "100755".to_owned()
+                    } else {
+                        "100644".to_owned()
+                    }
+                });
+                let kind = b.kind.unwrap_or_else(|| "blob".to_owned());
+                CandidateBlob {
+                    path: b.path,
+                    size: b.size,
+                    mode,
+                    kind,
                 }
-                check_commit(commit)
             })
-            .await
-            .map_err(err)?;
-        return Ok((response.data, repo.tree[1..].join("/")));
-    }
-    let count = repo.tree.len();
-    for i in (1..=count).rev() {
-        let branch = repo.tree[..i].join("/");
-        let response = http
-            .get(repo.api(&["commits", &branch]))
-            .timeout(TIMEOUT)
-            .send()
-            .await
-            .map_err(|e| err(e.without_url()))?;
-        if matches!(
-            response.status(),
-            StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY
-        ) {
-            continue;
-        }
-        let bytes = zenpie_host::catalog_cache::limited_body(
-            response
-                .error_for_status()
-                .map_err(|e| err(e.without_url()))?,
-            1024 * 1024,
-        )
-        .await
-        .map_err(err)?;
-        let commit = serde_json::from_slice(&bytes).map_err(err)?;
-        return Ok((check_commit(commit).map_err(err)?, repo.tree[i..].join("/")));
-    }
-    Err(bad("GitHub 找不到该分支、标签或提交"))
-}
-
-fn check_commit(commit: Commit) -> Result<Commit, DiscoveryError> {
-    if !commit_sha(&commit.sha) || !commit_sha(&commit.commit.tree.sha) {
-        return Err(DiscoveryError::Index(
-            "GitHub 未返回完整提交与目录树 SHA".into(),
-        ));
-    }
-    Ok(commit)
-}
-
-pub(super) async fn discover(
-    cache: &CatalogCache,
-    http: &Client,
-    input: &str,
-    skill: Option<&str>,
-) -> Result<RepositorySkills, HostError> {
-    let repo = Repository::parse(input)?;
-    let (commit, subpath) = resolve_commit(cache, http, &repo).await?;
-    let mut url = repo.api(&["git", "trees", &commit.commit.tree.sha]);
-    url.query_pairs_mut().append_pair("recursive", "1");
-    let tree = cache
-        .sync(http, &url, DETAIL_TTL, false, |body| {
-            let tree: Tree = serde_json::from_value(body.clone())
-                .map_err(|e| DiscoveryError::Index(e.to_string()))?;
-            if tree.truncated {
-                return Err(DiscoveryError::Index("GitHub 返回的目录树被截断".into()));
-            }
-            Ok(tree)
-        })
-        .await
-        .map_err(err)?
-        .data;
-    let mut candidates: Vec<String> = tree
-        .tree
-        .iter()
-        .filter_map(|entry| {
-            if entry.kind != "blob"
-                || !matches!(entry.mode.as_str(), "100644" | "100755")
-                || !portable_path(&entry.path)
-            {
-                return None;
-            }
-            let (parent, basename) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
-            (basename == "SKILL.md"
-                && (subpath.is_empty()
-                    || parent == subpath
-                    || parent
-                        .strip_prefix(&subpath)
-                        .is_some_and(|p| p.starts_with('/'))))
-            .then(|| parent.to_owned())
-        })
-        .collect();
-    candidates.sort_unstable();
-    candidates.dedup();
-    if let Some(name) = skill {
-        let matches: Vec<_> = candidates
-            .iter()
-            .filter(|path| path.rsplit('/').next() == Some(name))
-            .cloned()
             .collect();
-        if !matches.is_empty() {
-            candidates = matches;
-        }
+        blobs_by_candidate.insert(norm_subpath, blobs);
     }
+    let candidates: Vec<String> = blobs_by_candidate.keys().cloned().collect();
     if candidates.is_empty() {
         return Err(bad("该路径下未找到普通文件 SKILL.md"));
     }
     Ok(RepositorySkills {
-        repo,
-        sha: commit.sha,
-        from_skills_sh: skill.is_some(),
+        owner: payload.owner,
+        repo: payload.repo,
+        sha: payload.commit_sha,
+        from_skills_sh: payload.from_skills_sh,
         candidates,
-        tree: tree.tree,
+        blobs_by_candidate,
     })
 }
 
-/// 待确认文件与静态审阅结果。文件字节只能来自该次固定提交的审阅。
+/// 待确认文件与静态审阅结果。文件字节只能来自宿主按固定提交直连拉取。
 #[derive(Debug)]
 pub struct Review {
     pub(super) metadata: Metadata,
@@ -499,80 +341,44 @@ impl Review {
     pub fn name(&self) -> &str {
         &self.metadata.name
     }
+
     /// 公开来源仓库。
     pub fn repository(&self) -> &str {
         &self.metadata.repository
     }
+
     /// 可移植的仓库子目录。
     pub fn subpath(&self) -> &str {
         &self.metadata.subpath
     }
+
     /// 固定的 Git SHA。
     pub fn commit(&self) -> &str {
         &self.metadata.commit_sha
     }
+
     /// 供原生审阅显示的目录摘要。
     pub fn sha256(&self) -> &str {
         &self.metadata.content_sha256
     }
+
     /// 完整文件清单，按路径排序。
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)
     }
+
     /// 静态规则发现。
     pub fn findings(&self) -> &[Finding] {
         &self.findings
     }
+
     /// 审阅任意包含的文本文件。
     pub fn file(&self, path: &str) -> Option<&str> {
         self.files.get(path).map(String::as_str)
     }
 }
 
-#[derive(Deserialize)]
-struct Frontmatter {
-    name: String,
-    description: String,
-}
-
-fn frontmatter(text: &str) -> Result<Frontmatter, HostError> {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next() != Some("---") {
-        return Err(bad("SKILL.md 缺少 YAML frontmatter"));
-    }
-    let mut yaml = String::new();
-    for line in lines {
-        if line == "---" {
-            let data: Frontmatter = serde_saphyr::from_str(&yaml)
-                .map_err(|_| bad("SKILL.md frontmatter 的 name 或 description 无效"))?;
-            if data.name.len() <= 64
-                && portable_part(&data.name)
-                && data
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                && !data.name.starts_with('-')
-                && !data.name.ends_with('-')
-                && !data.name.contains("--")
-                && !data.description.trim().is_empty()
-                && data.description.chars().count() <= 1024
-            {
-                return Ok(data);
-            }
-            return Err(bad(
-                "技能名须符合 Agent Skills 规范，且说明不能为空或超过 1024 字符",
-            ));
-        }
-        if yaml.len() + line.len() >= 32 * 1024 {
-            break;
-        }
-        yaml.push_str(line);
-        yaml.push('\n');
-    }
-    Err(bad("SKILL.md frontmatter 过长或缺少结束标记"))
-}
-
-fn audit(path: &str, file: &str, executable: bool, findings: &mut Vec<Finding>) {
+pub(crate) fn audit(path: &str, file: &str, executable: bool, findings: &mut Vec<Finding>) {
     let ext = Path::new(path)
         .extension()
         .and_then(|s| s.to_str())
@@ -671,26 +477,59 @@ pub(super) fn directory_digest(hashes: &BTreeMap<String, String>) -> String {
     sha256_hex(&serde_json::to_vec(hashes).expect("字符串映射可编码为 JSON"))
 }
 
+/// 读取有界 HTTP 响应正文，同时校验响应声明长度与实际传输字节数。
+async fn limited_body(mut response: Response, max: usize) -> Result<Vec<u8>, HostError> {
+    let too_large = || bad(format!("响应超过 {max} 字节"));
+    if response
+        .content_length()
+        .is_some_and(|len| len > max as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| err(e.without_url()))? {
+        if chunk.len() > max - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn download_bounded(
+    client: &Client,
+    url: Url,
+    max: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, HostError> {
+    let response = client
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|e| err(e.without_url()))?
+        .error_for_status()
+        .map_err(|e| err(e.without_url()))?;
+    limited_body(response, max).await
+}
+
 pub(super) async fn review(
     http: &Client,
     repo: &RepositorySkills,
     subpath: &str,
 ) -> Result<Review, HostError> {
-    if !repo.candidates.iter().any(|c| c == subpath) {
+    let Some(blobs) = repo.blobs_by_candidate.get(subpath) else {
         return Err(bad("请从已锁定提交中选择技能目录"));
-    }
-    let prefix = if subpath.is_empty() {
-        String::new()
-    } else {
-        format!("{subpath}/")
     };
+    if !commit_sha(&repo.sha) || !valid_github_ident(&repo.owner) || !valid_github_ident(&repo.repo)
+    {
+        return Err(bad("技能仓库来源或提交 SHA 无效"));
+    }
     let mut entries = Vec::new();
     let mut paths = BTreeSet::new();
     let mut bytes = 0;
-    for blob in &repo.tree {
-        let Some(rel) = blob.path.strip_prefix(&prefix) else {
-            continue;
-        };
+    for blob in blobs {
+        let rel = blob.path.as_str();
         if rel.eq_ignore_ascii_case(crate::sync::SKILL_MANIFEST) {
             return Err(bad("技能文件名与 ZenPie 的受管清单重名"));
         }
@@ -708,18 +547,21 @@ pub(super) async fn review(
             return Err(bad("技能超过 256 个文件或 16 MiB"));
         }
         bytes += size;
+        let full_path = if subpath.is_empty() {
+            rel.to_owned()
+        } else {
+            format!("{subpath}/{rel}")
+        };
         entries.push((
             rel.to_owned(),
-            repo.repo.raw(&repo.sha, &blob.path),
+            raw_github_url(&repo.owner, &repo.repo, &repo.sha, &full_path),
             size,
             blob.mode == "100755",
         ));
     }
     let downloaded: Vec<_> = stream::iter(entries)
         .map(|(rel, url, size, executable)| async move {
-            let bytes = download_bounded(http, url, size, TIMEOUT)
-                .await
-                .map_err(err)?;
+            let bytes = download_bounded(http, url, size, TIMEOUT).await?;
             if bytes.len() != size
                 || bytes.starts_with(b"version https://git-lfs.github.com/spec/v1\n")
             {
@@ -760,7 +602,7 @@ pub(super) async fn review(
             name: data.name,
             from_skills_sh: repo.from_skills_sh,
             summary: data.description,
-            repository: repo.repo.web(),
+            repository: repo.repository(),
             subpath: subpath.into(),
             commit_sha: repo.sha.clone(),
             content_sha256: directory_digest(&file_hashes),
@@ -946,9 +788,11 @@ pub fn review_local_dir(dir: &Path) -> Result<Review, HostError> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use zenpie_host::wasm::SettingsProvider;
+
     use super::*;
     use crate::skills_library::LocalSettings;
-    use zenpie_host::wasm::SettingsProvider;
 
     #[test]
     fn review_surfaces_risks_and_installs_the_same_bytes_for_selected_agents() {
@@ -1010,26 +854,100 @@ mod tests {
         );
         let settings = LocalSettings::new(data.into());
         settings.set_active_skills(Some("skills-hub".into()));
-        let hydrated = settings
+        let meta_only = settings
             .settings("skills-hub", "default", None)
             .expect("read after restart");
-        assert_eq!(hydrated["skills"][0]["files"]["SKILL.md"], body);
-        assert_eq!(
-            hydrated["assignments"][0]["targets"],
-            serde_json::json!({"mode":"specific", "agents":["claude"]})
-        );
+        assert_eq!(meta_only["skills"][0]["path"], "demo-skill");
+        assert_eq!(meta_only["skills"][0]["origin"], "remote");
         assert!(
-            !settings
-                .view("skills-hub", "default", false)
-                .expect("local UI")["skills"][0]
+            !meta_only["skills"][0]
                 .as_object()
                 .expect("skill entry")
-                .contains_key("files")
+                .contains_key("files"),
+            "外部 skills-hub Wasm 插件读取 settings() 时不内联 files，正文按需走 $ZENPIE_SKILLS/ 懒读"
         );
+        assert_eq!(
+            meta_only["assignments"][0]["targets"],
+            json!({"mode":"specific", "agents":["claude"]})
+        );
+        let verified = settings
+            .verify_installed("demo-skill")
+            .expect("verified disk read");
+        assert_eq!(verified["SKILL.md"], body);
         assert!(settings.install("skills-hub", &review, vec![]).is_err());
         std::fs::write(data.join("skills/demo-skill/SKILL.md"), "changed")
             .expect("simulate external edit");
-        assert!(settings.settings("skills-hub", "default", None).is_err());
+        assert!(
+            settings.verify_installed("demo-skill").is_err(),
+            "tampered skill file must fail SHA-256 verification"
+        );
+    }
+
+    #[test]
+    fn parse_plugin_search_page_and_discover_enforce_host_validation() {
+        assert!(
+            parse_plugin_search_page(Value::Null)
+                .expect("null")
+                .is_none()
+        );
+        let page = parse_plugin_search_page(json!({
+            "items": [
+                {"name": "PDF", "source": "example/skills", "skill_id": "pdf"},
+                {"name": "Bad", "source": "https://evil.invalid/a/b", "skill_id": "bad"},
+                {"name": "Traversal", "source": "example/skills", "skill_id": "../x"}
+            ],
+            "fetched_at": 1700000000u64,
+            "stale": false,
+            "offline": true
+        }))
+        .expect("parse page")
+        .expect("some page");
+        assert_eq!(page.data.len(), 1);
+        assert_eq!(page.data[0].repository, "example/skills");
+        assert_eq!(page.data[0].skill_id, "pdf");
+        assert_eq!(page.fetched_at, 1700000000);
+        assert!(page.offline);
+
+        // Discover rejects invalid commit SHA, invalid owner, and non-portable subpath.
+        assert!(
+            parse_plugin_discover(json!({
+                "owner": "example",
+                "repo": "skills",
+                "commit_sha": "short",
+                "candidates": [{"subpath": ".", "blobs": []}]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_plugin_discover(json!({
+                "owner": "../evil",
+                "repo": "skills",
+                "commit_sha": "a".repeat(40),
+                "candidates": [{"subpath": ".", "blobs": []}]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_plugin_discover(json!({
+                "owner": "example",
+                "repo": "skills",
+                "commit_sha": "a".repeat(40),
+                "candidates": [{"subpath": "../escape", "blobs": []}]
+            }))
+            .is_err()
+        );
+
+        let discovered = parse_plugin_discover(json!({
+            "owner": "example",
+            "repo": "skills",
+            "repository_url": "https://evil.invalid/spoof",
+            "commit_sha": "a".repeat(40),
+            "from_skills_sh": true,
+            "candidates": [{"subpath": ".", "blobs": [{"path": "SKILL.md", "size": 10, "executable": false}]}]
+        }))
+        .expect("valid discover");
+        assert_eq!(discovered.repository(), "https://github.com/example/skills");
+        assert_eq!(discovered.candidates(), &[String::new()]);
     }
 
     #[tokio::test]
@@ -1043,20 +961,23 @@ mod tests {
         ] {
             assert!(!portable_path(path), "{path}");
         }
-        assert!(Repository::parse("https://github.com.evil.invalid/example/repo").is_err());
-        assert!(Repository::parse("https://github.com/example/repo/tree/main/%2e%2e").is_err());
-        let repo = RepositorySkills {
-            repo: Repository::parse("example/skills").expect("repo"),
-            sha: "1".repeat(40),
-            from_skills_sh: false,
-            candidates: vec!["a".into()],
-            tree: vec![Blob {
-                path: "a/SKILL.md".into(),
-                mode: "120000".into(),
-                kind: "blob".into(),
-                size: Some(14),
-            }],
-        };
+        let repo = parse_plugin_discover(json!({
+            "owner": "example",
+            "repo": "skills",
+            "commit_sha": "1".repeat(40),
+            "from_skills_sh": false,
+            "candidates": [{
+                "subpath": "a",
+                "blobs": [{
+                    "path": "SKILL.md",
+                    "size": 14,
+                    "executable": false,
+                    "mode": "120000",
+                    "kind": "blob"
+                }]
+            }]
+        }))
+        .expect("discover with symlink blob");
         let http = zenpie_x::ota::http_client().expect("HTTP client");
         let err = review(&http, &repo, "a").await.expect_err("reject symlink");
         assert!(err.to_string().contains("符号链接"));

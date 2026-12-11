@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::SyncError;
+pub use crate::crypto::sha256_hex;
 use crate::dirs::Dirs;
 
 /// 跨 OS 路径映射上下文（导出归约为逻辑前缀，导入还原为目标机原生路径）。
@@ -344,18 +344,6 @@ fn sort_json(value: &Value) -> Value {
     }
 }
 
-/// 计算字节流的十六进制小写 SHA-256 摘要。
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -417,6 +405,11 @@ mod tests {
         assert!(is_hard_excluded("../escape.json"));
         assert!(!is_hard_excluded("gateway/router.json"));
         assert!(!is_hard_excluded("local/profiles/global.json"));
+        assert!(!is_hard_excluded("local/skills-manifest.json"));
+        assert!(!is_hard_excluded("local/skills/my-skill/SKILL.md"));
+        assert!(!is_hard_excluded("local/skills/my-skill/assets/icon.png"));
+        assert!(is_hard_excluded("local/skills/../escape.md"));
+        assert!(is_hard_excluded("local/skills/my-skill/evil.wasm"));
         assert!(!is_hard_excluded("secrets/secrets.enc.json"));
 
         let a = canonical_json_bytes(&json!({"b": 1, "a": {"d": 2, "c": 3}}));

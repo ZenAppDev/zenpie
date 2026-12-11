@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 /// 默认桌面端自启标识。
 pub const DESKTOP_LABEL: &str = "com.zenappdev.zenpie.desktop";
 /// 默认守护进程自启标识。
-pub const DAEMON_LABEL: &str = "com.zenappdev.zenpied";
+pub const DAEMON_LABEL: &str = "com.zenappdev.zenpie.gateway";
+/// macOS 桌面发行包默认 `CFBundleIdentifier`（用于 LaunchAgent `AssociatedBundleIdentifiers` 归属）。
+pub const MACOS_APP_BUNDLE_ID: &str = "com.zenappdev.zenpie";
 
 /// 开机自启配置项。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,26 +27,70 @@ pub struct AutostartConfig {
     pub args: Vec<String>,
     /// 简短描述（写入 systemd Unit 的 `Description`）。
     pub description: String,
+    /// macOS `LaunchAgents` 关联的宿主 `.app` Bundle Identifier（`AssociatedBundleIdentifiers`），
+    /// 让系统设置「后台 App 活动」正确展示应用名称与图标，而非回退显示代码签名作者名。
+    pub associated_bundle_ids: Vec<String>,
+}
+
+/// 若 `program` 位于 `<App>.app/Contents/MacOS/<bin>` 内，尝试从同包 `Contents/Info.plist`
+/// 读取 `CFBundleIdentifier`（纯文本 XML 解析，零额外依赖）。
+pub fn infer_macos_bundle_id(program: &Path) -> Option<String> {
+    let macos_dir = program.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let app_dir = contents_dir.parent()?;
+    if app_dir.extension()?.to_str()? != "app" {
+        return None;
+    }
+    let plist_text = std::fs::read_to_string(contents_dir.join("Info.plist")).ok()?;
+    extract_plist_string_value(&plist_text, "CFBundleIdentifier")
+}
+
+fn extract_plist_string_value(plist_xml: &str, key: &str) -> Option<String> {
+    let key_tag = format!("<key>{key}</key>");
+    let after_key = plist_xml.split_once(&key_tag)?.1;
+    let after_open = after_key.split_once("<string>")?.1;
+    let raw = after_open.split_once("</string>")?.0.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(
+        raw.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'"),
+    )
 }
 
 impl AutostartConfig {
-    /// 为桌面端构建默认自启配置。
+    /// 为桌面端构建默认自启配置（显式传入 `--gui`）。
     pub fn desktop(program: PathBuf) -> Self {
+        let bundle_id =
+            infer_macos_bundle_id(&program).unwrap_or_else(|| MACOS_APP_BUNDLE_ID.into());
         Self {
             label: DESKTOP_LABEL.into(),
             program,
-            args: Vec::new(),
+            args: vec!["--gui".into()],
             description: "ZenPie Desktop".into(),
+            associated_bundle_ids: vec![bundle_id],
         }
     }
 
     /// 为无头守护进程构建默认自启配置。
     pub fn daemon(program: PathBuf) -> Self {
+        let associated_bundle_ids = infer_macos_bundle_id(&program).into_iter().collect();
         Self {
             label: DAEMON_LABEL.into(),
             program,
             args: vec!["serve".into()],
             description: "ZenPie Gateway Daemon".into(),
+            associated_bundle_ids,
         }
     }
 }
@@ -74,6 +120,28 @@ pub fn render_macos_plist(cfg: &AutostartConfig) -> String {
     for a in &cfg.args {
         args.push_str(&format!("        <string>{}</string>\n", xml_escape(a)));
     }
+    let associated_bundles = if cfg.associated_bundle_ids.is_empty() {
+        String::new()
+    } else {
+        let mut items = String::new();
+        for id in &cfg.associated_bundle_ids {
+            if !id.is_empty() {
+                items.push_str(&format!("        <string>{}</string>\n", xml_escape(id)));
+            }
+        }
+        if items.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "    <key>AssociatedBundleIdentifiers</key>\n    <array>\n{items}    </array>\n"
+            )
+        }
+    };
+    let session_type = if cfg.label == DESKTOP_LABEL {
+        "    <key>LimitLoadToSessionType</key>\n    <string>Aqua</string>\n"
+    } else {
+        ""
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -86,9 +154,9 @@ pub fn render_macos_plist(cfg: &AutostartConfig) -> String {
 {args}    </array>
     <key>RunAtLoad</key>
     <true/>
-    <key>ProcessType</key>
+{session_type}    <key>ProcessType</key>
     <string>Interactive</string>
-</dict>
+{associated_bundles}</dict>
 </plist>
 "#,
         label = xml_escape(&cfg.label),
@@ -341,9 +409,10 @@ mod tests {
     fn sample_cfg() -> AutostartConfig {
         AutostartConfig {
             label: "com.zenappdev.zenpie.desktop".into(),
-            program: PathBuf::from("/Applications/ZenPie App/zenpie-desktop"),
-            args: vec!["--page".into(), "overview".into()],
+            program: PathBuf::from("/Applications/ZenPie App/zenpie"),
+            args: vec!["--gui".into(), "--page".into(), "overview".into()],
             description: "ZenPie Desktop".into(),
+            associated_bundle_ids: vec![MACOS_APP_BUNDLE_ID.into()],
         }
     }
 
@@ -352,21 +421,68 @@ mod tests {
         let cfg = sample_cfg();
         let plist = render_macos_plist(&cfg);
         assert!(plist.contains("<string>com.zenappdev.zenpie.desktop</string>"));
-        assert!(plist.contains("<string>/Applications/ZenPie App/zenpie-desktop</string>"));
+        assert!(plist.contains("<string>/Applications/ZenPie App/zenpie</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
+        assert!(plist.contains("<key>LimitLoadToSessionType</key>"));
+        assert!(plist.contains("<string>Aqua</string>"));
+        assert!(plist.contains("<key>AssociatedBundleIdentifiers</key>"));
+        assert!(plist.contains("<string>com.zenappdev.zenpie</string>"));
 
         let unit = render_linux_systemd_unit(&cfg);
         assert!(unit.contains("Description=ZenPie Desktop"));
         assert!(
-            unit.contains("ExecStart=\"/Applications/ZenPie App/zenpie-desktop\" --page overview")
+            unit.contains("ExecStart=\"/Applications/ZenPie App/zenpie\" --gui --page overview")
         );
         assert!(unit.contains("WantedBy=default.target"));
 
         let win = render_windows_command(&cfg);
         assert_eq!(
             win,
-            "\"/Applications/ZenPie App/zenpie-desktop\" --page overview"
+            "\"/Applications/ZenPie App/zenpie\" --gui --page overview"
         );
+    }
+
+    #[test]
+    fn infers_macos_bundle_id_from_app_info_plist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = dir.path().join("ZenPie.app");
+        let macos = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).expect("mkdir");
+        let exe = macos.join("zenpie");
+        std::fs::write(&exe, b"").expect("exe");
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleName</key><string>ZenPie</string>
+    <key>CFBundleIdentifier</key><string>com.zenappdev.zenpie.dev</string>
+</dict></plist>"#,
+        )
+        .expect("plist");
+
+        assert_eq!(
+            infer_macos_bundle_id(&exe).as_deref(),
+            Some("com.zenappdev.zenpie.dev")
+        );
+        let desktop_cfg = AutostartConfig::desktop(exe.clone());
+        assert_eq!(
+            desktop_cfg.associated_bundle_ids,
+            vec!["com.zenappdev.zenpie.dev".to_string()]
+        );
+        assert_eq!(desktop_cfg.args, vec!["--gui".to_string()]);
+        let daemon_cfg = AutostartConfig::daemon(macos.join("zenpie"));
+        assert_eq!(
+            daemon_cfg.associated_bundle_ids,
+            vec!["com.zenappdev.zenpie.dev".to_string()]
+        );
+
+        let bare_desktop = AutostartConfig::desktop(PathBuf::from("/usr/local/bin/zenpie"));
+        assert_eq!(
+            bare_desktop.associated_bundle_ids,
+            vec![MACOS_APP_BUNDLE_ID.to_string()]
+        );
+        let bare_daemon = AutostartConfig::daemon(PathBuf::from("/usr/local/bin/zenpie"));
+        assert!(bare_daemon.associated_bundle_ids.is_empty());
     }
 
     #[test]

@@ -270,6 +270,7 @@ impl PluginSpec {
             description: self.description.clone(),
             license: self.license.clone(),
             min_host_version: self.min_host_version.clone(),
+            replaces: Vec::new(),
             modules: self
                 .modules
                 .iter()

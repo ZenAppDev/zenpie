@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：拉起真实 `zenpied` 二进制（06-e2e-testing.md §1 Layer B）。
+//! Layer B（`daemon`）：拉起真实 `zenpie` 二进制的网关子进程（06-e2e-testing.md §1 Layer B）。
 //!
 //! - 隔离：每个场景独立 `ZENPIE_HOME`（`TempDir`），注入测试 `ZENPIE_MASTER_KEY` / `ZENPIE_ADMIN_KEY` 与
 //!   `ZENPIE_NO_UPDATE=1`，双平面绑定 `127.0.0.1:0` 随机端口；
@@ -35,10 +35,10 @@ pub fn workspace_bin(package: &str, bin: &str) -> PathBuf {
         .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// `zenpied` 二进制路径。
-pub fn zenpied_bin() -> &'static Path {
+/// `zenpie` 统一二进制路径。
+pub fn zenpie_bin() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| workspace_bin("zenpied", "zenpied"))
+    BIN.get_or_init(|| workspace_bin("zenpie", "zenpie"))
 }
 
 /// 测试主密钥（64 位十六进制）。
@@ -47,7 +47,7 @@ pub const TEST_MASTER_KEY: &str =
 /// 测试引导管理 Key。
 pub const TEST_ADMIN_KEY: &str = "zpa_e2e_bootstrap_admin_key_for_tests_only";
 
-/// 一个运行中的 `zenpied`。
+/// 一个运行中的 `zenpie serve` 网关进程。
 #[derive(Debug)]
 pub struct Daemon {
     home: PathBuf,
@@ -81,7 +81,7 @@ impl Default for DaemonOptions {
 
 /// 以选项启动，返回进程输出（用于断言启动失败场景）。
 pub fn spawn_raw(home: &Path, opts: &DaemonOptions) -> Child {
-    let mut cmd = Command::new(zenpied_bin());
+    let mut cmd = Command::new(zenpie_bin());
     cmd.arg("--home")
         .arg(home)
         .args([
@@ -105,7 +105,7 @@ pub fn spawn_raw(home: &Path, opts: &DaemonOptions) -> Child {
         Some(k) => cmd.env("ZENPIE_ADMIN_KEY", k),
         None => cmd.env_remove("ZENPIE_ADMIN_KEY"),
     };
-    cmd.spawn().expect("启动 zenpied")
+    cmd.spawn().expect("启动 zenpie serve")
 }
 
 impl Daemon {
@@ -125,7 +125,10 @@ impl Daemon {
                 }
                 _ => {
                     let out = child.wait_with_output().expect("wait");
-                    panic!("zenpied 未就绪：{}", String::from_utf8_lossy(&out.stderr));
+                    panic!(
+                        "zenpie serve 未就绪：{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
                 }
             }
         };
@@ -191,9 +194,9 @@ impl Daemon {
         ok["now_ms"].as_u64().expect("now_ms")
     }
 
-    /// 以 CLI 运行 `zenpied --home <home> <args>`（经 IPC 委托）。
+    /// 以 CLI 运行 `zenpie --home <home> <args>`（经 IPC 委托）。
     pub fn cli(&self, args: &[&str]) -> (bool, String) {
-        let out = Command::new(zenpied_bin())
+        let out = Command::new(zenpie_bin())
             .arg("--home")
             .arg(&self.home)
             .args(args)
@@ -212,7 +215,7 @@ impl Daemon {
 
     /// 运行 CLI 并把 stdout 解析为 JSON（stderr 只用于失败信息）。
     pub fn cli_json(&self, args: &[&str]) -> Value {
-        let out = Command::new(zenpied_bin())
+        let out = Command::new(zenpie_bin())
             .arg("--home")
             .arg(&self.home)
             .args(args)
@@ -221,12 +224,12 @@ impl Daemon {
             .expect("运行 CLI");
         assert!(
             out.status.success(),
-            "zenpied {args:?} 失败：{}",
+            "zenpie {args:?} 失败：{}",
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
             panic!(
-                "zenpied {args:?} 输出不是 JSON（{e}）：{}",
+                "zenpie {args:?} 输出不是 JSON（{e}）：{}",
                 String::from_utf8_lossy(&out.stdout)
             )
         })

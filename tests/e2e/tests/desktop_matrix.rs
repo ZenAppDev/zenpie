@@ -1,4 +1,4 @@
-//! Layer C（`desktop`，无头）：`daemonctl` 托管真实 `zenpied`，能力中心三维矩阵勾选后
+//! Layer C（`zenpie-desktop`，无头）：`daemonctl` 托管真实 `zenpie` 网关，能力中心三维矩阵勾选后
 //! 网关与内嵌 `zenpie-agent` 同步反映最新可见集（06-e2e-testing.md §2.4 `E2E-DESKTOP-002`）。
 //!
 //! 外部服务一律是本地 Fake 上游；`$HOME` 为沙箱目录。
@@ -8,20 +8,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use desktop::daemonctl::{ADMIN_KEY_FILE, DaemonCtl, DaemonOptions};
-use desktop::matrix::{Capability, Matrix};
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, NewKeyRequest, UpdateMcpServerRequest};
 use zenpie_client::AdminClient;
 use zenpie_decl::{LoadMode, Targets};
-use zenpie_e2e::daemon::{TEST_MASTER_KEY, http_client, zenpied_bin};
+use zenpie_desktop::daemonctl::{ADMIN_KEY_FILE, DaemonCtl, DaemonOptions};
+use zenpie_desktop::matrix::{Capability, Matrix};
+use zenpie_e2e::daemon::{TEST_MASTER_KEY, http_client, zenpie_bin};
 use zenpie_e2e::official::install_official;
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_host::wasm::FsLocalProbe;
 
 fn options(home: &std::path::Path) -> DaemonOptions {
-    let mut o = DaemonOptions::new(zenpied_bin());
+    let mut o = DaemonOptions::new(zenpie_bin());
     o.home = Some(home.to_path_buf());
     o.inference_addr = "127.0.0.1:0".into();
     o.admin_addr = "127.0.0.1:0".into();
@@ -119,7 +119,7 @@ async fn skill_ids(host: &LocalHost, agent: &str) -> Vec<(String, bool)> {
 }
 
 /// E2E-DESKTOP-002：daemonctl 拉起 / 接管 / 排空网关；矩阵勾选 MCP（含内置 `web_search` / `fetch`）/ Skills 的「加载什么 × 给谁 × 静动态」
-/// 后，`zenpied` 广播 `plugin.settings_changed` 且 `/mcp` 按 Agent 立即反映，内嵌 `zenpie-agent` 的 Skills 索引同步更新。
+/// 后，`zenpie` 网关广播 `plugin.settings_changed` 且 `/mcp` 按 Agent 立即反映，内嵌 `zenpie-agent` 的 Skills 索引同步更新。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     let up = Upstream::start().await;
@@ -239,9 +239,13 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     let codex = api_key(&admin, "codex").await;
     let inf = ctl.inference_url().to_string();
     let before = tools(&inf, &codex).await;
-    assert!(before.contains(&"lab__run".to_string()), "{before:?}");
     assert!(
-        !before.contains(&"web_search".to_string()) && !before.contains(&"fetch".to_string()),
+        before.iter().any(|i: &String| i == "lab__run"),
+        "{before:?}"
+    );
+    assert!(
+        !before.iter().any(|i: &String| i == "web_search")
+            && !before.iter().any(|i: &String| i == "fetch"),
         "搜索工具未分配前谁也看不到：{before:?}"
     );
 
@@ -264,22 +268,26 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     .await;
     assert_eq!(changed, Ok(true), "网关广播 plugin.settings_changed");
     let claude_tools = tools(&inf, &claude).await;
-    assert!(claude_tools.contains(&"docs__search".to_string()));
+    assert!(claude_tools.iter().any(|i: &String| i == "docs__search"));
     assert!(
-        claude_tools.contains(&"zenpie_find_tools".to_string()),
+        claude_tools
+            .iter()
+            .any(|i: &String| i == "zenpie_find_tools"),
         "{claude_tools:?}"
     );
     assert!(
-        !claude_tools.contains(&"lab__run".to_string()),
+        !claude_tools.iter().any(|i: &String| i == "lab__run"),
         "动态条目不直出 Schema"
     );
     let codex_tools = tools(&inf, &codex).await;
     assert!(
-        !codex_tools.contains(&"lab__run".to_string()),
+        !codex_tools.iter().any(|i: &String| i == "lab__run"),
         "{codex_tools:?}"
     );
     assert!(
-        !codex_tools.contains(&"zenpie_find_tools".to_string()),
+        !codex_tools
+            .iter()
+            .any(|i: &String| i == "zenpie_find_tools"),
         "{codex_tools:?}"
     );
 
@@ -290,7 +298,8 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     assert!(
         !tools(&inf, &codex)
             .await
-            .contains(&"docs__search".to_string())
+            .iter()
+            .any(|i: &String| i == "docs__search")
     );
 
     // ---- MCP 内置搜索工具：web_search 只给 codex，fetch 只给 claude（各自独立授权）
@@ -311,20 +320,20 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     matrix.set(Capability::Mcp, fetch).await.expect("set fetch");
     let codex_tools = tools(&inf, &codex).await;
     assert!(
-        codex_tools.contains(&"web_search".to_string()),
+        codex_tools.iter().any(|i: &String| i == "web_search"),
         "{codex_tools:?}"
     );
     assert!(
-        !codex_tools.contains(&"fetch".to_string()),
+        !codex_tools.iter().any(|i: &String| i == "fetch"),
         "{codex_tools:?}"
     );
     let claude_tools = tools(&inf, &claude).await;
     assert!(
-        !claude_tools.contains(&"web_search".to_string()),
+        !claude_tools.iter().any(|i: &String| i == "web_search"),
         "{claude_tools:?}"
     );
     assert!(
-        claude_tools.contains(&"fetch".to_string()),
+        claude_tools.iter().any(|i: &String| i == "fetch"),
         "{claude_tools:?}"
     );
 
@@ -520,22 +529,23 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     let inf = ctl.inference_url().to_string();
     let top_tools = tools(&inf, &claude).await;
     assert!(
-        top_tools.contains(&"zenpie_find_tools".to_string()),
+        top_tools.iter().any(|i: &String| i == "zenpie_find_tools"),
         "动态模式下应暴露 zenpie_find_tools：{top_tools:?}"
     );
     assert!(
-        !top_tools.contains(&"web_search".to_string()) && !top_tools.contains(&"fetch".to_string()),
+        !top_tools.iter().any(|i: &String| i == "web_search")
+            && !top_tools.iter().any(|i: &String| i == "fetch"),
         "动态模式下 web_search / fetch 不应出现在顶层 tools/list：{top_tools:?}"
     );
 
     let ws_hits = find_tools(&inf, &claude, "web search").await;
     assert!(
-        ws_hits.contains(&"web_search".to_string()),
+        ws_hits.iter().any(|i: &String| i == "web_search"),
         "zenpie_find_tools(\"web search\") 应命中 web_search：{ws_hits:?}"
     );
     let fetch_hits = find_tools(&inf, &claude, "web_fetch").await;
     assert!(
-        fetch_hits.contains(&"fetch".to_string()),
+        fetch_hits.iter().any(|i: &String| i == "fetch"),
         "zenpie_find_tools(\"web_fetch\") 应命中 fetch：{fetch_hits:?}"
     );
 

@@ -34,8 +34,8 @@
 | 槽位 | 基数 | 运行宿主 | 默认内置实现与核心职责 | 可选 / 官方外部插件（独立仓库） |
 | --- | --- | --- | --- | --- |
 | `router` | **`exclusive`** | `zenpied` | **内置**（[`crates/zenpie-core/src/router.rs`](../../crates/zenpie-core/src/router.rs)）：路由组、多上游策略、3 次失败熔断与冷却回退 | 可选覆写：`router-core` |
-| `mcp` | **`exclusive`** | `zenpied` | **内置**（[`crates/zenpied/src/gateway/mcp_hub.rs`](../../crates/zenpied/src/gateway/mcp_hub.rs)）：Streamable HTTP MCP、内置 5 种搜索/抓取源与按界面配置静/动态暴露（[09-mcp-hub.md](09-mcp-hub.md)、[07-websearch.md](07-websearch.md)） | 可选覆写：`mcp-hub` |
-| `protocol` | **`exclusive`** | `zenpied` | **内置兜底**（[`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs)）：四协议 12 组有向流式/非流式转换（[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） | 可选覆写：`protocol-bridge` |
+| `mcp` | **`exclusive`** | `zenpied` | **内置**（[`crates/zenpie-gateway/src/gateway/mcp_servers.rs`](../../crates/zenpie-gateway/src/gateway/mcp_servers.rs)）：Streamable HTTP MCP、内置 5 种搜索/抓取源与按界面配置静/动态暴露（[09-mcp-hub.md](09-mcp-hub.md)、[07-websearch.md](07-websearch.md)） | 可选覆写：`mcp-hub` |
+| `protocol` | **`exclusive`** | `zenpied` | **内置兜底**（[`crates/zenpie-gateway/src/gateway/protocol_codec.rs`](../../crates/zenpie-gateway/src/gateway/protocol_codec.rs)）：四协议 12 组有向流式/非流式转换（[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） | 可选覆写：`protocol-bridge` |
 | `skills` | **`exclusive`** | `zenpie-agent` | **内置**（[`crates/zenpie-agent/src/skills_library.rs`](../../crates/zenpie-agent/src/skills_library.rs)）：纯 Rust 接入 `skills.sh` / GitHub / 本机技能，POSIX 相对路径与远端/本地隔离（[10-skills-hub.md](10-skills-hub.md)） | 可选覆写：`skills-hub` |
 | `provider` | **`multi`** | `zenpied` | 注册新模型/订阅供应商及其鉴权表单、多 Key 池与流式调用 | `provider-std`、首批订阅插件 |
 | `agent` | **`multi`** | `zenpie-agent` | 一 Agent 一独立插件：受限只读探测 + 四维 `SyncPlan` 生成 | `agent-opencode`、`agent-claude`、`agent-codex`、`agent-pi`、`agent-dsh`、`agent-zed` |

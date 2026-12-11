@@ -33,16 +33,21 @@
   - `Dockerfile`：ADR-0012
   - `PRODUCT.md`：ADR-0014
 - `crates/**`：ADR-0012
-- `crates/desktop/Cargo.toml`：ADR-0005
-- `crates/desktop/src/`
-  - `**`：ADR-0016
-  - `federation.rs`：ADR-0005
-  - `win_install.rs`：ADR-0014
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011
 - `crates/zenpie-agent/src/skills_library.rs`：ADR-0014
 - `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-core/src/router.rs`：ADR-0014
 - `crates/zenpie-decl/src/schema.rs`：ADR-0014
+- `crates/zenpie-desktop/Cargo.toml`：ADR-0005
+- `crates/zenpie-desktop/src/`
+  - `**`：ADR-0016
+  - `federation.rs`：ADR-0005
+  - `win_install.rs`：ADR-0014
+- `crates/zenpie-gateway/src/gateway/`
+  - `discovery.rs`：ADR-0013
+  - `inference.rs`：ADR-0010
+  - `mcp_servers.rs`：ADR-0014
+  - `protocol_codec.rs`：ADR-0014
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-host/src/`
   - `discovery.rs`：ADR-0013
@@ -53,11 +58,6 @@
 - `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
-- `crates/zenpied/src/gateway/`
-  - `discovery.rs`：ADR-0013
-  - `inference.rs`：ADR-0010
-  - `mcp_hub.rs`：ADR-0014
-  - `protocol_codec.rs`：ADR-0014
 - `docs/architecture/`
   - `01-architecture.md`：ADR-0014
   - `03-plugin-abi.md`：ADR-0002、ADR-0006

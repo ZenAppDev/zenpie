@@ -4,11 +4,15 @@
 
 mod host;
 pub mod skills_discovery;
+pub mod skills_external;
 mod skills_library;
 mod sync;
 
 pub use host::{AgentSyncRecord, HostError, LocalApplyOutcome, LocalHost, LocalPlugin, LocalState};
-pub use skills_library::BUILTIN_SKILLS_HUB_ID;
+pub use skills_external::{
+    AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
+    ExternalSkill, ExternalSkillOrigin, ExternalSkillStatus,
+};
 
 pub use sync::{
     DriftPolicy, FileChange, KeychainChange, Preview, SKILL_MANIFEST, SyncError, SyncExecutor,

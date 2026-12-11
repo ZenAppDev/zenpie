@@ -46,7 +46,7 @@ cargo run --locked -p desktop --bin zenpie-desktop -- --demo --page capability:m
 单独调试网关时，可以指定开发数据目录。以下命令会在终端前台运行。打开 `http://127.0.0.1:3625/healthz`，看到 `{"ok":true}` 即表示网关已就绪。按 `Ctrl+C` 可退出。
 
 ```bash
-cargo run --locked -p zenpied -- --home target/dev-gateway serve
+cargo run --locked -p zenpie -- --home target/dev-gateway serve
 ```
 
 若已有实例占用 `3625` 或 `3626`，可停止该实例，或用 `serve --inference-addr 127.0.0.1:3635 --admin-addr 127.0.0.1:3636` 为独立网关换一组端口，并访问 `http://127.0.0.1:3635/healthz`。桌面端联调使用默认端口。要隔离桌面联调的 ZenPie 数据，启动前将 `ZENPIE_HOME` 设为单独的开发目录。
@@ -100,9 +100,9 @@ npm run context:check
 
 | 目的 | 命令 |
 | --- | --- |
-| 离线检查插件目录，执行加载器 Stage 0–2 | `cargo run --locked -p zenpied -- plugins list --plugins-dir path/to/plugins` |
+| 离线检查插件目录，执行加载器 Stage 0–2 | `cargo run --locked -p zenpie -- plugins list --plugins-dir path/to/plugins` |
 | 离线预览插件的声明式页面 | `cargo run --locked -p zenpie-preview -- path/to/plugin` |
-| 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpied -- safe-mode --state-dir path/to/state status` |
+| 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpie -- safe-mode --state-dir path/to/state status` |
 | 检查依赖边界及许可证 | `cargo test --locked -p zenpie-deps-guard` 和 `cargo deny check bans licenses sources`（需安装 `cargo-deny`） |
 | 运行 Wasm 代理性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench wasm_proxy_perf -- --quick` |
 

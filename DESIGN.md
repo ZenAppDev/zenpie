@@ -261,7 +261,7 @@ components:
 
 # Design System: ZenPie
 
-本文是 ZenPie 桌面端 UI/UX 的全局规范，设计和实现 `crates/desktop/` 的界面时以本文为准，冲突裁决顺序见 [docs/guides/desktop-ui-workflow.md](docs/guides/desktop-ui-workflow.md)。文件头部的 YAML 是 token 的唯一数值来源，正文说明在哪里用、为什么这样用。天体仪的完整规格见 [docs/specs/orrery.md](docs/specs/orrery.md)。
+本文是 ZenPie 桌面端 UI/UX 的全局规范，设计和实现 `crates/zenpie-desktop/` 的界面时以本文为准，冲突裁决顺序见 [docs/guides/desktop-ui-workflow.md](docs/guides/desktop-ui-workflow.md)。文件头部的 YAML 是 token 的唯一数值来源，正文说明在哪里用、为什么这样用。天体仪的完整规格见 [docs/specs/orrery.md](docs/specs/orrery.md)。
 
 状态：已定稿，作为桌面端完整形态基线。顶栏左侧设工作台、模型、能力、插件四个顶级业务页签，顶栏右侧运行状态胶囊承载全画布运行控制台（请求记录与运行日志）；原型中偏离刻度的数值已按本文归并（见 Layout 末尾的对照表），实现时以本文为准，不照抄原型。
 
@@ -517,7 +517,7 @@ ZenPie 的图标体系只服务于快速识别对象和动作，服从 **The Sta
 - **Tier 1A AI 品牌与生态图标**：本机 Agent、模型供应商、AI MCP 服务、联网搜索源与协议图标取自 **LobeHub Icons**（`@lobehub/icons-static-svg` / [icons.lobehub.com](https://icons.lobehub.com/)，MIT 许可），采用单色 `currentColor` 变体。
 - **Tier 1B 非 AI 开发工具品牌**：数据库、编辑器、问题追踪与可观测等非 AI 工具品牌（如 Zed、Linear、Sentry、PostgreSQL、Upstash / Context7）取自 **Simple Icons**（`simple-icons` / [simpleicons.org](https://simpleicons.org/)，CC0-1.0 许可），统一归一化为 24×24 实心单色 `currentColor`。
 - **Tier 2 UI 控件与通用兜底**：常规操作、导航与通用能力兜底图标统一来自 `gpui-kit-assets` 内置 **Lucide**（ISC/MIT 许可，通过 `icon_assets!` 与 `gpui_kit::assets::Assets` 随包嵌入）。说明：Vercel Geist Icons 为专有许可，不引入桌面端，Lucide 与 `gpui-component` 视觉语言一致，作为规范 UI 控件层。未知小众 MCP 与自定义工具按分类回退至标准图标（MCP 协议标 `mcp`、网络抓取 `globe`、搜索 `search`、技能 `book-open`、AI 能力 `sparkles`、终端/CLI `terminal`、通用供应商 `box`）。
-- **同步与严禁形态**：Tier 1A / 1B 品牌 SVG 及对应许可文本统一由 `scripts/sync-icons.mjs` 按锁定 npm 版本同步至 `crates/desktop/assets/icons/` 并归一化（显式 `width="24" height="24"`、数值 `viewBox`、`fill="currentColor"`，剥离硬编码 hex、`style` 与 `<filter>`），经 `crates/desktop/src/icons.rs` 的 `DesktopAssets` 统一提供。**严禁手绘品牌或通用 SVG，严禁用带边框的两字母方框（如 `[OC]`、`[CC]`）或彩色品牌图标替代**。
+- **同步与严禁形态**：Tier 1A / 1B 品牌 SVG 及对应许可文本统一由 `scripts/sync-icons.mjs` 按锁定 npm 版本同步至 `crates/zenpie-desktop/assets/icons/` 并归一化（显式 `width="24" height="24"`、数值 `viewBox`、`fill="currentColor"`，剥离硬编码 hex、`style` 与 `<filter>`），经 `crates/zenpie-desktop/src/icons.rs` 的 `DesktopAssets` 统一提供。**严禁手绘品牌或通用 SVG，严禁用带边框的两字母方框（如 `[OC]`、`[CC]`）或彩色品牌图标替代**。
 
 ## Components
 

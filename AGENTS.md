@@ -5,7 +5,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - 设计新功能或判断某项能力是否属于 Core 时，先读 [PRODUCT.md](PRODUCT.md)。
 - 提 PR、走共识流程时，按 [CONTRIBUTING.md](CONTRIBUTING.md) 操作。
 - 修改某个文件前，在 [docs/INDEX.md](docs/INDEX.md) 的“按代码位置”一节查找相关的 ADR。
-- 设计或修改桌面端 UI/UX（`crates/desktop/`）前，先读 [docs/guides/desktop-ui-workflow.md](docs/guides/desktop-ui-workflow.md) 获取规范优先级与按需 skill 索引。
+- 设计或修改桌面端 UI/UX（`crates/zenpie-desktop/`）前，先读 [docs/guides/desktop-ui-workflow.md](docs/guides/desktop-ui-workflow.md) 获取规范优先级与按需 skill 索引。
 
 ## 已由检查保证的规则
 
@@ -64,7 +64,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 - ADR-0002 Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4
 - ADR-0003 Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/specs/core-wasm-abi.md` +4
-- ADR-0005 Keep node admin keys in the OS keyring with a 0600 file fallback · `crates/desktop/src/federation.rs` +1
+- ADR-0005 Keep node admin keys in the OS keyring with a 0600 file fallback · `crates/zenpie-desktop/src/federation.rs` +1
 - ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +4
 - ADR-0007 Use a private Git repo via system git CLI for device sync · `docs/architecture/13-cross-device-sync.md` +3
 - ADR-0008 Generate brand assets from code with graphite-light default · `assets/brand/**` +2

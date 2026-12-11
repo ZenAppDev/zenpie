@@ -157,7 +157,7 @@ impl InstanceManager {
         let snap = InstanceSnapshot::offline(
             config.clone(),
             NodeAccessMode::InferenceOnly,
-            Some("未配置管理 Key，仅提供只读推理接入".into()),
+            Some("未填写管理密钥，当前仅可调用模型（只读）".into()),
         );
         self.nodes.insert(
             id,
@@ -206,7 +206,7 @@ impl InstanceManager {
             let snap = InstanceSnapshot::offline(
                 cfg,
                 access,
-                Some("未配置管理 Key，仅提供只读推理接入".into()),
+                Some("未填写管理密钥，当前仅可调用模型（只读）".into()),
             );
             if let Some(e) = self.nodes.get_mut(id) {
                 e.snapshot = snap.clone();
@@ -342,10 +342,6 @@ mod tests {
         assert!(mgr.client("partner-node").is_none());
         let snap = mgr.snapshot("partner-node").expect("snap");
         assert_eq!(snap.access, NodeAccessMode::InferenceOnly);
-        assert!(
-            snap.error
-                .as_deref()
-                .is_some_and(|m| m.contains("只读推理"))
-        );
+        assert!(snap.error.as_deref().is_some_and(|m| m.contains("只读")));
     }
 }

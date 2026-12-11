@@ -244,7 +244,7 @@ OTA 核心模块沉淀在纯 Rust 公共层（`zenpie-core` / `zenpie-x` 复用�
 
 ### 5.2 版本发现与严格安全校验（Check）
 
-1. **查询端点与 `0.x` 预发布回退**（实现见 [`crates/zenpie-x/src/ota/mod.rs`](../../crates/zenpie-x/src/ota/mod.rs)）：
+1. **查询端点与 `0.x` 预发布回退**（实现见 [`crates/zenpie-x/src/ota.rs`](../../crates/zenpie-x/src/ota.rs)）：
    - 先请求 `GET https://api.github.com/repos/ZenAppDev/zenpie/releases/latest`（`Accept: application/vnd.github+json`，30s 超时，走 [`crates/zenpie-x/src/proxy.rs`](../../crates/zenpie-x/src/proxy.rs) 统一代理配置 `~/.zenpie/config/network.toml` 与纯 Rust `rustls-graviola`）。
    - `OtaConfig.include_prereleases` 在 `0.x` 版本（`major == 0`）默认开启；当 `/releases/latest` 返回 `404`，或开启预发布检查且正式最新版 `<= current_version()` 时，自动回退查询 `/releases?per_page=20`（跳过 `draft` 草稿，挑选最高合法 SemVer Release）。
    - 本地检查缓存 `~/.zenpie/cache/ota-latest.json` 使用 `schema_version = 2`（记录 `is_list` 标记），自动失效旧版 `not_found: true` 缓存，避免持续误判无更新。
@@ -328,7 +328,7 @@ Windows 运行中的 `.exe` 处于文件锁状态，且批处理脚本存在路�
 
 1. **辅助模式拦截**：优先解析 `--zenpie-apply-update`，命中即执行替换器逻辑并直接 `exit(code)`，绝不触碰自安装、单实例锁或清理函数。
 2. **早退查询参数与滚动日志初始化**：处理 `--version` / `--help`（Windows `windows_subsystem = "windows"` 场景自动 `AttachConsole(ATTACH_PARENT_PROCESS)` 输出至父终端），随后初始化 `~/.zenpie/logs/zenpie-desktop.YYYY-MM-DD.log` 按日滚动日志（[`crates/zenpie-x/src/logging.rs`](../../crates/zenpie-x/src/logging.rs)）。
-3. **Windows 自安装落盘（仅发布版非便携启动）**：在单实例锁之前执行 `desktop::win_install`（[`crates/desktop/src/win_install.rs`](../../crates/desktop/src/win_install.rs)）；若从 `~/.zenpie/bin/` 之外启动，原子安装并脱离重拉起后直接退出。
+3. **Windows 自安装落盘（仅发布版非便携启动）**：在单实例锁之前执行 `desktop::win_install`（[`crates/zenpie-desktop/src/win_install.rs`](../../crates/zenpie-desktop/src/win_install.rs)）；若从 `~/.zenpie/bin/` 之外启动，原子安装并脱离重拉起后直接退出。
 4. **抢占单实例锁**：通过 [01-architecture.md §2.2](01-architecture.md) 的 Unix Domain Socket / Named Pipe 声明单实例归属；若已有实例运行则发送聚焦指令唤醒主窗口（Windows 先调用 `AllowSetForegroundWindow`）并退出，防止第二个进程误删活跃实例正在下载的临时目录。
 5. **安全清扫残留**：
    - `cleanup_stale_stages()`：扫描系统临时目录的 `zenpie-update-<pid>-*`，仅在确认 `<pid>` 非当前进程且 OS 探活已退出（Unix `kill(pid, 0)` / Windows `WaitForSingleObject(0)`）后才删除。
@@ -339,7 +339,7 @@ Windows 运行中的 `.exe` 处于文件锁状态，且批处理脚本存在路�
 #### 5. 开发环境、包管理器豁免与 Windows `~/.zenpie/bin/` 自安装
 
 - **自动豁免（Opt-Out）**：`cfg!(debug_assertions)`（本地 `cargo run`）、`--demo`、`--exit-after-ms`、环境变量 `ZENPIE_NO_UPDATE=1` / `ZENPIE_NO_INSTALL=1`、容器环境镜像以及未来 Homebrew / Scoop / Nix / AUR 打包编译开关一律跳过自更新或自搬移，避免覆写开发产物或与系统包管理器冲突。
-- **Windows 免 UAC 自安装（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：发布版 `zenpie-desktop.exe`（由 [`crates/desktop/build.rs`](../../crates/desktop/build.rs) 嵌入 `1 ICON` 品牌 PE 图标）首次从 `~/.zenpie/bin/` 之外启动时，自动以临时文件 + 原子重命名将自身与同目录 `zenpied.exe` 安装至 **`~/.zenpie/bin/`**（`%USERPROFILE%\.zenpie\bin\`，遵循 `ZENPIE_HOME`），通过纯 Rust Win32 COM（`IShellLinkW` + `IPersistFile` + `SHGetKnownFolderPath`，零 `cc`、零 PowerShell）创建桌面与开始菜单 `ZenPie.lnk` 快捷方式；若已开启登录自启则同步目标路径并默认携带 `--minimized`（桌面与开始菜单快捷方式不带 `--minimized`），随后以 `ZENPIE_RELAUNCHED=1` 脱离重拉起。设置 `ZENPIE_NO_INSTALL=1` 可完全以纯便携模式原地运行；macOS 通过 `.dmg` 拖入 `/Applications`，Linux 保持用户所在目录，不做强制搬移。
+- **Windows 免 UAC 自安装（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：发布版 `zenpie-desktop.exe`（由 [`crates/zenpie/build.rs`](../../crates/zenpie/build.rs) 嵌入 `1 ICON` 品牌 PE 图标）首次从 `~/.zenpie/bin/` 之外启动时，自动以临时文件 + 原子重命名将自身与同目录 `zenpied.exe` 安装至 **`~/.zenpie/bin/`**（`%USERPROFILE%\.zenpie\bin\`，遵循 `ZENPIE_HOME`），通过纯 Rust Win32 COM（`IShellLinkW` + `IPersistFile` + `SHGetKnownFolderPath`，零 `cc`、零 PowerShell）创建桌面与开始菜单 `ZenPie.lnk` 快捷方式；若已开启登录自启则同步目标路径并默认携带 `--minimized`（桌面与开始菜单快捷方式不带 `--minimized`），随后以 `ZENPIE_RELAUNCHED=1` 脱离重拉起。设置 `ZENPIE_NO_INSTALL=1` 可完全以纯便携模式原地运行；macOS 通过 `.dmg` 拖入 `/Applications`，Linux 保持用户所在目录，不做强制搬移。
 
 ### 5.6 更新入口（无头 `zenpied` 与桌面端）
 

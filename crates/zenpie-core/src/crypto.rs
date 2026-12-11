@@ -13,13 +13,13 @@
 use std::fmt;
 use std::path::Path;
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine as _;
-use hkdf::Hkdf;
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use zenpie_x::crypto::{
+    AES_GCM_NONCE_LEN, AES_GCM_TAG_LEN, aes_256_gcm_open, aes_256_gcm_seal, hex_lower,
+    hkdf_sha256_32, random_bytes, sha256_hex,
+};
 
 /// 密文前缀。
 pub const PREFIX: &str = "enc:v1:";
@@ -83,13 +83,13 @@ impl MasterKey {
     /// 随机生成。
     pub fn generate() -> Result<Self, CryptoError> {
         let mut k = [0u8; 32];
-        getrandom::fill(&mut k).map_err(|e| CryptoError::Io(e.to_string()))?;
+        random_bytes(&mut k).map_err(|e| CryptoError::Io(e.to_string()))?;
         Ok(Self(k))
     }
 
     /// 十六进制形式（写入密钥文件用）。
     pub fn to_hex(&self) -> String {
-        self.0.iter().map(|b| format!("{b:02x}")).collect()
+        hex_lower(&self.0)
     }
 
     /// 按优先级加载：`ZENPIE_MASTER_KEY` → `key_file`；`create` 为真且两者都没有时生成新密钥并以 `0600` 落盘。
@@ -115,30 +115,19 @@ impl MasterKey {
         }
     }
 
-    fn cipher(&self) -> Aes256Gcm {
-        let hk = Hkdf::<Sha256>::new(Some(b"zenpie"), &self.0);
-        let mut okm = [0u8; 32];
-        // 32 字节输出远小于 HKDF-SHA256 上限，不会失败。
-        let _ = hk.expand(b"enc:v1", &mut okm);
-        Aes256Gcm::new((&okm).into())
+    fn derived_key(&self) -> [u8; 32] {
+        hkdf_sha256_32(Some(b"zenpie"), &self.0, b"enc:v1")
     }
 
     /// 加密为 `enc:v1:`。
     pub fn seal(&self, context: &str, plaintext: &[u8]) -> Result<String, CryptoError> {
-        let mut nonce = [0u8; 12];
-        getrandom::fill(&mut nonce).map_err(|e| CryptoError::Io(e.to_string()))?;
-        let ct = self
-            .cipher()
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: plaintext,
-                    aad: context.as_bytes(),
-                },
-            )
-            .map_err(|_| CryptoError::Decrypt)?;
-        let mut blob = nonce.to_vec();
-        blob.extend(ct);
+        let mut nonce = [0u8; AES_GCM_NONCE_LEN];
+        random_bytes(&mut nonce).map_err(|e| CryptoError::Io(e.to_string()))?;
+        let dk = self.derived_key();
+        let ct = aes_256_gcm_seal(&dk, &nonce, context.as_bytes(), plaintext);
+        let mut blob = Vec::with_capacity(AES_GCM_NONCE_LEN + ct.len());
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ct);
         Ok(format!(
             "{PREFIX}{}",
             base64::engine::general_purpose::STANDARD.encode(blob)
@@ -153,25 +142,20 @@ impl MasterKey {
         let blob = base64::engine::general_purpose::STANDARD
             .decode(body)
             .map_err(|_| CryptoError::Decrypt)?;
-        if blob.len() < 12 + 16 {
+        if blob.len() < AES_GCM_NONCE_LEN + AES_GCM_TAG_LEN {
             return Err(CryptoError::Decrypt);
         }
-        let (nonce, ct) = blob.split_at(12);
-        self.cipher()
-            .decrypt(
-                Nonce::from_slice(nonce),
-                Payload {
-                    msg: ct,
-                    aad: context.as_bytes(),
-                },
-            )
-            .map_err(|_| CryptoError::Decrypt)
+        let (nonce_slice, ct) = blob.split_at(AES_GCM_NONCE_LEN);
+        let mut nonce = [0u8; AES_GCM_NONCE_LEN];
+        nonce.copy_from_slice(nonce_slice);
+        let dk = self.derived_key();
+        aes_256_gcm_open(&dk, &nonce, context.as_bytes(), ct).map_err(|_| CryptoError::Decrypt)
     }
 }
 
 /// 凭据哈希（API Key / 管理 Key 只存哈希）：小写十六进制 SHA-256。
 pub fn hash_secret(secret: &str) -> String {
-    format!("{:x}", Sha256::digest(secret.as_bytes()))
+    sha256_hex(secret.as_bytes())
 }
 
 /// 常量时间比较凭据与已存哈希。
@@ -183,7 +167,7 @@ pub fn verify_secret(secret: &str, stored_hash: &str) -> bool {
 /// 生成一个新凭据：`<prefix>_<43 位 Base64url>`（256 位随机）。
 pub fn generate_secret(prefix: &str) -> Result<String, CryptoError> {
     let mut b = [0u8; 32];
-    getrandom::fill(&mut b).map_err(|e| CryptoError::Io(e.to_string()))?;
+    random_bytes(&mut b).map_err(|e| CryptoError::Io(e.to_string()))?;
     Ok(format!(
         "{prefix}_{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
@@ -257,5 +241,15 @@ mod tests {
         let h = hash_secret(&s);
         assert!(verify_secret(&s, &h));
         assert!(!verify_secret("zp_wrong", &h));
+    }
+
+    #[test]
+    fn enc_v1_wire_format_vector_is_bit_compatible() {
+        let key = MasterKey::from_bytes([0x42; 32]);
+        let vector = "enc:v1:AQIDBAUGBwgJCgsME2kulX3CiBb/tywxDsy0gQ5Us01N4xDLt8CQnwgGsm9V2KA=";
+        let plain = key
+            .open("keypools/provider-std/openai/1", vector)
+            .expect("open wire vector");
+        assert_eq!(plain, b"sk-live-wire-compat");
     }
 }

@@ -5,13 +5,16 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// 搜索参数。`cache_only` 请求只读取网关磁盘缓存。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// 搜索参数。`cache_only` 请求只读取缓存。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Search {
     /// 搜索词。
     #[serde(alias = "q")]
     pub query: String,
+    /// 可选黄页来源过滤（`"all"` | `"curated"` | `"official"` | `"glama"` | `"smithery"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// 上一页返回的游标。
     pub cursor: Option<String>,
     /// 是否只读缓存。
@@ -21,9 +24,9 @@ pub struct Search {
 }
 
 /// 固定名称与版本的黄页记录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
-    /// 官方命名空间中的服务名。
+    /// 命名空间中的服务名。
     pub name: String,
     /// 注册版本。
     pub version: String,
@@ -33,6 +36,31 @@ pub struct Listing {
     pub description: String,
     /// 含 Streamable HTTP 端点。
     pub streamable_http: bool,
+    /// 条目所属黄页来源标识（`"curated"` | `"official"` | `"glama"` | `"smithery"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// 可选来源署名文本或链接（如 Glama 要求标注 `glama.ai`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
+}
+
+/// 单个 MCP 黄页源的状态描述（`GET /api/v1/mcp/registries/sources`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceDescriptor {
+    /// 来源标识（`"curated"` | `"official"` | `"glama"` | `"smithery"`）。
+    pub id: String,
+    /// 界面展示名称。
+    #[serde(default)]
+    pub label: String,
+    /// 是否启用。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 如需鉴权，是否已配置对应 KeyPool。
+    #[serde(default)]
+    pub auth_configured: bool,
+    /// 可选署名信息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
 }
 
 /// 一页缓存或联网查询结果。
@@ -51,16 +79,19 @@ pub struct SearchPage {
 }
 
 /// 请求审阅固定版本。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviewRequest {
-    /// 官方命名空间中的服务名。
+    /// 命名空间中的服务名。
     pub name: String,
     /// 版本。
     pub version: String,
+    /// 可选来源提示（`"curated"` | `"official"` | `"glama"` | `"smithery"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// 需要用户填写的 HTTP Header。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeaderField {
     /// HTTP Header 名称。
     pub name: String,
@@ -73,7 +104,7 @@ pub struct HeaderField {
 }
 
 /// 一个经校验、可选的 Streamable HTTP 端点。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
     /// 完整 URL。
     pub url: String,
@@ -84,20 +115,23 @@ pub struct Endpoint {
 }
 
 /// 供原生界面审阅的固定版本详情。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preview {
     /// 原始记录。
     pub listing: Listing,
-    /// 受支持的端点，按官方来源的顺序。
+    /// 受支持的端点，按来源顺序。
     pub endpoints: Vec<Endpoint>,
     /// 其他传输与无法安全预填的端点。
     pub unavailable: Vec<String>,
     /// 审阅内容的 SHA-256。
     pub sha256: String,
+    /// 可选来源署名文本或链接（如 `glama.ai`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
 }
 
 /// 确认审阅并授权选定端点。
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Confirm {
     /// 当前激活的 MCP 插件。
     pub plugin_id: String,
@@ -123,7 +157,7 @@ impl fmt::Debug for Confirm {
 }
 
 /// 持久化及只读探活结果。探活失败时条目仍可在矩阵中调整。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Added {
     /// 新服务 ID。
     pub id: String,

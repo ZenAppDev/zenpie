@@ -1,6 +1,6 @@
 # 桌面端 UI/UX 规范索引与协作流程
 
-本文是 ZenPie 桌面端（`crates/desktop`）设计、动效、组件与验收的工具链总索引，用来统一多套上游规范与项目级 skill 的分工，消除 Web 规范与原生 GPUI 桌面端之间的规则冲突。
+本文是 ZenPie 桌面端（`crates/zenpie-desktop`）设计、动效、组件与验收的工具链总索引，用来统一多套上游规范与项目级 skill 的分工，消除 Web 规范与原生 GPUI 桌面端之间的规则冲突。
 
 ## 1. 权威优先级（冲突裁决顺位）
 
@@ -18,7 +18,7 @@
 | 主题 | 上游分歧来源 | ZenPie 统一结论 |
 | --- | --- | --- |
 | 光标与动作控件 | Web 指南习惯给所有按钮设手型光标、用链接触发操作；`gpui-kit-design-guides` 遵循原生桌面习惯 | 按钮统一用默认箭头光标，仅外部 URL/邮件链接用手型光标与 `Link`；应用内动作全部用 `Button`（含 `ghost`/`outline`）。 |
-| 导航与状态持久化 | Web 指南要求用 URL Query 承载 Tab/筛选状态；桌面端无地址栏 | 使用持久窗口、侧栏、标签页与菜单；跨重启界面偏好（主题、窗口几何、节点作用域）落盘至 `config/desktop.json`（见 `crates/desktop/src/prefs.rs`）。 |
+| 导航与状态持久化 | Web 指南要求用 URL Query 承载 Tab/筛选状态；桌面端无地址栏 | 使用持久窗口、侧栏、标签页与菜单；跨重启界面偏好（主题、窗口几何、节点作用域）落盘至 `config/desktop.json`（见 `crates/zenpie-desktop/src/prefs.rs`）。 |
 | 色彩克制与识别度 | Vercel 强调极简黑白单色；Impeccable `Operate` 反对“灰底加随机蓝”的敷衍方案 | 默认中性石墨色阶区分壳体层与内容画布；单一强调色只承担焦点、选中与核心签名结构；红/琥珀/绿语义色只表状态，且必须配图标或文字等非色彩线索；文字级状态文案使用满足 WCAG AA 的 `live-fg`/`warn-fg`/`err-fg`。 |
 | 品牌与能力图标 | 第三方图标库默认提供彩色品牌 Logo，临时占位容易退化为手绘 SVG 或带框字母块；Vercel Geist Icons 为专有许可 | 采用零手绘三层图标栈：ZenPie 标志唯一自持于 `assets/brand/`（ADR-0008）；Tier 1A AI 品牌取自 LobeHub Icons（`@lobehub/icons-static-svg`，MIT）；Tier 1B 非 AI 开发工具品牌取自 Simple Icons（`simple-icons`，CC0-1.0），两者均由 `scripts/sync-icons.mjs` 归一化为 24×24 单色 `currentColor`；Tier 2 UI 控件与未知小众 MCP 分类兜底统一取自 `gpui-kit-assets` Lucide（ISC/MIT，经 `icon_assets!` 与 `Assets` 提供）。禁止手绘品牌/通用 SVG、彩色品牌图标与 `[OC]`/`[CC]` 带框字母块。 |
 | 表面分层与边框 | Web 卡片偏好大圆角加投影；Geist 与 GPUI 桌面端强调克制几何 | 普通内容区用背景色阶 + 单次 1px 细边框分层，禁止卡片套卡片，禁止叠加半透明边框；投影仅用于浮层（Popover、Menu、Dialog、Sheet）。 |
@@ -34,7 +34,7 @@
 | --- | --- | --- | --- | --- |
 | **视觉系统与流程** | `impeccable` | `.agents/skills/impeccable/SKILL.md` | `pbakaus/impeccable`（v4.13.2，CLI 管理） | 视觉世界选型（`concept-seed`）、规划界面简报（`shape`）、新建界面、审校（`critique`/`audit`/`polish`）、生成或更新 `DESIGN.md` |
 | **GPUI 桌面设计** | `gpui-kit-design-guides` | `.agents/skills/gpui-kit-design-guides/SKILL.md` | `longbridge/gpui-kit`（`skills-lock.json`） | 任何桌面端界面布局、组件选型、间距密度、状态反馈、浮层与文案设计之前 |
-| **GPUI 工程实现** | `gpui-kit` | `.agents/skills/gpui-kit/SKILL.md` | `longbridge/gpui-kit`（`skills-lock.json`） | 编写或重构 `crates/desktop` 代码、查组件签名、`Entity`/`RenderOnce` 拆分、焦点/快捷键、测试与 `gpui_kit::driver` 截图之前 |
+| **GPUI 工程实现** | `gpui-kit` | `.agents/skills/gpui-kit/SKILL.md` | `longbridge/gpui-kit`（`skills-lock.json`） | 编写或重构 `crates/zenpie-desktop` 代码、查组件签名、`Entity`/`RenderOnce` 拆分、焦点/快捷键、测试与 `gpui_kit::driver` 截图之前 |
 | **交互与动效哲学** | `emil-design-eng` | `.agents/skills/emil-design-eng/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 打磨按压/悬停/浮层弹出/Tooltip 连续悬停细节与动效取舍 |
 | **动效设计** | `animate` | `.agents/skills/animate/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 新增抽屉、弹窗、展开折叠、状态切换动效时确定曲线、时长与打断行为（映射到 GPUI `MotionTokens`） |
 | **动效审查** | `review-animations` | `.agents/skills/review-animations/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 收尾前审计界面动效是否越界、拖慢高频操作或缺少打断处理 |
@@ -48,15 +48,15 @@
 > - GPUI Kit 官方机器可读索引：`https://gpui-kit.com/llms.txt`（组件 API 支持 `/component/<name>.md`；Context7 ID 为 `/longbridge/gpui-kit`、`/websites/rs_gpui-component_gpui_component`、`/websites/rs_gpui-pre`；离线可选 stdio MCP `npx -y @dishuyl/gpui-kit-mcp`）。
 > - Vercel Geist 设计基础：`https://vercel.com/geist/colors.md`、`https://vercel.com/geist/typography.md`、`https://vercel.com/geist/materials.md`。
 > - LobeHub Icons（Tier 1A AI 品牌单色图标，MIT 许可）：目录 `https://icons.lobehub.com/`、机器可读技能索引 `https://icons.lobehub.com/skills.md`、静态包 `@lobehub/icons-static-svg`。
-> - Simple Icons（Tier 1B 非 AI 开发工具品牌单色图标，CC0-1.0 许可）：目录 `https://simpleicons.org/`、静态包 `simple-icons`。以上两层由 `scripts/sync-icons.mjs` 按锁定版本同步并归一化至 `crates/desktop/assets/icons/`，经 `crates/desktop/src/icons.rs` 暴露；Tier 2 UI 控件与分类兜底由 `gpui-kit-assets` 内置 Lucide（ISC/MIT，经 `icon_assets!` 与 `Assets`）提供（Vercel Geist Icons 为专有许可，不引入）。
+> - Simple Icons（Tier 1B 非 AI 开发工具品牌单色图标，CC0-1.0 许可）：目录 `https://simpleicons.org/`、静态包 `simple-icons`。以上两层由 `scripts/sync-icons.mjs` 按锁定版本同步并归一化至 `crates/zenpie-desktop/assets/icons/`，经 `crates/zenpie-desktop/src/icons.rs` 暴露；Tier 2 UI 控件与分类兜底由 `gpui-kit-assets` 内置 Lucide（ISC/MIT，经 `icon_assets!` 与 `Assets`）提供（Vercel Geist Icons 为专有许可，不引入）。
 
 ## 4. 标准研发与验收流程
 
 1. **定方向与简报**：按 `impeccable` 的 `Operate` 模式完成视觉世界选型与界面简报（落盘于 Impeccable 工作目录）。
-2. **先立 Token 再写组件**：全部色值、字号、圆角、边框、间距与动效参数统一收拢到 `crates/desktop/src/tokens.rs` 与主题桥接层，业务视图不出现裸 hex/rgb 字面量。
+2. **先立 Token 再写组件**：全部色值、字号、圆角、边框、间距与动效参数统一收拢到 `crates/zenpie-desktop/src/tokens.rs` 与主题桥接层，业务视图不出现裸 hex/rgb 字面量。
 3. **查真实签名再写视图**：调用 `gpui_kit::component` 前先核对 `gpui-kit` skill 或 `~/.cargo/registry` 源码签名，禁止凭记忆翻译 Web/React API。
 4. **行为 + 极端数据 + 真实渲染三重验证**：
-   - 运行 `cargo test -p desktop` 验证无头状态机、偏好持久化与交互逻辑。
+   - 运行 `cargo test -p zenpie-desktop` 验证无头状态机、偏好持久化与交互逻辑。
    - 按 `break-ui` 准备极端数据夹具检查截断、换行、零态与窄宽（`960x640` 最小窗口）表现。
    - 使用 `gpui_kit::driver` 或 `zenpie-desktop --demo` 实拍浅/深双主题真实窗口截图并逐屏审查。
 5. **沉淀规范与运行仓库门禁**：界面成型后生成并同步根目录 DESIGN.md 与 Impeccable 设计元数据，提交前运行：

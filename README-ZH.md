@@ -141,8 +141,8 @@ cargo test --locked --workspace --exclude zenpie-e2e
 
 | 开发方向 | 代码入口 |
 | --- | --- |
-| 桌面界面和本地 Agent 接入 | [桌面端](crates/desktop) · [本地插件宿主](crates/zenpie-agent) |
-| 网关、路由原语和插件加载 | [网关程序](crates/zenpied) · [网关内核](crates/zenpie-core) · [插件加载器](crates/zenpie-host) |
+| 桌面界面和本地 Agent 接入 | [桌面端](crates/zenpie-desktop) · [本地插件宿主](crates/zenpie-agent) |
+| 网关、路由原语和插件加载 | [网关程序](crates/zenpie-gateway) · [网关内核](crates/zenpie-core) · [插件加载器](crates/zenpie-host) |
 | 插件和管理契约 | [ABI](crates/zenpie-abi) · [声明式 UI 与同步计划](crates/zenpie-decl) · [管理 API](crates/zenpie-api) |
 | 集成测试和依赖检查 | [端到端测试](tests/e2e) · [依赖检查](tests/deps) |
 

@@ -1,0 +1,731 @@
+//! 本节点 `provider.*` 候选的 Wasm 调用执行、WebSearch 模拟循环、HTTP 400 强度自适应重试与响应转换。
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use base64::Engine as _;
+use serde_json::{Value, json};
+use zenpie_api::{TraceHop, federation_headers};
+use zenpie_host::wasm::{Body, unwrap_result};
+
+use super::auth::pipeline_error_for;
+use super::catalog::plugin_error_pipeline;
+use super::dispatch::{CandidateStep, DispatchMeta, DispatchState};
+use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate};
+use super::reasoning::{effort_clamp_put, inject_reasoning_effort, parse_effort_refusal_accepted};
+use super::route_resolve::{
+    OutcomeArgs, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
+};
+use super::web_search;
+use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
+use crate::gateway::protocol::attach_warning_header;
+use crate::gateway::provider_models::clamp_effort;
+use crate::gateway::routing::should_break_affinity;
+
+pub(super) async fn dispatch_provider_candidate(
+    state: &mut DispatchState<'_>,
+    candidate: &RouteCandidate,
+    has_next: bool,
+) -> CandidateStep {
+    let prepared = match prepare_provider_candidate(state, candidate).await {
+        Ok(p) => p,
+        Err(step) => return step,
+    };
+    let PreparedProviderCall {
+        eff_model: eff_model_owned,
+        target_protocol,
+        needs_translation,
+        is_private_local,
+        model_max_output,
+        mut sent_effort,
+        upstream_path,
+        req_headers,
+        req_body,
+        wire_body_for_retry,
+        translated_ctx,
+        emulated_round0,
+    } = prepared;
+    let eff_model = eff_model_owned.as_str();
+    let DispatchState {
+        ref s,
+        local_zone,
+        ref proto_cfg,
+        is_passthrough,
+        fed,
+        effective_agent,
+        ref inbound_web_search,
+        protocol,
+        protocol_str,
+        ref model,
+        stream,
+        ref ctx,
+        ref outcome_session,
+        ref mut last,
+        ref mut attempted_private_zone,
+        ref mut had_target_failure,
+        ref mut had_affinity_breaking_failure,
+        ref mut cleared_affinity,
+        ref mut tb,
+        ..
+    } = *state;
+    let plugin = match s.loader.plugin(&candidate.plugin).await {
+        Ok(p) => p,
+        Err(e) => {
+            *had_target_failure = true;
+            *had_affinity_breaking_failure = true;
+            if is_private_local {
+                *attempted_private_zone = true;
+            }
+            tb.hop(provider_hop(candidate, "failed", Some(e.to_string())));
+            *last = Some(pipeline_error_for(
+                protocol,
+                StatusCode::BAD_GATEWAY,
+                "provider_unavailable",
+                e.to_string(),
+            ));
+            return CandidateStep::Next;
+        }
+    };
+    let pool = candidate
+        .pool
+        .clone()
+        .unwrap_or_else(|| candidate.provider.clone());
+    if let Some((round0_req_json, standin_tool_name)) = emulated_round0
+        && let Some(inb_ws) = inbound_web_search.as_ref()
+    {
+        let t0 = Instant::now();
+        match web_search::execute_emulated_web_search(web_search::EmulateParams {
+            shared: Arc::clone(s),
+            plugin: Arc::clone(&plugin),
+            ctx: ctx.clone(),
+            provider: candidate.provider.clone(),
+            pool: pool.clone(),
+            upstream_path: upstream_path.clone(),
+            headers_json: req_headers.clone(),
+            inbound_protocol: protocol,
+            target_protocol: target_protocol.clone(),
+            inbound_model: model.clone(),
+            request_id: fed.request_id.clone(),
+            effective_agent: effective_agent.map(str::to_string),
+            stream,
+            has_next,
+            standin_tool_name,
+            inbound_ws: inb_ws.clone(),
+            round0_req_json,
+        })
+        .await
+        {
+            Ok(emulated_resp) => {
+                let is_ok = emulated_resp.status.is_success();
+                let status_code = emulated_resp.status.as_u16();
+                let aff_break = !is_ok && should_break_affinity(Some(status_code), None);
+                tb.trace.actual_model = Some(eff_model.to_string());
+                tb.hop(TraceHop {
+                    status: Some(status_code),
+                    latency_ms: ms_since(t0),
+                    upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                    translated: needs_translation,
+                    ..provider_hop(candidate, if is_ok { "ok" } else { "failed" }, None)
+                });
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: is_ok,
+                        detail: &format!("status {status_code}"),
+                        status: Some(status_code),
+                        error_code: None,
+                        affinity_break: aff_break,
+                        failover_rebind: is_ok && *had_target_failure,
+                        clear_affinity: aff_break,
+                    },
+                )
+                .await;
+                return CandidateStep::done(
+                    emulated_resp,
+                    DispatchMeta {
+                        target_type: "provider",
+                        target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                        zone: local_zone.as_str().to_string(),
+                        cross_zone_fallback: false,
+                        upstream_protocol: Some(target_protocol),
+                        translated: needs_translation,
+                        stream,
+                    },
+                );
+            }
+            Err(web_search::EmulateDispatchError::RetryStatus(status_code)) => {
+                *had_target_failure = true;
+                *had_affinity_breaking_failure = true;
+                if is_private_local {
+                    *attempted_private_zone = true;
+                }
+                tb.hop(TraceHop {
+                    status: Some(status_code),
+                    latency_ms: ms_since(t0),
+                    upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                    translated: needs_translation,
+                    ..provider_hop(candidate, "failed", None)
+                });
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: &format!("status {status_code}"),
+                        status: Some(status_code),
+                        error_code: None,
+                        affinity_break: true,
+                        failover_rebind: false,
+                        clear_affinity: false,
+                    },
+                )
+                .await;
+                return CandidateStep::Next;
+            }
+            Err(web_search::EmulateDispatchError::Plugin(pe, detail)) => {
+                let aff_break = should_break_affinity(None, Some(pe.code));
+                let retry = retryable(pe.code);
+                *had_target_failure = true;
+                *had_affinity_breaking_failure |= aff_break;
+                let clear = (!retry || !has_next) && aff_break;
+                if clear {
+                    *cleared_affinity = true;
+                }
+                if is_private_local {
+                    *attempted_private_zone = true;
+                }
+                tb.hop(TraceHop {
+                    latency_ms: ms_since(t0),
+                    upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                    translated: needs_translation,
+                    ..provider_hop(candidate, "failed", Some(detail.clone()))
+                });
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: &detail,
+                        status: None,
+                        error_code: Some(pe.code.as_wit()),
+                        affinity_break: aff_break,
+                        failover_rebind: false,
+                        clear_affinity: clear,
+                    },
+                )
+                .await;
+                *last = Some(plugin_error_pipeline(protocol, &pe));
+                if retry {
+                    return CandidateStep::Next;
+                }
+                return CandidateStep::Stop;
+            }
+        }
+    }
+    let headers_json = req_headers;
+    let provider = candidate.provider.clone();
+    let t0 = Instant::now();
+    let call_upstream_path = upstream_path.clone();
+    let call_headers_json = headers_json.clone();
+    let call_provider = provider.clone();
+    let call_pool = pool.clone();
+    let call = plugin
+        .call_with_bodies(ctx, "provider", "call", vec![req_body], move |h| {
+            serde_json::to_vec(&json!({
+                "provider-id": call_provider,
+                "cred": {"pool": call_pool},
+                "req": {"method": "POST", "url": call_upstream_path, "headers": call_headers_json, "body": h[0], "timeout-ms": 600_000},
+            }))
+            .unwrap_or_default()
+        })
+        .await;
+    let mut out = match call {
+        Ok(out) => out,
+        Err(e) => {
+            let detail = e.to_string();
+            let pe = e.into_plugin_error();
+            let aff_break = should_break_affinity(None, Some(pe.code));
+            *had_target_failure = true;
+            *had_affinity_breaking_failure |= aff_break;
+            let clear = !has_next && aff_break;
+            if clear {
+                *cleared_affinity = true;
+            }
+            if is_private_local {
+                *attempted_private_zone = true;
+            }
+            tb.hop(TraceHop {
+                latency_ms: ms_since(t0),
+                upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                translated: needs_translation,
+                ..provider_hop(candidate, "failed", Some(detail.clone()))
+            });
+            report_outcome(
+                s,
+                candidate,
+                outcome_session,
+                OutcomeArgs {
+                    ok: false,
+                    detail: &detail,
+                    status: None,
+                    error_code: Some(pe.code.as_wit()),
+                    affinity_break: aff_break,
+                    failover_rebind: false,
+                    clear_affinity: clear,
+                },
+            )
+            .await;
+            *last = Some(plugin_error_pipeline(protocol, &pe));
+            return CandidateStep::Next;
+        }
+    };
+    let mut resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+        Ok(r) => r,
+        Err(e) => {
+            let aff_break = should_break_affinity(None, Some(e.code));
+            let retry = retryable(e.code);
+            *had_target_failure = true;
+            *had_affinity_breaking_failure |= aff_break;
+            let clear = (!retry || !has_next) && aff_break;
+            if clear {
+                *cleared_affinity = true;
+            }
+            if is_private_local {
+                *attempted_private_zone = true;
+            }
+            tb.hop(TraceHop {
+                latency_ms: ms_since(t0),
+                upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                translated: needs_translation,
+                ..provider_hop(candidate, "failed", Some(e.code.as_wit().to_string()))
+            });
+            report_outcome(
+                s,
+                candidate,
+                outcome_session,
+                OutcomeArgs {
+                    ok: false,
+                    detail: e.code.as_wit(),
+                    status: None,
+                    error_code: Some(e.code.as_wit()),
+                    affinity_break: aff_break,
+                    failover_rebind: false,
+                    clear_affinity: clear,
+                },
+            )
+            .await;
+            *last = Some(plugin_error_pipeline(protocol, &e));
+            if retry {
+                return CandidateStep::Next;
+            }
+            return CandidateStep::Stop;
+        }
+    };
+    let mut status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
+    // 429 / 5xx / 凭证失效（401、403）都是「这个候选现在不可用」，换下一个候选；
+    // 其余 4xx 是请求本身的问题，原样返回给客户端
+    if (status == 429 || status == 401 || status == 403 || status >= 500) && has_next {
+        *had_target_failure = true;
+        *had_affinity_breaking_failure = true;
+        if is_private_local {
+            *attempted_private_zone = true;
+        }
+        tb.hop(TraceHop {
+            status: Some(status),
+            latency_ms: ms_since(t0),
+            upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+            translated: needs_translation,
+            ..provider_hop(candidate, "failed", None)
+        });
+        report_outcome(
+            s,
+            candidate,
+            outcome_session,
+            OutcomeArgs {
+                ok: false,
+                detail: &format!("status {status}"),
+                status: Some(status),
+                error_code: None,
+                affinity_break: true,
+                failover_rebind: false,
+                clear_affinity: false,
+            },
+        )
+        .await;
+        return CandidateStep::Next;
+    }
+    let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let mut upstream = out.take_body(handle).unwrap_or_else(Body::empty);
+    let mut upstream_headers_wire = resp
+        .get("headers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    // Tier 4: HTTP 400 effort-refusal clamp cache & single retry (Magpie effort_clamp pattern).
+    if !is_passthrough
+        && status == 400
+        && let Some(sent) = sent_effort.clone()
+        && let Some(orig_bytes) = wire_body_for_retry
+    {
+        match upstream.collect().await {
+            Ok(err_bytes) => {
+                if let Some(accepted) = parse_effort_refusal_accepted(&err_bytes, &sent)
+                    && let Some(clamped) = clamp_effort(&sent, &accepted)
+                    && clamped != sent
+                    && let Ok(mut retry_json) = serde_json::from_slice::<Value>(&orig_bytes)
+                {
+                    effort_clamp_put(s, &candidate.provider, eff_model, accepted);
+                    inject_reasoning_effort(
+                        &mut retry_json,
+                        &target_protocol,
+                        eff_model,
+                        model_max_output,
+                        &clamped,
+                    );
+                    if let Ok(retry_bytes) = serde_json::to_vec(&retry_json) {
+                        sent_effort = Some(clamped.clone());
+                        tb.trace.reasoning_effort = Some(clamped);
+                        let retry_provider = provider.clone();
+                        let retry_pool = pool.clone();
+                        let retry_path = upstream_path.clone();
+                        let retry_headers = headers_json.clone();
+                        if let Ok(retry_out) = plugin
+                            .call_with_bodies(
+                                ctx,
+                                "provider",
+                                "call",
+                                vec![Body::from_bytes(retry_bytes)],
+                                move |h| {
+                                    serde_json::to_vec(&json!({
+                                        "provider-id": retry_provider,
+                                        "cred": {"pool": retry_pool},
+                                        "req": {"method": "POST", "url": retry_path, "headers": retry_headers, "body": h[0], "timeout-ms": 600_000},
+                                    }))
+                                    .unwrap_or_default()
+                                },
+                            )
+                            .await
+                            && let Ok(retry_resp) =
+                                unwrap_result(retry_out.value.clone().unwrap_or(Value::Null))
+                        {
+                            out = retry_out;
+                            resp = retry_resp;
+                            status = resp.get("status").and_then(Value::as_u64).unwrap_or(502)
+                                as u16;
+                            let h2 =
+                                resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+                            upstream = out.take_body(h2).unwrap_or_else(Body::empty);
+                            upstream_headers_wire = resp
+                                .get("headers")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                        } else {
+                            upstream = Body::from_bytes(err_bytes);
+                        }
+                    } else {
+                        upstream = Body::from_bytes(err_bytes);
+                    }
+                } else {
+                    upstream = Body::from_bytes(err_bytes);
+                }
+            }
+            Err(_) => {
+                upstream = Body::empty();
+            }
+        }
+    }
+    let _ = sent_effort;
+    let is_ok = status < 400;
+    let aff_break = !is_ok && should_break_affinity(Some(status), None);
+    let clear = aff_break;
+    let rebind = is_ok && *had_target_failure;
+    tb.trace.actual_model = Some(eff_model.to_string());
+    if let Some((lease, req_meta, mut warnings, _req_hold)) = translated_ctx {
+        let resp_ctx = json!({
+            "schema_version": 1,
+            "request_id": fed.request_id,
+            "from_protocol": target_protocol,
+            "to_protocol": protocol_str,
+            "inbound_model": model,
+            "upstream_model": eff_model,
+            "stream": stream && status < 400,
+            "lossy_mode": proto_cfg.lossy_mode,
+            "is_error": status >= 400,
+            "request_meta": req_meta,
+        });
+        match s
+            .protocol
+            .translate_response(
+                lease,
+                ctx,
+                crate::gateway::protocol::TranslateResponseInput {
+                    resp_ctx,
+                    status,
+                    headers: upstream_headers_wire,
+                    body: upstream,
+                    drop_headers: DROP_RESPONSE_HEADERS,
+                },
+            )
+            .await
+        {
+            Ok(mut tr) => {
+                for w in tr.warnings {
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                }
+                if status == 429 || status >= 500 {
+                    tr.headers.insert(
+                        HeaderName::from_static(federation_headers::EXHAUSTED),
+                        HeaderValue::from_static("true"),
+                    );
+                }
+                attach_warning_header(&mut tr.headers, &warnings, proto_cfg.expose_warning_header);
+                let tr_ok = tr.status < 400;
+                let tr_aff_break = !tr_ok && should_break_affinity(Some(tr.status), None);
+                tb.hop(TraceHop {
+                    status: Some(tr.status),
+                    latency_ms: ms_since(t0),
+                    upstream_protocol: Some(target_protocol.clone()),
+                    translated: true,
+                    translation_warnings: warnings,
+                    ..provider_hop(candidate, if tr_ok { "ok" } else { "failed" }, None)
+                });
+                let mut hold = vec![out];
+                if let Some(h) = tr.hold_output {
+                    hold.push(h);
+                }
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: tr_ok,
+                        detail: &format!("status {}", tr.status),
+                        status: Some(tr.status),
+                        error_code: None,
+                        affinity_break: tr_aff_break,
+                        failover_rebind: tr_ok && *had_target_failure,
+                        clear_affinity: tr_aff_break,
+                    },
+                )
+                .await;
+                let body_for_pipeline = if tr_ok && !outcome_session.session_key.is_empty() {
+                    let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+                    let shared_stream = Arc::clone(s);
+                    let cand_stream = candidate.clone();
+                    let sess_stream = outcome_session.clone();
+                    let mut body = tr.body;
+                    tokio::spawn(async move {
+                        while let Some(item) = body.next_chunk().await {
+                            match item {
+                                Ok(chunk) => {
+                                    if tx.send(Ok(chunk)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                Err(e) => {
+                                    let code_str = e.code.as_wit().to_string();
+                                    let _ = tx.send(Err(e)).await;
+                                    report_outcome(
+                                        &shared_stream,
+                                        &cand_stream,
+                                        &sess_stream,
+                                        OutcomeArgs {
+                                            ok: false,
+                                            detail: "stream_interrupted",
+                                            status: None,
+                                            error_code: Some(&code_str),
+                                            affinity_break: true,
+                                            failover_rebind: false,
+                                            clear_affinity: true,
+                                        },
+                                    )
+                                    .await;
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                    wrapped
+                } else {
+                    tr.body
+                };
+                return CandidateStep::done(
+                    PipelineResponse {
+                        status: StatusCode::from_u16(tr.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                        headers: tr.headers,
+                        body: body_for_pipeline,
+                        hold,
+                        leases: tr.hold_lease.into_iter().collect(),
+                    },
+                    DispatchMeta {
+                        target_type: "provider",
+                        target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                        zone: local_zone.as_str().to_string(),
+                        cross_zone_fallback: false,
+                        upstream_protocol: Some(target_protocol),
+                        translated: true,
+                        stream,
+                    },
+                );
+            }
+            Err(e) => {
+                *had_target_failure = true;
+                *had_affinity_breaking_failure = true;
+                let clear_tr = !has_next;
+                if clear_tr {
+                    *cleared_affinity = true;
+                }
+                tb.hop(TraceHop {
+                    status: Some(status),
+                    latency_ms: ms_since(t0),
+                    upstream_protocol: Some(target_protocol.clone()),
+                    translated: true,
+                    ..provider_hop(
+                        candidate,
+                        "failed",
+                        Some(format!("protocol_translation_failed: {}", e.message())),
+                    )
+                });
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: "protocol_translation_failed",
+                        status: Some(status),
+                        error_code: None,
+                        affinity_break: true,
+                        failover_rebind: false,
+                        clear_affinity: clear_tr,
+                    },
+                )
+                .await;
+                *last = Some(pipeline_error_for(
+                    protocol,
+                    StatusCode::BAD_GATEWAY,
+                    "translation_failed",
+                    e.message(),
+                ));
+                return CandidateStep::Next;
+            }
+        }
+    }
+    tb.hop(TraceHop {
+        status: Some(status),
+        latency_ms: ms_since(t0),
+        ..provider_hop(candidate, if is_ok { "ok" } else { "failed" }, None)
+    });
+    report_outcome(
+        s,
+        candidate,
+        outcome_session,
+        OutcomeArgs {
+            ok: is_ok,
+            detail: &format!("status {status}"),
+            status: Some(status),
+            error_code: None,
+            affinity_break: aff_break,
+            failover_rebind: rebind,
+            clear_affinity: clear,
+        },
+    )
+    .await;
+    let mut resp_headers = HeaderMap::new();
+    for h in &upstream_headers_wire {
+        let (Some(name), Some(value)) = (
+            h.get("name").and_then(Value::as_str),
+            h.get("value").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(value) else {
+            continue;
+        };
+        if DROP_RESPONSE_HEADERS
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(&bytes),
+        ) {
+            resp_headers.append(n, v);
+        }
+    }
+    if status == 429 || status >= 500 {
+        resp_headers.insert(
+            HeaderName::from_static(federation_headers::EXHAUSTED),
+            HeaderValue::from_static("true"),
+        );
+    }
+    let body_for_pipeline = if is_ok && !outcome_session.session_key.is_empty() {
+        let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+        let shared_stream = Arc::clone(s);
+        let cand_stream = candidate.clone();
+        let sess_stream = outcome_session.clone();
+        tokio::spawn(async move {
+            let mut body = upstream;
+            while let Some(item) = body.next_chunk().await {
+                match item {
+                    Ok(chunk) => {
+                        if tx.send(Ok(chunk)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        let code_str = e.code.as_wit().to_string();
+                        let _ = tx.send(Err(e)).await;
+                        report_outcome(
+                            &shared_stream,
+                            &cand_stream,
+                            &sess_stream,
+                            OutcomeArgs {
+                                ok: false,
+                                detail: "stream_interrupted",
+                                status: None,
+                                error_code: Some(&code_str),
+                                affinity_break: true,
+                                failover_rebind: false,
+                                clear_affinity: true,
+                            },
+                        )
+                        .await;
+                        return;
+                    }
+                }
+            }
+        });
+        wrapped
+    } else {
+        upstream
+    };
+    CandidateStep::done(
+        PipelineResponse {
+            status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            headers: resp_headers,
+            body: body_for_pipeline,
+            hold: vec![out],
+            leases: Vec::new(),
+        },
+        DispatchMeta {
+            target_type: "provider",
+            target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+            zone: local_zone.as_str().to_string(),
+            cross_zone_fallback: false,
+            upstream_protocol: Some(protocol_str.to_string()),
+            translated: false,
+            stream,
+        },
+    )
+}

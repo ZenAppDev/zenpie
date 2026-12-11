@@ -6,38 +6,46 @@
 //! plan_sync(id) ──agent::plan-sync──▶ SyncPlan ──归属校验──▶ SyncExecutor::preview ──▶ Preview（原生确认框）
 //! ```
 //!
-//! 与 `zenpied` 共用插件目录，但各管各的：网关跳过含本机槽位的插件，这里只接含本机槽位的插件。
+//! 与网关共用插件目录，但各管各的：网关跳过含本机槽位的插件，这里只接含本机槽位的插件。
 //! 信任账本独立存放（`agent-trust-ledger.toml`），两个进程不会争写同一个文件。
+
+mod discovery_ops;
+#[cfg(test)]
+mod discovery_tests;
+mod lifecycle;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
-use zenpie_decl::SyncPlan;
 use zenpie_host::bus::{CallContext, SlotBus};
-use zenpie_host::catalog_cache::CatalogCache;
-use zenpie_host::discovery::{self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources, Staged};
+use zenpie_host::discovery::{self, Staged};
 use zenpie_host::loader::Loader;
-use zenpie_host::wasm::{DirStorage, FsLocalProbe, HostServices, SettingsProvider, WasmRuntime};
-use zenpie_host::{
-    Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, TrustLedger,
-    TrustRecord, Version, digest_dir, digest_dir_cached, gate, scan_root,
+use zenpie_host::wasm::{
+    DirStorage, FsLocalProbe, HostServices, HttpPolicy, HttpTransport, ReqwestTransport,
+    SettingsProvider, WasmRuntime,
 };
+use zenpie_host::{Candidate, HostPolicy, Manifest, Slot, TrustLedger, Version};
 use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
-use crate::skills_library::{BUILTIN_SKILLS_HUB_ID, LocalSettings};
-use crate::sync::{DriftPolicy, Preview, SyncError, SyncExecutor};
+use crate::skills_external::{
+    self, AdoptExternalSkillRequest, AdoptExternalSkillResult, DEFAULT_SKILLS_PLUGIN_ID,
+    ExternalSkill, ExternalSkillDirs,
+};
+use crate::skills_library::LocalSettings;
+use crate::sync::{SyncError, SyncExecutor};
 
-const LEDGER_FILE: &str = "agent-trust-ledger.toml";
-const ACTIVE_FILE: &str = "agent-active.json";
-const SNAPSHOT_DIR: &str = "agent-snapshots";
-const SETTINGS_FILE: &str = "agent-settings.json";
+pub(super) const LEDGER_FILE: &str = "agent-trust-ledger.toml";
+pub(super) const ACTIVE_FILE: &str = "agent-active.json";
+pub(super) const SNAPSHOT_DIR: &str = "agent-snapshots";
+pub(super) const SETTINGS_FILE: &str = "agent-settings.json";
 
 /// 本机宿主错误。
 #[derive(Debug, Error)]
@@ -74,7 +82,7 @@ pub enum HostError {
     Io(String),
 }
 
-fn io(e: impl fmt::Display) -> HostError {
+pub(super) fn io(e: impl fmt::Display) -> HostError {
     HostError::Io(e.to_string())
 }
 
@@ -111,6 +119,9 @@ pub struct LocalPlugin {
     pub id: String,
     /// 展示名。
     pub name: String,
+    /// 一句话说明。
+    #[serde(default)]
+    pub description: String,
     /// 版本。
     pub version: String,
     /// 执行形态（`declarative` / `wasm` / `rust-dylib`）。
@@ -163,11 +174,11 @@ pub struct AgentSyncRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct AgentSyncStateFile {
+pub(super) struct AgentSyncStateFile {
     #[serde(default = "sync_state_schema")]
-    schema_version: u32,
+    pub(super) schema_version: u32,
     #[serde(default)]
-    agents: BTreeMap<String, AgentSyncRecord>,
+    pub(super) agents: BTreeMap<String, AgentSyncRecord>,
 }
 
 fn sync_state_schema() -> u32 {
@@ -183,10 +194,12 @@ impl Default for AgentSyncStateFile {
     }
 }
 
-struct Record {
-    candidate: Option<Candidate>,
-    dir: PathBuf,
-    state: LocalState,
+pub(super) struct Record {
+    pub(super) candidate: Option<Candidate>,
+    pub(super) rejected_manifest: Option<Manifest>,
+    pub(super) rejected_source: Option<String>,
+    pub(super) dir: PathBuf,
+    pub(super) state: LocalState,
 }
 
 fn derive_dirs(data_dir: PathBuf) -> Dirs {
@@ -205,99 +218,40 @@ fn derive_dirs(data_dir: PathBuf) -> Dirs {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn host_version() -> Version {
+pub(super) fn host_version() -> Version {
     env!("CARGO_PKG_VERSION")
         .parse()
         .unwrap_or(Version::new(0, 0, 0))
 }
 
-fn read_manifest(dir: &Path) -> Option<Manifest> {
+pub(super) fn read_manifest(dir: &Path) -> Option<Manifest> {
     Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
-}
-
-fn clear_readonly_recursive(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    let mut perms = meta.permissions();
-    if perms.readonly() {
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        let _ = std::fs::set_permissions(path, perms);
-    }
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            clear_readonly_recursive(&entry.path());
-        }
-    }
-}
-
-/// 跨平台清理目录：删除前清除只读属性，Windows 遇到短暂文件占用时按指数退避重试。
-fn remove_dir_all_resilient(path: &Path) -> std::io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    clear_readonly_recursive(path);
-    let mut attempt = 0u32;
-    loop {
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if attempt < 5 => {
-                let retryable = matches!(
-                    e.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
-                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
-                if !retryable {
-                    return Err(e);
-                }
-                attempt += 1;
-                clear_readonly_recursive(path);
-                std::thread::sleep(std::time::Duration::from_millis(20u64 << (attempt - 1)));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
-    let staging_root = plugins_dir.join(".staging");
-    for entry in std::fs::read_dir(&staging_root)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
-            let _ = remove_dir_all_resilient(&path);
-        }
-    }
 }
 
 /// 本机插件宿主。
 pub struct LocalHost {
-    dirs: Dirs,
-    data_dir: PathBuf,
-    loader: Loader,
-    executor: SyncExecutor,
-    ledger: Mutex<TrustLedger>,
-    active: Mutex<BTreeSet<String>>,
-    records: Mutex<BTreeMap<String, Record>>,
-    refresh_lock: tokio::sync::Mutex<()>,
-    settings: Arc<LocalSettings>,
-    skill_catalog: CatalogCache,
-    saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
-    sync_state: Mutex<AgentSyncStateFile>,
-    http: zenpie_x::ota::HttpClient,
-    staged: Mutex<BTreeMap<String, Staged>>,
-    host_policy: HostPolicy,
+    pub(super) dirs: Dirs,
+    pub(super) data_dir: PathBuf,
+    pub(super) loader: Loader,
+    pub(super) probe: FsLocalProbe,
+    pub(super) executor: SyncExecutor,
+    pub(super) ledger: Mutex<TrustLedger>,
+    pub(super) active: Mutex<BTreeSet<String>>,
+    pub(super) records: Mutex<BTreeMap<String, Record>>,
+    pub(super) agent_detections: Mutex<BTreeMap<String, (bool, Option<String>)>>,
+    pub(super) refresh_lock: tokio::sync::Mutex<()>,
+    pub(super) settings: Arc<LocalSettings>,
+    pub(super) plugin_transport: Arc<ReqwestTransport>,
+    pub(super) http_policy: HttpPolicy,
+    pub(super) saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
+    pub(super) sync_state: Mutex<AgentSyncStateFile>,
+    pub(super) http: RwLock<zenpie_x::ota::HttpClient>,
+    pub(super) staged: Mutex<BTreeMap<String, Staged>>,
+    pub(super) host_policy: HostPolicy,
 }
 
 impl fmt::Debug for LocalHost {
@@ -317,20 +271,6 @@ impl LocalHost {
         Self::open(data_dir, FsLocalProbe::for_current_user(home))
     }
 
-    /// 当前启用的 Agent 模块名，供能力分配控件选择。
-    pub fn agent_ids(&self) -> Vec<String> {
-        lock(&self.records)
-            .values()
-            .filter(|r| r.state == LocalState::Active)
-            .filter_map(|r| r.candidate.as_ref())
-            .flat_map(|c| &c.manifest.modules)
-            .filter(|m| m.slot == Slot::Agent)
-            .map(|m| m.name.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
     /// 以当前用户的配置目录和完整 `Dirs` 启动本机插件宿主。
     pub fn open_for_current_user_dirs(dirs: Dirs) -> Result<Self, HostError> {
         let home =
@@ -348,6 +288,7 @@ impl LocalHost {
     /// 以完整 `Dirs` 打开本机插件宿主（支持 `~/.zenpie/` 的 `config/`、`data/`、`state/`、`cache/` 分层）。
     pub fn open_with_dirs(dirs: Dirs, probe: FsLocalProbe) -> Result<Self, HostError> {
         let data_dir = dirs.data.clone();
+        let probe = probe.with_skills_dir(data_dir.join("skills"));
         let ledger = match std::fs::read_to_string(data_dir.join(LEDGER_FILE)) {
             Ok(t) => TrustLedger::from_toml(&t).map_err(io)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
@@ -358,30 +299,11 @@ impl LocalHost {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let settings = Arc::new(LocalSettings::new(data_dir.clone()));
-        // 能力中心同步过来的本机插件设置：`plugin_id → module_id → JSON`，重启后仍生效；
-        // 启动时自动清理并外置历史上被内联进 `agent-settings.json` 的技能 `files` 大对象。
-        let mut saved: BTreeMap<String, BTreeMap<String, Value>> =
+        let saved: BTreeMap<String, BTreeMap<String, Value>> =
             std::fs::read(data_dir.join(SETTINGS_FILE))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
-        let mut compacted_any = false;
-        for (plugin, modules) in &mut saved {
-            for (module, value) in modules.iter_mut() {
-                if module == "default"
-                    && (plugin == BUILTIN_SKILLS_HUB_ID
-                        || value.get("skills").is_some_and(Value::is_array))
-                    && settings
-                        .compact_for_persistence(plugin, module, value)
-                        .unwrap_or(false)
-                {
-                    compacted_any = true;
-                }
-            }
-        }
-        if compacted_any && let Ok(bytes) = serde_json::to_vec_pretty(&saved) {
-            let _ = zenpie_x::atomic_write_restricted(&data_dir.join(SETTINGS_FILE), &bytes);
-        }
         for (plugin, modules) in &saved {
             for (module, value) in modules {
                 settings.memory.set(plugin, module, value.clone());
@@ -392,16 +314,33 @@ impl LocalHost {
             zenpie_x::load_json_or_quarantine(&dirs.agent_sync_state_path());
         let host_policy = HostPolicy::default();
         let staged = discovery::load_valid_staged(&dirs.state, &host_policy);
+        let net_cfg = zenpie_x::proxy::load_network_config(&dirs).ok();
+        let http_policy = HttpPolicy::default();
+        let plugin_net = zenpie_core::net::NetConfig {
+            network: net_cfg.clone(),
+            ..zenpie_core::net::NetConfig::default()
+        };
+        let plugin_http =
+            zenpie_core::net::plugin_http_client(&plugin_net, !http_policy.allow_private_ip)
+                .map_err(io)?;
+        let plugin_transport = Arc::new(ReqwestTransport::new(plugin_http));
         let services = HostServices {
+            http: Some(Arc::clone(&plugin_transport) as Arc<dyn HttpTransport>),
+            http_policy,
             local_probe: Some(Arc::new(probe.clone())),
             settings: Some(Arc::clone(&settings) as Arc<dyn zenpie_host::wasm::SettingsProvider>),
             storage: Some(Arc::new(DirStorage::new(data_dir.join("plugins")))),
             ..HostServices::default()
         };
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
-        let http = zenpie_x::ota::http_client().map_err(io)?;
+        let http = net_cfg
+            .as_ref()
+            .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], cfg).ok())
+            .map_or_else(|| zenpie_x::ota::http_client().map_err(io), Ok)?;
         let host = Self {
-            skill_catalog: CatalogCache::new(dirs.cache.join("skills-registries")),
+            plugin_transport,
+            http_policy,
+            probe: probe.clone(),
             executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
             dirs,
             data_dir,
@@ -409,11 +348,12 @@ impl LocalHost {
             ledger: Mutex::new(ledger),
             active: Mutex::new(active),
             records: Mutex::new(BTreeMap::new()),
+            agent_detections: Mutex::new(BTreeMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             settings,
             saved_settings: Mutex::new(saved),
             sync_state: Mutex::new(sync_state),
-            http,
+            http: RwLock::new(http),
             staged: Mutex::new(staged),
             host_policy,
         };
@@ -421,10 +361,34 @@ impl LocalHost {
         Ok(host)
     }
 
+    pub(super) fn http_client(&self) -> zenpie_x::ota::HttpClient {
+        self.http
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// 替换出站索引/下载 HTTP 客户端（如追加企业自签 CA 或测试 CA）。
-    pub fn with_http_client(mut self, http: zenpie_x::ota::HttpClient) -> Self {
-        self.http = http;
+    pub fn with_http_client(self, http: zenpie_x::ota::HttpClient) -> Self {
+        *self.http.write().unwrap_or_else(PoisonError::into_inner) = http;
         self
+    }
+
+    /// 重新读取 `<config>/network.toml` 并热替换本机宿主的出站 HTTP 客户端与插件 `ReqwestTransport`，
+    /// 使更新代理配置后无需重启即可影响本机插件更新检查、技能下载与插件出站 `http-send`。
+    pub fn refresh_http_client(&self) -> Result<(), HostError> {
+        let cfg = zenpie_x::proxy::load_network_config(&self.dirs).map_err(io)?;
+        let next = zenpie_x::ota::http_client_with_network_config(&[], &cfg).map_err(io)?;
+        let plugin_net = zenpie_core::net::NetConfig {
+            network: Some(cfg),
+            ..zenpie_core::net::NetConfig::default()
+        };
+        let next_plugin =
+            zenpie_core::net::plugin_http_client(&plugin_net, !self.http_policy.allow_private_ip)
+                .map_err(io)?;
+        *self.http.write().unwrap_or_else(PoisonError::into_inner) = next;
+        self.plugin_transport.swap_client(next_plugin);
+        Ok(())
     }
 
     /// 写入插件某个模块的设置（桌面端能力中心同步过来的配置，插件经 `settings` 导入读取）。
@@ -437,7 +401,9 @@ impl LocalHost {
     ) -> Result<(), HostError> {
         zenpie_host::discovery::check_plugin_id(plugin_id)
             .map_err(|e| HostError::NotFound(e.to_string()))?;
-        if self.skills_hub().as_deref() == Some(plugin_id) || plugin_id == BUILTIN_SKILLS_HUB_ID {
+        if self.skills_hub().as_deref() == Some(plugin_id)
+            || (module_id == "default" && value.get("skills").is_some_and(Value::is_array))
+        {
             self.settings
                 .compact_for_persistence(plugin_id, module_id, &mut value)?;
         }
@@ -452,16 +418,13 @@ impl LocalHost {
         *saved = next;
         drop(saved);
         self.settings.memory.set(plugin_id, module_id, value);
-        if plugin_id == BUILTIN_SKILLS_HUB_ID {
-            self.settings.set_active_skills(self.skills_hub());
-        }
         Ok(())
     }
 
-    /// 读插件设置。受管技能在界面只显示元数据，运行时再读取并复核文件。
+    /// 读插件设置。受管技能在界面只显示元数据，运行时由活跃 `Slot::Skills` 插件按需懒读。
     pub fn settings(&self, plugin_id: &str, module_id: &str) -> Value {
         if self.skills_hub().as_deref() == Some(plugin_id)
-            && let Ok(value) = self.settings.view(plugin_id, module_id, false)
+            && let Ok(value) = self.settings.view(plugin_id, module_id)
         {
             return value;
         }
@@ -471,27 +434,75 @@ impl LocalHost {
             .unwrap_or_else(|_| json!({}))
     }
 
-    /// 秒读同一查询的 skills.sh 缓存。
-    pub fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
-        skills_discovery::cached_search(&self.skill_catalog, query)
+    fn require_active_skills_plugin(&self) -> Result<String, HostError> {
+        self.active_skills_plugin()
+            .ok_or_else(|| HostError::Skill("未激活 Skills 插件".into()))
     }
 
-    /// 后台校验 skills.sh 缓存。
+    /// 秒读活跃 `Slot::Skills` 插件内缓存的同一 `skills.sh` 查询（`cache_only = true`，零外网请求）。
+    pub async fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
+        let id = self.require_active_skills_plugin()?;
+        let raw = self
+            .ui_call(
+                &id,
+                "invoke-action",
+                json!({
+                    "action": "skills-search",
+                    "query": query,
+                    "source": "skills_sh",
+                    "cache_only": true,
+                    "force": false,
+                    "now_unix_secs": zenpie_x::now_unix_secs(),
+                }),
+            )
+            .await?;
+        skills_discovery::parse_plugin_search_page(raw)
+    }
+
+    /// 委托活跃 `Slot::Skills` 插件执行 `skills.sh` 搜索与 SWR 缓存校验。
     pub async fn search_skills(
         &self,
         query: &str,
         force: bool,
     ) -> Result<Option<SearchPage>, HostError> {
-        skills_discovery::search(&self.skill_catalog, &self.http, query, force).await
+        let id = self.require_active_skills_plugin()?;
+        let raw = self
+            .ui_call(
+                &id,
+                "invoke-action",
+                json!({
+                    "action": "skills-search",
+                    "query": query,
+                    "source": "skills_sh",
+                    "cache_only": false,
+                    "force": force,
+                    "now_unix_secs": zenpie_x::now_unix_secs(),
+                }),
+            )
+            .await?;
+        skills_discovery::parse_plugin_search_page(raw)
     }
 
-    /// 解析 GitHub 仓库及可选子目录，并列出固定提交中的候选技能。
+    /// 委托活跃 `Slot::Skills` 插件解析 GitHub 仓库及可选子目录，并经宿主严格校验后返回固定提交候选列表。
     pub async fn discover_skills(
         &self,
         repository: &str,
         skill: Option<&str>,
     ) -> Result<RepositorySkills, HostError> {
-        skills_discovery::discover(&self.skill_catalog, &self.http, repository, skill).await
+        let id = self.require_active_skills_plugin()?;
+        let raw = self
+            .ui_call(
+                &id,
+                "invoke-action",
+                json!({
+                    "action": "skills-discover",
+                    "repository": repository,
+                    "skill": skill,
+                    "now_unix_secs": zenpie_x::now_unix_secs(),
+                }),
+            )
+            .await?;
+        skills_discovery::parse_plugin_discover(raw)
     }
 
     /// 拉取固定提交的文件，生成只读审阅。
@@ -500,7 +511,8 @@ impl LocalHost {
         repository: &RepositorySkills,
         path: &str,
     ) -> Result<Review, HostError> {
-        skills_discovery::review(&self.http, repository, path).await
+        let http = self.http_client();
+        skills_discovery::review(&http, repository, path).await
     }
 
     /// 读取本地技能目录（含 `SKILL.md` 及同级/子目录文本文件），生成只读审阅。
@@ -521,6 +533,90 @@ impl LocalHost {
         self.settings.install(plugin, review, agents)
     }
 
+    fn resolve_external_skill_dirs(&self) -> Result<(PathBuf, Option<PathBuf>), HostError> {
+        let caps = zenpie_host::Capabilities {
+            agent_paths: vec!["$HOME/**".into(), "$CONFIG_DIR/**".into()],
+            ..zenpie_host::Capabilities::default()
+        };
+        let home = self
+            .probe
+            .resolve_for_write(&caps, "$HOME/.zenpie-home-probe")
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(zenpie_x::dirs::home_dir)
+            .ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
+        let config_dir = self
+            .probe
+            .resolve_for_write(&caps, "$CONFIG_DIR/.zenpie-config-probe")
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        Ok((home, config_dir))
+    }
+
+    fn effective_skills_plugin_id(&self) -> String {
+        self.skills_hub()
+            .unwrap_or_else(|| DEFAULT_SKILLS_PLUGIN_ID.to_string())
+    }
+
+    /// 扫描本机各 Agent 全局技能目录与未登记的本地技能目录。
+    pub fn scan_external_skills(&self) -> Result<Vec<ExternalSkill>, HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let plugin_id = self.effective_skills_plugin_id();
+        let registered = self.settings.registered_ids(&plugin_id)?;
+        skills_external::scan_external_skills(
+            &home_dir,
+            config_dir.as_deref(),
+            &self.data_dir,
+            &registered,
+        )
+    }
+
+    /// 将外部全局技能纳管进 ZenPie 受管技能库（支持移动共管与仅复制两种模式）。
+    pub fn adopt_external_skill(
+        &self,
+        req: AdoptExternalSkillRequest,
+    ) -> Result<AdoptExternalSkillResult, HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let plugin_id = self.effective_skills_plugin_id();
+        let registered = self.settings.registered_ids(&plugin_id)?;
+        let dirs = ExternalSkillDirs {
+            home_dir: &home_dir,
+            config_dir: config_dir.as_deref(),
+            data_dir: &self.data_dir,
+        };
+        let adopted_from_logical = skills_external::sanitize_adopted_from(&req.source_path, &dirs);
+        skills_external::adopt_external_skill_with(
+            &dirs,
+            &req,
+            &registered,
+            |id| self.settings.is_remote_locked(id),
+            |id, name, description, managed_rel_path, assignment| {
+                let current = self.settings(&plugin_id, "default");
+                let updated = skills_external::upsert_adopted_skill_settings(
+                    current,
+                    id,
+                    name,
+                    description,
+                    managed_rel_path,
+                    &adopted_from_logical,
+                    assignment,
+                )?;
+                self.set_settings(&plugin_id, "default", updated)
+            },
+        )
+    }
+
+    /// 安全清理已知外部技能根目录下的悬空符号链接或失效目录联接点。
+    pub fn remove_broken_external_link(&self, path: &Path) -> Result<(), HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        skills_external::remove_broken_external_link_under(
+            &home_dir,
+            config_dir.as_deref(),
+            &self.data_dir,
+            path,
+        )
+    }
+
     /// Whether any external `skills` slot plugin is installed on disk.
     pub fn has_installed_skills_plugin(&self) -> bool {
         lock(&self.records).values().any(|r| {
@@ -530,53 +626,9 @@ impl LocalHost {
         })
     }
 
-    /// Whether the built-in Skills Hub is enabled.
-    ///
-    /// Defaults to `false` on fresh empty installs so new users start with a clean sidebar, while
-    /// seamlessly auto-enabling (`true`) when existing skills exist (`skills-lock.json`,
-    /// `<data>/skills/local/`, or legacy `skills-hub` assignments/skills in `agent-settings.json`).
-    /// An explicit `enabled` boolean stored in `agent-settings.json` always takes precedence.
-    pub fn builtin_skills_enabled(&self) -> bool {
-        let (explicit, has_legacy) = {
-            let saved = lock(&self.saved_settings);
-            let default_val = saved
-                .get(BUILTIN_SKILLS_HUB_ID)
-                .and_then(|mods| mods.get("default"));
-            let explicit = default_val
-                .and_then(|v| v.get("enabled"))
-                .and_then(Value::as_bool);
-            let has_legacy = default_val.is_some_and(|v| {
-                v.get("skills")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty())
-                    || v.get("assignments")
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| !a.is_empty())
-            });
-            (explicit, has_legacy)
-        };
-        if let Some(enabled) = explicit {
-            return enabled;
-        }
-        has_legacy || self.settings.has_locked_skills() || self.settings.has_local_skills()
-    }
-
-    /// Enable or disable the built-in Skills Hub (persisted in `agent-settings.json`).
-    pub fn set_builtin_skills_enabled(&self, enabled: bool) -> Result<(), HostError> {
-        let mut current = self.settings(BUILTIN_SKILLS_HUB_ID, "default");
-        if !current.is_object() {
-            current = json!({});
-        }
-        if let Some(obj) = current.as_object_mut() {
-            obj.insert("enabled".into(), Value::Bool(enabled));
-        }
-        self.set_settings(BUILTIN_SKILLS_HUB_ID, "default", current)
-    }
-
-    /// Whether Skills capability is effectively enabled (either an external active `skills` plugin
-    /// or the built-in Skills Hub when no external `skills` plugin overrides it).
+    /// Whether an external `Slot::Skills` plugin is currently active.
     pub fn skills_enabled(&self) -> bool {
-        self.skills_hub().is_some()
+        self.active_skills_plugin().is_some()
     }
 
     /// External active `skills` slot plugin ID, if one is explicitly installed and enabled.
@@ -589,39 +641,27 @@ impl LocalHost {
         })
     }
 
-    /// 当前上线的 `skills` 总控 id：优先使用显式启用的外部 `skills` 插件；外部插件未启用且
-    /// 内置开关开启时返回内置 `skills-hub`；关闭时返回 `None`（桌面端据此严格隐藏 Skills 页面与托盘）。
+    /// 当前上线的 `skills` 总控插件 id（纯插件模式：未激活 `Slot::Skills` 插件时返回 `None`）。
     pub fn skills_hub(&self) -> Option<String> {
-        if let Some(ext) = self.active_skills_plugin() {
-            return Some(ext);
-        }
-        self.builtin_skills_enabled()
-            .then(|| BUILTIN_SKILLS_HUB_ID.to_string())
+        self.active_skills_plugin()
     }
 
-    /// 调用 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）：
-    /// 若已启用外部 `skills` 插件则委派给它，否则直接在宿主内运行内置 Skills Hub（零插件开箱即用）。
+    /// 调用活跃 `Slot::Skills` 插件的 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）。
     pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
-        if let Some(id) = self.active_skills_plugin() {
-            self.settings.view(&id, "default", true)?;
-            let plugin = self
-                .loader
-                .plugin(&id)
-                .await
-                .map_err(|e| HostError::Plugin(e.to_string()))?;
-            let bytes = serde_json::to_vec(&args).map_err(io)?;
-            return plugin
-                .call(&CallContext::host(), "skills-hub", function, bytes)
-                .await
-                .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
-                .into_result()
-                .map_err(|e| HostError::Plugin(e.to_string()));
-        }
-        if !self.skills_enabled() {
-            return Err(HostError::Skill("Skills 功能未启用".into()));
-        }
-        self.settings
-            .builtin_call(BUILTIN_SKILLS_HUB_ID, function, &args)
+        let id = self.require_active_skills_plugin()?;
+        self.settings.view(&id, "default")?;
+        let plugin = self
+            .loader
+            .plugin(&id)
+            .await
+            .map_err(|e| HostError::Plugin(e.to_string()))?;
+        let bytes = serde_json::to_vec(&args).map_err(io)?;
+        plugin
+            .call(&CallContext::host(), "skills-hub", function, bytes)
+            .await
+            .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
+            .into_result()
+            .map_err(|e| HostError::Plugin(e.to_string()))
     }
 
     /// Invoke a local plugin's `ui-decl` export (`describe` / `render-view` / `invoke-action`).
@@ -648,787 +688,13 @@ impl LocalHost {
             .map_err(|e| HostError::Plugin(e.to_string()))
     }
 
-    fn plugins_dir(&self) -> PathBuf {
+    pub(super) fn plugins_dir(&self) -> PathBuf {
         self.data_dir.join("plugins")
     }
 
     /// 落盘执行器（回滚与快照列表）。
     pub fn executor(&self) -> &SyncExecutor {
         &self.executor
-    }
-
-    /// Stage 0–2 → 上线：扫描、守门、按启用集合激活 / 重载 / 停用（接入 L1 `scan-index.json` 快检）。
-    pub async fn refresh(&self) -> Result<(), HostError> {
-        let _serial = self.refresh_lock.lock().await;
-        let scan = scan_root(&self.plugins_dir(), &HostPolicy::default());
-        let scan_index_path = self.dirs.scan_index_path();
-        let mut scan_index = ScanIndex::load(&scan_index_path);
-        let mut scan_index_dirty = false;
-        let mut seen_ids = BTreeSet::new();
-        let mut records: BTreeMap<String, Record> = BTreeMap::new();
-        let mut dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
-        let mut candidates = Vec::new();
-        for dir in scan.plugins {
-            seen_ids.insert(dir.manifest.id.clone());
-            let local = dir
-                .manifest
-                .modules
-                .iter()
-                .any(|m| !m.slot.runs_in_gateway());
-            if !local {
-                continue;
-            }
-            let id = dir.manifest.id.clone();
-            match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
-                Ok((sha256, hit)) => {
-                    if !hit {
-                        scan_index_dirty = true;
-                    }
-                    let source = InstallState::load(&self.data_dir, &id)
-                        .map(|s| s.source_label())
-                        .unwrap_or_else(|| dir.manifest.repository.clone());
-                    let c = Candidate {
-                        manifest: dir.manifest,
-                        sha256,
-                        source,
-                    };
-                    candidates.push(c.clone());
-                    dirs.insert(id.clone(), dir.path.clone());
-                    records.insert(
-                        id,
-                        Record {
-                            candidate: Some(c),
-                            dir: dir.path,
-                            state: LocalState::Inactive,
-                        },
-                    );
-                }
-                Err(e) => {
-                    records.insert(
-                        id,
-                        Record {
-                            candidate: None,
-                            dir: dir.path,
-                            state: LocalState::Rejected {
-                                reason: e.to_string(),
-                            },
-                        },
-                    );
-                }
-            }
-        }
-        let before_entries = scan_index.entries.len();
-        scan_index.retain_plugins(&seen_ids);
-        if scan_index_dirty || scan_index.entries.len() != before_entries {
-            let _ = scan_index.save(&scan_index_path);
-        }
-        let active = lock(&self.active).clone();
-        let report = gate(&candidates, &active, &lock(&self.ledger), host_version());
-        let loaded: BTreeMap<String, String> = self
-            .loader
-            .loaded()
-            .into_iter()
-            .map(|l| (l.id, l.sha256))
-            .collect();
-        let mut keep = BTreeSet::new();
-        for (id, rec) in &mut records {
-            let Some(c) = rec.candidate.clone() else {
-                continue;
-            };
-            rec.state = match report.outcome(id) {
-                Some(GateOutcome::Ready) if c.manifest.kind == PluginKind::Declarative => {
-                    LocalState::Active
-                }
-                Some(GateOutcome::Ready) => {
-                    let dir = &dirs[id];
-                    let result = match loaded.get(id) {
-                        Some(sha) if *sha == c.sha256 => Ok(()),
-                        Some(_) => self.loader.reload(dir, &c).await.map(|_| ()),
-                        None => self.loader.activate(dir, &c).await.map(|_| ()),
-                    };
-                    match result {
-                        Ok(()) => {
-                            keep.insert(id.clone());
-                            LocalState::Active
-                        }
-                        Err(e) => LocalState::Failed {
-                            reason: e.to_string(),
-                        },
-                    }
-                }
-                Some(GateOutcome::PendingConfirmation(reasons)) => {
-                    LocalState::PendingConfirmation {
-                        reasons: reasons.iter().map(|r| format!("{r:?}")).collect(),
-                    }
-                }
-                Some(GateOutcome::Rejected(r)) => LocalState::Rejected {
-                    reason: format!("{r:?}"),
-                },
-                _ => LocalState::Inactive,
-            };
-        }
-        for id in loaded.keys() {
-            if !keep.contains(id) {
-                self.loader.deactivate(id).await;
-            }
-        }
-        *lock(&self.records) = records;
-        self.settings.set_active_skills(self.skills_hub());
-        Ok(())
-    }
-
-    /// 插件概览。
-    pub fn plugins(&self) -> Vec<LocalPlugin> {
-        let active = lock(&self.active).clone();
-        lock(&self.records)
-            .iter()
-            .map(|(id, r)| {
-                let m = r.candidate.as_ref().map(|c| &c.manifest);
-                let kind = m
-                    .map(|m| match m.kind {
-                        PluginKind::Declarative => "declarative",
-                        PluginKind::Wasm => "wasm",
-                        PluginKind::RustDylib => "rust-dylib",
-                    })
-                    .unwrap_or_default()
-                    .to_string();
-                LocalPlugin {
-                    id: id.clone(),
-                    name: m.map(|m| m.name.clone()).unwrap_or_else(|| id.clone()),
-                    version: m.map(|m| m.version.clone()).unwrap_or_default(),
-                    kind,
-                    slots: m
-                        .map(|m| {
-                            m.modules
-                                .iter()
-                                .map(|x| x.slot.as_str().to_string())
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    sha256: r.candidate.as_ref().map(|c| c.sha256.clone()),
-                    source: r
-                        .candidate
-                        .as_ref()
-                        .map(|c| c.source.clone())
-                        .unwrap_or_default(),
-                    enabled: active.contains(id),
-                    can_rollback: self.has_rollback(id),
-                    capabilities: m
-                        .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
-                        .unwrap_or(Value::Null),
-                    state: r.state.clone(),
-                }
-            })
-            .collect()
-    }
-
-    /// 插件是否存在本地上一版本回退快照。
-    pub fn has_rollback(&self, id: &str) -> bool {
-        if discovery::check_plugin_id(id).is_err() {
-            return false;
-        }
-        let root = self.plugins_dir().join(".rollback").join(id);
-        std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| e.path().is_dir() && e.path().join("plugin.toml").is_file())
-    }
-
-    /// 原子切换独占本机槽位（如 `skills`）：先停用同槽位旧插件再启用新插件，避免独占冲突。
-    pub async fn switch_exclusive(&self, slot: &str, activate_id: &str) -> Result<(), HostError> {
-        let target_slot = Slot::parse(slot)
-            .ok_or_else(|| HostError::InvalidPlan(format!("未知槽位 `{slot}`")))?;
-        if target_slot.runs_in_gateway() {
-            return Err(HostError::InvalidPlan(format!(
-                "槽位 `{slot}` 由网关 zenpied 托管"
-            )));
-        }
-        let same_slot: Vec<String> = {
-            let records = lock(&self.records);
-            let Some(target) = records.get(activate_id) else {
-                return Err(HostError::NotFound(activate_id.to_string()));
-            };
-            let ok = target
-                .candidate
-                .as_ref()
-                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == target_slot));
-            if !ok {
-                return Err(HostError::InvalidPlan(format!(
-                    "插件 {activate_id} 未声明 `{slot}` 槽位"
-                )));
-            }
-            records
-                .iter()
-                .filter(|(id, r)| {
-                    id.as_str() != activate_id
-                        && r.candidate.as_ref().is_some_and(|c| {
-                            c.manifest.modules.iter().any(|m| m.slot == target_slot)
-                        })
-                })
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        let bytes = {
-            let mut active = lock(&self.active);
-            for old in same_slot {
-                active.remove(&old);
-            }
-            active.insert(activate_id.to_string());
-            serde_json::to_vec_pretty(&*active).map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
-        self.refresh().await
-    }
-
-    /// 纯本地只读检查本机插件更新：直接读取与 `zenpied` 共享的 `cache/discovery/<src>.json`，**零外网请求**（11 规范 §4.3）。
-    pub fn check_updates_from_cache_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
-        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
-        let now = zenpie_x::now_unix_secs();
-        let mut indexes = BTreeMap::new();
-        for src in sources.sources.into_iter().filter(|s| s.enabled) {
-            if let Some(cached) =
-                discovery::read_cached_index(&src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
-            {
-                indexes.insert(src.id.clone(), cached.index);
-            }
-        }
-        let mut out = Vec::new();
-        let manifests: Vec<Manifest> = lock(&self.records)
-            .values()
-            .filter_map(|r| r.candidate.as_ref().map(|c| c.manifest.clone()))
-            .collect();
-        for m in manifests {
-            let state = InstallState::load(&self.data_dir, &m.id);
-            out.push(discovery::check_update(
-                &m,
-                state.as_ref(),
-                &indexes,
-                host_version(),
-                &self.host_policy,
-            ));
-        }
-        serde_json::to_value(out).map_err(io)
-    }
-
-    /// 按订阅源清单检查全部已安装本机插件的更新状态（JSON 格式与 `zenpie-api::PluginUpdateStatus` 一致）。
-    pub async fn check_updates_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
-        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
-        let mut indexes = BTreeMap::new();
-        for src in sources.sources.into_iter().filter(|s| s.enabled) {
-            if let Ok(fetched) = discovery::fetch_index(&self.http, &src, cache_dir).await {
-                indexes.insert(src.id.clone(), fetched.index);
-            }
-        }
-        let mut out = Vec::new();
-        let manifests: Vec<Manifest> = lock(&self.records)
-            .values()
-            .filter_map(|r| r.candidate.as_ref().map(|c| c.manifest.clone()))
-            .collect();
-        for m in manifests {
-            let state = InstallState::load(&self.data_dir, &m.id);
-            out.push(discovery::check_update(
-                &m,
-                state.as_ref(),
-                &indexes,
-                host_version(),
-                &self.host_policy,
-            ));
-        }
-        serde_json::to_value(out).map_err(io)
-    }
-
-    /// 暂存本机槽位插件（`skills` / `agent`）的安装或更新并返回 Stage 0 `UpdateDiff` JSON。
-    pub async fn preview_update_json(
-        &self,
-        cache_dir: &Path,
-        id: &str,
-        source: Option<&str>,
-    ) -> Result<Value, HostError> {
-        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        let dir = self.plugins_dir().join(id);
-        let current = std::fs::read_to_string(dir.join("plugin.toml"))
-            .ok()
-            .and_then(|t| Manifest::parse(&t).ok());
-        let state = InstallState::load(&self.data_dir, id);
-        let source_id = match (&current, &state) {
-            (Some(_), Some(st)) => st.source_id.clone().ok_or_else(|| {
-                HostError::InvalidPlan(format!("插件 {id} 是本地安装，不能从索引更新"))
-            })?,
-            (Some(_), None) => {
-                return Err(HostError::InvalidPlan(format!(
-                    "插件 {id} 没有安装来源记录，不能从索引更新"
-                )));
-            }
-            (None, _) => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
-        };
-        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
-        let src = sources
-            .get(&source_id)
-            .cloned()
-            .ok_or_else(|| HostError::NotFound(format!("订阅源 {source_id}")))?;
-        // 用户显式触发暂存预览：走 ETag 条件刷新（未变 304 复用，离线自动回落共享缓存）
-        let fetched = discovery::fetch_index(&self.http, &src, cache_dir)
-            .await
-            .map_err(io)?;
-        let entry = fetched
-            .index
-            .get(id)
-            .cloned()
-            .ok_or_else(|| HostError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
-        discovery::compatibility(&entry, host_version(), &self.host_policy)
-            .map_err(HostError::InvalidPlan)?;
-        if !entry
-            .slots
-            .iter()
-            .any(|s| s.slot == "skills" || s.slot == "agent")
-        {
-            return Err(HostError::InvalidPlan(format!(
-                "{id} 是网关槽位插件，应由 zenpied 安装与管理"
-            )));
-        }
-        discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
-            .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        let (archive, _) =
-            discovery::download_cached(&self.http, &entry.download_url, &entry.sha256, cache_dir)
-                .await
-                .map_err(io)?;
-        let current_sha = state
-            .as_ref()
-            .map(|s| s.combined_sha256.clone())
-            .unwrap_or_default();
-        let staged = discovery::stage_archive(
-            &archive,
-            &entry,
-            &src,
-            &self.plugins_dir(),
-            current.as_ref().map(|m| (m, current_sha.as_str())),
-            &self.host_policy,
-        )
-        .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
-        let diff_json = serde_json::to_value(&staged.diff).map_err(io)?;
-        lock(&self.staged).insert(id.to_string(), staged);
-        Ok(diff_json)
-    }
-
-    /// 携带用户确认的联合 SHA-256 落盘更新本机插件、更新账本并触发 Stage 6 热重载；
-    /// 停用态保持停用，激活态新版实例化失败自动回滚。
-    pub async fn apply_staged(
-        &self,
-        id: &str,
-        confirmed_sha256: &str,
-    ) -> Result<LocalApplyOutcome, HostError> {
-        let staged = lock(&self.staged)
-            .remove(id)
-            .ok_or_else(|| HostError::InvalidPlan(format!("没有 {id} 的暂存预览，请先查看更新")))?;
-        discovery::remove_staged_meta(&self.dirs.state, id);
-        let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
-        let rollback_root = self.plugins_dir().join(".rollback").join(id);
-        let was_installed = self.plugins_dir().join(id).join("plugin.toml").is_file();
-
-        discovery::apply(
-            &self.plugins_dir(),
-            &self.data_dir,
-            &staged,
-            confirmed_sha256,
-        )
-        .map_err(|e| match e {
-            discovery::DiscoveryError::ConfirmMismatch { .. } => HostError::ConfirmMismatch,
-            other => io(other),
-        })?;
-
-        if let Some(t) = &old_trust
-            && was_installed
-        {
-            let bytes = serde_json::to_vec(t).map_err(io)?;
-            zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(io)?;
-        }
-
-        let ledger_text = {
-            let candidate = Candidate {
-                manifest: staged.manifest.clone(),
-                sha256: staged.state.combined_sha256.clone(),
-                source: staged.state.source_label(),
-            };
-            let mut ledger = lock(&self.ledger);
-            ledger.confirm(&candidate);
-            ledger.to_toml().map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
-            .map_err(io)?;
-
-        self.refresh().await?;
-        let state = lock(&self.records).get(id).map(|r| r.state.clone());
-        if let Some(LocalState::Failed { reason }) = state
-            && was_installed
-        {
-            let rolled = self.rollback_plugin(id).await?;
-            return Ok(LocalApplyOutcome {
-                applied: false,
-                id: id.to_string(),
-                version: staged.manifest.version,
-                rolled_back: Some(rolled),
-                reason: Some(reason),
-            });
-        }
-        Ok(LocalApplyOutcome {
-            applied: true,
-            id: id.to_string(),
-            version: staged.manifest.version,
-            rolled_back: None,
-            reason: None,
-        })
-    }
-
-    /// 回退本机插件到最近一份本地快照并恢复旧信任记录，无需联网。
-    pub async fn rollback_plugin(&self, id: &str) -> Result<String, HostError> {
-        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        let root = self.plugins_dir().join(".rollback").join(id);
-        let trust: Option<TrustRecord> = std::fs::read(root.join("trust.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
-        let (version, _) =
-            discovery::rollback(&self.plugins_dir(), &self.data_dir, id).map_err(io)?;
-        let ledger_text = {
-            let mut ledger = lock(&self.ledger);
-            match trust {
-                Some(t) => ledger.restore(t),
-                None => {
-                    ledger.revoke(id);
-                }
-            }
-            ledger.to_toml().map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
-            .map_err(io)?;
-        self.refresh().await?;
-        Ok(version)
-    }
-
-    /// 彻底卸载本机槽位插件（`skills` / `agent`）：拒绝网关槽位插件、停用并从 `agent-active.json` 移除、
-    /// 吊销本机信任账本、清理插件目录 / 回滚快照 / 暂存目录与安装来源记录，同时保留受管技能库与 Agent 备份快照。
-    pub async fn remove_plugin(&self, id: &str) -> Result<(), HostError> {
-        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        let plugins_dir = self.plugins_dir();
-        let dir = plugins_dir.join(id);
-        let rollback = plugins_dir.join(".rollback").join(id);
-        let record_dir = lock(&self.records).get(id).map(|r| r.dir.clone());
-        let manifest = read_manifest(&dir)
-            .or_else(|| record_dir.as_deref().and_then(read_manifest))
-            .or_else(|| {
-                std::fs::read_dir(&rollback)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .find_map(|e| {
-                        e.path()
-                            .is_dir()
-                            .then(|| read_manifest(&e.path()))
-                            .flatten()
-                    })
-            })
-            .or_else(|| lock(&self.staged).get(id).map(|s| s.manifest.clone()));
-        if let Some(m) = &manifest
-            && !m.modules.iter().any(|md| !md.slot.runs_in_gateway())
-        {
-            return Err(HostError::InvalidPlan(format!(
-                "{id} 是网关槽位插件，应由 zenpied 卸载与管理"
-            )));
-        }
-        let known = dir.exists()
-            || record_dir.as_ref().is_some_and(|d| d.exists())
-            || rollback.exists()
-            || InstallState::load(&self.data_dir, id).is_some()
-            || lock(&self.records).contains_key(id)
-            || lock(&self.staged).contains_key(id);
-        if !known {
-            return Err(HostError::NotFound(id.to_string()));
-        }
-
-        let active_bytes = {
-            let mut active = lock(&self.active);
-            if active.remove(id) {
-                Some(serde_json::to_vec_pretty(&*active).map_err(io)?)
-            } else {
-                None
-            }
-        };
-        if let Some(bytes) = active_bytes {
-            zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes)
-                .map_err(io)?;
-        }
-
-        self.loader.deactivate(id).await;
-        if let Some(staged) = lock(&self.staged).remove(id)
-            && staged.dir.exists()
-        {
-            let _ = remove_dir_all_resilient(&staged.dir);
-        }
-        discovery::remove_staged_meta(&self.dirs.state, id);
-        cleanup_staging_dirs(&plugins_dir, id);
-
-        let ledger_text = {
-            let mut ledger = lock(&self.ledger);
-            if ledger.revoke(id).is_some() {
-                Some(ledger.to_toml().map_err(io)?)
-            } else {
-                None
-            }
-        };
-        if let Some(text) = ledger_text {
-            zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
-                .map_err(io)?;
-        }
-
-        remove_dir_all_resilient(&dir).map_err(io)?;
-        if let Some(rec_dir) = record_dir
-            && rec_dir != dir
-            && rec_dir.parent() == Some(plugins_dir.as_path())
-        {
-            remove_dir_all_resilient(&rec_dir).map_err(io)?;
-        }
-        remove_dir_all_resilient(&rollback).map_err(io)?;
-        InstallState::remove(&self.data_dir, id).map_err(io)?;
-        self.refresh().await?;
-        Ok(())
-    }
-
-    /// 锁定或解除本机插件版本锁定。
-    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), HostError> {
-        let mut st = InstallState::load(&self.data_dir, id)
-            .ok_or_else(|| HostError::NotFound(format!("插件 {id} 的安装记录")))?;
-        st.pinned = pinned;
-        st.save(&self.data_dir, id).map_err(io)
-    }
-
-    /// 热重载本机插件（Wasm 旁路重建新一代并原子切流；未激活或声明式插件执行目录刷新）。
-    pub async fn reload_plugin(&self, id: &str) -> Result<(), HostError> {
-        let (dir, candidate, state) = {
-            let records = lock(&self.records);
-            let rec = records
-                .get(id)
-                .ok_or_else(|| HostError::NotFound(id.to_string()))?;
-            (rec.dir.clone(), rec.candidate.clone(), rec.state.clone())
-        };
-        let c = candidate.ok_or_else(|| HostError::NotFound(id.to_string()))?;
-        if c.manifest.kind == PluginKind::Wasm && state == LocalState::Active {
-            self.loader
-                .reload(&dir, &c)
-                .await
-                .map_err(|e| HostError::Plugin(e.to_string()))?;
-        }
-        self.refresh().await
-    }
-
-    /// 启用 / 停用（持久化后刷新）。
-    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), HostError> {
-        if !lock(&self.records).contains_key(id) {
-            return Err(HostError::NotFound(id.to_string()));
-        }
-        let bytes = {
-            let mut active = lock(&self.active);
-            if enabled {
-                active.insert(id.to_string());
-            } else {
-                active.remove(id);
-            }
-            serde_json::to_vec_pretty(&*active).map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
-        self.refresh().await
-    }
-
-    /// 用户核对过权限与摘要后确认（写入本机信任账本，确认前强制做真字节联合哈希复核），然后刷新。
-    pub async fn confirm(&self, id: &str, expected_sha256: &str) -> Result<(), HostError> {
-        let (dir, mut candidate) = {
-            let records = lock(&self.records);
-            let rec = records
-                .get(id)
-                .ok_or_else(|| HostError::NotFound(id.to_string()))?;
-            let c = rec
-                .candidate
-                .clone()
-                .ok_or_else(|| HostError::NotFound(id.to_string()))?;
-            (rec.dir.clone(), c)
-        };
-        let verified = digest_dir(&dir, &candidate.manifest).map_err(io)?;
-        candidate.sha256 = verified;
-        if candidate.sha256 != expected_sha256 {
-            return Err(HostError::ConfirmMismatch);
-        }
-        let text = {
-            let mut ledger = lock(&self.ledger);
-            ledger.confirm(&candidate);
-            ledger.to_toml().map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
-            .map_err(io)?;
-        self.refresh().await
-    }
-
-    fn active_agent(&self, id: &str) -> Result<Candidate, HostError> {
-        let records = lock(&self.records);
-        let rec = records
-            .get(id)
-            .ok_or_else(|| HostError::NotFound(id.to_string()))?;
-        let c = rec
-            .candidate
-            .clone()
-            .filter(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Agent))
-            .ok_or_else(|| HostError::NotFound(id.to_string()))?;
-        if rec.state != LocalState::Active {
-            return Err(HostError::NotReady {
-                id: id.to_string(),
-                state: format!("{:?}", rec.state),
-            });
-        }
-        Ok(c)
-    }
-
-    /// 调用 `agent` 接口的任意函数（`list-agents` / `detect` 等只读探测）。
-    pub async fn call_agent(
-        &self,
-        id: &str,
-        function: &str,
-        args: Value,
-    ) -> Result<Value, HostError> {
-        self.active_agent(id)?;
-        let plugin = self
-            .loader
-            .plugin(id)
-            .await
-            .map_err(|e| HostError::Plugin(e.to_string()))?;
-        let bytes = serde_json::to_vec(&args).map_err(io)?;
-        plugin
-            .call(&CallContext::host(), "agent", function, bytes)
-            .await
-            .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
-            .into_result()
-            .map_err(|e| HostError::Plugin(e.to_string()))
-    }
-
-    async fn plan(
-        &self,
-        id: &str,
-        function: &str,
-        agent_id: &str,
-        input: Value,
-        drift_policy: &DriftPolicy,
-    ) -> Result<Preview, HostError> {
-        let candidate = self.active_agent(id)?;
-        let out = self
-            .call_agent(id, function, json!({"agent-id": agent_id, "input": input}))
-            .await?;
-        let plan: SyncPlan =
-            serde_json::from_value(out).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        // 受管区块按所有者隔离：插件不能冒用别的插件的身份改写它们的区块
-        if plan.agent != id {
-            return Err(HostError::InvalidPlan(format!(
-                "计划声明的所有者 {} 与插件 {id} 不一致",
-                plan.agent
-            )));
-        }
-        Ok(self.executor.preview_with_policy(
-            &plan,
-            &candidate.manifest.capabilities,
-            drift_policy,
-        )?)
-    }
-
-    /// `plan-sync` → 预览（不落盘）。
-    pub async fn plan_sync(
-        &self,
-        id: &str,
-        agent_id: &str,
-        input: Value,
-    ) -> Result<Preview, HostError> {
-        self.plan_sync_with_policy(id, agent_id, input, &DriftPolicy::default())
-            .await
-    }
-
-    /// 带外部漂移（Drift）逐文件决议策略的 `plan-sync` → 预览（不落盘）。
-    pub async fn plan_sync_with_policy(
-        &self,
-        id: &str,
-        agent_id: &str,
-        input: Value,
-        drift_policy: &DriftPolicy,
-    ) -> Result<Preview, HostError> {
-        self.plan(id, "plan-sync", agent_id, input, drift_policy)
-            .await
-    }
-
-    /// `plan-unsync` → 预览（不落盘）。
-    pub async fn plan_unsync(
-        &self,
-        id: &str,
-        agent_id: &str,
-        input: Value,
-    ) -> Result<Preview, HostError> {
-        self.plan_unsync_with_policy(id, agent_id, input, &DriftPolicy::default())
-            .await
-    }
-
-    /// 带外部漂移（Drift）逐文件决议策略的 `plan-unsync` → 预览（不落盘）。
-    pub async fn plan_unsync_with_policy(
-        &self,
-        id: &str,
-        agent_id: &str,
-        input: Value,
-        drift_policy: &DriftPolicy,
-    ) -> Result<Preview, HostError> {
-        self.plan(id, "plan-unsync", agent_id, input, drift_policy)
-            .await
-    }
-
-    /// 用户确认后落盘，返回快照 id，并原子更新 `state/agent-sync-state.json`（11 规范 §3.2）。
-    pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, HostError> {
-        let snap_id = self.executor.apply(preview, confirmed_digest)?;
-        let mut managed_files_sha256 = BTreeMap::new();
-        for ch in &preview.changes {
-            if let Some(after) = &ch.after {
-                let hash = format!("{:x}", Sha256::digest(after.as_bytes()));
-                managed_files_sha256.insert(ch.path.clone(), hash);
-            }
-        }
-        let rec = AgentSyncRecord {
-            last_snapshot_id: snap_id.clone(),
-            last_synced_at: zenpie_x::now_unix_secs(),
-            managed_files_sha256,
-            drift_detected: false,
-        };
-        let bytes = {
-            let mut state = lock(&self.sync_state);
-            state.agents.insert(preview.agent.clone(), rec);
-            serde_json::to_vec_pretty(&*state).map_err(io)?
-        };
-        let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
-        Ok(snap_id)
-    }
-
-    /// 一键回滚，并同步更新 `state/agent-sync-state.json`。
-    pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {
-        self.executor.rollback(snapshot)?;
-        let bytes = {
-            let mut state = lock(&self.sync_state);
-            state
-                .agents
-                .retain(|_, rec| rec.last_snapshot_id != snapshot);
-            serde_json::to_vec_pretty(&*state).map_err(io)?
-        };
-        let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
-        Ok(())
-    }
-
-    /// 查询指定 Agent 插件持久化保存的最近一次同步快照状态。
-    pub fn agent_sync_state(&self, plugin_id: &str) -> Option<AgentSyncRecord> {
-        lock(&self.sync_state).agents.get(plugin_id).cloned()
-    }
-
-    /// 查询全部 Agent 插件的持久化同步快照状态。
-    pub fn agent_sync_states(&self) -> BTreeMap<String, AgentSyncRecord> {
-        lock(&self.sync_state).agents.clone()
     }
 
     /// 数据目录。
@@ -1439,568 +705,5 @@ impl LocalHost {
     /// 完整标准目录。
     pub fn dirs(&self) -> &Dirs {
         &self.dirs
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn decl_manifest(id: &str, slot: &str, cardinality: &str) -> String {
-        format!(
-            r#"
-schema_version = 1
-id = "{id}"
-name = "{id}"
-version = "1.0.0"
-abi_version = "1.0"
-kind = "declarative"
-activation = "lazy"
-repository = "https://github.com/example/{id}"
-description = "test local plugin"
-
-[[modules]]
-slot = "{slot}"
-name = "default"
-cardinality = "{cardinality}"
-"#
-        )
-    }
-
-    #[tokio::test]
-    async fn remove_plugin_cleans_local_plugin_and_preserves_user_assets() {
-        let root = tempfile::tempdir().expect("root");
-        let sandbox = tempfile::tempdir().expect("sandbox");
-        let dirs = Dirs::under(root.path());
-        dirs.ensure().expect("ensure dirs");
-
-        let id = "agent-demo";
-        let plugin_dir = dirs.plugins().join(id);
-        let data_dir = plugin_dir.join("data");
-        std::fs::create_dir_all(&data_dir).expect("mkdir plugin");
-        std::fs::write(
-            plugin_dir.join("plugin.toml"),
-            decl_manifest(id, "agent", "multi"),
-        )
-        .expect("write manifest");
-        let ro_file = data_dir.join("ro.txt");
-        std::fs::write(&ro_file, "readonly").expect("write ro");
-        let mut perms = std::fs::metadata(&ro_file).expect("meta").permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&ro_file, perms).expect("set ro");
-
-        // 构造回滚快照、暂存目录与受保护的用户资产（skills / agent-snapshots）
-        let rb_dir = dirs.plugins().join(".rollback").join(id).join("0.9.0");
-        std::fs::create_dir_all(&rb_dir).expect("mkdir rb");
-        std::fs::write(
-            rb_dir.join("plugin.toml"),
-            decl_manifest(id, "agent", "multi"),
-        )
-        .expect("write rb");
-
-        let stale_staging = dirs.plugins().join(".staging").join("agent-demo-deadbeef");
-        std::fs::create_dir_all(&stale_staging).expect("mkdir staging");
-        std::fs::write(
-            stale_staging.join("plugin.toml"),
-            decl_manifest(id, "agent", "multi"),
-        )
-        .expect("write staging");
-
-        let user_skill = dirs.data.join("skills").join("my-skill").join("SKILL.md");
-        std::fs::create_dir_all(user_skill.parent().expect("parent")).expect("mkdir skill");
-        std::fs::write(&user_skill, "# keep me\n").expect("write skill");
-        let user_snap = dirs
-            .data
-            .join(SNAPSHOT_DIR)
-            .join("snap-1")
-            .join("meta.json");
-        std::fs::create_dir_all(user_snap.parent().expect("parent")).expect("mkdir snap");
-        std::fs::write(&user_snap, "{}").expect("write snap");
-
-        InstallState {
-            source_id: Some("official".into()),
-            repository: format!("https://github.com/example/{id}"),
-            installed_version: "1.0.0".into(),
-            installed_tag: Some("agent-demo-v1.0.0".into()),
-            package_sha256: None,
-            combined_sha256: "0".repeat(64),
-            pinned: false,
-            origin_kind: "registry".into(),
-        }
-        .save(&dirs.data, id)
-        .expect("save state");
-
-        let host = LocalHost::open_with_dirs(
-            dirs.clone(),
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open LocalHost");
-        host.refresh().await.expect("refresh");
-        let sha = host
-            .plugins()
-            .into_iter()
-            .find(|p| p.id == id)
-            .and_then(|p| p.sha256)
-            .expect("sha");
-        host.confirm(id, &sha).await.expect("confirm");
-        host.set_enabled(id, true).await.expect("enable");
-        assert!(
-            host.plugins()
-                .iter()
-                .any(|p| p.id == id && p.state == LocalState::Active)
-        );
-
-        host.remove_plugin(id).await.expect("remove local plugin");
-
-        assert!(!plugin_dir.exists());
-        assert!(!dirs.plugins().join(".rollback").join(id).exists());
-        assert!(!stale_staging.exists());
-        assert!(InstallState::load(&dirs.data, id).is_none());
-        assert!(host.plugins().iter().all(|p| p.id != id));
-        assert!(lock(&host.ledger).get(id).is_none());
-        assert!(!lock(&host.active).contains(id));
-        assert!(user_skill.is_file(), "卸载本机插件不得删除受管技能库");
-        assert!(
-            user_snap.is_file(),
-            "卸载本机插件不得删除 Agent 配置备份快照"
-        );
-    }
-
-    #[tokio::test]
-    async fn remove_plugin_rejects_gateway_slot_plugins() {
-        let root = tempfile::tempdir().expect("root");
-        let sandbox = tempfile::tempdir().expect("sandbox");
-        let dirs = Dirs::under(root.path());
-        dirs.ensure().expect("ensure dirs");
-
-        let gw_id = "provider-demo";
-        let gw_dir = dirs.plugins().join(gw_id);
-        std::fs::create_dir_all(&gw_dir).expect("mkdir gw");
-        std::fs::write(
-            gw_dir.join("plugin.toml"),
-            decl_manifest(gw_id, "provider", "multi"),
-        )
-        .expect("write manifest");
-
-        let host = LocalHost::open_with_dirs(
-            dirs.clone(),
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open LocalHost");
-        host.refresh().await.expect("refresh");
-
-        let err = host
-            .remove_plugin(gw_id)
-            .await
-            .expect_err("LocalHost must reject gateway-slot plugins");
-        assert!(
-            matches!(err, HostError::InvalidPlan(_)),
-            "unexpected {err:?}"
-        );
-        assert!(
-            gw_dir.join("plugin.toml").is_file(),
-            "拒绝卸载网关插件时不得删除其目录"
-        );
-    }
-
-    #[tokio::test]
-    async fn builtin_skills_hub_works_out_of_the_box_with_empty_plugin_dir() {
-        let root = tempfile::tempdir().expect("root");
-        let sandbox = tempfile::tempdir().expect("sandbox");
-        let dirs = Dirs::under(root.path());
-        dirs.ensure().expect("ensure dirs");
-
-        let host = LocalHost::open_with_dirs(
-            dirs.clone(),
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open LocalHost");
-        host.refresh().await.expect("refresh empty plugins");
-
-        assert!(host.plugins().is_empty());
-        assert_eq!(host.active_skills_plugin(), None);
-        // Fresh empty install defaults to opt-in (disabled) until explicitly enabled or populated.
-        assert!(!host.skills_enabled());
-        assert_eq!(host.skills_hub(), None);
-        assert!(host.call_skills("list-index", json!({})).await.is_err());
-
-        host.set_builtin_skills_enabled(true)
-            .expect("enable builtin skills");
-        assert!(host.skills_enabled());
-        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
-
-        host.set_settings(
-            BUILTIN_SKILLS_HUB_ID,
-            "default",
-            json!({
-                "skills": [
-                    {
-                        "id": "pdf",
-                        "name": "PDF Helper",
-                        "summary": "Read and edit PDFs",
-                        "files": {
-                            "SKILL.md": "# PDF\nUse pdftotext.",
-                            "scripts/run.sh": "echo hi"
-                        }
-                    },
-                    {
-                        "id": "web",
-                        "name": "Web Research",
-                        "summary": "Dynamic web skill",
-                        "files": {
-                            "SKILL.md": "# Web\nSearch docs."
-                        }
-                    }
-                ],
-                "assignments": [
-                    {"id": "pdf", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
-                    {"id": "web", "targets": {"mode": "global"}, "load_mode": "dynamic"}
-                ]
-            }),
-        )
-        .expect("set builtin skills settings");
-
-        // Claude sees both pdf (static with files) and web (dynamic without files).
-        let claude = host
-            .call_skills("list-index", json!({"scope": {"agent": "claude"}}))
-            .await
-            .expect("list-index claude");
-        let items = claude["skills"].as_array().expect("skills array");
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["id"], "pdf");
-        assert_eq!(items[0]["files"]["scripts/run.sh"], "echo hi");
-        assert_eq!(items[1]["id"], "web");
-        assert!(items[1].get("files").is_none());
-
-        // Codex only sees global dynamic web skill.
-        let codex = host
-            .call_skills("list-index", json!({"scope": {"agent": "codex"}}))
-            .await
-            .expect("list-index codex");
-        let codex_items = codex["skills"].as_array().expect("codex skills");
-        assert_eq!(codex_items.len(), 1);
-        assert_eq!(codex_items[0]["id"], "web");
-
-        // L2 load-skill returns SKILL.md body.
-        let loaded = host
-            .call_skills("load-skill", json!({"skill-id": "pdf"}))
-            .await
-            .expect("load-skill");
-        assert_eq!(loaded["body"], "# PDF\nUse pdftotext.");
-
-        // L3 load-asset returns standard Base64 ("echo hi" -> "ZWNobyBoaQ==").
-        let asset = host
-            .call_skills(
-                "load-asset",
-                json!({"skill-id": "pdf", "rel-path": "scripts/run.sh"}),
-            )
-            .await
-            .expect("load-asset");
-        assert_eq!(asset, json!("ZWNobyBoaQ=="));
-
-        // Disabling built-in Skills hides the hub cleanly and blocks call_skills.
-        host.set_builtin_skills_enabled(false)
-            .expect("disable builtin skills");
-        assert!(!host.skills_enabled());
-        assert_eq!(host.skills_hub(), None);
-        assert!(host.call_skills("list-index", json!({})).await.is_err());
-
-        // Re-enabling restores out-of-the-box functionality immediately.
-        host.set_builtin_skills_enabled(true)
-            .expect("re-enable builtin skills");
-        assert!(host.skills_enabled());
-        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
-
-        // Persistence check (#36/#38/#40): agent-settings.json MUST NOT contain inline file contents,
-        // local skills live on disk under data/skills/local/<id>/ with normalized POSIX relative paths.
-        let persisted_raw =
-            std::fs::read_to_string(dirs.data.join(SETTINGS_FILE)).expect("read agent-settings");
-        assert!(
-            !persisted_raw.contains("Use pdftotext"),
-            "agent-settings.json must never persist inline SKILL.md content"
-        );
-        assert!(
-            !persisted_raw.contains("\"files\""),
-            "agent-settings.json must never contain inline files blobs"
-        );
-        assert!(dirs.data.join("skills/local/pdf/SKILL.md").is_file());
-        assert!(dirs.data.join("skills/local/pdf/scripts/run.sh").is_file());
-        let view = host.settings(BUILTIN_SKILLS_HUB_ID, "default");
-        let pdf_meta = view["skills"]
-            .as_array()
-            .expect("skills meta")
-            .iter()
-            .find(|s| s["id"] == "pdf")
-            .expect("pdf meta");
-        assert_eq!(pdf_meta["origin"], "local");
-        assert_eq!(pdf_meta["path"], "local/pdf");
-        assert_eq!(pdf_meta["source"]["kind"], "local");
-        assert!(pdf_meta.get("files").is_none());
-    }
-
-    #[tokio::test]
-    async fn legacy_bloated_agent_settings_is_auto_compacted_on_open_and_separates_remote_vs_local()
-    {
-        let root = tempfile::tempdir().expect("root");
-        let sandbox = tempfile::tempdir().expect("sandbox");
-        let dirs = Dirs::under(root.path());
-        dirs.ensure().expect("ensure dirs");
-
-        // Simulate a bloated legacy agent-settings.json (~100 KB inline file blob) + a locked remote skill.
-        let big_body = format!("# Custom Local Skill\n{}", "A".repeat(64 * 1024));
-        let remote_dir = dirs.data.join("skills/remote-docs");
-        std::fs::create_dir_all(&remote_dir).expect("mkdir remote");
-        let remote_md = "# Remote Docs\nSynced from GitHub.";
-        std::fs::write(remote_dir.join("SKILL.md"), remote_md).expect("write remote md");
-        let remote_hash = zenpie_host::package::sha256_hex(remote_md.as_bytes());
-        let mut hashes = BTreeMap::new();
-        hashes.insert("SKILL.md".to_string(), remote_hash);
-        let content_sha = crate::skills_discovery::directory_digest(&hashes);
-
-        // Legacy skills-lock.json WITHOUT `path` field must migrate/load losslessly.
-        let legacy_lock = json!({
-            "schema_version": 1,
-            "skills": {
-                "remote-docs": {
-                    "plugin": "skills-hub",
-                    "initial_assignment": {
-                        "id": "remote-docs",
-                        "label": "remote-docs",
-                        "enabled": true,
-                        "targets": {"mode": "global"},
-                        "load_mode": "static"
-                    },
-                    "name": "remote-docs",
-                    "summary": "Remote GitHub skill",
-                    "repository": "https://github.com/example/skills",
-                    "subpath": "remote-docs",
-                    "commit_sha": "deadbeef",
-                    "from_skills_sh": false,
-                    "content_sha256": content_sha,
-                    "file_hashes": hashes
-                }
-            }
-        });
-        std::fs::write(
-            dirs.data.join("skills-lock.json"),
-            serde_json::to_vec_pretty(&legacy_lock).expect("lock json"),
-        )
-        .expect("write lock");
-
-        let bloated = json!({
-            "skills-hub": {
-                "default": {
-                    "skills": [
-                        {
-                            "id": "remote-docs",
-                            "name": "remote-docs",
-                            "summary": "Remote GitHub skill",
-                            "files": { "SKILL.md": remote_md, "extra.txt": "X".repeat(64 * 1024) }
-                        },
-                        {
-                            "id": "my-private",
-                            "name": "My Private Skill",
-                            "summary": "Private local workflow",
-                            "files": { "SKILL.md": big_body }
-                        }
-                    ],
-                    "assignments": [
-                        {"id": "remote-docs", "targets": {"mode": "global"}, "load_mode": "dynamic"},
-                        {"id": "my-private", "targets": {"mode": "global"}, "load_mode": "static"}
-                    ]
-                }
-            }
-        });
-        let settings_path = dirs.data.join(SETTINGS_FILE);
-        std::fs::write(
-            &settings_path,
-            serde_json::to_vec_pretty(&bloated).expect("bloated json"),
-        )
-        .expect("write bloated");
-        assert!(std::fs::metadata(&settings_path).expect("meta").len() > 100_000);
-
-        // Opening LocalHost immediately compacts agent-settings.json on disk, externalizes local files,
-        // and auto-enables Skills because locked/legacy entries exist.
-        let host = LocalHost::open_with_dirs(
-            dirs.clone(),
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open LocalHost");
-        assert!(host.skills_enabled());
-        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
-        let after_size = std::fs::metadata(&settings_path).expect("meta after").len();
-        assert!(
-            after_size < 2048,
-            "compacted agent-settings.json should shrink from >100KB to <2KB, got {after_size}"
-        );
-        let persisted = std::fs::read_to_string(&settings_path).expect("read compacted");
-        assert!(!persisted.contains("\"files\""));
-        assert!(!persisted.contains("AAAA"));
-
-        // Local private skill files were safely preserved on disk under data/skills/local/my-private/
-        assert!(dirs.data.join("skills/local/my-private/SKILL.md").is_file());
-        // Verify clear separation between remote (path="remote-docs", origin="remote") and local (path="local/my-private", origin="local").
-        let idx = host
-            .call_skills("list-index", json!({"scope": {}}))
-            .await
-            .expect("list-index");
-        let items = idx["skills"].as_array().expect("items");
-        assert_eq!(items.len(), 2);
-        let local_item = items
-            .iter()
-            .find(|i| i["id"] == "my-private")
-            .expect("local item");
-        assert_eq!(local_item["origin"], "local");
-        assert_eq!(local_item["path"], "local/my-private");
-        assert!(
-            local_item["files"]["SKILL.md"]
-                .as_str()
-                .expect("static local body")
-                .starts_with("# Custom Local Skill")
-        );
-        let remote_item = items
-            .iter()
-            .find(|i| i["id"] == "remote-docs")
-            .expect("remote item");
-        assert_eq!(remote_item["origin"], "remote");
-        assert_eq!(remote_item["path"], "remote-docs");
-        assert_eq!(remote_item["source"]["kind"], "github");
-        assert!(
-            remote_item.get("files").is_none(),
-            "dynamic skill must not read files in list-index"
-        );
-
-        // On-demand load-skill reads remote skill directly from disk with SHA-256 verification.
-        let remote_loaded = host
-            .call_skills("load-skill", json!({"skill-id": "remote-docs"}))
-            .await
-            .expect("load remote skill");
-        assert_eq!(remote_loaded["body"], remote_md);
-        assert_eq!(remote_loaded["path"], "remote-docs");
-
-        // Relative path validator rejects OS-specific absolute paths and traversal.
-        assert!(crate::skills_library::normalize_skill_rel_path(r"C:\Users\me\skills\a").is_err());
-        assert!(crate::skills_library::normalize_skill_rel_path("/etc/passwd").is_err());
-        assert!(crate::skills_library::normalize_skill_rel_path("../escape").is_err());
-        assert_eq!(
-            crate::skills_library::normalize_skill_rel_path("local/my-skill").expect("valid"),
-            "local/my-skill"
-        );
-    }
-
-    #[tokio::test]
-    async fn skills_hub_auto_enables_for_existing_local_dir_lock_or_external_plugin() {
-        // 1. Existing `<data>/skills/local/<id>/` auto-enables built-in Skills Hub.
-        let root_local = tempfile::tempdir().expect("root local");
-        let sandbox = tempfile::tempdir().expect("sandbox");
-        let dirs_local = Dirs::under(root_local.path());
-        dirs_local.ensure().expect("ensure dirs");
-        let local_skill = dirs_local.data.join("skills/local/my-local/SKILL.md");
-        std::fs::create_dir_all(local_skill.parent().expect("parent")).expect("mkdir local skill");
-        std::fs::write(&local_skill, "# Local\nHello").expect("write local skill");
-        let host_local = LocalHost::open_with_dirs(
-            dirs_local,
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open local host");
-        assert!(host_local.builtin_skills_enabled());
-        assert!(host_local.skills_enabled());
-        // Explicit disable overrides disk presence without deleting files.
-        host_local
-            .set_builtin_skills_enabled(false)
-            .expect("explicit disable");
-        assert!(!host_local.skills_enabled());
-        assert!(local_skill.is_file());
-
-        // 2. Existing `skills-lock.json` entry auto-enables built-in Skills Hub.
-        let root_lock = tempfile::tempdir().expect("root lock");
-        let dirs_lock = Dirs::under(root_lock.path());
-        dirs_lock.ensure().expect("ensure dirs");
-        let lock_json = json!({
-            "schema_version": 1,
-            "skills": {
-                "doc-helper": {
-                    "plugin": "skills-hub",
-                    "initial_assignment": {
-                        "id": "doc-helper",
-                        "label": "doc-helper",
-                        "enabled": true,
-                        "targets": {"mode": "global"},
-                        "load_mode": "dynamic"
-                    },
-                    "name": "doc-helper",
-                    "summary": "Locked skill",
-                    "repository": "https://github.com/example/skills",
-                    "subpath": "doc-helper",
-                    "commit_sha": "abcdef",
-                    "from_skills_sh": false,
-                    "content_sha256": "0".repeat(64),
-                    "file_hashes": {}
-                }
-            }
-        });
-        std::fs::write(
-            dirs_lock.data.join("skills-lock.json"),
-            serde_json::to_vec_pretty(&lock_json).expect("lock bytes"),
-        )
-        .expect("write lock");
-        let host_lock = LocalHost::open_with_dirs(
-            dirs_lock,
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open lock host");
-        assert!(host_lock.builtin_skills_enabled());
-        assert!(host_lock.skills_enabled());
-
-        // 3. External `Slot::Skills` plugin installed & enabled turns `skills_enabled()` on.
-        let root_ext = tempfile::tempdir().expect("root ext");
-        let dirs_ext = Dirs::under(root_ext.path());
-        dirs_ext.ensure().expect("ensure dirs");
-        let ext_id = "skills-custom";
-        let ext_dir = dirs_ext.plugins().join(ext_id);
-        std::fs::create_dir_all(&ext_dir).expect("mkdir ext");
-        std::fs::write(
-            ext_dir.join("plugin.toml"),
-            decl_manifest(ext_id, "skills", "exclusive"),
-        )
-        .expect("write manifest");
-        let host_ext = LocalHost::open_with_dirs(
-            dirs_ext,
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open ext host");
-        host_ext.refresh().await.expect("refresh");
-        assert!(!host_ext.skills_enabled());
-        let sha = host_ext
-            .plugins()
-            .into_iter()
-            .find(|p| p.id == ext_id)
-            .and_then(|p| p.sha256)
-            .expect("sha");
-        host_ext.confirm(ext_id, &sha).await.expect("confirm");
-        host_ext.set_enabled(ext_id, true).await.expect("enable");
-        assert!(host_ext.skills_enabled());
-        assert_eq!(host_ext.skills_hub().as_deref(), Some(ext_id));
-
-        // Disabling the external plugin turns `skills_enabled()` off, and opting back into built-in
-        // Skills Hub works cleanly even while the external plugin remains installed on disk.
-        host_ext
-            .set_enabled(ext_id, false)
-            .await
-            .expect("disable ext");
-        host_ext
-            .set_builtin_skills_enabled(false)
-            .expect("disable builtin");
-        assert!(!host_ext.skills_enabled());
-        assert!(host_ext.skills_hub().is_none());
-
-        host_ext
-            .set_builtin_skills_enabled(true)
-            .expect("enable builtin");
-        assert!(host_ext.skills_enabled());
-        assert_eq!(
-            host_ext.skills_hub().as_deref(),
-            Some(BUILTIN_SKILLS_HUB_ID)
-        );
     }
 }

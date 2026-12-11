@@ -1,4 +1,4 @@
-//! Layer C（`desktop`，无头）：桌面端 `plan_agent_sync` 与真实 `zenpied`、`router-core`、`skills-hub`、
+//! Layer C（`zenpie-desktop`，无头）：桌面端 `plan_agent_sync` 与真实 `zenpie`、`router-core`、`skills-hub`、
 //! `agent-opencode`、`agent-pi` 全链路验收。
 //!
 //! 覆盖：
@@ -13,15 +13,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use desktop::agent_sync::{
+use serde_json::{Value, json};
+use zenpie_agent::{LocalHost, LocalState};
+use zenpie_client::AdminClient;
+use zenpie_desktop::agent_sync::{
     AgentKeyStore, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy,
     plan_agent_sync_with_store, plan_agent_sync_with_store_options,
     plan_agent_sync_with_store_policy,
 };
-use desktop::federation::MemorySecrets;
-use serde_json::{Value, json};
-use zenpie_agent::{LocalHost, LocalState};
-use zenpie_client::AdminClient;
+use zenpie_desktop::federation::MemorySecrets;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 use zenpie_e2e::official::install_official;
 use zenpie_host::wasm::FsLocalProbe;
@@ -235,7 +235,10 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         !oc_models.contains_key("default") && !oc_models.contains_key("minimax"),
         "指向已有本地路由的冗余别名（default / minimax）不得污染 OpenCode 模型列表：{oc_models:?}"
     );
-    assert_eq!(oc_models["MiniMax-M4"]["name"], json!("MiniMax-M4"));
+    assert_eq!(
+        oc_models["MiniMax-M4"]["name"],
+        json!("MiniMax-M4 (openai)")
+    );
     assert_eq!(
         oc_models["MiniMax-M4"]["capabilities"]["tools"],
         json!(true)
@@ -596,7 +599,7 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     let zed_first_model =
         &zed_settings["language_models"]["openai_compatible"]["ZenPie"]["available_models"][0];
     assert_eq!(zed_first_model["name"], "MiniMax-M4");
-    assert_eq!(zed_first_model["display_name"], "MiniMax-M4");
+    assert_eq!(zed_first_model["display_name"], "MiniMax-M4 (openai)");
     assert_eq!(zed_first_model["capabilities"]["tools"], true);
     assert_eq!(zed_first_model["capabilities"]["prompt_cache_key"], true);
     assert_eq!(
@@ -605,12 +608,12 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         "agent-zed 必须设置 agent.default_model 指向 ZenPie 默认模型"
     );
     assert_eq!(
-        desktop::agent_sync::zed_credential_sync_for_preview(
+        zenpie_desktop::agent_sync::zed_credential_sync_for_preview(
             "agent-zed",
             &zed_preview,
             &inference_url,
         ),
-        Some(desktop::agent_sync::ZedCredentialSync::Write {
+        Some(zenpie_desktop::agent_sync::ZedCredentialSync::Write {
             api_url: format!("{inference_url}/v1"),
         }),
         "agent-zed 同步落盘后必须触发系统钥匙串凭据写入"

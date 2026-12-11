@@ -141,8 +141,8 @@ The E2E suite builds official plugin fixtures from the plugin repository. The de
 
 | Area | Start here |
 | --- | --- |
-| Desktop UI and local agent integration | [Desktop](crates/desktop) · [Local plugin host](crates/zenpie-agent) |
-| Gateway, routing primitives, and plugin loading | [Gateway binary](crates/zenpied) · [Gateway core](crates/zenpie-core) · [Plugin host](crates/zenpie-host) |
+| Desktop UI and local agent integration | [Desktop](crates/zenpie-desktop) · [Local plugin host](crates/zenpie-agent) |
+| Gateway, routing primitives, and plugin loading | [Gateway binary](crates/zenpie-gateway) · [Gateway core](crates/zenpie-core) · [Plugin host](crates/zenpie-host) |
 | Plugin and management contracts | [ABI](crates/zenpie-abi) · [Declarative UI and sync plans](crates/zenpie-decl) · [Management API](crates/zenpie-api) |
 | Integration tests and dependency checks | [E2E tests](tests/e2e) · [Dependency checks](tests/deps) |
 

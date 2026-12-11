@@ -5,9 +5,10 @@
 //!
 //! 规则来源：docs/architecture/01-architecture.md
 //! - §7 技术栈：全栈零 C 编译依赖，封禁一批会触发 `cc`/`cmake` 的 crate。
-//! - §8 布局：`desktop` UI 层不依赖 `zenpie-core`/`zenpied`/`zenpie-plugin`；
-//!   `zenpied` 不依赖图形框架与 `zenpie-agent`。
+//! - §8 布局：`zenpie-desktop` UI 层不依赖 `zenpie-core`/`zenpie-gateway`/`zenpie-host`/`zenpie-plugin`；
+//!   `zenpie-gateway` 与无头 `zenpie --no-default-features` 不依赖图形框架与 `zenpie-agent`。
 
+pub mod hygiene;
 pub mod layers;
 pub mod tree;
 
@@ -47,21 +48,21 @@ pub struct AuditedCc {
     pub reason: &'static str,
 }
 
-/// 允许在 `zenpied` 可执行入口引入 `cc` 的第三方 crate 与审计结论（ADR-0012）。
+/// 允许在无头 `zenpie --no-default-features` 可执行入口引入 `cc` 的第三方 crate 与审计结论（ADR-0012）。
 ///
-/// 仅对 `zenpied` 生效：[`CORE_ZERO_C_ROOTS`]（`zenpie-host` / `zenpie-core`）严禁任何构建工具使用者，
-/// 不看任何白名单。全仓硬封禁清单（[`BANNED_FFI_CRATES`]）在 `zenpied` 上同样零豁免。
+/// 仅对可执行入口 `zenpie`（无头模式）生效：[`CORE_ZERO_C_ROOTS`]（`zenpie-gateway` / `zenpie-host` / `zenpie-core`）
+/// 严禁任何构建工具使用者，不看任何白名单。全仓硬封禁清单（[`BANNED_FFI_CRATES`]）在网关树上同样零豁免。
 pub const GATEWAY_AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     AuditedCc {
         name: "libmimalloc-sys",
         os: &["windows", "macos", "linux"],
-        reason: "zenpied 可执行入口经 mimalloc 启用微软高性能全局分配器（MIT），编译 mimalloc v3 static.c；仅限可执行入口，core/host 严禁引入",
+        reason: "zenpie 可执行入口经 mimalloc 启用微软高性能全局分配器（MIT），编译 mimalloc v3 static.c；仅限可执行入口，gateway/core/host 严禁引入",
     },
     AuditedCc {
         name: "embed-resource",
         // build-dependency 按**构建主机**解析：在 Windows 主机上为任何目标解析依赖树都会出现
         os: &["windows", "macos", "linux"],
-        reason: "zenpied 的 Windows build-dependency：只在 Windows 用 rc.exe 嵌入品牌 .ico 资源，不编译 C；仅限可执行入口，非 Windows 为空操作",
+        reason: "zenpie 的 Windows build-dependency：只在 Windows 用 rc.exe 嵌入品牌 .ico 资源，不编译 C；仅限可执行入口，非 Windows 为空操作",
     },
     AuditedCc {
         name: "vswhom-sys",
@@ -78,12 +79,12 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     AuditedCc {
         name: "libmimalloc-sys",
         os: &["windows", "macos", "linux"],
-        reason: "zenpied 与 desktop 可执行入口经 mimalloc 启用微软高性能全局分配器（MIT），编译 mimalloc v3 static.c",
+        reason: "zenpie 可执行入口经 mimalloc 启用微软高性能全局分配器（MIT），编译 mimalloc v3 static.c",
     },
     AuditedCc {
         name: "embed-resource",
         os: &["windows", "macos", "linux"],
-        reason: "desktop / zenpied 与 gpui-pre 的 build-dependency：只在 Windows 用 rc.exe 编译 .rc 资源，不编译 C；其他平台为空操作",
+        reason: "zenpie 与 gpui-pre 的 build-dependency：只在 Windows 用 rc.exe 编译 .rc 资源，不编译 C；其他平台为空操作",
     },
     AuditedCc {
         name: "vswhom-sys",
@@ -106,11 +107,14 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
 /// 在指定平台的桌面树里豁免 [`BANNED_FFI_CRATES`] 的条目：`(crate, target_os)`。
 pub const DESKTOP_BANNED_EXCEPTIONS: &[(&str, &str)] = &[("freetype-sys", "linux")];
 
-/// 核心与宿主根 crate：从它们可达的依赖必须真·零 C、零豁免（ADR-0012、ADR-0002，`CC=/bin/false` 可构建）。
-pub const CORE_ZERO_C_ROOTS: &[&str] = &["zenpie-host", "zenpie-core"];
+/// 核心、宿主与网关库根 crate：从它们可达的依赖必须真·零 C、零豁免（ADR-0012、ADR-0002，`CC=/bin/false` 可构建）。
+pub const CORE_ZERO_C_ROOTS: &[&str] = &["zenpie-gateway", "zenpie-host", "zenpie-core"];
 
-/// 网关侧根 crate：`zenpie-host` / `zenpie-core` 零豁免；`zenpied` 仅允许 [`GATEWAY_AUDITED_CC_CONSUMERS`]（ADR-0012）。
-pub const GATEWAY_ROOTS: &[&str] = &["zenpied", "zenpie-host", "zenpie-core"];
+/// 统一可执行入口 crate：关闭默认 `gui` 特性（`--no-default-features`）时走无头网关零 C 与无图形依赖检查。
+pub const HEADLESS_BIN_ROOT: &str = "zenpie";
+
+/// 网关侧库根 crate（全工作区元数据默认启用 `zenpie/gui`，因此可执行入口的无头零 C 由 `cargo tree -p zenpie --no-default-features` 单独核验）。
+pub const GATEWAY_ROOTS: &[&str] = &["zenpie-gateway", "zenpie-host", "zenpie-core"];
 
 /// CI 三平台矩阵对应的目标：`(target triple, target_os)`。
 pub const PLATFORMS: &[(&str, &str)] = &[
@@ -119,7 +123,7 @@ pub const PLATFORMS: &[(&str, &str)] = &[
     ("x86_64-pc-windows-msvc", "windows"),
 ];
 
-/// `desktop` 允许使用的图形框架；`zenpied` 侧一旦出现即视为越界。
+/// `zenpie-desktop` 允许使用的图形框架；`zenpie-gateway` 与无头 `zenpie` 侧一旦出现即视为越界。
 pub const GRAPHICS_CRATES: &[&str] = &[
     "gpui",
     "gpui-pre",
@@ -371,13 +375,13 @@ pub fn check_forbidden_edges(metadata: &Metadata) -> Vec<Violation> {
     out
 }
 
-/// 规则 3：`zenpied` 不得把图形框架拉进网关依赖树。
+/// 规则 3：`zenpie-gateway` 不得把图形框架拉进网关依赖树。
 pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
     let mut out = Vec::new();
     let Some(daemon) = metadata
         .packages
         .iter()
-        .find(|p| p.name.as_str() == "zenpied")
+        .find(|p| p.name.as_str() == "zenpie-gateway")
     else {
         return out;
     };
@@ -405,7 +409,7 @@ pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
                     if GRAPHICS_CRATES.contains(&pkg.name.as_str()) {
                         out.push(Violation {
                             rule: "headless-daemon",
-                            detail: format!("zenpied 依赖了图形框架 {}", pkg.name),
+                            detail: format!("zenpie-gateway 依赖了图形框架 {}", pkg.name),
                         });
                     }
                     stack.push(&dep.pkg);
@@ -418,8 +422,9 @@ pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
 
 /// 规则 4：网关与核心/宿主根的 C 依赖红线（ADR-0012）。
 ///
-/// - [`CORE_ZERO_C_ROOTS`]（`zenpie-host` / `zenpie-core`）：真·零 C、零豁免，`CC=/bin/false` 可构建；
-/// - `zenpied`：严禁 [`BANNED_FFI_CRATES`] 与任何未登记的 `cc` 使用者，仅豁免 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`、`embed-resource`、`vswhom-sys`）。
+/// - [`CORE_ZERO_C_ROOTS`]（`zenpie-gateway` / `zenpie-host` / `zenpie-core`）：真·零 C、零豁免，`CC=/bin/false` 可构建；
+/// - 统一可执行入口 `zenpie --no-default-features` 的无头网关白名单（[`GATEWAY_AUDITED_CC_CONSUMERS`]）
+///   在 `tree::check_zero_c_scope(..., TreeScope::GatewayBin)` 中由 `cargo tree` 校验。
 pub fn check_gateway_zero_c(metadata: &Metadata) -> Vec<Violation> {
     let graph = active_graph(metadata);
     let by_id: BTreeMap<&PackageId, &Package> =
@@ -562,10 +567,10 @@ mod tests {
             &format!(
                 "{},{}",
                 package("ring", "ring"),
-                package("zenpied", "zenpied")
+                package("zenpie-gateway", "zenpie-gateway")
             ),
-            &node("zenpied", &["ring"]),
-            r#""zenpied""#,
+            &node("zenpie-gateway", &["ring"]),
+            r#""zenpie-gateway""#,
         );
         let violations = check_banned_crates(&md);
         assert_eq!(violations.len(), 1);
@@ -588,9 +593,13 @@ mod tests {
         ];
         for name in names {
             let md = metadata(
-                &format!("{},{}", package(name, name), package("zenpied", "zenpied")),
-                &node("zenpied", &[name]),
-                r#""zenpied""#,
+                &format!(
+                    "{},{}",
+                    package(name, name),
+                    package("zenpie-gateway", "zenpie-gateway")
+                ),
+                &node("zenpie-gateway", &[name]),
+                r#""zenpie-gateway""#,
             );
             assert_eq!(check_banned_crates(&md).len(), 1, "{name} 必须被拦截");
         }
@@ -600,9 +609,13 @@ mod tests {
     #[test]
     fn build_tool_itself_is_not_a_banned_crate() {
         let md = metadata(
-            &format!("{},{}", package("cc", "cc"), package("zenpied", "zenpied")),
-            &node("zenpied", &["cc"]),
-            r#""zenpied""#,
+            &format!(
+                "{},{}",
+                package("cc", "cc"),
+                package("zenpie-gateway", "zenpie-gateway")
+            ),
+            &node("zenpie-gateway", &["cc"]),
+            r#""zenpie-gateway""#,
         );
         assert!(check_banned_crates(&md).is_empty());
     }
@@ -613,17 +626,17 @@ mod tests {
         let md = metadata(
             &format!(
                 "{},{},{}",
-                package("zenpied", "zenpied"),
+                package("zenpie-gateway", "zenpie-gateway"),
                 package("unvetted-sys", "unvetted-sys"),
                 package("cc", "cc")
             ),
             &format!(
                 "{},{},{}",
-                node("zenpied", &["unvetted-sys"]),
+                node("zenpie-gateway", &["unvetted-sys"]),
                 node("unvetted-sys", &["cc"]),
                 node("cc", &[])
             ),
-            r#""zenpied""#,
+            r#""zenpie-gateway""#,
         );
         let violations = check_cc_consumers(&md);
         assert_eq!(violations.len(), 1);
@@ -653,10 +666,10 @@ mod tests {
             metadata_from_json(&format!(
                 r#"{{
                   "packages": [{},{},{}],
-                  "workspace_members": ["zenpied"],
-                  "workspace_default_members": ["zenpied"],
+                  "workspace_members": ["zenpie-gateway"],
+                  "workspace_default_members": ["zenpie-gateway"],
                   "resolve": {{ "root": null, "nodes": [
-                    {{"id":"zenpied","dependencies":[],"features":[],
+                    {{"id":"zenpie-gateway","dependencies":[],"features":[],
                       "deps":[{{"name":"webpki","pkg":"webpki","dep_kinds":[{{"kind":null,"target":null}}]}}]}},
                     {{"id":"webpki","dependencies":[],"features":[{enabled}],
                       "deps":[{{"name":"ring","pkg":"ring","dep_kinds":[{{"kind":null,"target":null}}]}}]}},
@@ -666,7 +679,7 @@ mod tests {
                   "version": 1,
                   "workspace_root": "/tmp"
                 }}"#,
-                package("zenpied", "zenpied"),
+                package("zenpie-gateway", "zenpie-gateway"),
                 parent(features),
                 package("ring", "ring")
             ))
@@ -727,35 +740,34 @@ mod tests {
         let md = metadata(
             &format!(
                 "{},{}",
-                package("desktop", "desktop"),
+                package("zenpie-desktop", "zenpie-desktop"),
                 package("freetype-sys", "freetype-sys")
             ),
-            &node("desktop", &["freetype-sys"]),
-            r#""desktop""#,
+            &node("zenpie-desktop", &["freetype-sys"]),
+            r#""zenpie-desktop""#,
         );
         assert!(check_banned_crates_for(&md, Some("linux")).is_empty());
         assert_eq!(check_banned_crates_for(&md, Some("macos")).len(), 1);
         assert_eq!(check_banned_crates_for(&md, None).len(), 1);
     }
 
-    /// 网关根可达的桌面专属构建工具使用者必须失败；`GATEWAY_AUDITED_CC_CONSUMERS` 仅允许在 `zenpied` 可达，
-    /// `zenpie-host` / `zenpie-core` 零豁免。
+    /// 网关库与核心/宿主根严禁任何构建工具使用者（含 `GATEWAY_AUDITED_CC_CONSUMERS` 均零豁免）。
     #[test]
     fn gateway_tree_enforces_adr_0012_boundary() {
         let md_desktop_cc = metadata(
             &format!(
                 "{},{},{}",
-                package("zenpied", "zenpied"),
+                package("zenpie-gateway", "zenpie-gateway"),
                 package("wayland-backend", "wayland-backend"),
                 package("cc", "cc")
             ),
             &format!(
                 "{},{},{}",
-                node("zenpied", &["wayland-backend"]),
+                node("zenpie-gateway", &["wayland-backend"]),
                 node("wayland-backend", &["cc"]),
                 node("cc", &[])
             ),
-            r#""zenpied""#,
+            r#""zenpie-gateway""#,
         );
         assert!(
             check_cc_consumers_for(&md_desktop_cc, Some("linux")).is_empty(),
@@ -765,49 +777,31 @@ mod tests {
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].rule, "gateway-zero-c");
 
-        for allowed in ["libmimalloc-sys", "embed-resource", "vswhom-sys"] {
-            let md_in_daemon = metadata(
-                &format!(
-                    "{},{},{}",
-                    package("zenpied", "zenpied"),
-                    package(allowed, allowed),
-                    package("cc", "cc")
-                ),
-                &format!(
-                    "{},{},{}",
-                    node("zenpied", &[allowed]),
-                    node(allowed, &["cc"]),
-                    node("cc", &[])
-                ),
-                r#""zenpied""#,
-            );
-            assert!(
-                check_gateway_zero_c(&md_in_daemon).is_empty(),
-                "ADR-0012 允许 zenpied 经白名单引入 {allowed}"
-            );
-
-            let md_in_host = metadata(
-                &format!(
-                    "{},{},{}",
-                    package("zenpie-host", "zenpie-host"),
-                    package(allowed, allowed),
-                    package("cc", "cc")
-                ),
-                &format!(
-                    "{},{},{}",
-                    node("zenpie-host", &[allowed]),
-                    node(allowed, &["cc"]),
-                    node("cc", &[])
-                ),
-                r#""zenpie-host""#,
-            );
-            let v_host = check_gateway_zero_c(&md_in_host);
-            assert_eq!(
-                v_host.len(),
-                1,
-                "{allowed} 在 zenpie-host 中必须被拦截: {v_host:?}"
-            );
-            assert_eq!(v_host[0].rule, "gateway-zero-c");
+        for root in CORE_ZERO_C_ROOTS {
+            for allowed in ["libmimalloc-sys", "embed-resource", "vswhom-sys"] {
+                let md = metadata(
+                    &format!(
+                        "{},{},{}",
+                        package(root, root),
+                        package(allowed, allowed),
+                        package("cc", "cc")
+                    ),
+                    &format!(
+                        "{},{},{}",
+                        node(root, &[allowed]),
+                        node(allowed, &["cc"]),
+                        node("cc", &[])
+                    ),
+                    &format!(r#""{root}""#),
+                );
+                let violations = check_gateway_zero_c(&md);
+                assert_eq!(
+                    violations.len(),
+                    1,
+                    "{allowed} 在 {root} 中必须被拦截: {violations:?}"
+                );
+                assert_eq!(violations[0].rule, "gateway-zero-c");
+            }
         }
     }
 
@@ -816,12 +810,12 @@ mod tests {
         let md = metadata(
             &format!(
                 "{},{},{}",
-                package("zenpied", "zenpied"),
+                package("zenpie-gateway", "zenpie-gateway"),
                 package("tokio", "tokio"),
                 package("rustls", "rustls")
             ),
-            &node("zenpied", &["tokio", "rustls"]),
-            r#""zenpied""#,
+            &node("zenpie-gateway", &["tokio", "rustls"]),
+            r#""zenpie-gateway""#,
         );
         assert!(check_all(&md).is_empty(), "{:?}", check_all(&md));
     }
@@ -831,36 +825,40 @@ mod tests {
         let md = metadata(
             &format!(
                 "{},{}",
-                package("desktop", "desktop"),
+                package("zenpie-desktop", "zenpie-desktop"),
                 package("zenpie-core", "zenpie-core")
             ),
             &format!(
                 "{},{}",
-                node("desktop", &["zenpie-core"]),
+                node("zenpie-desktop", &["zenpie-core"]),
                 node("zenpie-core", &[])
             ),
-            r#""desktop","zenpie-core""#,
+            r#""zenpie-desktop","zenpie-core""#,
         );
         let violations = check_forbidden_edges(&md);
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].rule, "layering");
         assert!(
-            violations[0].detail.contains("desktop")
+            violations[0].detail.contains("zenpie-desktop")
                 && violations[0].detail.contains("zenpie-core")
         );
     }
 
     #[test]
     fn flags_desktop_depending_on_gateway_crates() {
-        for target in ["zenpie-plugin", "zenpied", "zenpie-host"] {
+        for target in ["zenpie-plugin", "zenpie-gateway", "zenpie-host", "zenpie"] {
             let md = metadata(
                 &format!(
                     "{},{}",
-                    package("desktop", "desktop"),
+                    package("zenpie-desktop", "zenpie-desktop"),
                     package(target, target)
                 ),
-                &format!("{},{}", node("desktop", &[target]), node(target, &[])),
-                &format!(r#""desktop","{target}""#),
+                &format!(
+                    "{},{}",
+                    node("zenpie-desktop", &[target]),
+                    node(target, &[])
+                ),
+                &format!(r#""zenpie-desktop","{target}""#),
             );
             let violations = check_forbidden_edges(&md);
             assert_eq!(violations.len(), 1, "{target} 必须被拦截");
@@ -873,17 +871,17 @@ mod tests {
         let md = metadata(
             &format!(
                 "{},{},{}",
-                package("desktop", "desktop"),
+                package("zenpie-desktop", "zenpie-desktop"),
                 package("zenpie-plugin", "zenpie-plugin"),
-                package("zenpied", "zenpied")
+                package("zenpie-gateway", "zenpie-gateway")
             ),
             &format!(
                 "{},{},{}",
-                node("desktop", &[]),
+                node("zenpie-desktop", &[]),
                 node("zenpie-plugin", &[]),
-                node("zenpied", &[])
+                node("zenpie-gateway", &[])
             ),
-            r#""desktop","zenpie-plugin","zenpied""#,
+            r#""zenpie-desktop","zenpie-plugin","zenpie-gateway""#,
         );
         assert!(check_forbidden_edges(&md).is_empty());
     }
@@ -893,17 +891,17 @@ mod tests {
         let md = metadata(
             &format!(
                 "{},{},{}",
-                package("zenpied", "zenpied"),
+                package("zenpie-gateway", "zenpie-gateway"),
                 package("gpui", "gpui"),
                 package("gpui-component", "gpui-component")
             ),
             &format!(
                 "{},{},{}",
-                node("zenpied", &["gpui-component"]),
+                node("zenpie-gateway", &["gpui-component"]),
                 node("gpui", &[]),
                 node("gpui-component", &["gpui"])
             ),
-            r#""zenpied","gpui","gpui-component""#,
+            r#""zenpie-gateway","gpui","gpui-component""#,
         );
         let violations = check_daemon_is_headless(&md);
         let details = violations
@@ -920,10 +918,10 @@ mod tests {
         let md = metadata_from_json(&format!(
             r#"{{
               "packages": [{},{}],
-              "workspace_members": ["zenpied"],
-              "workspace_default_members": ["zenpied"],
+              "workspace_members": ["zenpie-gateway"],
+              "workspace_default_members": ["zenpie-gateway"],
               "resolve": {{ "root": null, "nodes": [
-                {{"id":"zenpied","dependencies":[],"features":[],
+                {{"id":"zenpie-gateway","dependencies":[],"features":[],
                   "deps":[{{"name":"gpui","pkg":"gpui",
                            "dep_kinds":[{{"kind":"dev","target":null}}]}}]}},
                 {{"id":"gpui","dependencies":[],"deps":[],"features":[]}}
@@ -932,7 +930,7 @@ mod tests {
               "version": 1,
               "workspace_root": "/tmp"
             }}"#,
-            package("zenpied", "zenpied"),
+            package("zenpie-gateway", "zenpie-gateway"),
             package("gpui", "gpui")
         ));
         assert!(check_daemon_is_headless(&md).is_empty());
@@ -944,17 +942,20 @@ mod tests {
             &format!(
                 "{},{},{}",
                 package("zenpie-x", "zenpie-x"),
-                package("desktop", "desktop"),
+                package("zenpie-desktop", "zenpie-desktop"),
                 package("not-a-member", "not-a-member")
             ),
             &format!(
                 "{},{},{}",
                 node("zenpie-x", &[]),
-                node("desktop", &[]),
+                node("zenpie-desktop", &[]),
                 node("not-a-member", &[])
             ),
-            r#""desktop","zenpie-x""#,
+            r#""zenpie-desktop","zenpie-x""#,
         );
-        assert_eq!(workspace_crate_names(&md), vec!["desktop", "zenpie-x"]);
+        assert_eq!(
+            workspace_crate_names(&md),
+            vec!["zenpie-desktop", "zenpie-x"]
+        );
     }
 }

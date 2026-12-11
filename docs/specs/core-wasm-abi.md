@@ -211,7 +211,7 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 
 | 待决项 | 关联 | 说明 |
 | --- | --- | --- |
-| ~~实例池与插件状态模型~~ | §5.4 | **已定（M0 实现）**：多实例、实例不承诺状态，每次导出调用独占一个实例、用完归还池，陷阱即作废；并发度受宿主 `max_instances`（默认 8）约束；需要跨调用状态的插件用 `storage-*`。见 `crates/zenpie-host/src/wasm/mod.rs` |
+| ~~实例池与插件状态模型~~ | §5.4 | **已定（M0 实现）**：多实例、实例不承诺状态，每次导出调用独占一个实例、用完归还池，陷阱即作废；并发度受宿主 `max_instances`（默认 8）约束；需要跨调用状态的插件用 `storage-*`。见 `crates/zenpie-host/src/wasm.rs` |
 | 时钟 / 随机数宿主导入 | §1 | `wasm32-unknown-unknown` 无时钟与随机源，`getrandom` 默认无法编译 |
 | 性能指标口径、流式无进展超时默认值 | §5.5、§5.6 | 口径已按 06-e2e-testing.md §3.7 落地为 `tests/e2e/benches/wasm_proxy_perf.rs`；无进展超时暂取 60 s（`RuntimeConfig::stream_idle_timeout`），待 M1 真实上游数据校准 |
 

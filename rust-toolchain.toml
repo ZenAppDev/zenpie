@@ -1,7 +1,8 @@
-# 固定工具链：零 C 分层依赖审计结论（ADR-0012）与 CI 结果都绑定在这个版本上。
-# 升级时同步改这里，并重跑 docs/knowledge/zero-c-dependency-audit.md 里的验证命令。
+# 工具链：跟随 nightly 渠道（浮动，不锁定日期），CI 与发版构建使用同一渠道。
+# 零 C 分层依赖审计结论（ADR-0012）绑定的是实测当时的版本；nightly 更新后如需复核，
+# 重跑 docs/knowledge/zero-c-dependency-audit.md 里的验证命令。
 [toolchain]
-channel = "1.100.1"
+channel = "nightly"
 components = ["rustfmt", "clippy"]
 # e2e 测试会把 tests/e2e/fixtures/guest 现场编译成 Core Wasm 插件（06-e2e-testing.md §5.2）
 targets = ["wasm32-unknown-unknown"]

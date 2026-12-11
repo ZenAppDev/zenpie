@@ -23,12 +23,11 @@ trap cleanup EXIT
 self_test=false
 if [[ ${1:-} == --self-test ]]; then
   self_test=true
-  version=0.1.0
+  version=0.0.1
   bins="$work/test binaries"
   out="$work/output"
   mkdir "$bins"
-  cp /usr/bin/true "$bins/zenpie-desktop"
-  cp /usr/bin/true "$bins/zenpied"
+  cp /usr/bin/true "$bins/zenpie"
 else
   version=${1:?version required}
   bins=${2:?binary directory required}
@@ -37,20 +36,22 @@ fi
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
-name="zenpie-desktop-v${version}-aarch64-apple-darwin.dmg"
+name="zenpie-v${version}-aarch64-apple-darwin.dmg"
 app="$work/ZenPie.app"
 mkdir -p "$app/Contents/Resources" "$app/Contents/MacOS"
-for bin in zenpied zenpie-desktop; do install -m 755 "$bins/$bin" "$app/Contents/MacOS/$bin"; done
+install -m 755 "$bins/zenpie" "$app/Contents/MacOS/zenpie"
 install -m 644 "$brand_icns" "$app/Contents/Resources/icon.icns"
 python3 - "$app/Contents/Info.plist" "$version" <<'PY'
 import plistlib
 import sys
 with open(sys.argv[1], 'wb') as f:
-    plistlib.dump(dict(CFBundleName='ZenPie', CFBundleIdentifier='com.zenappdev.zenpie',
-                       CFBundleExecutable='zenpie-desktop', CFBundlePackageType='APPL',
+    plistlib.dump(dict(CFBundleName='ZenPie', CFBundleDisplayName='ZenPie',
+                       CFBundleIdentifier='com.zenappdev.zenpie',
+                       CFBundleExecutable='zenpie', CFBundlePackageType='APPL',
                        CFBundleIconFile='icon.icns', CFBundleVersion=sys.argv[2],
                        CFBundleShortVersionString=sys.argv[2], NSHighResolutionCapable=True,
-                       LSMinimumSystemVersion='11.0'), f)
+                       LSMinimumSystemVersion='11.0',
+                       LSEnvironment=dict(ZENPIE_GUI='1')), f)
 PY
 # App 包内的双分辨率背景会随包签名，Finder 卷根只展示两个拖拽项。
 sips -z 512 768 -s format tiff "$background" --out "$work/background-1x.tiff" >/dev/null
@@ -63,11 +64,9 @@ if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]] && ! $self_test; then
     sign_args+=(--keychain "$APPLE_KEYCHAIN_PATH")
     dmg_sign_args+=(--keychain "$APPLE_KEYCHAIN_PATH")
   fi
-  codesign "${sign_args[@]}" "$app/Contents/MacOS/zenpied"
   codesign "${sign_args[@]}" "$app"
   codesign --verify --strict --deep --verbose=2 "$app"
 else
-  codesign --force --sign - "$app/Contents/MacOS/zenpied"
   codesign --force --deep --sign - "$app"
   codesign --verify --strict --deep "$app"
 fi
@@ -94,8 +93,14 @@ if $self_test; then
   codesign --verify --strict --deep "$mountpoint/ZenPie.app"
   [[ $(readlink "$mountpoint/Applications") == /Applications ]]
   python3 "$scripts/configure_dmg.py" "$mountpoint" --verify
-  "$mountpoint/ZenPie.app/Contents/MacOS/zenpie-desktop"
-  "$mountpoint/ZenPie.app/Contents/MacOS/zenpied"
+  python3 - "$mountpoint/ZenPie.app/Contents/Info.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    info = plistlib.load(f)
+assert info['CFBundleExecutable'] == 'zenpie', info
+assert info['LSEnvironment'] == {'ZENPIE_GUI': '1'}, info
+PY
+  "$mountpoint/ZenPie.app/Contents/MacOS/zenpie"
   hdiutil detach -quiet "$mountpoint"
   mkdir -p "$mountpoint"
 fi
