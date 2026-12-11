@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-11
+
 ### Added
 
 - **全局外部技能发现与一键挪入共管**：`zenpie-agent` 与桌面端技能库新增本机多工具全局技能扫描（`~/.agents/skills`、`~/.pi/agent/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.config/opencode/skills`、DSH 等）、去重合并、失效符号链接清理与一键「挪入共管 / 仅复制」（自动快照备份与跨设备逻辑路径规约）；同步新增 `local/skills-manifest.json` 与受管 `local/skills/<id>/**` Git 同步。
@@ -29,5 +31,6 @@
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/ZenAppDev/zenpie/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.1
