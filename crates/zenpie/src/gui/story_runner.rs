@@ -298,15 +298,19 @@ fn apply_story_step(
     window.refresh();
 }
 
+struct StepCaptureOutcome<'a> {
+    screenshot_path: &'a Path,
+    window_id: Option<u32>,
+    saved: bool,
+    note: Option<String>,
+}
+
 fn collect_step_report(
     index: usize,
     step: &StoryStep,
     shell: &Entity<AppShell>,
     window: &gpui_kit::Window,
-    screenshot_path: &Path,
-    window_id: Option<u32>,
-    saved: bool,
-    note: Option<String>,
+    capture: StepCaptureOutcome<'_>,
     cx: &App,
 ) -> SnapshotStepReport {
     let store = shell.read(cx).store();
@@ -328,10 +332,10 @@ fn collect_step_report(
         Some(format!("models_drawer:{pool}"))
     } else if model.capabilities_drawer_open {
         Some("capabilities_drawer".into())
-    } else if let Some(pid) = model.plugins_drawer_id() {
-        Some(format!("plugins_drawer:{pid}"))
     } else {
-        None
+        model
+            .plugins_drawer_id()
+            .map(|pid| format!("plugins_drawer:{pid}"))
     };
 
     let demo_mode = match store.read(cx).mode().demo_mode() {
@@ -355,10 +359,10 @@ fn collect_step_report(
     SnapshotStepReport {
         index,
         slug: step.slug.clone(),
-        screenshot_path: screenshot_path.display().to_string(),
-        screenshot_saved: saved,
-        window_id,
-        note,
+        screenshot_path: capture.screenshot_path.display().to_string(),
+        screenshot_saved: capture.saved,
+        window_id: capture.window_id,
+        note: capture.note,
         viewport_width: f32::from(vp.width),
         viewport_height: f32::from(vp.height),
         active_tab: active_tab.into(),
@@ -437,7 +441,7 @@ pub(crate) fn spawn_story_runner(
         for (i, step) in steps.iter().enumerate() {
             let step_clone = step.clone();
             let shell_ref = shell.clone();
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| {
                     apply_story_step(&shell_ref, &step_clone, window, cx);
                 });
@@ -461,10 +465,12 @@ pub(crate) fn spawn_story_runner(
                             &step_for_rep,
                             &shell_for_rep,
                             window,
-                            &out_path_for_cap,
-                            window_id,
-                            saved,
-                            note,
+                            StepCaptureOutcome {
+                                screenshot_path: &out_path_for_cap,
+                                window_id,
+                                saved,
+                                note,
+                            },
                             cx,
                         )
                     })
@@ -490,7 +496,7 @@ pub(crate) fn spawn_story_runner(
             );
         }
 
-        let _ = cx.update(|cx| on_finish(cx));
+        cx.update(|cx| on_finish(cx));
     })
     .detach();
 }
