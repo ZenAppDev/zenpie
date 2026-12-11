@@ -767,3 +767,64 @@ fn to_api_discovered_formats_rust_dylib_in_kebab_case() {
     assert_eq!(dto.entry.kind, "rust-dylib");
     assert_eq!(dto.entry.slots[0].slot, "tools");
 }
+
+#[tokio::test]
+async fn updates_local_cold_cache_with_enabled_official_source_never_emits_or_persists_source_unavailable()
+ {
+    use crate::gateway::{GatewayOptions, start};
+    use std::net::SocketAddr;
+    use zenpie_host::discovery::{
+        InstallState, OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, Sources, UpdateStatus,
+    };
+
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dirs = Dirs::under(tmp.path());
+    dirs.ensure().expect("dirs");
+    Sources::default()
+        .save(&dirs.plugin_sources_path())
+        .expect("save default official source");
+
+    let plug_dir = dirs.plugins().join("provider-zenmux");
+    std::fs::create_dir_all(&plug_dir).expect("mkdir plugin");
+    std::fs::write(
+        plug_dir.join("plugin.toml"),
+        decl_provider_manifest("provider-zenmux", "1.0.0", OFFICIAL_REPOSITORY),
+    )
+    .expect("write plugin.toml");
+
+    InstallState {
+        source_id: Some(OFFICIAL_SOURCE_ID.into()),
+        repository: OFFICIAL_REPOSITORY.into(),
+        installed_version: "1.0.0".into(),
+        installed_tag: None,
+        package_sha256: None,
+        combined_sha256: "b".repeat(64),
+        pinned: false,
+        origin_kind: "registry".into(),
+    }
+    .save(&dirs.data, "provider-zenmux")
+    .expect("save state");
+
+    let mut opts = GatewayOptions::local(dirs.clone());
+    opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.ipc = false;
+    let gw = start(opts).await.expect("start gateway");
+
+    // Cache is cold (`cache/discovery/official.json` does not exist yet)
+    let updates = gw.shared.updates_local().expect("updates_local");
+    assert!(
+        updates.iter().any(|u| matches!(
+            u,
+            UpdateStatus::UpToDate { id, installed } if id == "provider-zenmux" && installed == "1.0.0"
+        )),
+        "cold-cache enabled official source must report UpToDate instead of false SourceUnavailable: {updates:?}"
+    );
+    assert!(
+        !dirs.cache.join("discovery/update-summary.json").exists(),
+        "cold-cache updates_local must not persist partial update-summary.json"
+    );
+
+    gw.shutdown();
+    gw.wait().await;
+}

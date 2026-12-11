@@ -29,6 +29,96 @@ pub(in crate::ui) fn with_test_selector<E>(el: E, _selector: impl Fn() -> String
 }
 
 impl ShellView {
+    /// Floating centered Bubble Toast below the top bar (`TOAST_AUTO_DISMISS` = 3s).
+    /// Outer wrapper leaves background clicks unobstructed; inner bubble card occludes hits.
+    pub(in crate::ui) fn toast_bubble_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let live = self.live.as_ref()?;
+        let msg = live
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let p = *self.palette();
+        let is_err = live.status == Status::Error;
+        let dot_color = if is_err { p.error } else { p.ok };
+        let border_color = if is_err { p.error } else { p.hairline };
+        let fg = if is_err { p.error } else { p.text_primary };
+        let hover_bg = state_layer_hover(&p, false);
+
+        let bubble = with_test_selector(
+            div()
+                .occlude()
+                .max_w(px(520.))
+                .px(px(14.))
+                .py(px(8.))
+                .rounded_full()
+                .bg(c(p.elevated).opacity(0.96))
+                .border_1()
+                .border_color(c(border_color))
+                .shadow(shadow_overlay(&p))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .size(px(7.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(c(dot_color)),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        text(type_scale::SUB, fg, msg.to_string())
+                            .font_weight(weight(500))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+                )
+                .child(with_test_selector(
+                    div()
+                        .id("shell-toast-close")
+                        .size(px(20.))
+                        .flex_none()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(hover_bg))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::Close)
+                                .size(px(12.))
+                                .text_color(c(p.text_secondary)),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                live.message = None;
+                            }
+                            this.toast_seq = this.toast_seq.wrapping_add(1);
+                            this.toast_last_text = None;
+                            this.toast_dismiss_task = None;
+                            cx.notify();
+                        })),
+                    || "shell-toast-close".to_string(),
+                )),
+            || "shell-toast-bubble".to_string(),
+        );
+
+        Some(
+            div()
+                .absolute()
+                .top(px(size::TOPBAR_H + 10.))
+                .left_0()
+                .right_0()
+                .px(px(16.))
+                .flex()
+                .justify_center()
+                .child(bubble)
+                .into_any_element(),
+        )
+    }
+
     /// TopBar Quick Appearance Popover: zero-scroll 5×3 compact swatch grid (all 14 themes visible
     /// inside `960×640` minimum window), 10 circular accent dots, 7 font schemes, polarity & zoom.
     pub(in crate::ui) fn appearance_popover_overlay(

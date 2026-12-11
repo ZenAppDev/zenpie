@@ -1,7 +1,7 @@
 # ZenPie 插件 ABI 契约、Core Wasm 二进制协议与加载器规范
 
 > 状态：ABI `1.1`（当前代 `1.1`，向下兼容 `1.0`；预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[06-e2e-testing.md](06-e2e-testing.md)、[14-protocol-translation.md](14-protocol-translation.md)、[wasmi spike 实测报告](../knowledge/wasmi-spike-results.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
+> 配套文档：[01-architecture.md](01-architecture.md)、[06-e2e-testing.md](06-e2e-testing.md)、[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的契约边界、9 类槽位、Core Wasm `1.1` 调用约定、打包分发格式与 7 阶段加载器生命周期。
 
 ---
@@ -153,7 +153,7 @@ WIT 中出现上表以外的类型（`variant`、`flags`、`resource`、`stream`
 2. 宿主执行（可能经 resumable host trap 挂起并由 `tokio` 异步恢复），将完整 WIT 返回值 JSON（含 `result` 信封）放入该实例唯一的**收件箱**，返回字节长度 `n`（无返回值函数返回 `0`）。
 3. `n > 0` 时，插件分配 `n` 字节并调用 `("zenpie:abi@1.1", "take")(ptr: i32, len: i32)`（`1.0` 插件为 `zenpie:abi@1.0`）取回；`len` 必须等于 `n`，取回或导出结束时收件箱清空。
 
-采用收件箱而非宿主回调 `zenpie_alloc` 写回，可保持“插件挂起期间宿主不执行任何插件代码”的不变量（见 [ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) 与 [wasmi spike 实测报告](../knowledge/wasmi-spike-results.md)）。
+采用收件箱而非宿主回调 `zenpie_alloc` 写回，可保持“插件挂起期间宿主不执行任何插件代码”的不变量（见 [ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)）。
 
 #### 3. 宿主导入：数据面原始字节约定
 

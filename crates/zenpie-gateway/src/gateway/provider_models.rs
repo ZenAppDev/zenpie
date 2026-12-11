@@ -22,6 +22,7 @@ mod tests_reasoning;
 mod tests_reasoning_systemic;
 #[cfg(test)]
 mod tests_sync;
+mod web_search;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -147,7 +148,7 @@ pub(crate) async fn refresh_models(
                 let flight_key = format!("{plugin_id}/{}", desc.id);
                 let _ = store
                     .flights
-                    .run(&flight_key, async {
+                    .run_str(&flight_key, async {
                         let args = serde_json::to_vec(&json!({
                             "provider-id": desc.id,
                             "cred": { "pool": desc.pool },

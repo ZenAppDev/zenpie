@@ -6,7 +6,7 @@ use gpui_kit::component::IconName;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::SyncConfigDto;
+use zenpie_api::{SyncConfigDto, SyncConflictPolicy};
 
 use crate::session::Command;
 use crate::ui::*;
@@ -20,6 +20,8 @@ struct SyncConfigSheet {
     proxy_mode: usize,
     proxy_custom: Entity<InputState>,
     auto_fetch: Entity<InputState>,
+    auto_sync: bool,
+    conflict_policy: SyncConflictPolicy,
     sync_key_phrase: Entity<InputState>,
     error: Option<String>,
 }
@@ -75,6 +77,8 @@ pub(super) fn open_sync_config_sheet(
     } else {
         remote_url.clone()
     };
+    let auto_sync = base.auto_sync;
+    let conflict_policy = base.conflict_policy;
     let view = cx.new(|_| SyncConfigSheet {
         tx,
         base,
@@ -84,6 +88,8 @@ pub(super) fn open_sync_config_sheet(
         proxy_mode,
         proxy_custom,
         auto_fetch,
+        auto_sync,
+        conflict_policy,
         sync_key_phrase,
         error: None,
     });
@@ -149,6 +155,8 @@ impl SyncConfigSheet {
         next.device_name = device_name;
         next.proxy = proxy;
         next.auto_fetch_interval_mins = auto_fetch_interval_mins;
+        next.auto_sync = self.auto_sync;
+        next.conflict_policy = self.conflict_policy;
         next.generate_sync_key = false;
         if sync_key_phrase.is_some() {
             next.sync_secrets = true;
@@ -266,6 +274,53 @@ impl Render for SyncConfigSheet {
                             .child("自动检查仓库更新周期（分钟，0 为手动）"),
                     )
                     .child(Input::new(&self.auto_fetch)),
+            )
+            .child(
+                Checkbox::new("sync-sheet-auto-sync")
+                    .label("到达周期时自动执行双向同步（关闭时仅只读检查）")
+                    .checked(self.auto_sync)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.auto_sync = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_sm().text_color(fg).child("并发冲突处理策略"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child({
+                                let active =
+                                    !matches!(self.conflict_policy, SyncConflictPolicy::Manual);
+                                Button::new("sync-sheet-policy-latest")
+                                    .label("较新优先（自动）")
+                                    .compact()
+                                    .when(active, |b| b.primary())
+                                    .when(!active, |b| b.outline())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.conflict_policy = SyncConflictPolicy::LatestWins;
+                                        cx.notify();
+                                    }))
+                            })
+                            .child({
+                                let active =
+                                    matches!(self.conflict_policy, SyncConflictPolicy::Manual);
+                                Button::new("sync-sheet-policy-manual")
+                                    .label("手动裁决（暂停提示）")
+                                    .compact()
+                                    .when(active, |b| b.primary())
+                                    .when(!active, |b| b.outline())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.conflict_policy = SyncConflictPolicy::Manual;
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
             )
             .child(
                 div()

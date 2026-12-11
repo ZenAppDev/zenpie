@@ -382,7 +382,8 @@ fn quit_scope_decides_whether_local_daemon_stops() {
 #[test]
 fn aggregates_today_usage_excluding_yesterday_and_forwarded_hops() {
     let now_ms = 1_750_000_000_000u64;
-    let day_start = now_ms - (now_ms % MILLIS_PER_DAY);
+    let day_start =
+        zenpie_x::local_time::local_day_start_unix_secs(now_ms / 1_000).saturating_mul(1_000);
     let traces = vec![
         RequestTrace {
             request_id: "r1".into(),

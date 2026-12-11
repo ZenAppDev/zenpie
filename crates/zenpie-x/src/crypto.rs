@@ -13,12 +13,15 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
+use base64::Engine as _;
 use graviola::aead::AesGcm;
 use graviola::hashing::hmac::Hmac;
 use graviola::hashing::{Hash, HashContext, Sha256};
 use thiserror::Error;
 
 use crate::archive::STREAM_CHUNK_BYTES;
+use crate::atomic_write;
+use crate::dirs::restrict_file;
 
 /// AES-256 密钥字节长度。
 pub const AES_256_KEY_LEN: usize = 32;
@@ -26,6 +29,8 @@ pub const AES_256_KEY_LEN: usize = 32;
 pub const AES_GCM_NONCE_LEN: usize = 12;
 /// AES-GCM 标准 128 位认证标签字节长度。
 pub const AES_GCM_TAG_LEN: usize = 16;
+/// 与 `zenpie-core::crypto::MasterKey` 兼容的密文前缀。
+pub const MASTER_KEY_PREFIX: &str = "enc:v1:";
 
 /// 基础密码学原语错误。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -37,6 +42,12 @@ pub enum CryptoPrimitiveError {
     /// AES-256-GCM 解密或认证标签校验失败（fail-closed）。
     #[error("认证加密解密或完整性校验失败")]
     Decrypt,
+    /// 主密钥缺失或格式错误。
+    #[error("主密钥无效：{0}")]
+    InvalidMasterKey(String),
+    /// 读写密钥文件失败。
+    #[error("主密钥 IO 失败：{0}")]
+    Io(String),
 }
 
 /// 流式 SHA-256 计算上下文。
@@ -209,6 +220,95 @@ pub fn random_bytes(out: &mut [u8]) -> Result<(), CryptoPrimitiveError> {
     graviola::random::fill(out).map_err(|_| CryptoPrimitiveError::Random)
 }
 
+fn parse_master_key_bytes(text: &str) -> Result<[u8; 32], CryptoPrimitiveError> {
+    let t = text.trim();
+    let bytes = if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        (0..32)
+            .map(|i| u8::from_str_radix(&t[i * 2..i * 2 + 2], 16))
+            .collect::<Result<Vec<u8>, _>>()
+            .map_err(|e| CryptoPrimitiveError::InvalidMasterKey(e.to_string()))?
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(t)
+            .map_err(|_| {
+                CryptoPrimitiveError::InvalidMasterKey("既不是 64 位十六进制也不是 Base64".into())
+            })?
+    };
+    bytes
+        .try_into()
+        .map_err(|_| CryptoPrimitiveError::InvalidMasterKey("长度必须是 32 字节".into()))
+}
+
+/// 若已配置 `ZENPIE_MASTER_KEY` 或存在 `key_file`，加载 32 字节主密钥；都不存在时返回 `Ok(None)`。
+pub fn load_master_key_bytes_if_present(
+    key_file: &Path,
+) -> Result<Option<[u8; 32]>, CryptoPrimitiveError> {
+    if let Ok(env) = std::env::var("ZENPIE_MASTER_KEY")
+        && !env.trim().is_empty()
+    {
+        return parse_master_key_bytes(&env).map(Some);
+    }
+    match std::fs::read_to_string(key_file) {
+        Ok(text) => parse_master_key_bytes(&text).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(CryptoPrimitiveError::Io(e.to_string())),
+    }
+}
+
+/// 加载或创建 32 字节主密钥（与 `zenpie-core::crypto::MasterKey` 100% 兼容）。
+pub fn load_or_create_master_key_bytes(key_file: &Path) -> Result<[u8; 32], CryptoPrimitiveError> {
+    if let Some(existing) = load_master_key_bytes_if_present(key_file)? {
+        return Ok(existing);
+    }
+    let mut key = [0u8; 32];
+    random_bytes(&mut key)?;
+    atomic_write(key_file, format!("{}\n", hex_lower(&key)).as_bytes())
+        .and_then(|()| restrict_file(key_file))
+        .map_err(|e| CryptoPrimitiveError::Io(e.to_string()))?;
+    Ok(key)
+}
+
+/// 使用主密钥按 `enc:v1:` 规范加密（与 `zenpie-core::crypto::MasterKey::seal` 位兼容）。
+pub fn seal_enc_v1(
+    master_key: &[u8; 32],
+    context: &str,
+    plaintext: &[u8],
+) -> Result<String, CryptoPrimitiveError> {
+    let mut nonce = [0u8; AES_GCM_NONCE_LEN];
+    random_bytes(&mut nonce)?;
+    let dk = hkdf_sha256_32(Some(b"zenpie"), master_key, b"enc:v1");
+    let ct = aes_256_gcm_seal(&dk, &nonce, context.as_bytes(), plaintext);
+    let mut blob = Vec::with_capacity(AES_GCM_NONCE_LEN + ct.len());
+    blob.extend_from_slice(&nonce);
+    blob.extend_from_slice(&ct);
+    Ok(format!(
+        "{MASTER_KEY_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(blob)
+    ))
+}
+
+/// 使用主密钥解密 `enc:v1:` 密文（校验 AAD 上下文与认证标签）。
+pub fn open_enc_v1(
+    master_key: &[u8; 32],
+    context: &str,
+    sealed: &str,
+) -> Result<Vec<u8>, CryptoPrimitiveError> {
+    let body = sealed
+        .strip_prefix(MASTER_KEY_PREFIX)
+        .ok_or(CryptoPrimitiveError::Decrypt)?;
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .map_err(|_| CryptoPrimitiveError::Decrypt)?;
+    if blob.len() < AES_GCM_NONCE_LEN + AES_GCM_TAG_LEN {
+        return Err(CryptoPrimitiveError::Decrypt);
+    }
+    let (nonce_slice, ct) = blob.split_at(AES_GCM_NONCE_LEN);
+    let mut nonce = [0u8; AES_GCM_NONCE_LEN];
+    nonce.copy_from_slice(nonce_slice);
+    let dk = hkdf_sha256_32(Some(b"zenpie"), master_key, b"enc:v1");
+    aes_256_gcm_open(&dk, &nonce, context.as_bytes(), ct)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,6 +469,31 @@ mod tests {
         );
         assert_eq!(
             aes_256_gcm_open(&key, &nonce, b"ctx:a", &[0u8; 15]),
+            Err(CryptoPrimitiveError::Decrypt)
+        );
+    }
+
+    #[test]
+    fn enc_v1_master_key_roundtrip_and_aad_isolation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mk_path = dir.path().join("master.key");
+        assert_eq!(
+            load_master_key_bytes_if_present(&mk_path).expect("none"),
+            None
+        );
+        let mk = load_or_create_master_key_bytes(&mk_path).expect("create mk");
+        assert_eq!(
+            load_master_key_bytes_if_present(&mk_path).expect("reload"),
+            Some(mk)
+        );
+        let sealed = seal_enc_v1(&mk, "desktop_nodes/nas/admin_key", b"zp_adm_123").expect("seal");
+        assert!(sealed.starts_with(MASTER_KEY_PREFIX));
+        assert_eq!(
+            open_enc_v1(&mk, "desktop_nodes/nas/admin_key", &sealed).expect("open"),
+            b"zp_adm_123"
+        );
+        assert_eq!(
+            open_enc_v1(&mk, "desktop_nodes/other/admin_key", &sealed),
             Err(CryptoPrimitiveError::Decrypt)
         );
     }

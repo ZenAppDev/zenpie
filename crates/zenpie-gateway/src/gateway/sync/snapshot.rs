@@ -5,18 +5,19 @@ use std::fs;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use zenpie_api::{SyncGatewaySnapshot, SyncImportResult};
+use zenpie_api::{PluginState, SyncGatewaySnapshot, SyncImportResult};
 use zenpie_core::Strategy;
 use zenpie_core::config::{
-    GatewayConfig, PeerRecord, PipelineConfigRecord, PoolSpec, ProtocolConfigRecord, StoredKey,
-    ZoneProfileRecord,
+    GatewayConfig, ModelPolicyConfig, PeerRecord, PipelineConfigRecord, PoolSpec,
+    ProtocolConfigRecord, ProviderModelSelection, StoredKey, WebSearchMode, ZoneProfileRecord,
 };
-use zenpie_host::Slot;
-use zenpie_x::atomic_write;
+use zenpie_core::router::RouterConfig;
+use zenpie_host::{Candidate, Slot, TrustLedger, digest_dir, scan_root};
 use zenpie_x::sync::{
     PathContext, SyncConfig, SyncError, canonical_json_bytes, is_hard_excluded, normalize_lf,
     resolve_value_paths, sanitize_value_paths,
 };
+use zenpie_x::{atomic_write, atomic_write_restricted};
 
 use crate::gateway::{GatewayError, Shared};
 
@@ -25,6 +26,16 @@ pub(crate) fn export_gateway_snapshot(
     s: &Shared,
     sync_cfg: &SyncConfig,
     include_secrets: bool,
+) -> Result<SyncGatewaySnapshot, SyncError> {
+    export_gateway_snapshot_with_pending(s, sync_cfg, include_secrets, &[])
+}
+
+/// 导出 `gateway/*` 规范快照，并将尚未在本机确认的远端 `pending_agent_active` 保留在期望清单中。
+pub(crate) fn export_gateway_snapshot_with_pending(
+    s: &Shared,
+    sync_cfg: &SyncConfig,
+    include_secrets: bool,
+    pending_agent_active: &[String],
 ) -> Result<SyncGatewaySnapshot, SyncError> {
     let cfg = s.config();
     let infos = s.plugin_infos();
@@ -68,8 +79,28 @@ pub(crate) fn export_gateway_snapshot(
             .unwrap_or_default()
             .cmp(b["id"].as_str().unwrap_or_default())
     });
-    let desired_val =
-        sanitize_value_paths(&json!({"schema_version": 1, "plugins": desired}), &path_ctx)?;
+    let agent_active_path = s.dirs.data.join("agent-active.json");
+    let mut agent_active_set: BTreeSet<String> = match fs::read_to_string(&agent_active_path) {
+        Ok(raw) => serde_json::from_str::<BTreeSet<String>>(&raw)
+            .map_err(|e| SyncError::Invalid(format!("agent-active.json 格式错误：{e}")))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(e) => return Err(SyncError::Io(e.to_string())),
+    };
+    for id in pending_agent_active {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            agent_active_set.insert(trimmed.to_string());
+        }
+    }
+    let agent_active: Vec<String> = agent_active_set.into_iter().collect();
+    let desired_val = sanitize_value_paths(
+        &json!({
+            "schema_version": 1,
+            "plugins": desired,
+            "agent_active": agent_active,
+        }),
+        &path_ctx,
+    )?;
     files.insert(
         "gateway/plugins-desired.json".into(),
         String::from_utf8_lossy(&canonical_json_bytes(&desired_val)).into_owned(),
@@ -116,10 +147,11 @@ pub(crate) fn export_gateway_snapshot(
         }
     }
 
-    // 3. gateway/router.json（含 router 设置与安全域 Profile）
+    // 3. gateway/router.json（含内建路由规则、router 插件设置与安全域 Profile）
     let router_val = sanitize_value_paths(
         &json!({
             "schema_version": 1,
+            "router": cfg.router,
             "settings": router_settings,
             "zone_profiles": cfg.zone_profiles,
         }),
@@ -130,7 +162,22 @@ pub(crate) fn export_gateway_snapshot(
         String::from_utf8_lossy(&canonical_json_bytes(&router_val)).into_owned(),
     );
 
-    // 4. gateway/providers.json（供应商设置 + KeyPool 拓扑结构，严禁导出密文/明文 secret）
+    // 3b. gateway/policy.json（全局/按 Agent 模型策略与推理期联网搜索策略）
+    let policy_val = sanitize_value_paths(
+        &json!({
+            "schema_version": 1,
+            "model_policy": cfg.model_policy,
+            "web_search_mode": cfg.web_search_mode,
+            "provider_web_search_modes": cfg.provider_web_search_modes,
+        }),
+        &path_ctx,
+    )?;
+    files.insert(
+        "gateway/policy.json".into(),
+        String::from_utf8_lossy(&canonical_json_bytes(&policy_val)).into_owned(),
+    );
+
+    // 4. gateway/providers.json（供应商设置 + KeyPool 拓扑结构 + 模型可见性，严禁导出密文/明文 secret）
     let mut pools_topology: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     for (plugin_id, pools) in &cfg.keypools {
         let mut per_plugin = BTreeMap::new();
@@ -163,6 +210,7 @@ pub(crate) fn export_gateway_snapshot(
             "settings": provider_settings,
             "keypools": pools_topology,
             "granted_hosts": cfg.granted_hosts,
+            "model_visibility": cfg.model_visibility,
         }),
         &path_ctx,
     )?;
@@ -265,6 +313,43 @@ pub(crate) fn export_gateway_snapshot(
                     secrets.insert(format!("peers/{}/api_key", peer.id), plain);
                 }
             }
+            let desktop_keys_path = s.dirs.data.join("desktop-nodes.keys.json");
+            if desktop_keys_path.is_file() {
+                let raw = fs::read_to_string(&desktop_keys_path)
+                    .map_err(|e| SyncError::Io(e.to_string()))?;
+                let keys_map: BTreeMap<String, String> =
+                    serde_json::from_str(&raw).map_err(|e| {
+                        SyncError::Invalid(format!("desktop-nodes.keys.json 格式错误：{e}"))
+                    })?;
+                for (node_id, sealed) in keys_map {
+                    let ctx = format!("desktop_nodes/{node_id}/admin_key");
+                    let plain_bytes = s
+                        .key
+                        .open(&ctx, &sealed)
+                        .map_err(|e| SyncError::DecryptFailed(e.to_string()))?;
+                    let plain = String::from_utf8(plain_bytes).map_err(|_| {
+                        SyncError::DecryptFailed(format!("节点 `{node_id}` admin_key 非法 UTF-8"))
+                    })?;
+                    secrets.insert(ctx, plain);
+                }
+            }
+            let desktop_nodes_path = s.dirs.data.join("desktop-nodes.json");
+            if desktop_nodes_path.is_file()
+                && let Ok(raw) = fs::read_to_string(&desktop_nodes_path)
+                && let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw)
+            {
+                for item in items {
+                    if let (Some(id), Some(plain)) = (
+                        item.get("id").and_then(Value::as_str),
+                        item.get("admin_key").and_then(Value::as_str),
+                    ) && !plain.trim().is_empty()
+                    {
+                        secrets
+                            .entry(format!("desktop_nodes/{id}/admin_key"))
+                            .or_insert_with(|| plain.to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -305,7 +390,90 @@ pub(crate) async fn import_gateway_snapshot(
 
     let desired_val = parse_resolved("gateway/plugins-desired.json")?;
     let router_val = parse_resolved("gateway/router.json")?;
+    let parsed_router: Option<RouterConfig> =
+        match router_val.as_ref().and_then(|v| v.get("router")) {
+            Some(rv) if !rv.is_null() => {
+                let rec: RouterConfig = serde_json::from_value(rv.clone()).map_err(|e| {
+                    SyncError::Invalid(format!("gateway/router.json 中 router 字段非法：{e}"))
+                })?;
+                Some(rec)
+            }
+            _ => None,
+        };
+    let policy_val = parse_resolved("gateway/policy.json")?;
+    let parsed_model_policy: Option<ModelPolicyConfig> =
+        match policy_val.as_ref().and_then(|v| v.get("model_policy")) {
+            Some(mv) if !mv.is_null() => {
+                let rec: ModelPolicyConfig = serde_json::from_value(mv.clone()).map_err(|e| {
+                    SyncError::Invalid(format!("gateway/policy.json 中 model_policy 字段非法：{e}"))
+                })?;
+                Some(rec.normalized())
+            }
+            _ => None,
+        };
+    let parsed_web_search_mode: Option<WebSearchMode> =
+        match policy_val.as_ref().and_then(|v| v.get("web_search_mode")) {
+            Some(wv) if !wv.is_null() => {
+                let mode: WebSearchMode = serde_json::from_value(wv.clone()).map_err(|e| {
+                    SyncError::Invalid(format!(
+                        "gateway/policy.json 中 web_search_mode 字段非法：{e}"
+                    ))
+                })?;
+                Some(mode)
+            }
+            _ => None,
+        };
+    let parsed_provider_ws_modes: Option<BTreeMap<String, WebSearchMode>> = match policy_val
+        .as_ref()
+        .and_then(|v| v.get("provider_web_search_modes"))
+    {
+        Some(pv) if !pv.is_null() => {
+            let modes: BTreeMap<String, WebSearchMode> = serde_json::from_value(pv.clone())
+                .map_err(|e| {
+                    SyncError::Invalid(format!(
+                        "gateway/policy.json 中 provider_web_search_modes 字段非法：{e}"
+                    ))
+                })?;
+            Some(modes)
+        }
+        _ => None,
+    };
     let providers_val = parse_resolved("gateway/providers.json")?;
+    let parsed_model_visibility: Option<BTreeMap<String, ProviderModelSelection>> =
+        match providers_val
+            .as_ref()
+            .and_then(|v| v.get("model_visibility"))
+        {
+            Some(vv) if !vv.is_null() => {
+                let raw_map: BTreeMap<String, ProviderModelSelection> =
+                    serde_json::from_value(vv.clone()).map_err(|e| {
+                        SyncError::Invalid(format!(
+                            "gateway/providers.json 中 model_visibility 字段非法：{e}"
+                        ))
+                    })?;
+                let normalized = raw_map
+                    .into_iter()
+                    .filter_map(|(k, sel)| {
+                        let norm = sel.normalized();
+                        (!norm.is_default()).then_some((k, norm))
+                    })
+                    .collect();
+                Some(normalized)
+            }
+            _ => None,
+        };
+    let parsed_agent_active: Option<Vec<String>> =
+        match desired_val.as_ref().and_then(|v| v.get("agent_active")) {
+            Some(av) if !av.is_null() => {
+                let ids: Vec<String> = serde_json::from_value(av.clone()).map_err(|e| {
+                    SyncError::Invalid(format!(
+                        "gateway/plugins-desired.json 中 agent_active 字段非法：{e}"
+                    ))
+                })?;
+                Some(ids)
+            }
+            _ => None,
+        };
     let mcp_val = parse_resolved("gateway/mcp.json")?;
     let pipeline_val = parse_resolved("gateway/pipeline.json")?;
     let parsed_pipeline: Option<PipelineConfigRecord> = match pipeline_val
@@ -345,12 +513,29 @@ pub(crate) async fn import_gateway_snapshot(
         // 2. router.json
         if let Some(v) = &router_val {
             merge_plugin_settings(cfg, v.get("settings"));
+            if let Some(rec) = &parsed_router {
+                cfg.router = rec.clone();
+            }
             if let Some(zps) = v.get("zone_profiles")
                 && let Ok(parsed) = serde_json::from_value::<Vec<ZoneProfileRecord>>(zps.clone())
             {
                 cfg.zone_profiles = parsed;
             }
             applied_files.push("gateway/router.json".into());
+        }
+
+        // 2b. policy.json
+        if policy_val.is_some() {
+            if let Some(mp) = &parsed_model_policy {
+                cfg.model_policy = mp.clone();
+            }
+            if let Some(ws) = parsed_web_search_mode {
+                cfg.web_search_mode = ws;
+            }
+            if let Some(pws) = &parsed_provider_ws_modes {
+                cfg.provider_web_search_modes = pws.clone();
+            }
+            applied_files.push("gateway/policy.json".into());
         }
 
         // 3. mcp.json
@@ -380,6 +565,9 @@ pub(crate) async fn import_gateway_snapshot(
         // 5. providers.json + 可选 KeyPool 凭据用本机 MasterKey 重封装
         if let Some(v) = &providers_val {
             merge_plugin_settings(cfg, v.get("settings"));
+            if let Some(vis) = &parsed_model_visibility {
+                cfg.model_visibility = vis.clone();
+            }
             if let Some(grants) = v.get("granted_hosts").and_then(Value::as_object) {
                 for (pid, arr) in grants {
                     let list: Vec<String> = arr
@@ -574,11 +762,88 @@ pub(crate) async fn import_gateway_snapshot(
     })
     .map_err(|e| SyncError::Invalid(e.to_string()))?;
 
+    // 本机 Agent / Skills 插件激活清单（绝不绕过 agent-trust-ledger.toml：仅已安装且受信任者写入 agent-active.json，其余加入 pending_install_plugins）
+    if let Some(agent_active_ids) = &parsed_agent_active {
+        let trusted_local = trusted_local_plugin_ids(s)?;
+        let mut next_active = BTreeSet::new();
+        for raw_id in agent_active_ids {
+            let id = raw_id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            if trusted_local.contains(id) {
+                next_active.insert(id.to_string());
+            } else {
+                pending_install_plugins.push(id.to_string());
+            }
+        }
+        let agent_active_path = s.dirs.data.join("agent-active.json");
+        if !next_active.is_empty() || agent_active_path.is_file() {
+            let bytes = serde_json::to_vec_pretty(&next_active)
+                .map_err(|e| SyncError::Invalid(e.to_string()))?;
+            atomic_write_restricted(&agent_active_path, &bytes)
+                .map_err(|e| SyncError::Io(e.to_string()))?;
+        }
+    }
+
+    // 将同步解密的桌面端远程服务器管理密钥使用本机 MasterKey 封装写入 desktop-nodes.keys.json（0600）
+    let mut imported_desktop_keys: BTreeMap<String, String> = BTreeMap::new();
+    for (secret_path, plain) in &snapshot.secrets {
+        if let Some(node_id) = secret_path
+            .strip_prefix("desktop_nodes/")
+            .and_then(|r| r.strip_suffix("/admin_key"))
+            && !node_id.trim().is_empty()
+        {
+            imported_desktop_keys.insert(node_id.to_string(), plain.clone());
+        }
+    }
+    if !imported_desktop_keys.is_empty() {
+        let keys_path = s.dirs.data.join("desktop-nodes.keys.json");
+        let mut keys_map: BTreeMap<String, String> = fs::read_to_string(&keys_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        for (node_id, plain) in imported_desktop_keys {
+            let ctx = format!("desktop_nodes/{node_id}/admin_key");
+            let sealed = s
+                .key
+                .seal(&ctx, plain.as_bytes())
+                .map_err(|e| SyncError::DecryptFailed(e.to_string()))?;
+            keys_map.insert(node_id, sealed);
+            imported_secrets += 1;
+        }
+        let bytes =
+            serde_json::to_vec_pretty(&keys_map).map_err(|e| SyncError::Invalid(e.to_string()))?;
+        atomic_write_restricted(&keys_path, &bytes).map_err(|e| SyncError::Io(e.to_string()))?;
+    }
+
     s.rebuild_keypools()
         .map_err(|e| SyncError::Invalid(e.to_string()))?;
     s.refresh_plugins()
         .await
         .map_err(|e| SyncError::Invalid(e.to_string()))?;
+    if let Some(v) = &desired_val {
+        let active_desired: BTreeSet<&str> = v
+            .get("plugins")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|item| item.get("active").and_then(Value::as_bool).unwrap_or(false))
+            .filter_map(|item| item.get("id").and_then(Value::as_str))
+            .collect();
+        for info in s.plugin_infos() {
+            if active_desired.contains(info.id.as_str())
+                && matches!(
+                    info.state,
+                    PluginState::PendingConfirmation { .. } | PluginState::Rejected { .. }
+                )
+            {
+                pending_install_plugins.push(info.id);
+            }
+        }
+    }
+    pending_install_plugins.sort();
+    pending_install_plugins.dedup();
     if parsed_pipeline.is_some() {
         s.pipeline.reconcile_observers(s).await;
         s.emit("pipeline.updated", json!({"source": "sync"}));
@@ -589,6 +854,42 @@ pub(crate) async fn import_gateway_snapshot(
         pending_install_plugins,
         imported_secrets,
     })
+}
+
+fn trusted_local_plugin_ids(s: &Shared) -> Result<BTreeSet<String>, SyncError> {
+    let ledger_path = s.dirs.data.join("agent-trust-ledger.toml");
+    let ledger = match fs::read_to_string(&ledger_path) {
+        Ok(text) => TrustLedger::from_toml(&text)
+            .map_err(|e| SyncError::Invalid(format!("解析 agent-trust-ledger.toml 失败：{e}")))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
+        Err(e) => return Err(SyncError::Io(e.to_string())),
+    };
+    let scan = scan_root(&s.dirs.plugins(), &s.host_policy);
+    let mut trusted = BTreeSet::new();
+    for dir in scan.plugins {
+        let is_local = dir
+            .manifest
+            .modules
+            .iter()
+            .any(|m| !m.slot.runs_in_gateway());
+        if !is_local {
+            continue;
+        }
+        let Ok(sha256) = digest_dir(&dir.path, &dir.manifest) else {
+            continue;
+        };
+        let source = crate::gateway::discovery::installed_source(&s.dirs, &dir.manifest.id)
+            .unwrap_or_else(|| dir.manifest.repository.clone());
+        let candidate = Candidate {
+            manifest: dir.manifest,
+            sha256,
+            source,
+        };
+        if ledger.evaluate(&candidate).is_empty() {
+            trusted.insert(candidate.manifest.id);
+        }
+    }
+    Ok(trusted)
 }
 
 fn merge_plugin_settings(cfg: &mut GatewayConfig, settings_val: Option<&Value>) {

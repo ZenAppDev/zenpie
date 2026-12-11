@@ -20,8 +20,8 @@ use super::remote::{
 use super::views::{
     list_local_only_log_files, live_agent_rows, load_managed_nodes, load_workspace_log_files,
     manual_ota_check_feedback, open_directory_in_explorer, ota_snapshot, push_global_rules,
-    push_monitor_views, push_runtime_views, push_traces, session_autostart_config, snapshot,
-    spawn_external_skills_scan,
+    push_monitor_views, push_remote_global_rules, push_runtime_views, push_traces,
+    remote_agent_rows, session_autostart_config, snapshot, spawn_external_skills_scan,
 };
 use super::{Command, Update, WorkspaceTarget};
 use crate::autostart;
@@ -59,6 +59,9 @@ pub(super) fn classify_sse_event(event: &str) -> SseAction {
         | "router.changed"
         | "mcp.changed"
         | "skills.changed"
+        | "skills.updated"
+        | "agent_rules.updated"
+        | "agent_policies.updated"
         | "plugin.settings_changed"
         | "plugin.state_changed"
         | "plugin.reloaded"
@@ -419,6 +422,10 @@ impl WorkspaceRuntime {
 
                 let _ = tx.send(Update::ExternalSkills(Vec::new()));
                 let _ = tx.send(Update::ExternalSkillsLoading(false));
+                push_remote_global_rules(&self.admin, tx).await;
+                let _ = tx.send(Update::Agents(
+                    remote_agent_rows(&self.admin, &self.host, &self.data_dir).await,
+                ));
                 if let Ok(s) = snapshot(&self.admin, None, &self.matrix).await {
                     let _ = tx.send(s);
                 }
@@ -745,6 +752,11 @@ pub(super) async fn run(
                             spawn_external_skills_scan(&rt.host, tx);
                             rt.refresh_local_peers().await;
                             rt.emit_workspace_state(tx);
+                        } else {
+                            push_remote_global_rules(&rt.admin, tx).await;
+                            let _ = tx.send(Update::Agents(
+                                remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
+                            ));
                         }
                         push_runtime_views(
                             &rt.admin,

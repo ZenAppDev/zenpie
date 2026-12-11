@@ -424,17 +424,20 @@ impl Shared {
         let now = zenpie_x::now_unix_secs();
         let ttl = fresh_ttl_secs();
         let mut indexes = BTreeMap::new();
+        let mut enabled_sources = BTreeSet::new();
         for src in self.sources()?.sources.into_iter().filter(|s| s.enabled) {
+            enabled_sources.insert(src.id.clone());
             if let Some(c) = discovery::read_cached_index(&src, &self.dirs.cache, now, ttl) {
                 indexes.insert(src.id.clone(), c.index);
             }
         }
-        self.compute_updates_from_indexes(&indexes)
+        self.compute_updates_from_indexes(&indexes, &enabled_sources)
     }
 
     fn compute_updates_from_indexes(
         &self,
         indexes: &BTreeMap<String, RegistryIndex>,
+        enabled_sources: &BTreeSet<String>,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
         let mut installed = Vec::new();
         for (_id, (_dir, m)) in discovery::find_installed_plugins(&self.dirs.plugins()) {
@@ -444,28 +447,41 @@ impl Shared {
         let inputs: Vec<(&Manifest, Option<&InstallState>)> =
             installed.iter().map(|(m, st)| (m, st.as_ref())).collect();
         let host_ver = host_version();
+        let all_enabled_cached = enabled_sources.iter().all(|sid| indexes.contains_key(sid));
         let fp =
             UpdateSummaryCache::fingerprint_inputs(&inputs, indexes, host_ver, &self.host_policy);
-        if let Some(cached) = UpdateSummaryCache::load_matching(&self.dirs.cache, &fp) {
+        if all_enabled_cached
+            && let Some(cached) = UpdateSummaryCache::load_matching(&self.dirs.cache, &fp)
+            && !cached
+                .updates
+                .iter()
+                .any(|u| matches!(u, UpdateStatus::SourceUnavailable { .. }))
+        {
             return Ok(cached.updates);
         }
         let mut out = Vec::new();
         for (m, state) in &installed {
-            out.push(discovery::check_update(
+            out.push(discovery::check_update_with_enabled_sources(
                 m,
                 state.as_ref(),
                 indexes,
+                enabled_sources,
                 host_ver,
                 &self.host_policy,
             ));
         }
-        let summary = UpdateSummaryCache {
-            schema_version: UpdateSummaryCache::SCHEMA_VERSION,
-            fingerprint: fp,
-            computed_at: zenpie_x::now_unix_secs(),
-            updates: out.clone(),
-        };
-        let _ = summary.save(&self.dirs.cache);
+        let has_source_unavailable = out
+            .iter()
+            .any(|u| matches!(u, UpdateStatus::SourceUnavailable { .. }));
+        if all_enabled_cached && !has_source_unavailable {
+            let summary = UpdateSummaryCache {
+                schema_version: UpdateSummaryCache::SCHEMA_VERSION,
+                fingerprint: fp,
+                computed_at: zenpie_x::now_unix_secs(),
+                updates: out.clone(),
+            };
+            let _ = summary.save(&self.dirs.cache);
+        }
         Ok(out)
     }
 
@@ -511,7 +527,14 @@ impl Shared {
 
         // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（11 规范 §4.1）
         if any_changed {
-            let _ = self.compute_updates_from_indexes(&indexes);
+            let enabled_sources: BTreeSet<String> = self
+                .sources()?
+                .sources
+                .into_iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id)
+                .collect();
+            let _ = self.compute_updates_from_indexes(&indexes, &enabled_sources);
             self.emit(
                 "plugin.catalog_updated",
                 json!({"new": new, "last_synced_at": last_synced_at, "sources": &sources}),
@@ -576,8 +599,15 @@ impl Shared {
         &self,
         mode: CacheMode,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
+        let enabled_sources: BTreeSet<String> = self
+            .sources()?
+            .sources
+            .into_iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id)
+            .collect();
         let (indexes, _) = self.indexes_with_mode(None, mode).await?;
-        let out = self.compute_updates_from_indexes(&indexes)?;
+        let out = self.compute_updates_from_indexes(&indexes, &enabled_sources)?;
         if mode != CacheMode::CacheOnly {
             let available = out
                 .iter()

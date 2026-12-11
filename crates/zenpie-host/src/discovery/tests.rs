@@ -877,3 +877,52 @@ cardinality = "multi"
     assert_eq!(rep_src, OFFICIAL_SOURCE_ID);
     assert_eq!(rep_entry.id, "protocol-bridge");
 }
+
+#[test]
+fn check_update_treats_cold_cache_enabled_source_as_up_to_date_and_disabled_as_unavailable() {
+    let manifest = provider_manifest("provider-zenmux", "1.0.0", OFFICIAL_REPOSITORY);
+    let state = InstallState {
+        source_id: Some(OFFICIAL_SOURCE_ID.into()),
+        repository: OFFICIAL_REPOSITORY.into(),
+        installed_version: "1.0.0".into(),
+        installed_tag: None,
+        package_sha256: None,
+        combined_sha256: "a".repeat(64),
+        pinned: false,
+        origin_kind: "registry".into(),
+    };
+    let empty_indexes = BTreeMap::new();
+    let enabled = BTreeSet::from([OFFICIAL_SOURCE_ID.to_string()]);
+    let host_ver = Version::new(0, 4, 5);
+    let policy = HostPolicy::default();
+
+    // Enabled source with cold cache (no index JSON yet) -> UpToDate, NOT SourceUnavailable
+    assert_eq!(
+        check_update_with_enabled_sources(
+            &manifest,
+            Some(&state),
+            &empty_indexes,
+            &enabled,
+            host_ver,
+            &policy
+        ),
+        UpdateStatus::UpToDate {
+            id: "provider-zenmux".into(),
+            installed: "1.0.0".into(),
+        }
+    );
+
+    // Missing or disabled source -> SourceUnavailable
+    let disabled = BTreeSet::new();
+    assert!(matches!(
+        check_update_with_enabled_sources(
+            &manifest,
+            Some(&state),
+            &empty_indexes,
+            &disabled,
+            host_ver,
+            &policy
+        ),
+        UpdateStatus::SourceUnavailable { .. }
+    ));
+}

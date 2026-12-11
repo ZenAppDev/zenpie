@@ -146,6 +146,7 @@ pub(super) struct InspectorSyncInput {
     pub(super) ui_error: Option<String>,
     pub(super) keypools: Vec<PoolStatus>,
     pub(super) diagnostic: Option<PluginUpdateDiagnostic>,
+    pub(super) test_redact_result: Option<Value>,
 }
 
 pub(in crate::ui) struct PluginInspectorView {
@@ -161,6 +162,7 @@ pub(in crate::ui) struct PluginInspectorView {
     pub(super) ui_loading: bool,
     pub(super) ui_error: Option<String>,
     pub(super) keypools: Vec<PoolStatus>,
+    pub(super) test_redact_result: Option<Value>,
     pub(super) raw_settings: Value,
     pub(super) schema_signature: Option<String>,
     pub(super) text_fields: BTreeMap<String, Entity<InputState>>,
@@ -211,6 +213,7 @@ impl PluginInspectorView {
             ui_loading: false,
             ui_error: None,
             keypools: Vec::new(),
+            test_redact_result: None,
             raw_settings: Value::Object(Map::new()),
             schema_signature: None,
             text_fields: BTreeMap::new(),
@@ -251,7 +254,8 @@ impl PluginInspectorView {
             || self.ui_loading != input.ui_loading
             || self.ui_error != input.ui_error
             || self.keypools != input.keypools
-            || self.diagnostic != input.diagnostic;
+            || self.diagnostic != input.diagnostic
+            || self.test_redact_result != input.test_redact_result;
 
         self.palette = input.palette;
         self.hide_accounts = input.hide_accounts;
@@ -265,6 +269,7 @@ impl PluginInspectorView {
         self.ui_error = input.ui_error;
         self.keypools = input.keypools;
         self.diagnostic = input.diagnostic;
+        self.test_redact_result = input.test_redact_result;
 
         if switched {
             self.action_seq = self.action_seq.wrapping_add(1);

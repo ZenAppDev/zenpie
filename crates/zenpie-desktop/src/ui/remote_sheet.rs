@@ -6,6 +6,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::NetworkZone;
 
 use super::components::{
     c, hairline_h, info_pill, mono, scaled_rem, shadow_overlay, status_pill, text, weight,
@@ -238,8 +239,8 @@ impl RemotePairingSheetView {
 
     pub(super) fn submit_connect(&mut self, cx: &mut Context<Self>) {
         let raw_addr = self.hero_input.read(cx).value().trim().to_string();
-        let admin_key = self.admin_key_input.read(cx).value().trim().to_string();
-        let name = self.name_input.read(cx).value().trim().to_string();
+        let admin_key_input = self.admin_key_input.read(cx).value().trim().to_string();
+        let name_input = self.name_input.read(cx).value().trim().to_string();
         let custom_inf = self.inference_url_input.read(cx).value().trim().to_string();
 
         if raw_addr.is_empty() {
@@ -247,38 +248,61 @@ impl RemotePairingSheetView {
             cx.notify();
             return;
         }
-        let (admin_url, derived_inf) = match derive_endpoints(&raw_addr, None, None) {
-            Ok(pair) => pair,
+        let parsed = match parse_connect_input(&raw_addr) {
+            Ok(p) => p,
             Err(e) => {
                 self.parse_error = Some(e.to_string());
                 cx.notify();
                 return;
             }
         };
-        if admin_key.is_empty() {
+        let admin_key = if !admin_key_input.is_empty() {
+            admin_key_input
+        } else if let Some(k) = parsed.admin_key.clone() {
+            k
+        } else {
             self.parse_error =
                 Some("请填写管理密钥（zp_adm_...），或直接粘贴完整 zenpie://connect 配对串".into());
             cx.notify();
             return;
-        }
-        self.parse_error = None;
-        let inference_url = if custom_inf.is_empty() {
-            derived_inf
-        } else {
-            custom_inf
         };
-        let zone = infer_network_zone(&admin_url);
-        let allow_http = self.allow_insecure_http || admin_url.starts_with("http://");
+        self.parse_error = None;
+        let (id, name, inference_url) = if parsed.from_pairing_uri {
+            let final_name = if name_input.is_empty() {
+                parsed.name.clone()
+            } else {
+                name_input
+            };
+            let final_inf = if custom_inf.is_empty() {
+                parsed.inference_url.clone()
+            } else {
+                custom_inf
+            };
+            (Some(parsed.id), final_name, final_inf)
+        } else {
+            // 留空 `inference_url` 交由 `connect_remote_server` 优先采用探测到的可达地址（默认 :3625 或反代 URL）
+            (None, name_input, custom_inf)
+        };
+        let admin_url = parsed.admin_url;
+        let zone = if parsed.zone != NetworkZone::Local {
+            parsed.zone
+        } else {
+            infer_network_zone(&admin_url)
+        };
+        let allow_http = self.allow_insecure_http
+            || parsed.allow_insecure_http
+            || admin_url.starts_with("http://");
+        let api_key = self.extracted_api_key.clone().or(parsed.api_key);
 
         if let Some(tx) = &self.tx {
             let _ = tx.send(Command::ConnectRemoteServer(ConnectRemoteRequest {
-                id: None,
+                id,
                 name,
                 zone,
                 inference_url,
                 admin_url,
                 admin_key,
-                api_key: self.extracted_api_key.clone(),
+                api_key,
                 allow_local_forwarding: self.allow_local_forwarding,
                 allow_insecure_http: allow_http,
                 switch_immediately: true,
@@ -338,7 +362,38 @@ impl Render for RemotePairingSheetView {
                                 ))
                             }),
                     )
-                    .child(Input::new(&self.hero_input))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.hero_input)))
+                            .child(
+                                with_test_selector(div(), || "remote-sheet-paste-btn".to_string())
+                                    .child(
+                                        Button::new("remote-sheet-paste")
+                                            .label("粘贴配对串")
+                                            .icon(IconName::Copy)
+                                            .outline()
+                                            .compact()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some(text) = cx
+                                                    .read_from_clipboard()
+                                                    .and_then(|item| item.text())
+                                                    && !text.trim().is_empty()
+                                                {
+                                                    this.apply_prefill(&text, window, cx);
+                                                } else {
+                                                    this.parse_error = Some(
+                                                        "剪贴板为空，请先复制配对串或服务器地址"
+                                                            .into(),
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            ),
+                    )
                     .child(text(
                         type_scale::CAPTION,
                         p.text_secondary,

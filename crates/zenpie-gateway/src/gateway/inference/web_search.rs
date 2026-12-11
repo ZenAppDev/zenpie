@@ -16,6 +16,8 @@ pub(super) use self::emitter::{EmulateDispatchError, EmulateParams};
 #[cfg(test)]
 pub(super) use self::emitter::{EmulatedClientEmitter, SearchHit};
 pub(super) use self::execute::execute_emulated_web_search;
+#[cfg(test)]
+pub(super) use self::round::{parse_mcp_search_hits, run_mcp_web_search};
 use super::InferenceProtocol;
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 

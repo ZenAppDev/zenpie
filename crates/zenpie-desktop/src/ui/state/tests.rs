@@ -78,6 +78,7 @@ impl LiveMatrix {
             plugin_status_views: BTreeMap::new(),
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
+            plugin_action_results: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
             pending_remove: None,

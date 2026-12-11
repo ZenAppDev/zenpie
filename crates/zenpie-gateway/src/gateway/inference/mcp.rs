@@ -66,9 +66,14 @@ pub(super) async fn local_mcp_catalog(
     peers: Value,
 ) -> Result<Vec<CatalogEntry>, PluginError> {
     let raw_items: Vec<Value> = if s.bus.active(Slot::Mcp).is_some() {
-        let payload = serde_json::to_vec(
-            &json!({"ctx": {"agent": agent, "include_dynamic": include_dynamic, "peers": peers}}),
-        )
+        let payload = serde_json::to_vec(&json!({
+            "ctx": {
+                "agent": agent,
+                "include_dynamic": include_dynamic,
+                "peers": peers,
+                "now_unix_secs": zenpie_x::now_unix_secs(),
+            }
+        }))
         .unwrap_or_default();
         let v = s
             .bus
@@ -214,8 +219,11 @@ async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> V
         return schema.clone();
     }
     if s.bus.active(Slot::Mcp).is_some() {
-        let payload = serde_json::to_vec(&json!({"ctx": {"agent": agent}, "tool-id": entry.id}))
-            .unwrap_or_default();
+        let payload = serde_json::to_vec(&json!({
+            "ctx": {"agent": agent, "now_unix_secs": zenpie_x::now_unix_secs()},
+            "tool-id": entry.id,
+        }))
+        .unwrap_or_default();
         return s
             .bus
             .invoke(
@@ -353,7 +361,11 @@ async fn call_tool(
 
     if s.bus.active(Slot::Mcp).is_some() {
         let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
-        let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
+        let payload = json!({
+            "ctx": {"agent": agent, "now_unix_secs": zenpie_x::now_unix_secs()},
+            "tool-id": entry.id,
+            "args": args,
+        });
         return match s
             .bus
             .invoke(

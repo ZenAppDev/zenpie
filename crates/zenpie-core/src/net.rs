@@ -1,7 +1,7 @@
 //! 纯 Rust 出站 HTTP 客户端（01-architecture.md D7 / §7，ADR-0004）。
 //!
-//! `reqwest`（关闭默认特性，`rustls-no-provider`）+ `rustls`（关闭默认特性）+ **`rustls-graviola`**
-//! 纯 Rust `CryptoProvider`：整棵树没有 `ring` / `aws-lc-sys` / `openssl-sys`，`CC=/bin/false` 可构建。
+//! `reqwest`（关闭默认特性，`rustls-no-provider`）+ `zenpie_x::tls`（`rustls` + **`rustls-graviola`**
+//! 纯 Rust `CryptoProvider`）：整棵树没有 `ring` / `aws-lc-sys` / `openssl-sys`，`CC=/bin/false` 可构建。
 //!
 //! 关键点（零 C 依赖实测报告 §2）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
 
@@ -83,38 +83,6 @@ impl Default for NetConfig {
             dns_overrides: BTreeMap::new(),
         }
     }
-}
-
-/// 纯 Rust `CryptoProvider`（graviola）。
-pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    zenpie_x::tls::crypto_provider()
-}
-
-/// 按配置组装根证书库。
-pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError> {
-    let mut store = if config.webpki_roots {
-        zenpie_x::tls::webpki_root_store()
-    } else {
-        rustls::RootCertStore::empty()
-    };
-    if config.native_roots {
-        // 系统证书库读失败不致命：容器里常常没有，webpki-roots 兜底。
-        let native = rustls_native_certs::load_native_certs();
-        for cert in native.certs {
-            let _ = store.add(cert);
-        }
-    }
-    for pem in &config.extra_roots_pem {
-        let _ = zenpie_x::tls::add_pem_roots(&mut store, pem, true)
-            .map_err(|e| NetError::RootCert(e.to_string()))?;
-    }
-    Ok(store)
-}
-
-/// 用 graviola provider 构建 `rustls` 客户端配置。
-pub fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, NetError> {
-    let roots = root_store(config)?;
-    zenpie_x::tls::client_config_with_roots(roots).map_err(|e| NetError::Tls(e.to_string()))
 }
 
 /// 判断直连目标地址是否属于公网，包含 IP 字面量与实际连接使用的 DNS 地址。
@@ -238,8 +206,20 @@ fn build_http_client(
     config: &NetConfig,
     dns_policy: DnsPolicy,
 ) -> Result<reqwest::Client, NetError> {
+    let extra_roots: Vec<&[u8]> = config.extra_roots_pem.iter().map(Vec::as_slice).collect();
+    let tls = zenpie_x::tls::client_config_with_options(
+        config.webpki_roots,
+        config.native_roots,
+        &extra_roots,
+        true,
+    )
+    .map_err(|e| match e {
+        zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
+        zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
+        other => NetError::Tls(other.to_string()),
+    })?;
     let builder = reqwest::Client::builder()
-        .use_preconfigured_tls(tls_config(config)?)
+        .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)
         .user_agent(config.user_agent.clone())
         .redirect(match config.max_redirects {

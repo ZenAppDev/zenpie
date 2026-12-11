@@ -1,7 +1,7 @@
 //! Google Material 3 Insights pages (`用量与额度`, `请求记录`, and `运行日志`).
 //!
-//! Shared telemetry, UTC timestamp, and provider quota helpers live here; page renderers and the
-//! stateful log browser live in child modules under `ui/usage/`.
+//! Shared telemetry, local-timezone timestamp, and provider quota helpers live here; page
+//! renderers and the stateful log browser live in child modules under `ui/usage/`.
 
 mod log_parser;
 mod logs;
@@ -61,7 +61,8 @@ impl UsageTelemetrySummary {
     }
 
     pub(super) fn from_traces_at(traces: &[TraceRow], now_unix_secs: u64) -> Self {
-        let day_start_ms = (now_unix_secs - (now_unix_secs % 86_400)).saturating_mul(1_000);
+        let day_start_ms =
+            zenpie_x::local_time::local_day_start_unix_secs(now_unix_secs).saturating_mul(1_000);
         let mut s = Self {
             total_requests: traces.len(),
             ..Self::default()
@@ -197,31 +198,45 @@ pub(super) fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-/// Convert Unix seconds to `(year, month, day, hour, minute, second)` in UTC.
-pub(super) fn civil_from_unix_secs(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = (rem / 3_600) as u32;
-    let minute = ((rem % 3_600) / 60) as u32;
-    let second = (rem % 60) as u32;
-
-    // Howard Hinnant's civil_from_days algorithm.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32, hour, minute, second)
+fn split_iso8601_time_and_offset(time_part: &str) -> Option<(&str, i64)> {
+    let trimmed = time_part.trim();
+    if let Some(stripped) = trimmed
+        .strip_suffix('Z')
+        .or_else(|| trimmed.strip_suffix('z'))
+    {
+        return Some((stripped, 0));
+    }
+    if let Some(idx) = trimmed.rfind(['+', '-'])
+        && idx > 0
+    {
+        let off_str = &trimmed[idx..];
+        let sign = if off_str.starts_with('+') {
+            1i64
+        } else {
+            -1i64
+        };
+        let body = &off_str[1..];
+        let (h_str, m_str) = match body.split_once(':') {
+            Some((h, m)) => (h, m),
+            None if body.len() == 4 && body.bytes().all(|b| b.is_ascii_digit()) => {
+                (&body[..2], &body[2..])
+            }
+            None => (body, "0"),
+        };
+        if let (Ok(hours), Ok(mins)) = (h_str.parse::<i64>(), m_str.parse::<i64>())
+            && (0..=23).contains(&hours)
+            && (0..=59).contains(&mins)
+        {
+            return Some((&trimmed[..idx], sign * (hours * 3_600 + mins * 60)));
+        }
+        return None;
+    }
+    Some((trimmed, 0))
 }
 
-/// Parse standard ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ` or with fractional secs / space).
+/// Parse ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`, `±HH:MM`, or naive UTC) into true UTC Unix seconds.
 pub(super) fn parse_iso8601_unix_secs(raw: &str) -> Option<u64> {
-    let trimmed = raw.trim().strip_suffix('Z').unwrap_or(raw.trim());
+    let trimmed = raw.trim();
     let (date_part, time_part) = trimmed
         .split_once('T')
         .or_else(|| trimmed.split_once(' '))?;
@@ -229,36 +244,29 @@ pub(super) fn parse_iso8601_unix_secs(raw: &str) -> Option<u64> {
     let year: i64 = d_it.next()?.parse().ok()?;
     let month: u32 = d_it.next()?.parse().ok()?;
     let day: u32 = d_it.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || d_it.next().is_some() {
         return None;
     }
-    let time_clean = time_part.split(['.', '+', '-']).next().unwrap_or(time_part);
+    let (time_no_tz, offset_secs) = split_iso8601_time_and_offset(time_part)?;
+    let time_clean = time_no_tz.split('.').next().unwrap_or(time_no_tz);
     let mut t_it = time_clean.split(':');
-    let hour: u64 = t_it.next()?.parse().ok()?;
-    let minute: u64 = t_it.next()?.parse().ok()?;
-    let second: u64 = t_it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    if hour > 23 || minute > 59 || second > 59 {
+    let hour: i64 = t_it.next()?.parse().ok()?;
+    let minute: i64 = t_it.next()?.parse().ok()?;
+    let second: i64 = t_it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
         return None;
     }
-    // Howard Hinnant's days_from_civil.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as u64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe as i64 - 719_468;
-    if days < 0 {
-        return None;
-    }
-    Some((days as u64) * 86_400 + hour * 3_600 + minute * 60 + second)
+    let days = zenpie_x::local_time::days_from_civil(year, month, day);
+    let naive_secs = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    let utc_secs = naive_secs - offset_secs;
+    u64::try_from(utc_secs).ok()
 }
 
 pub(super) fn format_timestamp_hms(ms: u64) -> Option<String> {
     if ms == 0 {
         return None;
     }
-    let (_, _, _, h, m, s) = civil_from_unix_secs(ms / 1_000);
+    let (_, _, _, h, m, s, _) = zenpie_x::local_time::civil_local_from_unix_secs(ms / 1_000);
     Some(format!("{h:02}:{m:02}:{s:02}"))
 }
 
@@ -266,15 +274,22 @@ pub(super) fn format_timestamp_full(ms: u64) -> Option<String> {
     if ms == 0 {
         return None;
     }
-    let (y, mo, d, h, m, s) = civil_from_unix_secs(ms / 1_000);
-    Some(format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02} UTC"))
+    let (y, mo, d, h, m, s, offset_secs) =
+        zenpie_x::local_time::civil_local_from_unix_secs(ms / 1_000);
+    let sign = if offset_secs >= 0 { '+' } else { '-' };
+    let abs_off = offset_secs.unsigned_abs();
+    let off_h = abs_off / 3_600;
+    let off_m = (abs_off % 3_600) / 60;
+    Some(format!(
+        "{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02} (UTC{sign}{off_h:02}:{off_m:02})"
+    ))
 }
 
 pub(super) fn format_unix_secs_short(secs: u64) -> String {
     if secs == 0 {
         return "—".into();
     }
-    let (_, mo, d, h, m, _) = civil_from_unix_secs(secs);
+    let (_, mo, d, h, m, _, _) = zenpie_x::local_time::civil_local_from_unix_secs(secs);
     format!("{mo:02}-{d:02} {h:02}:{m:02}")
 }
 

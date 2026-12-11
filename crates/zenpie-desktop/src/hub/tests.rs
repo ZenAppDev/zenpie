@@ -54,16 +54,30 @@ fn parse_mcp_servers_json_extracts_custom_and_bearer_headers() {
 fn search_sources_and_router_settings_roundtrip() {
     let initial = json!({
         "servers": [{"id": "context7", "url": "https://mcp.context7.com/mcp"}],
-        "search": {"sources": ["anysearch", {"id": "tavily", "kind": "tavily", "enabled": false}]}
+        "search": {
+            "mcp_tool": "context7::search",
+            "mix": true,
+            "sources": [
+                "anysearch",
+                {"id": "tavily", "kind": "tavily", "enabled": false, "mix": true},
+                {"id": "exa", "kind": "exa", "mix": false}
+            ]
+        }
     });
     let list = search_sources_from_settings(&initial);
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 3);
     assert_eq!(list[0].id, "anysearch");
     assert!(list[0].enabled);
+    assert_eq!(list[0].mix, None);
     assert_eq!(list[1].id, "tavily");
     assert!(!list[1].enabled);
+    assert_eq!(list[1].mix, Some(true));
+    assert_eq!(list[2].id, "exa");
+    assert_eq!(list[2].mix, Some(false));
     let next = apply_search_sources_to_settings(&initial, &list);
     assert_eq!(next["servers"], initial["servers"]);
+    assert_eq!(next["search"]["mcp_tool"], "context7::search");
+    assert_eq!(next["search"]["mix"], true);
     assert_eq!(search_sources_from_settings(&next), list);
 
     let decision_cfg = json!({
@@ -305,6 +319,7 @@ fn custom_search_hosts_extracts_non_default_hosts() {
             base_url: "https://api.anysearch.com".into(),
             pool: None,
             enabled: true,
+            mix: None,
         },
         SearchSourceDraft {
             id: "my-searx".into(),
@@ -312,6 +327,7 @@ fn custom_search_hosts_extracts_non_default_hosts() {
             base_url: "https://search.corp.example:8443/search".into(),
             pool: None,
             enabled: true,
+            mix: None,
         },
     ];
     assert_eq!(
@@ -328,6 +344,7 @@ fn selectable_search_kinds_hides_added_single_instance_engines_and_dedups_ids() 
         base_url: default_search_base_url(kind).into(),
         pool: Some(id.into()),
         enabled: true,
+        mix: None,
     };
 
     assert_eq!(selectable_search_kinds(&[], None), vec![0, 1, 2, 3, 4]);
@@ -356,6 +373,7 @@ fn selectable_search_kinds_hides_added_single_instance_engines_and_dedups_ids() 
             base_url: "https://searx.example.com".into(),
             pool: None,
             enabled: true,
+            mix: None,
         },
     ];
     assert_eq!(selectable_search_kinds(&all_five, None), vec![4]);
@@ -375,6 +393,7 @@ fn validate_and_build_search_source_enforces_uniqueness_urls_and_required_pool()
             base_url: "https://api.tavily.com".into(),
             pool: Some("tavily".into()),
             enabled: true,
+            mix: None,
         },
         SearchSourceDraft {
             id: "searxng".into(),
@@ -382,6 +401,7 @@ fn validate_and_build_search_source_enforces_uniqueness_urls_and_required_pool()
             base_url: "https://searx.example.com".into(),
             pool: None,
             enabled: true,
+            mix: None,
         },
     ];
 

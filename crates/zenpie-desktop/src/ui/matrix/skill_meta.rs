@@ -403,6 +403,7 @@ mod tests {
                 base_url: "https://anysearch.example".into(),
                 pool: None,
                 enabled: true,
+                mix: None,
             },
             SearchSourceDraft {
                 id: "tavily".into(),
@@ -410,6 +411,7 @@ mod tests {
                 base_url: "https://api.tavily.com".into(),
                 pool: Some("tavily".into()),
                 enabled: true,
+                mix: None,
             },
         ];
         assert_eq!(

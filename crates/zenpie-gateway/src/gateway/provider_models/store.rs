@@ -1,20 +1,18 @@
 //! 供应商模型目录 SWR 磁盘缓存、SingleFlight 并发去重与状态存储。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
 use zenpie_api::{
     ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
 };
 use zenpie_core::config::GatewayConfig;
-use zenpie_x::now_unix_secs;
+use zenpie_x::{SingleFlight, now_unix_secs};
 
-use super::models_dev::{ModelsDevCache, enrich_item_reasoning};
+use super::models_dev::{ModelsDevCache, enrich_item_reasoning, enrich_item_web_search};
 use super::routes_sync::{
     apply_visibility_and_configured_state, diff_model_ids, effective_entry_pool, has_configured_key,
 };
@@ -63,74 +61,6 @@ struct CacheFile {
     updated_at: u64,
     #[serde(default)]
     entries: Vec<ProviderModelsEntry>,
-}
-
-/// 同键并发去重器（复用 `zenpie-host` 同款 `watch::channel` 模式）。
-type FlightVal<T> = Option<Result<T, String>>;
-type FlightsMap<T> = Mutex<BTreeMap<String, watch::Receiver<FlightVal<T>>>>;
-
-#[derive(Debug)]
-pub(super) struct SingleFlight<T>(FlightsMap<T>);
-
-impl<T> Default for SingleFlight<T> {
-    fn default() -> Self {
-        Self(Mutex::default())
-    }
-}
-
-struct FlightLeader<'a, T> {
-    flights: &'a FlightsMap<T>,
-    key: String,
-    tx: watch::Sender<FlightVal<T>>,
-}
-
-impl<T> Drop for FlightLeader<'_, T> {
-    fn drop(&mut self) {
-        if self.tx.borrow().is_none() {
-            self.tx
-                .send_replace(Some(Err("模型刷新任务已取消".to_string())));
-        }
-        self.flights
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
-    }
-}
-
-impl<T: Clone> SingleFlight<T> {
-    pub(super) async fn run(
-        &self,
-        key: &str,
-        fetch: impl Future<Output = Result<T, String>>,
-    ) -> Result<T, String> {
-        let (leader, mut rx) = {
-            let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = map.get(key) {
-                (None, existing.clone())
-            } else {
-                let (tx, rx) = watch::channel(None);
-                map.insert(key.to_string(), rx.clone());
-                (
-                    Some(FlightLeader {
-                        flights: &self.0,
-                        key: key.to_string(),
-                        tx,
-                    }),
-                    rx,
-                )
-            }
-        };
-        if let Some(leader) = leader {
-            let out = fetch.await;
-            leader.tx.send_replace(Some(out.clone()));
-            return out;
-        }
-        rx.wait_for(Option::is_some)
-            .await
-            .ok()
-            .and_then(|v| v.clone())
-            .unwrap_or_else(|| Err("模型刷新任务已取消".to_string()))
-    }
 }
 
 /// 网关级供应商模型目录缓存与去重管理器。
@@ -211,6 +141,12 @@ impl ProviderModelsStore {
                         &entry_protocols,
                         Some(&self.models_dev),
                     );
+                    enrich_item_web_search(
+                        m,
+                        &entry_plugin_id,
+                        &entry_provider_id,
+                        &entry_protocols,
+                    );
                 }
                 e.enabled_count = e.models.iter().filter(|m| m.enabled).count();
                 e
@@ -274,6 +210,12 @@ impl ProviderModelsStore {
             &entry.protocols,
             Some(&self.models_dev),
         );
+        enrich_item_web_search(
+            &mut item,
+            &entry.plugin_id,
+            &entry.provider_id,
+            &entry.protocols,
+        );
         let label = if entry.label.trim().is_empty() {
             entry.provider_id.clone()
         } else {
@@ -327,6 +269,12 @@ impl ProviderModelsStore {
                     &entry.protocols,
                     Some(&self.models_dev),
                 );
+                enrich_item_web_search(
+                    &mut m,
+                    &entry.plugin_id,
+                    &entry.provider_id,
+                    &entry.protocols,
+                );
                 return Some((entry.clone(), m));
             }
         }
@@ -346,6 +294,12 @@ impl ProviderModelsStore {
                 &entry.provider_id,
                 &entry.protocols,
                 Some(&self.models_dev),
+            );
+            enrich_item_web_search(
+                &mut m,
+                &entry.plugin_id,
+                &entry.provider_id,
+                &entry.protocols,
             );
             return Some((entry.clone(), m));
         }

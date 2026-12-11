@@ -44,7 +44,76 @@ fn is_executable_file(meta: &fs::Metadata) -> bool {
     }
 }
 
-/// 递归安全收集外部技能目录中的所有普通文件并运行静态安全审计。
+struct CollectState<'a> {
+    files: &'a mut BTreeMap<String, Vec<u8>>,
+    lower_paths: &'a mut BTreeSet<String>,
+    findings: &'a mut Vec<Finding>,
+    total_bytes: &'a mut usize,
+}
+
+fn collect_external_skill_dir(
+    dir: &Path,
+    prefix: &str,
+    visited: &mut BTreeSet<PathBuf>,
+    state: &mut CollectState<'_>,
+) -> Result<(), HostError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| err(format!("读取目录 {} 失败: {e}", dir.display())))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| err(format!("遍历目录 {} 失败: {e}", dir.display())))?;
+    entries.sort_by_key(|e| e.file_name());
+
+    for entry in entries {
+        let raw_name = entry.file_name().to_string_lossy().into_owned();
+        if raw_name == ".git" || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST) {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            raw_name.clone()
+        } else {
+            format!("{prefix}/{raw_name}")
+        };
+        let norm_rel = normalize_inner_rel_path(&rel)?;
+        let path = entry.path();
+        let meta = fs::metadata(&path)
+            .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
+        if meta.is_dir() {
+            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !visited.insert(canon.clone()) {
+                continue;
+            }
+            let res = collect_external_skill_dir(&path, &norm_rel, visited, state);
+            visited.remove(&canon);
+            res?;
+            continue;
+        }
+        if !meta.is_file() {
+            return Err(err(format!(
+                "外部技能包含非普通文件 `{norm_rel}`，拒绝纳管"
+            )));
+        }
+        if state.files.len() >= MAX_FILES {
+            return Err(err(format!("外部技能文件数量超过上限（{MAX_FILES} 个）")));
+        }
+        if !state.lower_paths.insert(norm_rel.to_ascii_lowercase()) {
+            return Err(err(format!(
+                "外部技能包含跨平台大小写冲突的路径 `{norm_rel}`"
+            )));
+        }
+        let remaining = MAX_BYTES.saturating_sub(*state.total_bytes);
+        let bytes = read_bounded_file(&path, remaining)
+            .map_err(|_| err("外部技能总大小超过 16 MiB 上限"))?;
+        *state.total_bytes = state.total_bytes.saturating_add(bytes.len());
+
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            skills_discovery::audit(&norm_rel, text, is_executable_file(&meta), state.findings);
+        }
+        state.files.insert(norm_rel, bytes);
+    }
+    Ok(())
+}
+
+/// 递归安全收集外部技能目录中的所有普通文件并运行静态安全审计（安全跟随有效软链与目录联接点并防环）。
 pub(crate) fn collect_external_skill_files(
     source_dir: &Path,
     fallback_id: &str,
@@ -66,62 +135,17 @@ pub(crate) fn collect_external_skill_files(
     let mut lower_paths: BTreeSet<String> = BTreeSet::new();
     let mut findings: Vec<Finding> = Vec::new();
     let mut total_bytes = 0usize;
-
-    let mut stack: Vec<(PathBuf, String)> = vec![(source_dir.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let mut entries: Vec<_> = fs::read_dir(&dir)
-            .map_err(|e| err(format!("读取目录 {} 失败: {e}", dir.display())))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| err(format!("遍历目录 {} 失败: {e}", dir.display())))?;
-        entries.sort_by_key(|e| e.file_name());
-
-        for entry in entries {
-            let raw_name = entry.file_name().to_string_lossy().into_owned();
-            if raw_name == ".git" || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST) {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                raw_name.clone()
-            } else {
-                format!("{prefix}/{raw_name}")
-            };
-            let norm_rel = normalize_inner_rel_path(&rel)?;
-            let path = entry.path();
-            let lmeta = fs::symlink_metadata(&path)
-                .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
-            if lmeta.file_type().is_symlink() || fs::read_link(&path).is_ok() {
-                return Err(err(format!(
-                    "外部技能包含符号链接或联接点 `{norm_rel}`，出于安全原因拒绝纳管"
-                )));
-            }
-            if lmeta.is_dir() {
-                stack.push((path, norm_rel));
-                continue;
-            }
-            if !lmeta.is_file() {
-                return Err(err(format!(
-                    "外部技能包含非普通文件 `{norm_rel}`，拒绝纳管"
-                )));
-            }
-            if files.len() >= MAX_FILES {
-                return Err(err(format!("外部技能文件数量超过上限（{MAX_FILES} 个）")));
-            }
-            if !lower_paths.insert(norm_rel.to_ascii_lowercase()) {
-                return Err(err(format!(
-                    "外部技能包含跨平台大小写冲突的路径 `{norm_rel}`"
-                )));
-            }
-            let remaining = MAX_BYTES.saturating_sub(total_bytes);
-            let bytes = read_bounded_file(&path, remaining)
-                .map_err(|_| err("外部技能总大小超过 16 MiB 上限"))?;
-            total_bytes = total_bytes.saturating_add(bytes.len());
-
-            if let Ok(text) = std::str::from_utf8(&bytes) {
-                skills_discovery::audit(&norm_rel, text, is_executable_file(&lmeta), &mut findings);
-            }
-            files.insert(norm_rel, bytes);
-        }
+    let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
+    if let Ok(canon_root) = fs::canonicalize(source_dir) {
+        visited.insert(canon_root);
     }
+    let mut state = CollectState {
+        files: &mut files,
+        lower_paths: &mut lower_paths,
+        findings: &mut findings,
+        total_bytes: &mut total_bytes,
+    };
+    collect_external_skill_dir(source_dir, "", &mut visited, &mut state)?;
 
     let skill_md_bytes = files
         .get("SKILL.md")
@@ -201,7 +225,7 @@ fn clear_readonly_recursive(path: &Path) {
     }
 }
 
-fn remove_dir_all_resilient(path: &Path) -> io::Result<()> {
+pub(super) fn remove_dir_all_resilient(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path).is_err() {
         return Ok(());
     }

@@ -683,9 +683,9 @@ impl Render for MatrixWorkbenchView {
                     .px(px(14.))
                     .py(px(9.))
                     .rounded(px(size::CARD_RADIUS))
-                    .bg(c(p.warn_soft))
+                    .bg(c(p.primary_container))
                     .border_1()
-                    .border_color(c(p.warn).opacity(0.28))
+                    .border_color(c(p.hairline))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -696,14 +696,14 @@ impl Render for MatrixWorkbenchView {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                Icon::new(IconName::TriangleAlert)
+                                Icon::new(IconName::Network)
                                     .size(px(14.))
-                                    .text_color(c(p.warn)),
+                                    .text_color(c(p.on_primary_container)),
                             )
                             .child(text(
                                 type_scale::SUB,
-                                p.text_primary,
-                                "技能库运行在当前这台个人电脑上；查看远程服务器期间如需导入或修改本机技能，请先切回本机。",
+                                p.on_primary_container,
+                                "正在管理远程服务器技能库：技能检索与安全审计在本地完成，安装、分配与删除直接写入当前远程服务器。",
                             )),
                     )
                     .child(

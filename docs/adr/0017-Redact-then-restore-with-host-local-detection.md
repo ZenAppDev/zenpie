@@ -34,5 +34,5 @@ created: 2026-12-10
 ## 附录
 
 - 自定义正则：2026-12-09 在 release 构建的 `zenpie` 网关上测试。对话 1.3 MB、700 条消息，10 条自定义正则中有 4 条以固定文本开头，数据取首个请求。
-- 插件内运行模型的估算（未实测）：AstrLink Guard 0.1.3 有 36.9M 参数，去掉词表嵌入后每个词片段约 4×10⁷ 次运算；按原生单核标量 4 GFLOP/s 除以 `wasmi` 实测的 12.7 倍（[wasmi-spike-results.md](../knowledge/wasmi-spike-results.md)）估算。
+- 插件内运行模型的估算（未实测）：AstrLink Guard 0.1.3 有 36.9M 参数，去掉词表嵌入后每个词片段约 4×10⁷ 次运算；按原生单核标量 4 GFLOP/s 除以 `wasmi` 实测的 12.7 倍解释器开销（2026-12-07 Apple M4 Pro `wasmi` 2.0.5 基准）估算。
 - tract：2026-12-10，Apple M4（macOS arm64），rustc 1.99.1，`tract-onnx` 0.23.11。`CC=/usr/bin/false cargo build --release` 在 `tract-linalg` 的构建脚本处失败；正常构建后加载 AstrLink Guard 0.1.3 的 `int8/model_int8.onnx` 报 `Unimplemented(QAttention)`。

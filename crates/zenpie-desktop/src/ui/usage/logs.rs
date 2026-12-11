@@ -347,30 +347,50 @@ impl LogsWorkspaceView {
                     .gap(px(10.))
                     .child(
                         div()
+                            .debug_selector(move || format!("live-log-ts-{idx}"))
                             .w(px(64.))
                             .flex_none()
-                            .pt(px(2.))
+                            .min_h(px(20.))
+                            .flex()
+                            .items_center()
                             .child(mono(p.text_tertiary(), ts_label, cx).whitespace_nowrap()),
                     )
                     .child(
                         div()
-                            .w(px(64.))
+                            .debug_selector(move || format!("live-log-level-{idx}"))
+                            .w(px(70.))
                             .flex_none()
+                            .min_h(px(20.))
+                            .flex()
+                            .items_center()
                             .child(status_pill(p, st, level_label)),
                     )
                     .child(
-                        div().w(px(180.)).flex_none().overflow_hidden().child(
-                            mono(p.text_secondary, source_tag, cx)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis(),
-                        ),
+                        div()
+                            .debug_selector(move || format!("live-log-src-{idx}"))
+                            .w(px(180.))
+                            .flex_none()
+                            .min_h(px(20.))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                mono(p.text_secondary, source_tag, cx)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            ),
                     )
-                    .child(div().flex_1().min_w_0().child(mono(
-                        msg_color,
-                        entry.message.clone(),
-                        cx,
-                    ))),
+                    .child(
+                        div()
+                            .debug_selector(move || format!("live-log-msg-{idx}"))
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(px(20.))
+                            .flex()
+                            .items_center()
+                            .child(mono(msg_color, entry.message.clone(), cx)),
+                    ),
             );
         }
 
@@ -607,7 +627,8 @@ impl LogsWorkspaceView {
                 },
             ));
         } else {
-            for line in visible_lines {
+            let has_any_source = visible_lines.iter().any(|l| l.source.is_some());
+            for (line_idx, line) in visible_lines.into_iter().enumerate() {
                 let (badge_color, msg_color) = match line.level {
                     ParsedLogLevel::Error => (p.error, p.error),
                     ParsedLogLevel::Warn => (p.warn, p.warn),
@@ -616,38 +637,49 @@ impl LogsWorkspaceView {
                 };
                 if line.ts_hms.is_some() || line.level_badge.is_some() || line.source.is_some() {
                     let mut row = div().flex_shrink_0().flex().items_start().gap(px(8.));
-                    if let Some(ts) = line.ts_hms {
-                        row = row.child(
-                            div()
-                                .w(px(62.))
-                                .flex_none()
-                                .child(mono(p.text_tertiary(), ts, cx).whitespace_nowrap()),
-                        );
-                    }
-                    if let Some(badge) = line.level_badge {
-                        row = row.child(
-                            div().w(px(46.)).flex_none().child(
-                                mono(badge_color, badge, cx)
+                    row = row.child(
+                        div()
+                            .debug_selector(move || format!("log-tail-ts-{line_idx}"))
+                            .w(px(64.))
+                            .flex_none()
+                            .child(
+                                mono(p.text_tertiary(), line.ts_hms.unwrap_or_default(), cx)
+                                    .whitespace_nowrap(),
+                            ),
+                    );
+                    row = row.child(
+                        div()
+                            .debug_selector(move || format!("log-tail-level-{line_idx}"))
+                            .w(px(48.))
+                            .flex_none()
+                            .child(
+                                mono(badge_color, line.level_badge.unwrap_or_default(), cx)
                                     .font_weight(weight(600))
                                     .whitespace_nowrap(),
                             ),
-                        );
-                    }
-                    if let Some(src) = line.source {
+                    );
+                    if has_any_source {
                         row = row.child(
-                            div().max_w(px(180.)).flex_none().overflow_hidden().child(
-                                mono(p.text_secondary, src, cx)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis(),
-                            ),
+                            div()
+                                .debug_selector(move || format!("log-tail-src-{line_idx}"))
+                                .w(px(140.))
+                                .flex_none()
+                                .overflow_hidden()
+                                .child(
+                                    mono(p.text_secondary, line.source.unwrap_or_default(), cx)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                ),
                         );
                     }
-                    row = row.child(div().flex_1().min_w_0().child(mono(
-                        msg_color,
-                        line.message,
-                        cx,
-                    )));
+                    row = row.child(
+                        div()
+                            .debug_selector(move || format!("log-tail-msg-{line_idx}"))
+                            .flex_1()
+                            .min_w_0()
+                            .child(mono(msg_color, line.message, cx)),
+                    );
                     tail_body = tail_body.child(row);
                 } else {
                     tail_body = tail_body.child(mono(msg_color, line.message, cx).flex_shrink_0());

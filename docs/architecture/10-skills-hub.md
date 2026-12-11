@@ -10,8 +10,8 @@
 - **纯插件 `skills-hub` + `zenpie-agent` 固定提交安全审阅**：`core/skills-hub` 维护在独立插件仓 `ZenAppDev/zenpie-plugins`，负责按 AI 工具过滤的轻索引、静态文件聚合、按需渐进披露，以及经 `ui-decl::invoke-action` 提供精选推荐技能（`catalogs/skills-curated.json`，打开发现黄页即刻展示无白屏）、`skills.sh` 搜索与 GitHub 仓库目录树发现。`skills-hub` **刻意不申请 `raw.githubusercontent.com` 网络权限**：发现元数据交回宿主后，由 [`crates/zenpie-agent/src/skills_discovery.rs`](../../crates/zenpie-agent/src/skills_discovery.rs) 直接按固定 40 位 commit SHA 下载原始文件，完成 YAML frontmatter 解析与静态风险扫描，经用户确认后写入 `~/.zenpie/data/skills/` 与 `skills-lock.json`，再通过只读虚拟根 `$ZENPIE_SKILLS/**` 暴露给插件。无头/Docker `zenpie serve` 不运行 `skills` 槽位，绝不触碰本地文件。
 - **POSIX 相对路径与远端/本地物理隔离**：技能路径统一归一化为 POSIX 相对路径（拒绝绝对路径、反斜杠与 `..` 穿越）并惰性按需读取；远端锁定技能（`origin: "remote"`，目录 `<id>`，登记于 `skills-lock.json`）与本机自建技能（`origin: "local"`，目录 `local/<id>`）物理隔离，远端安装不得覆盖本机技能；`~/.zenpie/data/agent-settings.json` 仅保存分配元数据与相对路径，绝不内联保存技能正文。
 - **页内发现黄页与多技能仓库聚合（对齐 [02-layout.md](02-layout.md)）**：桌面端 `技能库` 页顶栏提供 **`已添加与分配 | 发现黄页`** 切换：
-  - `已添加与分配` 采用全宽二维矩阵按已装 AI 编程工具勾选启用状态与「常驻 / 按需」模式，点击行在右侧详情面板预览渲染后的 `SKILL.md` 与锁定的 commit SHA。
-  - `发现黄页` 支持按主题标签浏览精选推荐与 `skills.sh` 搜索；同一 GitHub `owner/repo` 下的多个技能自动折叠为单张仓库卡片（`选择技能 (N)…`），点击后批量勾选并审阅安全扫描结果。
+  - `已添加与分配` 采用全宽二维矩阵按已装 AI 编程工具勾选启用状态与「常驻 / 按需」模式，内置「本机全局技能」扫描（聚合多工具目录、清理失效符号链接与无效本机空目录、一键挪入共管或仅复制，见 [`crates/zenpie-agent/src/skills_external.rs`](../../crates/zenpie-agent/src/skills_external.rs)），点击行在右侧详情面板预览渲染后的 `SKILL.md` 与锁定的 commit SHA。
+  - `发现黄页`（[`crates/zenpie-desktop/src/ui/matrix/skills_directory.rs`](../../crates/zenpie-desktop/src/ui/matrix/skills_directory.rs)）合并本地精选目录浏览、关键词检索与 `owner/repo` / GitHub 仓库地址直查，同一仓库下的多技能折叠为单张仓库卡片（`选择技能 (N)…`），批量勾选并审阅安全扫描结果后入库；可管理的远程服务器技能同步通过 `/api/v1/skills*` 直管。
 - **零自动执行与手改优先**：ZenPie 永不自动运行技能包内的 `scripts/`；同步落盘检测到外部手改导致 SHA-256 漂移时立即暂停交由用户决定保留或覆盖；解绑或卸载仅清理由锁文件登记的受管项，不误删用户手写同名技能。
 
 | 已落地能力 | 源码与测试真源 |

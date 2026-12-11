@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use super::plugin_sync::{push_plugins_local, run_safe_plugin_updates};
 use super::views::{
-    live_agent_rows, manual_ota_check_feedback, ota_snapshot, push_runtime_views, snapshot,
+    live_agent_rows, manual_ota_check_feedback, ota_snapshot, policy_to_dto, push_runtime_views,
+    remote_agent_rows, rules_snapshot_from_dto, snapshot,
 };
 use super::worker::{OtaBgEvent, WorkspaceRuntime};
 use super::{Command, IssuedKeyBanner, Update, ZedCredentialUpdate};
@@ -449,42 +450,75 @@ pub(super) async fn dispatch_ops_command(
             }
         },
         Command::SaveGlobalRules { content } => {
-            if reject_if_remote_for_local_files(rt, tx) {
-                return CommandFlow::Continue;
-            }
-            match crate::agent_sync::save_global_rules(&rt.config_dir, &content) {
-                Ok(snap) => {
-                    let _ = tx.send(Update::GlobalRules(snap));
-                    let _ = tx.send(Update::Agents(live_agent_rows(
-                        &rt.host,
-                        &rt.config_dir,
-                        &rt.data_dir,
-                    )));
-                    if let Ok(st) = rt.admin.sync_status().await {
-                        let _ = tx.send(Update::Sync(st));
+            if rt.active_workspace.is_local() {
+                match crate::agent_sync::save_global_rules(&rt.config_dir, &content) {
+                    Ok(snap) => {
+                        let _ = tx.send(Update::GlobalRules(snap));
+                        let _ = tx.send(Update::Agents(live_agent_rows(
+                            &rt.host,
+                            &rt.config_dir,
+                            &rt.data_dir,
+                        )));
+                        if let Ok(st) = rt.admin.sync_status().await {
+                            let _ = tx.send(Update::Sync(st));
+                        }
+                        let _ = tx.send(Update::Notice("全局指令规则（AGENTS.md）已保存".into()));
                     }
-                    let _ = tx.send(Update::Notice("全局指令规则（AGENTS.md）已保存".into()));
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e));
+                    }
                 }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e));
+            } else {
+                match rt.admin.put_agent_rules(&content).await {
+                    Ok(dto) => {
+                        let _ = tx.send(Update::GlobalRules(rules_snapshot_from_dto(dto)));
+                        let _ = tx.send(Update::Agents(
+                            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
+                        ));
+                        let _ = tx.send(Update::Notice(
+                            "远程服务器全局指令规则（AGENTS.md）已保存".into(),
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("保存远程全局规则失败：{e}")));
+                    }
                 }
             }
         }
         Command::SaveAgentSyncPolicy { plugin_id, policy } => {
-            if reject_if_remote_for_local_files(rt, tx) {
-                return CommandFlow::Continue;
-            }
-            match crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy) {
-                Ok(_) => {
-                    let _ = tx.send(Update::Agents(live_agent_rows(
-                        &rt.host,
-                        &rt.config_dir,
-                        &rt.data_dir,
-                    )));
-                    let _ = tx.send(Update::Notice(format!("已保存 {plugin_id} 同步方式与范围")));
+            if rt.active_workspace.is_local() {
+                match crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy)
+                {
+                    Ok(_) => {
+                        let _ = tx.send(Update::Agents(live_agent_rows(
+                            &rt.host,
+                            &rt.config_dir,
+                            &rt.data_dir,
+                        )));
+                        let _ =
+                            tx.send(Update::Notice(format!("已保存 {plugin_id} 同步方式与范围")));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e));
+                    }
                 }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e));
+            } else {
+                let mut policies_dto = rt.admin.agent_policies().await.unwrap_or_default();
+                policies_dto
+                    .policies
+                    .insert(plugin_id.clone(), policy_to_dto(&policy));
+                match rt.admin.put_agent_policies(&policies_dto).await {
+                    Ok(_) => {
+                        let _ = tx.send(Update::Agents(
+                            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
+                        ));
+                        let _ = tx.send(Update::Notice(format!(
+                            "已保存远程服务器 {plugin_id} 同步策略"
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("保存远程同步策略失败：{e}")));
+                    }
                 }
             }
         }

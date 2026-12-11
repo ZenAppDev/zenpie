@@ -107,6 +107,14 @@ fn quota_helpers_hide_unsupported_and_unconfigured_and_format_windows() {
 
     let target_ts = parse_iso8601_unix_secs("2026-12-09T12:00:00Z").expect("iso8601");
     assert_eq!(
+        parse_iso8601_unix_secs("2026-12-09T20:00:00+08:00"),
+        Some(target_ts)
+    );
+    assert_eq!(
+        parse_iso8601_unix_secs("2026-12-09T07:00:00-05:00"),
+        Some(target_ts)
+    );
+    assert_eq!(
         format_quota_reset_countdown(&snap.windows[0], target_ts - 8_100).as_deref(),
         Some("2 小时 15 分钟后重置 · 剩余 2 次重置")
     );
@@ -370,7 +378,10 @@ fn jsonl_and_plain_tracing_log_parser_filters_by_level_and_search() {
 
     let all = parse_and_filter_log_tail(&sample, 0, "");
     assert_eq!(all.len(), 7);
-    assert_eq!(all[0].ts_hms.as_deref(), Some("22:13:20"));
+    assert_eq!(
+        all[0].ts_hms,
+        super::log_parser::format_log_ts_hms(1_700_000_000)
+    );
     assert_eq!(all[0].level, ParsedLogLevel::Info);
     assert_eq!(
         all[0].source.as_deref(),
@@ -384,12 +395,18 @@ fn jsonl_and_plain_tracing_log_parser_filters_by_level_and_search() {
     assert_eq!(all[2].level, ParsedLogLevel::Error);
     assert_eq!(all[2].source.as_deref(), Some("gateway"));
 
-    assert_eq!(all[3].ts_hms.as_deref(), Some("14:28:12"));
+    let expected_z = super::log_parser::format_log_ts_hms(
+        parse_iso8601_unix_secs("2026-12-10T14:28:12.345678Z").expect("z"),
+    );
+    assert_eq!(all[3].ts_hms, expected_z);
     assert_eq!(all[3].level, ParsedLogLevel::Info);
     assert_eq!(all[3].source.as_deref(), Some("zenpie_desktop::session"));
     assert_eq!(all[3].message, "connected to local gateway");
 
-    assert_eq!(all[4].ts_hms.as_deref(), Some("14:29:05"));
+    let expected_plain = super::log_parser::format_log_ts_hms(
+        parse_iso8601_unix_secs("2026-12-10 14:29:05").expect("plain"),
+    );
+    assert_eq!(all[4].ts_hms, expected_plain);
     assert_eq!(all[4].level, ParsedLogLevel::Error);
     assert_eq!(all[5].level, ParsedLogLevel::Error);
 

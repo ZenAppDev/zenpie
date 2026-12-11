@@ -6,9 +6,11 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{NetworkTestRequest, SyncGatewaySnapshot, WebSearchMode};
 
 use super::commands::CommandFlow;
+use super::remote::probe_all_managed_servers;
 use super::views::{
-    live_agent_rows, load_workspace_log_files, open_directory_in_explorer, push_global_rules,
-    push_runtime_views, snapshot, spawn_external_skills_scan,
+    live_agent_rows, load_managed_nodes, load_workspace_log_files, open_directory_in_explorer,
+    push_global_rules, push_remote_global_rules, push_runtime_views, remote_agent_rows, snapshot,
+    spawn_external_skills_scan,
 };
 use super::worker::WorkspaceRuntime;
 use super::{Command, Update};
@@ -47,13 +49,27 @@ pub(super) async fn dispatch_sync_and_io_command(
                     format!("预览：远程仓库有 {} 项待拉取变更", res.remote_ahead.len())
                 };
                 let _ = tx.send(Update::Notice(msg));
-                if res.applied && rt.active_workspace.is_local() {
-                    push_global_rules(&rt.config_dir, tx);
-                    let _ = tx.send(Update::Agents(live_agent_rows(
-                        &rt.host,
-                        &rt.config_dir,
-                        &rt.data_dir,
-                    )));
+                if res.applied {
+                    rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
+                    rt.refresh_local_peers().await;
+                    rt.remote_health = probe_all_managed_servers(&rt.managed_nodes).await;
+                    rt.emit_workspace_state(tx);
+                    if rt.active_workspace.is_local() {
+                        push_global_rules(&rt.config_dir, tx);
+                        let _ = tx.send(Update::Agents(live_agent_rows(
+                            &rt.host,
+                            &rt.config_dir,
+                            &rt.data_dir,
+                        )));
+                    } else {
+                        push_remote_global_rules(&rt.admin, tx).await;
+                        let _ = tx.send(Update::Agents(
+                            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
+                        ));
+                    }
+                    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                        let _ = tx.send(s);
+                    }
                 }
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
             }
@@ -126,8 +142,22 @@ pub(super) async fn dispatch_sync_and_io_command(
                             res.applied_files.len(),
                             res.imported_secrets
                         );
+                        rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
+                        rt.refresh_local_peers().await;
+                        rt.remote_health = probe_all_managed_servers(&rt.managed_nodes).await;
+                        rt.emit_workspace_state(tx);
                         if rt.active_workspace.is_local() {
                             push_global_rules(&rt.config_dir, tx);
+                            let _ = tx.send(Update::Agents(live_agent_rows(
+                                &rt.host,
+                                &rt.config_dir,
+                                &rt.data_dir,
+                            )));
+                        } else {
+                            push_remote_global_rules(&rt.admin, tx).await;
+                            let _ = tx.send(Update::Agents(
+                                remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
+                            ));
                         }
                         if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
                         {
@@ -533,6 +563,31 @@ pub(super) async fn dispatch_sync_and_io_command(
                     }
                     Err(e) => {
                         let _ = tx.send(Update::Error(format!("清理失效链接失败：{e}")));
+                    }
+                }
+            }
+        }
+        Command::RemoveInvalidLocalSkill(path) => {
+            if !rt.active_workspace.is_local() {
+                let _ = tx.send(Update::Error("删除无效目录仅适用于本机工作区".into()));
+            } else {
+                let host = std::sync::Arc::clone(&rt.host);
+                let target = path.clone();
+                let res =
+                    tokio::task::spawn_blocking(move || host.remove_invalid_local_skill(&target))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()));
+                match res {
+                    Ok(()) => {
+                        spawn_external_skills_scan(&rt.host, tx);
+                        let _ = tx.send(Update::Notice(format!(
+                            "已删除无效技能目录：{}",
+                            path.display()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("删除无效目录失败：{e}")));
                     }
                 }
             }

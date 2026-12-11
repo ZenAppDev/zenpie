@@ -78,6 +78,7 @@ pub(crate) struct SearchSourceDraft {
     pub(crate) base_url: String,
     pub(crate) pool: Option<String>,
     pub(crate) enabled: bool,
+    pub(crate) mix: Option<bool>,
 }
 
 impl SearchSourceDraft {
@@ -296,12 +297,15 @@ pub(crate) fn validate_and_build_search_source(
         Some(id.clone())
     };
 
+    let mix = edit_index.and_then(|i| existing.get(i)).and_then(|s| s.mix);
+
     Ok(SearchSourceDraft {
         id,
         kind,
         base_url,
         pool,
         enabled,
+        mix,
     })
 }
 
@@ -367,12 +371,14 @@ pub(crate) fn search_sources_from_settings(settings: &Value) -> Vec<SearchSource
                         _ => Some(id.clone()),
                     };
                     let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    let mix = obj.get("mix").and_then(Value::as_bool);
                     Some(SearchSourceDraft {
                         id,
                         kind,
                         base_url,
                         pool,
                         enabled,
+                        mix,
                     })
                 })
                 .collect()
@@ -410,6 +416,9 @@ pub(crate) fn apply_search_sources_to_settings(
             }
             if !src.enabled {
                 obj.insert("enabled".into(), json!(false));
+            }
+            if let Some(mix) = src.mix {
+                obj.insert("mix".into(), json!(mix));
             }
             Value::Object(obj)
         })

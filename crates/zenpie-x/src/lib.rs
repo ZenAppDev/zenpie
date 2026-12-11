@@ -11,6 +11,7 @@
 //! - [`logging`]：按日轮转持久化诊断日志与设置页日志列表/尾部读取；
 //! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）；
 //! - [`proxy`]：统一单机代理配置（`config/network.toml`）、跨平台系统代理探测与连通性测试；
+//! - [`single_flight`]：基于 `tokio::sync::watch` 的同键并发请求去重器；
 //! - [`tls`]：纯 Rust `rustls-graviola` 客户端 TLS 配置原语。
 
 #![forbid(unsafe_code)]
@@ -20,12 +21,16 @@ pub mod autostart;
 pub mod crypto;
 pub mod dirs;
 pub mod ipc;
+pub mod local_time;
 pub mod logging;
 pub mod ota;
 pub mod process;
 pub mod proxy;
+pub mod single_flight;
 pub mod sync;
 pub mod tls;
+
+pub use single_flight::SingleFlight;
 
 use std::fs::{self, File};
 use std::io::{self, Write};

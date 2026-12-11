@@ -238,7 +238,14 @@ struct StoredNode {
     admin_key_storage: Option<AdminKeyStorage>,
 }
 
-/// 桌面端远程服务器列表存储（`<data-dir>/desktop-nodes.json` + 系统安全存储）。
+const DESKTOP_NODES_FILE: &str = "desktop-nodes.json";
+const DESKTOP_NODE_KEYS_FILE: &str = "desktop-nodes.keys.json";
+
+fn node_key_context(node_id: &str) -> String {
+    format!("desktop_nodes/{node_id}/admin_key")
+}
+
+/// 桌面端远程服务器列表存储（`<data-dir>/desktop-nodes.json` + 系统安全存储 + `desktop-nodes.keys.json` 加密备份）。
 #[derive(Debug, Clone)]
 pub struct DesktopNodeStore {
     path: PathBuf,
@@ -254,7 +261,7 @@ impl DesktopNodeStore {
     /// 指定管理密钥存储后端。
     pub fn with_backend(data_dir: impl AsRef<Path>, secrets: Arc<dyn SecretBackend>) -> Self {
         Self {
-            path: data_dir.as_ref().join("desktop-nodes.json"),
+            path: data_dir.as_ref().join(DESKTOP_NODES_FILE),
             secrets,
         }
     }
@@ -262,6 +269,21 @@ impl DesktopNodeStore {
     /// 返回清单文件路径。
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 返回加密密钥备份文件路径（`<data-dir>/desktop-nodes.keys.json`）。
+    pub fn keys_path(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(DESKTOP_NODE_KEYS_FILE)
+    }
+
+    fn master_key_path(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("master.key")
     }
 
     fn load_stored(&self) -> Result<Vec<StoredNode>, FederationError> {
@@ -272,19 +294,104 @@ impl DesktopNodeStore {
         Ok(serde_json::from_slice(&raw)?)
     }
 
-    /// 读取远程服务器列表；文件尚不存在时返回空列表。
+    fn load_encrypted_keys(&self) -> std::collections::BTreeMap<String, String> {
+        let kp = self.keys_path();
+        if !kp.is_file() {
+            return std::collections::BTreeMap::new();
+        }
+        std::fs::read(&kp)
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_encrypted_keys(
+        &self,
+        keys: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), FederationError> {
+        let kp = self.keys_path();
+        if keys.is_empty() && !kp.exists() {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec_pretty(keys)?;
+        zenpie_x::atomic_write_restricted(&kp, &bytes)?;
+        Ok(())
+    }
+
+    /// 读取远程服务器列表；优先读系统安全存储并同步补齐加密备份，缺失时从 `desktop-nodes.keys.json` 解密恢复并回填。
     pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
-        Ok(self
-            .load_stored()?
+        let stored = self.load_stored()?;
+        let mut enc_keys = self.load_encrypted_keys();
+        let mut enc_dirty = false;
+        let mut master_key =
+            zenpie_x::crypto::load_master_key_bytes_if_present(&self.master_key_path())
+                .ok()
+                .flatten();
+
+        let records = stored
             .into_iter()
             .map(|n| {
                 let mut r = n.record;
-                if n.admin_key_storage == Some(AdminKeyStorage::System) {
-                    r.admin_key = self.secrets.get(&r.id).ok().flatten();
+                if let Some(plain) = r.admin_key.clone() {
+                    if !enc_keys.contains_key(&r.id) {
+                        if master_key.is_none() {
+                            master_key = zenpie_x::crypto::load_or_create_master_key_bytes(
+                                &self.master_key_path(),
+                            )
+                            .ok();
+                        }
+                        if let Some(mk) = master_key
+                            && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
+                                &mk,
+                                &node_key_context(&r.id),
+                                plain.as_bytes(),
+                            )
+                        {
+                            enc_keys.insert(r.id.clone(), sealed);
+                            enc_dirty = true;
+                        }
+                    }
+                    return r;
+                }
+                if matches!(n.admin_key_storage, Some(AdminKeyStorage::System) | None) {
+                    if let Some(secret) = self.secrets.get(&r.id).ok().flatten() {
+                        if !enc_keys.contains_key(&r.id) {
+                            if master_key.is_none() {
+                                master_key = zenpie_x::crypto::load_or_create_master_key_bytes(
+                                    &self.master_key_path(),
+                                )
+                                .ok();
+                            }
+                            if let Some(mk) = master_key
+                                && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
+                                    &mk,
+                                    &node_key_context(&r.id),
+                                    secret.as_bytes(),
+                                )
+                            {
+                                enc_keys.insert(r.id.clone(), sealed);
+                                enc_dirty = true;
+                            }
+                        }
+                        r.admin_key = Some(secret);
+                    } else if let Some(sealed) = enc_keys.get(&r.id)
+                        && let Some(mk) = master_key
+                        && let Ok(plain_bytes) =
+                            zenpie_x::crypto::open_enc_v1(&mk, &node_key_context(&r.id), sealed)
+                        && let Ok(plain) = String::from_utf8(plain_bytes)
+                    {
+                        let _ = self.secrets.set(&r.id, &plain);
+                        r.admin_key = Some(plain);
+                    }
                 }
                 r
             })
-            .collect())
+            .collect();
+
+        if enc_dirty {
+            let _ = self.save_encrypted_keys(&enc_keys);
+        }
+        Ok(records)
     }
 
     /// 每台服务器管理密钥的实际存放位置。
@@ -303,12 +410,22 @@ impl DesktopNodeStore {
             .collect())
     }
 
-    /// 原子保存远程服务器列表，并收紧文件权限为仅当前用户可读写（`0600`）。
+    /// 原子保存远程服务器列表与加密密钥备份，并收紧文件权限为仅当前用户可读写（`0600`）。
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let previous = self.load_stored().unwrap_or_default();
+        let has_any_secret = records.iter().any(|r| r.admin_key.is_some());
+        let master_key = if has_any_secret {
+            Some(
+                zenpie_x::crypto::load_or_create_master_key_bytes(&self.master_key_path())
+                    .map_err(|e| FederationError::Io(std::io::Error::other(e.to_string())))?,
+            )
+        } else {
+            None
+        };
+        let mut enc_keys = std::collections::BTreeMap::new();
         let stored: Vec<StoredNode> = records
             .iter()
             .map(|r| {
@@ -318,13 +435,24 @@ impl DesktopNodeStore {
                         let _ = self.secrets.delete(&record.id);
                         None
                     }
-                    Some(secret) => match self.secrets.set(&record.id, secret) {
-                        Ok(()) => {
-                            record.admin_key = None;
-                            Some(AdminKeyStorage::System)
+                    Some(secret) => {
+                        if let Some(mk) = master_key
+                            && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
+                                &mk,
+                                &node_key_context(&record.id),
+                                secret.as_bytes(),
+                            )
+                        {
+                            enc_keys.insert(record.id.clone(), sealed);
                         }
-                        Err(_) => Some(AdminKeyStorage::File),
-                    },
+                        match self.secrets.set(&record.id, secret) {
+                            Ok(()) => {
+                                record.admin_key = None;
+                                Some(AdminKeyStorage::System)
+                            }
+                            Err(_) => Some(AdminKeyStorage::File),
+                        }
+                    }
                 };
                 StoredNode {
                     record,
@@ -335,6 +463,7 @@ impl DesktopNodeStore {
         let bytes = serde_json::to_vec_pretty(&stored)?;
         zenpie_x::atomic_write(&self.path, &bytes)?;
         zenpie_x::dirs::restrict_file(&self.path)?;
+        self.save_encrypted_keys(&enc_keys)?;
         for old in previous {
             if old.admin_key_storage == Some(AdminKeyStorage::System)
                 && !records.iter().any(|r| r.id == old.record.id)

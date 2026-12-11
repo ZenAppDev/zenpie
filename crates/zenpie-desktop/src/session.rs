@@ -225,6 +225,9 @@ pub(crate) enum Command {
     },
     SaveMatrix(MatrixRow),
     SaveMatrixBatch(Vec<MatrixRow>),
+    DeleteRemoteSkill {
+        id: String,
+    },
     RefreshProviderQuotas,
     SyncPlugins {
         force: bool,
@@ -418,6 +421,7 @@ pub(crate) enum Command {
     ScanExternalSkills,
     AdoptExternalSkill(AdoptExternalSkillRequest),
     RemoveBrokenExternalLink(PathBuf),
+    RemoveInvalidLocalSkill(PathBuf),
     #[cfg(target_os = "windows")]
     RecreateWindowsShortcuts,
     CloseForTray,
@@ -468,6 +472,11 @@ pub(crate) enum Update {
         describe: Option<PluginUiDescribe>,
         status_view: Option<StatusView>,
         error: Option<String>,
+    },
+    PluginActionResult {
+        plugin_id: String,
+        action_id: String,
+        result: serde_json::Value,
     },
     InstallInfo(InstallInfo),
     Peers(Vec<PeerInfo>),

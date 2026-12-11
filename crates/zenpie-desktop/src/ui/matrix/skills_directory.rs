@@ -1,7 +1,7 @@
 //! 页内可浏览技能库「发现黄页」主视图（`ui/matrix/skills_directory.rs`）。
 //!
-//! - **打开即有内容（零空白屏）**：挂载时立即触发空查询 `skills-search`，秒出官方精选分类技能推荐；
-//! - 支持 6 个主题分类胶囊（`全部 | Rust 与系统 | 前端与界面 | 代码审查 | 测试自动化 | 文档写作`）、`skills.sh` 关键词搜索与 `GitHub 仓库发现`；
+//! - **打开即有内容（零空白屏）**：默认预置精选推荐技能并在挂载时后台同步 `skills.sh`；
+//! - **单一发现入口**：一个输入框同时支持筛选精选/`skills.sh` 与直接输入 `owner/repo` / GitHub 仓库地址拉取；
 //! - **多技能同仓库自动聚合**：同一 `owner/repo` 下的多项技能折叠为一张 **仓库卡片（`选择技能 (N)…`）**；多选清单与静态安全检查弹窗位于 `ui/matrix/skills_repo_sheet.rs`。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,25 +21,26 @@ use super::{MatrixWorkbenchView, WorkbenchProps};
 use crate::hub::{Request, Response};
 use crate::matrix::Capability;
 use crate::matrix::catalog::{
-    SkillCatalogEntry, SkillDirectoryCard, SkillTopic, enrich_skill_hit, filter_and_group_skills,
+    SkillCatalogEntry, SkillDirectoryCard, SkillTopic, default_curated_skill_hits,
+    enrich_skill_hit, filter_and_group_skills,
 };
+use crate::matrix::paste::{RecognizedPaste, recognize_paste_input};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::components::{
-    c, empty_state_card, info_pill, scroll_column, shadow_card_hover, shadow_thumb, status_pill,
-    subtle_pill, text, weight,
+    c, empty_state_card, info_pill, scroll_column, shadow_card_hover, status_pill, subtle_pill,
+    text,
 };
 use crate::ui::hub_drawer::format_synced_ago;
-use crate::ui::motion::{
-    ModalSheetSpec, mount_gated_skeleton_cards, presence_modal_sheet, state_layer_hover,
-};
+use crate::ui::motion::mount_gated_skeleton_cards;
+use crate::ui::motion::{ModalSheetSpec, presence_modal_sheet};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum SkillsDiscoverChannel {
-    #[default]
-    CatalogSearch,
-    GitHubRepo,
+fn parse_github_repo_query(raw: &str) -> Option<(String, Option<String>)> {
+    match recognize_paste_input(raw, Capability::Skills) {
+        Ok(RecognizedPaste::SkillRepository { repository, skill }) => Some((repository, skill)),
+        _ => None,
+    }
 }
 
 pub(super) struct RepoSelectionModalState {
@@ -59,10 +60,7 @@ pub(super) struct RepoSelectionModalState {
 pub(super) struct SkillsDirectoryView {
     pub(super) props: WorkbenchProps,
     workbench: WeakEntity<MatrixWorkbenchView>,
-    channel: SkillsDiscoverChannel,
-    topic: SkillTopic,
     search_input: Entity<InputState>,
-    repo_input: Entity<InputState>,
     raw_hits: Vec<skills::SearchHit>,
     fetched_at: Option<u64>,
     offline: bool,
@@ -83,28 +81,33 @@ impl SkillsDirectoryView {
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(
-                "筛选精选技能，或输入关键词搜索 skills.sh（如 rust、react、playwright）…",
-            )
-        });
-        let repo_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("输入 GitHub 仓库地址（如 anthropics/skills 或 obra/superpowers）")
+                .placeholder("搜索精选或 skills.sh，也可直接输入 owner/repo 或 GitHub 地址拉取…")
         });
 
         let sub = cx.subscribe_in(
             &search_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change)
-                    && this.channel == SkillsDiscoverChannel::CatalogSearch
-                {
-                    let q = state.read(cx).value().trim().to_string();
-                    if q.is_empty() || q.chars().count() >= 2 {
-                        this.trigger_search(false, Duration::from_millis(220), window, cx);
-                    } else {
-                        cx.notify();
+                let q = state.read(cx).value().trim().to_string();
+                match event {
+                    InputEvent::Change => {
+                        if parse_github_repo_query(&q).is_some() {
+                            cx.notify();
+                        } else if q.is_empty() || q.chars().count() >= 2 {
+                            this.trigger_search(false, Duration::from_millis(220), window, cx);
+                        } else {
+                            cx.notify();
+                        }
                     }
+                    InputEvent::PressEnter { .. } => {
+                        if parse_github_repo_query(&q).is_some() {
+                            this.discover_repo_from_input(window, cx);
+                        } else {
+                            this.trigger_search(false, Duration::ZERO, window, cx);
+                        }
+                    }
+                    _ => {}
                 }
             },
         );
@@ -112,11 +115,8 @@ impl SkillsDirectoryView {
         let mut view = Self {
             props,
             workbench,
-            channel: SkillsDiscoverChannel::CatalogSearch,
-            topic: SkillTopic::All,
             search_input,
-            repo_input,
-            raw_hits: Vec::new(),
+            raw_hits: default_curated_skill_hits(),
             fetched_at: None,
             offline: false,
             loading: false,
@@ -154,6 +154,7 @@ impl SkillsDirectoryView {
         cx: &mut Context<Self>,
     ) {
         let query = self.search_input.read(cx).value().trim().to_string();
+        let query_is_empty = query.is_empty();
         self.loading = true;
         self.error = None;
         let tx = self.props.tx.clone();
@@ -174,15 +175,28 @@ impl SkillsDirectoryView {
                         view.loading = !done;
                         match res {
                             Ok(Response::SkillsPage(Some(page))) => {
-                                view.raw_hits = page.data;
+                                view.raw_hits = if query_is_empty && page.data.is_empty() {
+                                    default_curated_skill_hits()
+                                } else {
+                                    page.data
+                                };
                                 view.fetched_at = (page.fetched_at > 0).then_some(page.fetched_at);
                                 view.offline = page.offline;
                             }
                             Ok(Response::SkillsPage(None)) if done => {
-                                view.raw_hits.clear();
+                                if query_is_empty {
+                                    view.raw_hits = default_curated_skill_hits();
+                                } else {
+                                    view.raw_hits.clear();
+                                }
                             }
                             Ok(_) => {}
-                            Err(err) => view.error = Some(err),
+                            Err(err) => {
+                                if query_is_empty && view.raw_hits.is_empty() {
+                                    view.raw_hits = default_curated_skill_hits();
+                                }
+                                view.error = Some(err);
+                            }
                         }
                         cx.notify();
                     });
@@ -262,20 +276,21 @@ impl SkillsDirectoryView {
         self.discover_into_modal(repository.to_string(), None, window, cx);
     }
 
-    fn discover_arbitrary_repo(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let repo = self.repo_input.read(cx).value().trim().to_string();
-        if repo.is_empty() {
+    fn discover_repo_from_input(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let raw = self.search_input.read(cx).value().trim().to_string();
+        let Some((repo, skill_hint)) = parse_github_repo_query(&raw) else {
             self.error = Some("请输入 GitHub 仓库地址（如 anthropics/skills）".into());
             cx.notify();
             return;
-        }
+        };
+        self.error = None;
         self.modal = Some(RepoSelectionModalState {
             repository: repo.clone(),
             items: Vec::new(),
             checked: BTreeSet::new(),
             repo_discovered: None,
             reviews: BTreeMap::new(),
-            previewing_id: None,
+            previewing_id: skill_hint.clone(),
             active_file: "SKILL.md".into(),
             selected_agents: BTreeSet::new(),
             busy: true,
@@ -283,7 +298,7 @@ impl SkillsDirectoryView {
             error: None,
         });
         self.modal_open = true;
-        self.discover_into_modal(repo, None, window, cx);
+        self.discover_into_modal(repo, skill_hint, window, cx);
     }
 
     fn render_skill_or_repo_card(
@@ -494,151 +509,47 @@ impl SkillsDirectoryView {
 impl Render for SkillsDirectoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.props.palette;
-        let thumb = shadow_thumb(&p);
+        let query_val = self.search_input.read(cx).value().trim().to_string();
+        let repo_match = parse_github_repo_query(&query_val);
+        let sync_note = self.fetched_at.map(|_| {
+            let ago = format_synced_ago(self.fetched_at);
+            if self.offline {
+                format!("离线缓存 · {ago}")
+            } else {
+                ago
+            }
+        });
 
-        let channel_switch = div()
+        let input_row = div()
             .flex()
-            .p(px(size::TRACK_PADDING))
-            .gap(px(2.))
-            .rounded(px(size::COMPACT_TRACK_RADIUS))
-            .bg(c(p.segment_track))
-            .children(
-                [
-                    ("精选推荐与 skills.sh", SkillsDiscoverChannel::CatalogSearch),
-                    ("GitHub 仓库发现", SkillsDiscoverChannel::GitHubRepo),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (lbl, ch))| {
-                    let active = self.channel == ch;
-                    let shadows = thumb.clone();
-                    div()
-                        .id(SharedString::from(format!("skills-dir-ch-{idx}")))
-                        .h(px(26.))
-                        .px(px(11.))
-                        .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                        .cursor_pointer()
-                        .when(active, move |d| d.bg(c(p.segment_thumb)).shadow(shadows))
-                        .flex()
-                        .items_center()
-                        .child(
-                            text(
-                                type_scale::SUB,
-                                if active {
-                                    p.text_primary
-                                } else {
-                                    p.text_secondary
-                                },
-                                lbl,
-                            )
-                            .font_weight(weight(if active {
-                                600
-                            } else {
-                                500
-                            })),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.channel = ch;
-                            if ch == SkillsDiscoverChannel::CatalogSearch
-                                && this.raw_hits.is_empty()
-                            {
-                                this.trigger_search(false, Duration::ZERO, window, cx);
-                            }
-                            cx.notify();
-                        }))
-                }),
-            );
-
-        let mut topic_chips = div().flex().flex_wrap().items_center().gap(px(6.));
-        for tp in SkillTopic::ALL {
-            let active = self.topic == tp;
-            let hover_bg = state_layer_hover(&p, active);
-            topic_chips = topic_chips.child(
-                div()
-                    .id(SharedString::from(format!("skills-topic-{}", tp.code())))
-                    .debug_selector({
-                        let code = tp.code();
-                        move || format!("skills-topic-{code}")
-                    })
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded(px(size::COMPACT_TRACK_RADIUS))
-                    .cursor_pointer()
-                    .bg(if active {
-                        c(p.primary_container)
-                    } else {
-                        c(p.surface_container)
-                    })
-                    .hover(move |d| d.bg(hover_bg))
-                    .flex()
-                    .items_center()
-                    .child(
-                        text(
-                            type_scale::SUB,
-                            if active {
-                                p.on_primary_container
-                            } else {
-                                p.text_secondary
-                            },
-                            tp.label(),
-                        )
-                        .font_weight(weight(if active {
-                            600
-                        } else {
-                            500
-                        })),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.topic = tp;
-                        cx.notify();
-                    })),
-            );
-        }
-
-        let input_row = if self.channel == SkillsDiscoverChannel::GitHubRepo {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_1().child(Input::new(&self.repo_input)))
-                .child(
+            .items_center()
+            .gap(px(10.))
+            .child(div().flex_1().child(Input::new(&self.search_input)))
+            .when_some(sync_note, |d, note| {
+                d.child(text(type_scale::CAPTION, p.text_tertiary, note))
+            })
+            .when(repo_match.is_some(), |d| {
+                d.child(
                     Button::new("skills-gh-discover-btn")
                         .label("查找仓库技能")
                         .primary()
                         .compact()
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.discover_arbitrary_repo(window, cx);
+                            this.discover_repo_from_input(window, cx);
                         })),
                 )
-        } else {
-            let sync_note = self.fetched_at.map(|_| {
-                let ago = format_synced_ago(self.fetched_at);
-                if self.offline {
-                    format!("离线缓存 · {ago}")
-                } else {
-                    ago
-                }
-            });
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_1().child(Input::new(&self.search_input)))
-                .when_some(sync_note, |d, note| {
-                    d.child(text(type_scale::CAPTION, p.text_tertiary, note))
-                })
-                .child(
-                    Button::new("skills-dir-refresh")
-                        .label("刷新")
-                        .icon(IconName::RefreshCw)
-                        .outline()
-                        .compact()
-                        .disabled(self.loading)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.trigger_search(true, Duration::ZERO, window, cx);
-                        })),
-                )
-        };
+            })
+            .child(
+                Button::new("skills-dir-refresh")
+                    .label("刷新")
+                    .icon(IconName::RefreshCw)
+                    .outline()
+                    .compact()
+                    .disabled(self.loading)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.trigger_search(true, Duration::ZERO, window, cx);
+                    })),
+            );
 
         let header = div()
             .w_full()
@@ -648,20 +559,7 @@ impl Render for SkillsDirectoryView {
             .border_b_1()
             .border_color(c(p.hairline))
             .bg(c(p.surface_container_low))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(channel_switch),
-            )
-            .child(input_row)
-            .when(self.channel == SkillsDiscoverChannel::CatalogSearch, |d| {
-                d.child(topic_chips)
-            });
+            .child(input_row);
 
         let vp_w = f32::from(window.viewport_size().width);
         let sb_w = if sidebar_collapsed(vp_w) {
@@ -683,12 +581,14 @@ impl Render for SkillsDirectoryView {
             .iter()
             .map(|h| enrich_skill_hit(h, None, None, &installed))
             .collect();
-        let local_q = if self.search_input.read(cx).value().trim().chars().count() == 1 {
-            self.search_input.read(cx).value().trim().to_string()
+        let local_q = if repo_match.is_none()
+            && (query_val.chars().count() == 1 || (self.loading && !query_val.is_empty()))
+        {
+            query_val
         } else {
             String::new()
         };
-        let grouped_cards = filter_and_group_skills(&enriched, self.topic, &local_q);
+        let grouped_cards = filter_and_group_skills(&enriched, SkillTopic::All, &local_q);
 
         let mut content = scroll_column("skills-directory-scroll")
             .px(px(24.))
@@ -711,11 +611,16 @@ impl Render for SkillsDirectoryView {
                 &p,
                 IconName::BookOpen,
                 "未找到匹配的技能",
-                "可切换上方主题标签，或切至「GitHub 仓库发现」直接输入 owner/repo 拉取任意开源技能仓库。",
+                "可输入其他关键词搜索，或直接输入 owner/repo / GitHub 仓库地址点击「查找仓库技能」拉取。",
                 None,
             ));
         } else {
-            let mut grid = div().w_full().flex().flex_wrap().gap(px(size::GRID_GAP));
+            let mut grid = div()
+                .debug_selector(|| "skills-directory-grid".to_string())
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(size::GRID_GAP));
             for (idx, card) in grouped_cards.iter().enumerate() {
                 grid = grid.child(self.render_skill_or_repo_card(idx, card, card_w, cx));
             }

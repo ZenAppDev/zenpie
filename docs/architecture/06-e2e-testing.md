@@ -41,7 +41,7 @@
 
 ### 3.2 性能基准双轨规范（`< 5 ms` 编译与 `< 1 ms` 流式开销）
 
-为消除共享 CI 虚拟机调度抖动导致的墙钟假阳性，Wasm 性能验收采用双轨验证（基线实测见 [wasmi spike 实测报告](../knowledge/wasmi-spike-results.md) 与 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)）：
+为消除共享 CI 虚拟机调度抖动导致的墙钟假阳性，Wasm 性能验收采用双轨验证（基线：`LazyTranslation` 1.1 MB 模块加载约 2.6 ms、SSE 改写约 15 µs/事件，协议槽位设计见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)）：
 
 - **常驻结构不变量（[`tests/e2e/tests/inproc_wasm.rs`](../../tests/e2e/tests/inproc_wasm.rs)）**：断言 `BodyHandle` 直通转发千级 SSE 分片期间 Wasm 线性内存零增长、控制面跨边界调用次数为 $O(1)$，且并发请求下 `wasmi::Module::new` 仅编译 1 次。
 - **同机配对差分基准（[`tests/e2e/benches/wasm_proxy_perf.rs`](../../tests/e2e/benches/wasm_proxy_perf.rs)、[`tests/e2e/benches/protocol_sse_perf.rs`](../../tests/e2e/benches/protocol_sse_perf.rs)）**：交替采样本地直连 $T_{\text{direct}}$ 与经网关 Wasm 管线 $T_{\text{proxied}}$，验证 `Module::new` p95 `< 5 ms`、流式代理附加 $\Delta T$ p95 `< 1 ms`。

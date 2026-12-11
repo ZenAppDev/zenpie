@@ -588,37 +588,73 @@ impl ShellView {
                                 .flex_none()
                                 .flex()
                                 .items_center()
-                                .gap(px(14.))
-                                .when(!tok_text.is_empty(), |d| {
-                                    d.child(
-                                        text(type_scale::SUB, p.text_secondary, tok_text)
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .debug_selector(move || format!("ov-trace-tok-{idx}"))
+                                        .w(px(72.))
+                                        .flex_none()
+                                        .flex()
+                                        .justify_end()
+                                        .child(
+                                            text(
+                                                type_scale::SUB,
+                                                if tok_text.is_empty() {
+                                                    p.text_tertiary()
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                if tok_text.is_empty() {
+                                                    "—".to_string()
+                                                } else {
+                                                    tok_text
+                                                },
+                                            )
                                             .font_features(TABULAR_NUMS.clone())
                                             .whitespace_nowrap(),
-                                    )
-                                })
-                                .child(
-                                    text(
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        format!("{} ms", tr.total_ms),
-                                    )
-                                    .font_features(TABULAR_NUMS.clone())
-                                    .whitespace_nowrap(),
+                                        ),
                                 )
                                 .child(
-                                    text(
-                                        type_scale::SUB,
-                                        status_color(p, row_status),
-                                        tr.status.to_string(),
-                                    )
-                                    .font_weight(weight(500))
-                                    .font_features(TABULAR_NUMS.clone())
-                                    .whitespace_nowrap(),
+                                    div()
+                                        .debug_selector(move || format!("ov-trace-ms-{idx}"))
+                                        .w(px(68.))
+                                        .flex_none()
+                                        .flex()
+                                        .justify_end()
+                                        .child(
+                                            text(
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                format!("{} ms", tr.total_ms),
+                                            )
+                                            .font_features(TABULAR_NUMS.clone())
+                                            .whitespace_nowrap(),
+                                        ),
                                 )
                                 .child(
-                                    Icon::new(IconName::ChevronRight)
-                                        .size(px(14.))
-                                        .text_color(c(p.text_tertiary())),
+                                    div()
+                                        .debug_selector(move || format!("ov-trace-status-{idx}"))
+                                        .w(px(36.))
+                                        .flex_none()
+                                        .flex()
+                                        .justify_end()
+                                        .child(
+                                            text(
+                                                type_scale::SUB,
+                                                status_color(p, row_status),
+                                                tr.status.to_string(),
+                                            )
+                                            .font_weight(weight(500))
+                                            .font_features(TABULAR_NUMS.clone())
+                                            .whitespace_nowrap(),
+                                        ),
+                                )
+                                .child(
+                                    div().w(px(14.)).flex_none().flex().justify_end().child(
+                                        Icon::new(IconName::ChevronRight)
+                                            .size(px(14.))
+                                            .text_color(c(p.text_tertiary())),
+                                    ),
                                 ),
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

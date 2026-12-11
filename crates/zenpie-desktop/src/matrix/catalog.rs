@@ -3,7 +3,8 @@
 use zenpie_api::mcp_registry as mcp;
 
 pub use super::skills_catalog::{
-    SkillCatalogEntry, SkillDirectoryCard, SkillTopic, enrich_skill_hit, filter_and_group_skills,
+    SkillCatalogEntry, SkillDirectoryCard, SkillTopic, default_curated_skill_hits,
+    enrich_skill_hit, filter_and_group_skills,
 };
 
 /// MCP 在线目录来源筛选项。

@@ -22,8 +22,8 @@ pub use paths::{
     resolve_value_paths, sanitize_path, sanitize_value_paths, sha256_hex,
 };
 pub use plan::{
-    ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncManifest, SyncState,
-    ThreeWayPlan, compute_three_way,
+    ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncManifest,
+    SyncState, ThreeWayPlan, compute_three_way,
 };
 
 /// 跨设备同步统一错误。

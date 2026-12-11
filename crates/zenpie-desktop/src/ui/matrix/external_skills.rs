@@ -335,11 +335,33 @@ impl MatrixWorkbenchView {
                             }),
                     )
                 }
-                ExternalSkillStatus::InvalidSkill { .. } => div().flex_none().child(text(
-                    type_scale::CAPTION,
-                    p.text_tertiary,
-                    "不可直接纳管",
-                )),
+                ExternalSkillStatus::InvalidSkill { .. } => {
+                    if let Some(local_origin) = skill
+                        .origins
+                        .iter()
+                        .find(|o| o.agent_id.is_none() && o.source_label == "本机目录")
+                    {
+                        let tx_rm = props.tx.clone();
+                        let dir_path = local_origin.path.clone();
+                        div().flex_none().child(
+                            Button::new(SharedString::from(format!("ext-rm-invalid-{idx}")))
+                                .label("删除无效目录")
+                                .danger()
+                                .outline()
+                                .compact()
+                                .on_click(move |_, _, _| {
+                                    let _ = tx_rm
+                                        .send(Command::RemoveInvalidLocalSkill(dir_path.clone()));
+                                }),
+                        )
+                    } else {
+                        div().flex_none().child(text(
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            "不可直接纳管",
+                        ))
+                    }
+                }
             };
 
             list = list.child(

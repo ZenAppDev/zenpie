@@ -7,16 +7,35 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 const SKILLS_MANIFEST_PATH: &str = "local/skills-manifest.json";
+const AGENT_SYNC_POLICIES_PATH: &str = "local/agent-sync-policies.json";
+const DESKTOP_NODES_PATH: &str = "local/desktop-nodes.json";
 const LOCAL_SKILLS_PREFIX: &str = "local/skills/";
 const SKILL_MANAGED_MARKER: &str = ".zenpie-managed.json";
 const SKILLS_HUB_PLUGIN_ID: &str = "skills-hub";
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILLS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-use zenpie_x::atomic_write;
+const DESKTOP_PREFS_WHITELIST: &[&str] = &[
+    "theme",
+    "theme_preset",
+    "appearance_mode",
+    "accent",
+    "ui_font",
+    "mono_font",
+    "text_scale",
+    "close_to_tray",
+    "reduce_motion",
+    "hide_accounts",
+    "sidebar_collapsed",
+    "last_page",
+    "last_scope",
+    "preferred_scope",
+];
 use zenpie_x::sync::{
-    PathContext, SyncConfig, SyncError, SyncState, canonical_json_bytes, is_hard_excluded,
-    normalize_lf, resolve_value_paths, sanitize_value_paths, sha256_hex,
+    ConflictResolution, FileStatus, PathContext, SyncConfig, SyncError, SyncManifest, SyncState,
+    ThreeWayPlan, canonical_json_bytes, is_hard_excluded, normalize_lf, resolve_value_paths,
+    sanitize_value_paths, sha256_hex,
 };
+use zenpie_x::{atomic_write, atomic_write_restricted};
 
 use crate::gateway::Shared;
 
@@ -115,16 +134,42 @@ pub(super) fn export_local_files(
     // 本机技能清单（skills-lock.json + agent-settings.json 中的 skills-hub 片段）与自建技能文件树
     export_skills_files(s, path_ctx, &mut files)?;
 
-    // 跨设备桌面偏好（硬排除窗口坐标 { x, y, width, height }，13 规范 §3.2）
+    // 受管 Agent 同步策略（~/.zenpie/config/agent-sync-policies.json）
+    let policies_path = agent_sync_policies_path(s);
+    if policies_path.is_file() {
+        let raw = fs::read_to_string(&policies_path).map_err(|e| SyncError::Io(e.to_string()))?;
+        let val: Value = serde_json::from_str(&raw)
+            .map_err(|e| SyncError::Invalid(format!("agent-sync-policies.json 格式错误：{e}")))?;
+        let clean = sanitize_value_paths(&val, path_ctx)?;
+        files.insert(
+            AGENT_SYNC_POLICIES_PATH.into(),
+            canonical_json_bytes(&clean),
+        );
+    }
+
+    // 桌面端受管远程服务器列表（仅同步非敏感拓扑，严禁导出明文 admin_key）
+    if sync_cfg.sync_peers_template {
+        let nodes_path = desktop_nodes_disk_path(s);
+        if nodes_path.is_file() {
+            let raw = fs::read_to_string(&nodes_path).map_err(|e| SyncError::Io(e.to_string()))?;
+            let val: Value = serde_json::from_str(&raw)
+                .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
+            let sanitized_nodes = sanitize_desktop_nodes_value(&val)?;
+            let clean = sanitize_value_paths(&sanitized_nodes, path_ctx)?;
+            files.insert(DESKTOP_NODES_PATH.into(), canonical_json_bytes(&clean));
+        }
+    }
+
+    // 跨设备桌面偏好（硬排除窗口坐标 { x, y, width, height, maximized }，13 规范 §3.2）
     if sync_cfg.sync_desktop_prefs {
         let desktop_path = s.dirs.desktop_config_path();
         if let Ok(raw) = fs::read_to_string(&desktop_path)
             && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
         {
             let mut safe = serde_json::Map::new();
-            for key in ["theme", "sidebar_collapsed", "last_page", "preferred_scope"] {
-                if let Some(v) = map.get(key) {
-                    safe.insert(key.to_string(), v.clone());
+            for key in DESKTOP_PREFS_WHITELIST {
+                if let Some(v) = map.get(*key) {
+                    safe.insert((*key).to_string(), v.clone());
                 }
             }
             if !safe.is_empty() {
@@ -210,10 +255,32 @@ pub(super) fn import_local_files(
                 &mut pending_agents,
             )?;
             applied.push(rel.clone());
+        } else if rel == AGENT_SYNC_POLICIES_PATH {
+            let val: Value = serde_json::from_slice(bytes)
+                .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
+            let resolved = resolve_value_paths(&val, path_ctx)?;
+            atomic_write(
+                &agent_sync_policies_path(s),
+                &canonical_json_bytes(&resolved),
+            )
+            .map_err(|e| SyncError::Io(e.to_string()))?;
+            collect_policy_agents(&resolved, &mut pending_agents);
+            applied.push(rel.clone());
+        } else if rel == DESKTOP_NODES_PATH {
+            let val: Value = serde_json::from_slice(bytes)
+                .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
+            let sanitized_nodes = sanitize_desktop_nodes_value(&val)?;
+            let resolved = resolve_value_paths(&sanitized_nodes, path_ctx)?;
+            atomic_write_restricted(
+                &desktop_nodes_disk_path(s),
+                &canonical_json_bytes(&resolved),
+            )
+            .map_err(|e| SyncError::Io(e.to_string()))?;
+            applied.push(rel.clone());
         } else if rel == "local/desktop-prefs.json" {
             let val: Value = serde_json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
-            // 仅合并非坐标跨设备字段，保留本机窗口坐标不动
+            // 仅同步白名单内的非窗口字段，保留本机 window / window_bounds 等坐标原封不动
             let desktop_path = s.dirs.desktop_config_path();
             let mut current = fs::read_to_string(&desktop_path)
                 .ok()
@@ -221,9 +288,14 @@ pub(super) fn import_local_files(
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
             if let Some(src) = val.as_object() {
-                for key in ["theme", "sidebar_collapsed", "last_page", "preferred_scope"] {
-                    if let Some(v) = src.get(key) {
-                        current.insert(key.to_string(), v.clone());
+                for key in DESKTOP_PREFS_WHITELIST {
+                    match src.get(*key) {
+                        Some(v) => {
+                            current.insert((*key).to_string(), v.clone());
+                        }
+                        None => {
+                            current.remove(*key);
+                        }
                     }
                 }
             }
@@ -276,6 +348,45 @@ fn collect_profile_agents(profile: &Value, out: &mut BTreeSet<String>) {
         // 默认通知常见受管 Agent 待审阅 SyncPlan Diff
         for default_agent in ["claude", "codex"] {
             out.insert(default_agent.to_string());
+        }
+    }
+}
+
+fn desktop_nodes_disk_path(s: &Shared) -> PathBuf {
+    s.dirs.data.join("desktop-nodes.json")
+}
+
+fn sanitize_desktop_nodes_value(val: &Value) -> Result<Value, SyncError> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| SyncError::Invalid("desktop-nodes.json 必须是数组".into()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let mut obj = item
+            .as_object()
+            .cloned()
+            .ok_or_else(|| SyncError::Invalid("desktop-nodes.json 条目必须是对象".into()))?;
+        obj.remove("admin_key");
+        if obj.get("admin_key_storage").and_then(Value::as_str) == Some("file") {
+            obj.insert("admin_key_storage".into(), json!("system"));
+        }
+        out.push(Value::Object(obj));
+    }
+    Ok(Value::Array(out))
+}
+
+fn agent_sync_policies_path(s: &Shared) -> PathBuf {
+    s.dirs.config.join("agent-sync-policies.json")
+}
+
+fn collect_policy_agents(policies_doc: &Value, out: &mut BTreeSet<String>) {
+    if let Some(map) = policies_doc.get("policies").and_then(Value::as_object) {
+        for raw_id in map.keys() {
+            let trimmed = raw_id.trim();
+            let agent_id = trimmed.strip_prefix("agent-").unwrap_or(trimmed);
+            if !agent_id.is_empty() {
+                out.insert(agent_id.to_string());
+            }
         }
     }
 }
@@ -566,6 +677,8 @@ pub(super) fn has_local_domain_data(s: &Shared, sync_cfg: &SyncConfig) -> bool {
         || skills_local_dir(s).is_dir()
         || skills_lock_path(s).is_file()
         || has_skills_hub_settings(s)
+        || agent_sync_policies_path(s).is_file()
+        || (sync_cfg.sync_peers_template && desktop_nodes_disk_path(s).is_file())
         || (sync_cfg.sync_desktop_prefs && s.dirs.desktop_config_path().is_file())
         || (sync_cfg.sync_agents_md
             && (s.dirs.global_agents_md_path().is_file() || s.dirs.agents_md_dir().is_dir()))
@@ -578,13 +691,15 @@ pub(super) fn remote_has_enabled_local_domain(
     remote.keys().any(|k| {
         k.starts_with("local/profiles/")
             || k == SKILLS_MANIFEST_PATH
+            || k == AGENT_SYNC_POLICIES_PATH
+            || (sync_cfg.sync_peers_template && k == DESKTOP_NODES_PATH)
             || k.starts_with(LOCAL_SKILLS_PREFIX)
             || (sync_cfg.sync_desktop_prefs && k == "local/desktop-prefs.json")
             || (sync_cfg.sync_agents_md && k.starts_with("local/agents-md/"))
     })
 }
 
-fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
+pub(super) fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
     let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
         return false;
     };
@@ -599,11 +714,48 @@ fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
             .is_none_or(|a| a.is_empty())
     };
     match rel {
-        "gateway/router.json" => empty_obj("settings") && empty_arr("zone_profiles"),
+        "gateway/router.json" => {
+            empty_obj("settings")
+                && empty_arr("zone_profiles")
+                && v.get("router").is_none_or(|r| {
+                    r.is_null()
+                        || (r
+                            .get("routes")
+                            .and_then(Value::as_array)
+                            .is_none_or(|a| a.is_empty())
+                            && r.get("aliases")
+                                .and_then(Value::as_object)
+                                .is_none_or(|m| m.is_empty())
+                            && r.get("default_route").is_none_or(Value::is_null))
+                })
+        }
+        "gateway/policy.json" => {
+            v.get("model_policy").is_none_or(|mp| {
+                mp.is_null()
+                    || (mp
+                        .get("global_max_context_tokens")
+                        .is_none_or(Value::is_null)
+                        && mp
+                            .get("per_agent_max_context_tokens")
+                            .and_then(Value::as_object)
+                            .is_none_or(|m| m.is_empty())
+                        && mp
+                            .get("per_agent_reasoning_effort")
+                            .and_then(Value::as_object)
+                            .is_none_or(|m| m.is_empty()))
+            }) && v
+                .get("web_search_mode")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s == "auto")
+                && empty_obj("provider_web_search_modes")
+        }
         "gateway/mcp.json" => empty_obj("settings"),
         "gateway/pipeline.json" => empty_obj("settings"),
         "gateway/providers.json" => {
-            empty_obj("settings") && empty_obj("keypools") && empty_obj("granted_hosts")
+            empty_obj("settings")
+                && empty_obj("keypools")
+                && empty_obj("granted_hosts")
+                && empty_obj("model_visibility")
         }
         "gateway/plugins-desired.json" => {
             v.get("plugins")
@@ -612,11 +764,59 @@ fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
                     arr.iter()
                         .all(|p| !p.get("active").and_then(Value::as_bool).unwrap_or(false))
                 })
+                && empty_arr("agent_active")
         }
         "gateway/peers-template.json" => empty_arr("peers"),
+        SKILLS_MANIFEST_PATH => {
+            v.get("skills_lock").is_none_or(|lock| {
+                lock.is_null()
+                    || lock.as_object().is_some_and(|m| {
+                        m.is_empty()
+                            || m.get("skills")
+                                .and_then(Value::as_object)
+                                .is_some_and(|s| s.is_empty())
+                    })
+            }) && v.get("skills_hub").is_none_or(|hub| {
+                hub.is_null()
+                    || hub.as_object().is_some_and(|m| {
+                        m.is_empty()
+                            || m.get("default")
+                                .and_then(Value::as_object)
+                                .is_some_and(|d| {
+                                    d.get("skills")
+                                        .and_then(Value::as_array)
+                                        .is_none_or(|a| a.is_empty())
+                                        && d.get("assignments")
+                                            .and_then(Value::as_array)
+                                            .is_none_or(|a| a.is_empty())
+                                })
+                    })
+            })
+        }
+        AGENT_SYNC_POLICIES_PATH => empty_obj("policies"),
+        DESKTOP_NODES_PATH => v.as_array().is_some_and(Vec::is_empty),
+        "local/desktop-prefs.json" => is_default_desktop_prefs(&v),
         "secrets/secrets.enc.json" => empty_obj("entries"),
         _ => false,
     }
+}
+
+fn is_default_desktop_prefs(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    obj.iter().all(|(k, val)| match k.as_str() {
+        "theme_preset" => val.as_str() == Some("graphite_light"),
+        "appearance_mode" => val.as_str() == Some("light"),
+        "accent" => val.as_str() == Some("graphite"),
+        "ui_font" | "mono_font" => val.is_null(),
+        "text_scale" => val.as_f64().is_some_and(|n| (n - 1.0).abs() < 1e-6),
+        "close_to_tray" => val.as_bool() == Some(true),
+        "reduce_motion" | "hide_accounts" | "sidebar_collapsed" => val.as_bool() == Some(false),
+        "last_page" => val.as_str() == Some("overview"),
+        "last_scope" => val.as_str() == Some("local"),
+        _ => false,
+    })
 }
 
 /// 首次接入已有仓库（`last_synced_commit.is_none()`）时，将本机仍处于“空白默认态”的文件视作与基线一致，
@@ -659,6 +859,9 @@ pub(super) fn filter_remote_for_scope(
             if k.as_str() == "gateway/peers-template.json" && !sync_cfg.sync_peers_template {
                 return false;
             }
+            if k.as_str() == DESKTOP_NODES_PATH && !sync_cfg.sync_peers_template {
+                return false;
+            }
             if k.starts_with("secrets/") && !sync_cfg.sync_secrets {
                 return false;
             }
@@ -666,6 +869,113 @@ pub(super) fn filter_remote_for_scope(
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+pub(super) fn extract_pending_agent_active(
+    gw_files: &BTreeMap<String, String>,
+    pending_install: &[String],
+) -> Vec<String> {
+    let Some(raw) = gw_files.get("gateway/plugins-desired.json") else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let pending_set: BTreeSet<&str> = pending_install.iter().map(String::as_str).collect();
+    v.get("agent_active")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| pending_set.contains(*id))
+        .map(str::to_string)
+        .collect()
+}
+
+pub(super) fn parse_remote_manifest(remote: &BTreeMap<String, Vec<u8>>) -> Option<SyncManifest> {
+    remote
+        .get("manifest.json")
+        .and_then(|raw| serde_json::from_slice::<SyncManifest>(raw).ok())
+}
+
+pub(super) fn refresh_local_timestamps(
+    state: &mut SyncState,
+    local_files: &BTreeMap<String, Vec<u8>>,
+    now: u64,
+) {
+    let mut seen = BTreeSet::new();
+    for (path, bytes) in local_files {
+        seen.insert(path.clone());
+        let hash = sha256_hex(bytes);
+        let prev = state
+            .local_file_hashes
+            .get(path)
+            .or_else(|| state.base_hashes.get(path));
+        if prev != Some(&hash) {
+            let is_initial_default = state.last_synced_commit.is_none()
+                && prev.is_none()
+                && is_empty_default_local_file(path, bytes);
+            state.local_file_hashes.insert(path.clone(), hash);
+            if is_initial_default {
+                state.local_file_updated_at.entry(path.clone()).or_insert(0);
+            } else {
+                state.local_file_updated_at.insert(path.clone(), now);
+            }
+        }
+    }
+    let removed: Vec<String> = state
+        .local_file_hashes
+        .keys()
+        .filter(|k| !seen.contains(*k))
+        .cloned()
+        .collect();
+    for path in removed {
+        state.local_file_hashes.remove(&path);
+        state.local_file_updated_at.insert(path, now);
+    }
+}
+
+pub(super) fn resolve_latest_wins(
+    plan: &mut ThreeWayPlan,
+    state: &mut SyncState,
+    remote_manifest: Option<&SyncManifest>,
+    persist_keep_local: bool,
+) {
+    if plan.conflicts.is_empty() {
+        return;
+    }
+    let conflicts = std::mem::take(&mut plan.conflicts);
+    for c in conflicts {
+        let local_ts = state
+            .local_file_updated_at
+            .get(&c.path)
+            .copied()
+            .unwrap_or(0);
+        let remote_ts = remote_manifest
+            .and_then(|m| m.file_updated_at.get(&c.path).copied())
+            .or_else(|| remote_manifest.map(|m| m.updated_at))
+            .unwrap_or(0);
+        let accept_remote = if remote_ts != local_ts {
+            remote_ts > local_ts
+        } else {
+            c.remote_hash.as_deref().unwrap_or("") >= c.local_hash.as_deref().unwrap_or("")
+        };
+        if accept_remote {
+            plan.statuses
+                .insert(c.path.clone(), FileStatus::RemoteAhead);
+            plan.remote_ahead.push(c.path);
+        } else {
+            plan.statuses.insert(c.path.clone(), FileStatus::LocalAhead);
+            if persist_keep_local {
+                state
+                    .resolutions
+                    .insert(c.path.clone(), ConflictResolution::KeepLocal);
+            }
+            plan.local_ahead.push(c.path);
+        }
+    }
+    plan.remote_ahead.sort();
+    plan.local_ahead.sort();
 }
 
 #[cfg(test)]
@@ -726,5 +1036,29 @@ mod tests {
             !files.contains_key("local/skills/demo-skill/.zenpie-managed.json"),
             ".zenpie-managed.json must never be exported"
         );
+    }
+
+    #[test]
+    fn empty_default_local_files_cover_new_domains() {
+        assert!(is_empty_default_local_file(
+            "gateway/policy.json",
+            br#"{"model_policy":{},"provider_web_search_modes":{},"schema_version":1,"web_search_mode":"auto"}"#
+        ));
+        assert!(!is_empty_default_local_file(
+            "gateway/policy.json",
+            br#"{"model_policy":{"global_max_context_tokens":65536},"web_search_mode":"auto"}"#
+        ));
+        assert!(is_empty_default_local_file(
+            "local/agent-sync-policies.json",
+            br#"{"policies":{},"schema_version":1}"#
+        ));
+        assert!(is_empty_default_local_file(
+            "local/skills-manifest.json",
+            br#"{"schema_version":1,"skills_lock":{"schema_version":1,"skills":{}}}"#
+        ));
+        assert!(is_empty_default_local_file(
+            "local/desktop-prefs.json",
+            br#"{"theme_preset":"graphite_light","appearance_mode":"light","text_scale":1.0}"#
+        ));
     }
 }

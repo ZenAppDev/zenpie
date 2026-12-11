@@ -1,5 +1,6 @@
 //! Compact 52px stacked row for a detected AI tool, inline thinking-effort/context strips, and policy mutators.
 
+use gpui_kit::base::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
@@ -127,8 +128,10 @@ impl ShellView {
         let entries_sheet = entries.clone();
         let reduce_motion = self.reduce_motion();
 
+        let pid_sel = pid.clone();
         let model_pill = div()
             .id(SharedString::from(format!("agent-pick-model-{pid}")))
+            .debug_selector(move || format!("agent-row-model-{pid_sel}"))
             .w(px(cols.model_w))
             .flex_none()
             .h(px(30.))
@@ -254,7 +257,9 @@ impl ShellView {
             (None, Some(gcap)) => format!("上下文: {}", format_context_tokens(gcap)),
             (None, None) => "上下文: 默认".to_string(),
         };
+        let pid_ctx_sel = pid.clone();
         let context_col = div()
+            .debug_selector(move || format!("agent-row-context-{pid_ctx_sel}"))
             .w(px(cols.context_w))
             .flex_none()
             .flex()
@@ -317,6 +322,7 @@ impl ShellView {
                     })),
             );
 
+        let is_local = live.active_workspace.is_local();
         let pid_plan = pid.clone();
         let pol_plan = policy.clone();
         let sync_btn = match mode {
@@ -325,6 +331,7 @@ impl ShellView {
                     .label("解除同步")
                     .outline()
                     .compact()
+                    .disabled(!is_local)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(live) = &mut this.live {
                             let _ = live.tx.send(Command::PlanAgentUnsync {
@@ -344,6 +351,7 @@ impl ShellView {
                     })
                     .primary()
                     .compact()
+                    .disabled(!is_local)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(live) = &mut this.live {
                             let _ = live.tx.send(Command::PlanAgentSync {
@@ -361,6 +369,7 @@ impl ShellView {
                     .danger()
                     .outline()
                     .compact()
+                    .disabled(!is_local)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(live) = &mut this.live {
                             let _ = live.tx.send(Command::PlanAgentSync {
@@ -408,6 +417,8 @@ impl ShellView {
                 cx.notify();
             }));
 
+        let pid_name_sel = pid.clone();
+        let pid_actions_sel = pid.clone();
         let top_row = div()
             .min_h(px(52.))
             .px(px(18.))
@@ -417,6 +428,7 @@ impl ShellView {
             .gap(px(cols.row_gap))
             .child(
                 div()
+                    .debug_selector(move || format!("agent-row-name-{pid_name_sel}"))
                     .w(px(cols.name_w))
                     .flex_none()
                     .flex()
@@ -439,13 +451,15 @@ impl ShellView {
             .child(div().flex_1().min_w_0())
             .child(
                 div()
+                    .debug_selector(move || format!("agent-row-actions-{pid_actions_sel}"))
+                    .w(px(cols.actions_w))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap(px(8.))
-                    .child(sync_btn)
-                    .child(expand_btn),
+                    .child(div().flex_1().flex().justify_end().child(sync_btn))
+                    .child(expand_btn.flex_none()),
             );
 
         let mut container = div().flex().flex_col().child(top_row);
@@ -748,7 +762,7 @@ impl ShellView {
                             ),
                     ),
             );
-        } else if flags.is_resync_hint && !flags.is_effort_open && synced {
+        } else if is_local && flags.is_resync_hint && !flags.is_effort_open && synced {
             let pid_resync = pid.clone();
             let pol_resync = policy.clone();
             container = container.child(

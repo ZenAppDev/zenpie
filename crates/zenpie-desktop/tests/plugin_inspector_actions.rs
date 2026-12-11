@@ -584,3 +584,119 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
         None,
     );
 }
+
+#[test]
+fn plugin_inspector_renders_redact_before_after_diff_preview_below_actions() {
+    gpui_kit::run_test(
+        1,
+        &[],
+        0,
+        &mut |dispatcher, _seed| {
+            let exec = Arc::new(dispatcher.clone());
+            let mut app_cx = TestAppContext::build(dispatcher.clone(), None);
+            init_headless_app(&mut app_cx);
+
+            let shell = app_cx.new(|_| ShellView::new(PageId::Plugins, ThemeMode::Light, false));
+            let mut tap = shell.update(&mut app_cx, |s, cx| s.connect_plugin_test_tap(cx));
+            let shell_for_root = shell.clone();
+            let (_root, cx) =
+                app_cx.add_window_view(move |window, cx| Root::new(shell_for_root, window, cx));
+
+            let redact_row =
+                sample_installed("middleware-redact", "脱敏与还原中间件", "middleware");
+            shell.update(cx, |s, cx| {
+                s.seed_plugin_test_state(
+                    LocalPluginsSnapshot {
+                        installed: vec![redact_row],
+                        ..LocalPluginsSnapshot::default()
+                    },
+                    None,
+                    cx,
+                );
+                s.set_plugin_test_ui(
+                    "middleware-redact",
+                    Some(PluginUiDescribe {
+                        actions: vec![ActionSpec {
+                            id: "test_redact".into(),
+                            label: "试跑脱敏".into(),
+                            style: ActionStyle::Primary,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    None,
+                    None,
+                    cx,
+                );
+                s.open_plugin_inspector("middleware-redact".into());
+                cx.notify();
+            });
+            draw(cx);
+
+            while let Some(ev) = tap.try_recv() {
+                if let PluginDispatchedEvent::DrawerAction {
+                    request: PluginDrawerRequest::LoadDetail { id, .. },
+                    reply,
+                } = ev
+                {
+                    let _ = reply.send(detail_reply(&id, json!({"enabled": true})));
+                }
+            }
+            draw(cx);
+
+            assert!(cx.debug_bounds("decl-action-btn-test_redact").is_some());
+            assert!(
+                cx.debug_bounds("inspector-redact-diff-panel").is_none(),
+                "diff preview must stay hidden until test_redact runs"
+            );
+
+            shell.update(cx, |s, cx| {
+                s.set_plugin_action_result(
+                    "middleware-redact",
+                    "test_redact",
+                    json!({
+                        "ok": true,
+                        "message": "命中 2 处敏感信息，还原校验通过",
+                        "original_text": "Bearer sk-demo1234567890, email alice@example.com",
+                        "redacted_text": "Bearer {{API_KEY_11112222}}, email {{EMAIL_33334444}}",
+                        "restored_text": "Bearer sk-demo1234567890, email alice@example.com",
+                        "placeholder_count": 2,
+                        "unrestored_count": 0,
+                        "replaced_counts": { "API 密钥": 1, "邮箱": 1 },
+                        "replacements": [
+                            {
+                                "placeholder": "{{API_KEY_11112222}}",
+                                "kind": "API 密钥",
+                                "original": "sk-demo1234567890"
+                            },
+                            {
+                                "placeholder": "{{EMAIL_33334444}}",
+                                "kind": "邮箱",
+                                "original": "alice@example.com"
+                            }
+                        ]
+                    }),
+                    cx,
+                );
+            });
+            draw(cx);
+
+            let action_btn = cx
+                .debug_bounds("decl-action-btn-test_redact")
+                .expect("test_redact action button");
+            let diff_panel = cx
+                .debug_bounds("inspector-redact-diff-panel")
+                .expect("redact diff panel must render");
+            assert!(
+                diff_panel.origin.y >= action_btn.bottom(),
+                "redact diff panel ({diff_panel:?}) must render below action button ({action_btn:?})"
+            );
+            assert!(cx.debug_bounds("inspector-redact-diff-table").is_some());
+            assert!(cx.debug_bounds("redact-diff-row-0").is_some());
+            assert!(cx.debug_bounds("redact-diff-row-1").is_some());
+
+            drop(exec);
+        },
+        None,
+    );
+}

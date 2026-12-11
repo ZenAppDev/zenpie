@@ -612,6 +612,13 @@ impl LocalHost {
         )
     }
 
+    /// 安全删除 `<data>/skills/local` 下未登记且缺少有效 `SKILL.md` 的无效目录。
+    pub fn remove_invalid_local_skill(&self, path: &Path) -> Result<(), HostError> {
+        let plugin_id = self.effective_skills_plugin_id();
+        let registered = self.settings.registered_ids(&plugin_id)?;
+        skills_external::remove_invalid_local_skill_under(&self.data_dir, &registered, path)
+    }
+
     /// Whether any external `skills` slot plugin is installed on disk.
     pub fn has_installed_skills_plugin(&self) -> bool {
         lock(&self.records).values().any(|r| {

@@ -312,10 +312,8 @@ fn format_request_time_hms(started_at_ms: u64) -> String {
     if started_at_ms == 0 {
         return "--:--:--".into();
     }
-    let sod = (started_at_ms / 1_000) % 86_400;
-    let h = sod / 3_600;
-    let m = (sod % 3_600) / 60;
-    let s = sod % 60;
+    let (_, _, _, h, m, s, _) =
+        zenpie_x::local_time::civil_local_from_unix_secs(started_at_ms / 1_000);
     format!("{h:02}:{m:02}:{s:02}")
 }
 

@@ -532,7 +532,7 @@ pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriErro
     })
 }
 
-/// Parse either a `zenpie://connect?...` pairing URI OR a manual `http(s)://host[:port]` address.
+/// Parse either a `zenpie://connect?...` pairing URI OR a manual `http(s)://host[:port]` / bare `host[:port]` address.
 pub fn parse_connect_input(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -543,7 +543,8 @@ pub fn parse_connect_input(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriEr
     {
         return parse_pairing_uri(trimmed);
     }
-    let (admin_url, inference_url) = derive_endpoints(trimmed, None, None)?;
+    let cleaned = extract_address_candidate(trimmed);
+    let (admin_url, inference_url) = derive_endpoints(&cleaned, None, None)?;
     let parsed_host = parse_http_url(&admin_url)?.host;
     let zone = classify_host_zone(&parsed_host);
     let is_http = admin_url.starts_with("http://");
@@ -558,6 +559,30 @@ pub fn parse_connect_input(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriEr
         allow_insecure_http: is_http && zone != NetworkZone::External,
         from_pairing_uri: false,
     })
+}
+
+fn extract_address_candidate(raw: &str) -> String {
+    for line in raw.lines() {
+        let stripped = line
+            .trim()
+            .trim_matches(|c| matches!(c, '│' | '║' | '|' | '"' | '\'' | '`'))
+            .trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        for tok in stripped.split_whitespace() {
+            let clean_tok = tok.trim_matches(|c| matches!(c, '"' | '\'' | '`' | ',' | ';'));
+            if clean_tok.contains("://")
+                || clean_tok.parse::<IpAddr>().is_ok()
+                || clean_tok.contains(':')
+                || clean_tok.contains('.')
+            {
+                return clean_tok.to_string();
+            }
+        }
+        return stripped.to_string();
+    }
+    raw.trim().to_string()
 }
 
 #[cfg(test)]
