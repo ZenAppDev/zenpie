@@ -83,6 +83,7 @@ impl LiveMatrix {
             plugin_action_results: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
+            approval_request_seq: 0,
             pending_remove: None,
             agent_rows: vec![],
             global_rules: Default::default(),
@@ -392,4 +393,153 @@ fn with_preview_live_renders_all_live_pages_offscreen() {
             "empty render for {page:?} (drawer={drawer})"
         );
     }
+}
+
+#[core::prelude::v1::test]
+fn approval_loading_survives_background_notice_and_clears_on_workspace_switch() {
+    use crate::plugins::PluginHost;
+    use crate::session::{Update, WorkspaceTarget};
+    use crate::tokens::ThemeMode;
+    use crate::ui::state::{ApprovalLoadingContext, ApprovalModalState};
+
+    let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
+    let (live, _rx) = LiveMatrix::new_for_test();
+    shell.live = Some(live);
+    shell.live.as_mut().expect("live").approval =
+        Some(ApprovalModalState::Loading(ApprovalLoadingContext {
+            request_id: 7,
+            plugin_id: "tools-doctor".into(),
+            display_name: "配置诊断助手".into(),
+            description: Some("快速巡检本地配置".into()),
+            target_version: Some("1.2.0".into()),
+            source: Some("official".into()),
+            host: PluginHost::Gateway,
+        }));
+
+    // Unrelated background notice (e.g. OTA or safe update toast) must NOT dismiss Loading skeleton
+    shell.apply_session_update(Update::Notice("后台常规插件检查完成".into()));
+    assert!(
+        matches!(
+            shell.live.as_ref().expect("live").approval,
+            Some(ApprovalModalState::Loading(ref ctx)) if ctx.request_id == 7
+        ),
+        "background Notice must preserve active Loading approval modal"
+    );
+
+    // Switching workspace must clear the approval modal so stale remote/local preview cannot leak
+    shell.apply_session_update(Update::WorkspaceState {
+        active: WorkspaceTarget::Remote("srv-1".into()),
+        local_inference_url: "http://127.0.0.1:3625".into(),
+        servers: Vec::new(),
+    });
+    assert!(
+        shell.live.as_ref().expect("live").approval.is_none(),
+        "workspace switch must dismiss in-flight approval modal"
+    );
+}
+
+#[core::prelude::v1::test]
+fn approval_modal_dispatches_install_only_and_install_and_enable_flags() {
+    use cpui::{Context, Offscreen, Theme};
+    use zenpie_api::{CapabilityDiff, PluginUpdateDiff};
+
+    use crate::plugins::{ApprovalDialogModel, PluginHost};
+    use crate::session::Command;
+    use crate::tokens::ThemeMode;
+    use crate::ui::state::ApprovalModalState;
+
+    let make_dialog = || {
+        ApprovalDialogModel::from_diff(
+            PluginUpdateDiff {
+                id: "tools-doctor".into(),
+                repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
+                from_version: None,
+                to_version: "1.2.0".into(),
+                old_combined_sha256: None,
+                new_combined_sha256: "combined-sha".into(),
+                package_sha256: "pkg-sha".into(),
+                capabilities: serde_json::Value::Null,
+                kind: "wasm".into(),
+                kind_escalated: false,
+                added: CapabilityDiff::default(),
+                requires_individual_confirmation: false,
+            },
+            PluginHost::Gateway,
+        )
+    };
+
+    let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
+    let (live, mut rx) = LiveMatrix::new_for_test();
+    shell.live = Some(live);
+    let mut target = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+
+    let click_rect =
+        |ctx: &mut Context, target: &mut Offscreen, shell: &mut ShellView, sel: &str| {
+            let rect = shell
+                .plugin_debug_bounds(sel)
+                .unwrap_or_else(|| panic!("missing selector `{sel}`"));
+            let cx = rect.x + rect.w * 0.5;
+            let cy = rect.y + rect.h * 0.5;
+            ctx.input.pointer = Some((cx, cy));
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.frame(target, shell);
+            ctx.input.pointer = Some((cx, cy));
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(target, shell);
+            ctx.frame(target, shell);
+        };
+
+    // 1. 「仅安装」dispatches ConfirmApply { enable_after_install: false }
+    shell.live.as_mut().expect("live").approval = Some(ApprovalModalState::Ready(make_dialog()));
+    ctx.frame(&mut target, &mut shell);
+    ctx.frame(&mut target, &mut shell);
+    while rx.try_recv().is_ok() {}
+    click_rect(
+        &mut ctx,
+        &mut target,
+        &mut shell,
+        "approval-modal-install-only",
+    );
+    let mut saw_install_only = false;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(
+            cmd,
+            Command::ConfirmApply {
+                enable_after_install: false,
+                ..
+            }
+        ) {
+            saw_install_only = true;
+        }
+    }
+    assert!(
+        saw_install_only,
+        "clicking 仅安装 must send ConfirmApply with enable_after_install: false"
+    );
+
+    // 2. 「安装并启用」dispatches ConfirmApply { enable_after_install: true }
+    shell.live.as_mut().expect("live").approval = Some(ApprovalModalState::Ready(make_dialog()));
+    ctx.frame(&mut target, &mut shell);
+    ctx.frame(&mut target, &mut shell);
+    while rx.try_recv().is_ok() {}
+    click_rect(&mut ctx, &mut target, &mut shell, "approval-modal-confirm");
+    let mut saw_install_enable = false;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(
+            cmd,
+            Command::ConfirmApply {
+                enable_after_install: true,
+                ..
+            }
+        ) {
+            saw_install_enable = true;
+        }
+    }
+    assert!(
+        saw_install_enable,
+        "clicking 安装并启用 must send ConfirmApply with enable_after_install: true"
+    );
 }

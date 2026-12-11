@@ -7,12 +7,13 @@ use super::marketplace_model::{
     MarketplaceInstallState, catalog_slot_names, is_entry_deprecated,
     partition_and_sort_marketplace, resolve_marketplace_install_state,
 };
+use super::modals::InstallPreviewSpec;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use super::{exclusive_slot_of, plugin_icon_tile};
 use crate::pages::Status;
 use crate::plugins::{CatalogPluginRow, LocalPluginsSnapshot, PluginHost, RemoveConfirmModel};
 use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection};
+use crate::shell::PluginCategory;
 use crate::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
@@ -33,17 +34,14 @@ enum MarketplaceCardAction {
     PreviewInstall {
         id: String,
         display_name: String,
+        description: Option<String>,
+        version: String,
         source: String,
         host: PluginHost,
     },
     PreviewUpdate {
         id: String,
         host: PluginHost,
-    },
-    ManageInstalled {
-        id: String,
-        target_cat: PluginCategory,
-        should_load_ui: bool,
     },
     RequestRemove(RemoveConfirmModel),
 }
@@ -108,7 +106,7 @@ impl ShellView {
                 &p,
                 IconName::Globe,
                 "尚未拉取插件市场目录",
-                "点击下方按钮立即获取官方与社区扩展插件目录，或通过右上角「从链接或本地安装…」直接安装。",
+                "点击下方按钮立即获取官方与社区扩展插件目录，或通过「管理插件源」从 GitHub 仓库直接安装。",
                 |ui| {
                     if ui
                         .button("立即刷新市场")
@@ -138,7 +136,7 @@ impl ShellView {
                 &p,
                 IconName::Globe,
                 "当前插件市场暂无可展示插件",
-                "点击下方「立即刷新市场」重试，或通过右上角「从链接或本地安装…」添加新的插件来源。",
+                "点击下方「立即刷新市场」重试，或通过「管理插件源」添加新的插件来源。",
                 |ui| {
                     if ui
                         .button("立即刷新市场")
@@ -180,7 +178,7 @@ impl ShellView {
                     &p,
                     IconName::Wrench,
                     "市场暂无已上架的实用工具",
-                    "实用工具用于清理、迁移与维护扩展，与 MCP 服务无关。后续版本上架后将在此展示，你也可通过右上角「从链接或本地安装…」直接安装社区插件。",
+                    "实用工具用于清理、迁移与维护扩展，与 MCP 服务无关。后续版本上架后将在此展示，你也可通过「管理插件源」直接安装社区插件。",
                     |_| {},
                 );
                 return;
@@ -327,10 +325,6 @@ impl ShellView {
         let slots = catalog_slot_names(item);
         let is_core = exclusive_slot_of(&slots).is_some();
         let slot_label = PluginCategory::slot_label(&slots);
-        let target_cat = slots
-            .first()
-            .map(|s| PluginCategory::from_slot(s))
-            .unwrap_or(PluginCategory::All);
 
         let display_name = if item.entry.name.trim().is_empty() {
             item.entry.id.as_str()
@@ -406,7 +400,7 @@ impl ShellView {
                                         status_pill(ui, &p, Status::Ok, "新上架");
                                     }
                                     if is_official {
-                                        info_pill(ui, &p, "官方");
+                                        info_pill(ui, &p, "ZenAppDev社区");
                                     } else {
                                         subtle_pill(ui, &p, src);
                                     }
@@ -444,10 +438,14 @@ impl ShellView {
                                         MarketplaceInstallState::NotInstalled => {
                                             if ui.button("查看并安装").primary().small().clicked()
                                             {
+                                                let desc = item.entry.description.trim();
                                                 action =
                                                     Some(MarketplaceCardAction::PreviewInstall {
                                                         id: id.clone(),
                                                         display_name: display_name.to_string(),
+                                                        description: (!desc.is_empty())
+                                                            .then(|| desc.to_string()),
+                                                        version: item.entry.version.clone(),
                                                         source: src.clone(),
                                                         host,
                                                     });
@@ -469,24 +467,6 @@ impl ShellView {
                                                         host,
                                                     });
                                             }
-                                            if ui
-                                                .button("已安装 · 设置")
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                let should_load_ui =
-                                                    self.live.as_ref().is_some_and(|l| {
-                                                        !l.plugin_ui_cache.contains_key(id)
-                                                            && !l.plugin_ui_loading.contains(id)
-                                                    });
-                                                action =
-                                                    Some(MarketplaceCardAction::ManageInstalled {
-                                                        id: id.clone(),
-                                                        target_cat,
-                                                        should_load_ui,
-                                                    });
-                                            }
                                             if ui.button("卸载").danger().ghost().small().clicked()
                                             {
                                                 action =
@@ -496,24 +476,6 @@ impl ShellView {
                                             }
                                         }
                                         MarketplaceInstallState::InstalledUpToDate { .. } => {
-                                            if ui
-                                                .button("已安装 · 设置")
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                let should_load_ui =
-                                                    self.live.as_ref().is_some_and(|l| {
-                                                        !l.plugin_ui_cache.contains_key(id)
-                                                            && !l.plugin_ui_loading.contains(id)
-                                                    });
-                                                action =
-                                                    Some(MarketplaceCardAction::ManageInstalled {
-                                                        id: id.clone(),
-                                                        target_cat,
-                                                        should_load_ui,
-                                                    });
-                                            }
                                             if ui.button("卸载").danger().ghost().small().clicked()
                                             {
                                                 action =
@@ -544,17 +506,20 @@ impl ShellView {
             MarketplaceCardAction::PreviewInstall {
                 id,
                 display_name,
+                description,
+                version,
                 source,
                 host,
             } => {
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::PreviewInstall {
-                        id,
-                        source: Some(source),
-                        host,
-                    });
-                    live.message = Some(format!("正在拉取「{display_name}」安装包信息与权限说明…"));
-                }
+                self.start_install_preview(InstallPreviewSpec {
+                    id,
+                    display_name,
+                    description,
+                    target_version: Some(version),
+                    source: Some(source),
+                    host,
+                    loading_message: None,
+                });
             }
             MarketplaceCardAction::PreviewUpdate { id, host } => {
                 if let Some(live) = &mut self.live {
@@ -563,17 +528,6 @@ impl ShellView {
                         host,
                     });
                     live.message = Some(format!("正在准备更新 {id}…"));
-                }
-            }
-            MarketplaceCardAction::ManageInstalled {
-                id,
-                target_cat,
-                should_load_ui,
-            } => {
-                self.open_plugins(PluginSection::Installed, target_cat);
-                self.open_plugin_inspector(id.clone());
-                if should_load_ui && let Some(live) = &self.live {
-                    let _ = live.tx.send(Command::LoadPluginUi(id));
                 }
             }
             MarketplaceCardAction::RequestRemove(model) => {

@@ -44,18 +44,35 @@ pub struct ApprovalDialogModel {
     pub no_new_permissions: bool,
     /// 逐条新增权限清单。
     pub permission_diffs: Vec<PermissionDiffLine>,
-    /// 底部唯一主按钮文案（`确认并更新` / `确认并安装`）。
+    /// 底部主按钮文案（`确认并更新` / `安装并启用`）。
     pub primary_action: &'static str,
 }
 
+/// 去重并保持原顺序，将同类权限条目合并为逗号分隔字符串（空条目自动跳过）。
+fn join_unique_items(items: &[String]) -> Option<String> {
+    let mut seen = Vec::with_capacity(items.len());
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || seen.contains(&trimmed) {
+            continue;
+        }
+        seen.push(trimmed);
+    }
+    if seen.is_empty() {
+        None
+    } else {
+        Some(seen.join(", "))
+    }
+}
+
 impl ApprovalDialogModel {
-    /// 从权限变更比对结果 `PluginUpdateDiff` 构建原生确认框模型。
+    /// 从权限变更比对结果 `PluginUpdateDiff` 构建原生确认框模型（同类型权限自动合并收敛展示）。
     pub fn from_diff(diff: PluginUpdateDiff, host: PluginHost) -> Self {
         let mut permission_diffs = Vec::new();
-        for h in &diff.added.http_allow_hosts {
+        if let Some(hosts) = join_unique_items(&diff.added.http_allow_hosts) {
             permission_diffs.push(PermissionDiffLine {
                 category: "允许访问的域名",
-                value: h.clone(),
+                value: hosts,
             });
         }
         if diff.added.allow_private_network {
@@ -65,10 +82,10 @@ impl ApprovalDialogModel {
                     .into(),
             });
         }
-        for s in &diff.added.use_slots {
+        if let Some(slots) = join_unique_items(&diff.added.use_slots) {
             permission_diffs.push(PermissionDiffLine {
                 category: "调用的系统能力",
-                value: s.clone(),
+                value: slots,
             });
         }
         if diff.added.storage {
@@ -77,16 +94,16 @@ impl ApprovalDialogModel {
                 value: "启用插件独立数据目录".into(),
             });
         }
-        for p in &diff.added.agent_paths {
+        if let Some(paths) = join_unique_items(&diff.added.agent_paths) {
             permission_diffs.push(PermissionDiffLine {
                 category: "本地只读路径",
-                value: p.clone(),
+                value: paths,
             });
         }
-        for b in &diff.added.probe_binaries {
+        if let Some(bins) = join_unique_items(&diff.added.probe_binaries) {
             permission_diffs.push(PermissionDiffLine {
                 category: "检测本机命令",
-                value: b.clone(),
+                value: bins,
             });
         }
         let no_new_permissions = permission_diffs.is_empty() && !diff.kind_escalated;
@@ -96,7 +113,7 @@ impl ApprovalDialogModel {
         let primary_action = if diff.from_version.is_some() {
             "确认并更新"
         } else {
-            "确认并安装"
+            "安装并启用"
         };
         Self {
             plugin_id: diff.id,
@@ -507,7 +524,7 @@ mod tests {
             PluginHost::Gateway,
         );
         assert!(expanded.high_risk_amber);
-        assert_eq!(expanded.primary_action, "确认并安装");
+        assert_eq!(expanded.primary_action, "安装并启用");
         assert!(!dialog_allows_safe_auto_update(&expanded));
         assert!(
             expanded
@@ -548,6 +565,58 @@ mod tests {
         let summary = format_capability_summary(&caps);
         assert!(summary.iter().any(|(k, _)| *k == "允许访问的域名"));
         assert!(summary.iter().any(|(k, _)| *k == "调用的系统能力"));
+    }
+
+    #[test]
+    fn permission_diffs_converge_same_category_items_into_single_comma_separated_line() {
+        let dialog = ApprovalDialogModel::from_diff(
+            sample_diff(
+                None,
+                CapabilityDiff {
+                    http_allow_hosts: vec![
+                        "example1.com".into(),
+                        "example2.com".into(),
+                        "example1.com".into(),
+                    ],
+                    use_slots: vec!["mcp".into(), "router".into()],
+                    agent_paths: vec!["~/.claude".into(), "~/.codex".into()],
+                    probe_binaries: vec!["node".into(), "npx".into()],
+                    ..CapabilityDiff::default()
+                },
+                false,
+                true,
+            ),
+            PluginHost::Gateway,
+        );
+        assert_eq!(dialog.permission_diffs.len(), 4);
+        assert_eq!(
+            dialog.permission_diffs[0],
+            PermissionDiffLine {
+                category: "允许访问的域名",
+                value: "example1.com, example2.com".into(),
+            }
+        );
+        assert_eq!(
+            dialog.permission_diffs[1],
+            PermissionDiffLine {
+                category: "调用的系统能力",
+                value: "mcp, router".into(),
+            }
+        );
+        assert_eq!(
+            dialog.permission_diffs[2],
+            PermissionDiffLine {
+                category: "本地只读路径",
+                value: "~/.claude, ~/.codex".into(),
+            }
+        );
+        assert_eq!(
+            dialog.permission_diffs[3],
+            PermissionDiffLine {
+                category: "检测本机命令",
+                value: "node, npx".into(),
+            }
+        );
     }
 
     #[test]

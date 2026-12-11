@@ -61,6 +61,53 @@ pub(super) fn classify_installed_provider(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PostInstallActivationPlan {
+    /// 无需额外启停动作（已处于用户期望的启用/未启用状态）。
+    Noop { is_provider: bool },
+    /// 独占槽位插件：激活至对应独占槽位。
+    SwitchExclusive { slot: String },
+    /// 多例槽位插件：显式启用。
+    Enable { is_provider: bool },
+    /// 「仅安装」但后端默认自动启用了（例如 Provider / Tools）：回退为未启用状态。
+    Disable,
+}
+
+/// 纯函数：根据刚安装插件的实际状态与用户的「仅安装 / 安装并启用」选择决定后续启停动作。
+pub(super) fn plan_post_install_activation(
+    local: &LocalPluginsSnapshot,
+    plugin_id: &str,
+    enable_after_install: bool,
+) -> PostInstallActivationPlan {
+    let Some(row) = local.installed.iter().find(|r| r.id == plugin_id) else {
+        return PostInstallActivationPlan::Noop { is_provider: false };
+    };
+    let is_provider = row.slots.iter().any(|s| s == "provider");
+    if !enable_after_install {
+        return if row.active || row.enabled {
+            PostInstallActivationPlan::Disable
+        } else {
+            PostInstallActivationPlan::Noop { is_provider: false }
+        };
+    }
+    if let Some(slot) = row
+        .slots
+        .iter()
+        .find(|s| matches!(s.as_str(), "mcp" | "skills" | "router" | "protocol"))
+    {
+        return if row.active && row.enabled {
+            PostInstallActivationPlan::Noop { is_provider }
+        } else {
+            PostInstallActivationPlan::SwitchExclusive { slot: slot.clone() }
+        };
+    }
+    if row.active && row.enabled {
+        PostInstallActivationPlan::Noop { is_provider }
+    } else {
+        PostInstallActivationPlan::Enable { is_provider }
+    }
+}
+
 /// 解析 `Command::Hub` 请求成功后应自动刷新的模型目录目标（补充覆盖自定义 `provider-std` 实例）。
 pub(super) fn hub_model_refresh_target(
     request: &crate::hub::Request,
@@ -542,20 +589,31 @@ pub(super) async fn dispatch_command(
             }
         },
         Command::PreviewInstall {
+            request_id,
             id,
             source,
             host: h,
-        } => match rt.plugins.preview_install(&id, source.as_deref(), h).await {
-            Ok(dialog) => {
-                let _ = tx.send(Update::Approval(dialog));
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        },
+        } => {
+            let plugins = rt.plugins.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                match plugins.preview_install(&id, source.as_deref(), h).await {
+                    Ok(dialog) => {
+                        let _ = tx.send(Update::InstallPreviewReady { request_id, dialog });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::InstallPreviewFailed {
+                            request_id,
+                            error: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
         Command::ConfirmApply {
             dialog,
             confirmed_sha256,
+            enable_after_install,
         } => match rt
             .plugins
             .confirm_and_apply(&dialog, &confirmed_sha256)
@@ -563,31 +621,52 @@ pub(super) async fn dispatch_command(
         {
             Ok(res) => {
                 let is_first_install = dialog.from_version.is_none();
-                let mut installed_provider = false;
-                let mut enable_err: Option<String> = None;
+                let mut enabled_provider = false;
+                let mut activation_err: Option<String> = None;
                 if res.applied
                     && is_first_install
                     && let Ok(local) = rt.plugins.local_snapshot().await
                 {
-                    match classify_installed_provider(&local, &dialog.plugin_id) {
-                        ProviderInstallAction::NeedsEnable => {
-                            installed_provider = true;
+                    match plan_post_install_activation(
+                        &local,
+                        &dialog.plugin_id,
+                        enable_after_install,
+                    ) {
+                        PostInstallActivationPlan::SwitchExclusive { slot } => {
+                            if let Err(err) = rt
+                                .plugins
+                                .switch_exclusive(&dialog.plugin_id, &slot, dialog.host)
+                                .await
+                            {
+                                activation_err = Some(err.to_string());
+                            }
+                        }
+                        PostInstallActivationPlan::Enable { is_provider } => {
+                            enabled_provider = is_provider;
                             if let Err(err) = rt
                                 .plugins
                                 .set_enabled(&dialog.plugin_id, dialog.host, true)
                                 .await
                             {
-                                enable_err = Some(err.to_string());
+                                activation_err = Some(err.to_string());
                             }
                         }
-                        ProviderInstallAction::AlreadyEnabled => {
-                            installed_provider = true;
+                        PostInstallActivationPlan::Disable => {
+                            if let Err(err) = rt
+                                .plugins
+                                .set_enabled(&dialog.plugin_id, dialog.host, false)
+                                .await
+                            {
+                                activation_err = Some(err.to_string());
+                            }
                         }
-                        ProviderInstallAction::NotProvider => {}
+                        PostInstallActivationPlan::Noop { is_provider } => {
+                            enabled_provider = enable_after_install && is_provider;
+                        }
                     }
                 }
                 refresh_after_plugin_mutation(rt, tx).await;
-                if installed_provider && enable_err.is_none() {
+                if enabled_provider && activation_err.is_none() {
                     let _ = tx.send(Update::ProviderPluginInstalled {
                         plugin_id: dialog.plugin_id.clone(),
                     });
@@ -603,18 +682,30 @@ pub(super) async fn dispatch_command(
                     });
                 }
                 let msg = if res.applied {
-                    if let Some(err) = enable_err {
-                        format!(
-                            "{} 已安装 v{}，但自动启用失败：{err}",
-                            dialog.plugin_id, dialog.to_version
-                        )
-                    } else if installed_provider {
+                    if let Some(err) = activation_err {
+                        if enable_after_install {
+                            format!(
+                                "{} 已安装 v{}，但启用失败：{err}",
+                                dialog.plugin_id, dialog.to_version
+                            )
+                        } else {
+                            format!(
+                                "{} 已安装 v{}，但保持未启用状态失败：{err}",
+                                dialog.plugin_id, dialog.to_version
+                            )
+                        }
+                    } else if enabled_provider {
                         format!(
                             "{} 已安装并启用，请填写 API 密钥或完成账号登录",
                             dialog.plugin_id
                         )
+                    } else if is_first_install && enable_after_install {
+                        format!("{} 已安装并启用 v{}", dialog.plugin_id, dialog.to_version)
                     } else if is_first_install {
-                        format!("{} 已安装 v{}", dialog.plugin_id, dialog.to_version)
+                        format!(
+                            "{} 已安装 v{}（未启用）",
+                            dialog.plugin_id, dialog.to_version
+                        )
                     } else {
                         format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
                     }

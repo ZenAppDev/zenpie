@@ -34,6 +34,12 @@ pub(super) enum InspectorHostAction {
         plugin_id: String,
     },
     UpgradeApp,
+    PreviewInstall {
+        id: String,
+        display_name: String,
+        source: Option<String>,
+        host: PluginHost,
+    },
     RequestRemove(RemoveConfirmModel),
 }
 
@@ -180,12 +186,13 @@ impl PluginInspectorState {
                                     PluginHost::Gateway
                                 };
                                 if ui.button(format!("安装 {lbl}")).primary().small().clicked() {
-                                    let _ = self.tx.send(Command::PreviewInstall {
-                                        id: rep_id.clone(),
+                                    self.notice = Some(format!("正在加载替代插件 {rep_id}…"));
+                                    host_action = Some(InspectorHostAction::PreviewInstall {
+                                        id: rep_id,
+                                        display_name: lbl,
                                         source: rep_src,
                                         host: rep_host,
                                     });
-                                    self.notice = Some(format!("正在加载替代插件 {rep_id}…"));
                                 }
                             }
                         });

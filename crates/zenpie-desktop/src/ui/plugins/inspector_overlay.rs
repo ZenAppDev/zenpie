@@ -5,6 +5,7 @@ use cpui::{Color, Key, Place, Ui};
 use super::inspector::{InspectorSyncInput, PluginInspectorState};
 use super::inspector_render::InspectorHostAction;
 use super::installed::should_report_source_unavailable;
+use super::modals::InstallPreviewSpec;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use crate::plugins::{InstalledPluginRow, resolve_installed_description};
 use crate::shell::{PageId, SettingsSection};
@@ -207,6 +208,23 @@ impl ShellView {
             }
             Some(InspectorHostAction::UpgradeApp) => {
                 self.navigate_to(PageId::Settings(SettingsSection::Storage));
+            }
+            Some(InspectorHostAction::PreviewInstall {
+                id,
+                display_name,
+                source,
+                host,
+            }) => {
+                let loading_msg = format!("正在加载替代插件 {id}…");
+                self.start_install_preview(InstallPreviewSpec {
+                    id,
+                    display_name,
+                    description: None,
+                    target_version: None,
+                    source,
+                    host,
+                    loading_message: Some(loading_msg),
+                });
             }
             Some(InspectorHostAction::RequestRemove(model)) => {
                 if let Some(live) = &mut self.live {

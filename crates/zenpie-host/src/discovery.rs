@@ -49,6 +49,8 @@ pub use staging::{
 
 /// 官方索引源 id。
 pub const OFFICIAL_SOURCE_ID: &str = "official";
+/// 官方索引源展示名称。
+pub const OFFICIAL_SOURCE_NAME: &str = "ZenPie Official Plugins @ ZenAppDev";
 /// 官方插件仓。
 pub const OFFICIAL_REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugins";
 /// 官方索引地址。
@@ -184,7 +186,7 @@ impl Default for Sources {
             schema_version: 1,
             sources: vec![Source {
                 id: OFFICIAL_SOURCE_ID.into(),
-                name: "ZenPie Official Plugins".into(),
+                name: OFFICIAL_SOURCE_NAME.into(),
                 repository: OFFICIAL_REPOSITORY.into(),
                 index_url: OFFICIAL_INDEX_URL.into(),
                 enabled: true,

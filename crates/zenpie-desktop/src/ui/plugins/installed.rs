@@ -1,14 +1,14 @@
-//! 「已安装的插件」视图（CPUI 即时模式）：
+//! 「已安装」视图（CPUI 即时模式）：
 //! - 顶部常规插件可更新提示横幅；
-//! - `核心组件` 分类下的 4 卡片核心组件状态栏（`MCP 服务` / `技能库` / `路由引擎` / `接口格式兼容`）；
 //! - `实用工具` 分类独立空状态说明（明确与 MCP 服务无关）；
-//! - 富信息已安装行（图标磁贴、名称、版本、色觉无障碍状态胶囊、`核心组件` 标签、真实功能简介、`设置与详情` 与启用开关）；
+//! - 富信息已安装行（图标磁贴、名称、版本、`核心组件` 标签、真实功能简介、行尾状态标签与启用开关，点击整行打开详情与设置抽屉）；
 //! - 冷缓存未同步前不误报 `"来源订阅源不可用"` / `"来源不可用"`。
 
-use cpui::Ui;
+use cpui::{Rect, Ui};
 use cpui_icons::IconName;
 use zenpie_api::PluginUpdateStatus;
 
+use super::modals::InstallPreviewSpec;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use super::{
     exclusive_slot_of, friendly_plugin_status, installed_matches_search,
@@ -24,8 +24,8 @@ use crate::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, empty_state_card, hairline_h, info_pill, label, mono_chip, section_heading,
-    state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
+    c, c_alpha, empty_state_card, hairline_h, info_pill, label, mono_chip, pointer_on_hover,
+    section_heading, state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::motion::mount_gated_skeleton_cards;
 
@@ -133,6 +133,7 @@ enum InstalledRowAction {
     },
     InstallReplacement {
         id: String,
+        display_name: String,
         source: Option<String>,
         host: PluginHost,
     },
@@ -236,10 +237,6 @@ impl ShellView {
         let mut jump_marketplace_cat: Option<PluginCategory> = None;
 
         let (_, sec_resp) = ui.column().w_fill().gap(16.0).children_with_response(|ui| {
-            if category == PluginCategory::Core {
-                self.render_core_status_strip(ui, &local);
-            }
-
             let rows: Vec<&InstalledPluginRow> = local
                 .installed
                 .iter()
@@ -408,6 +405,9 @@ impl ShellView {
         let hover_bg = state_layer_hover(&p, selected);
         let selected_bg = c_alpha(p.primary_container, if p.is_dark() { 0.55 } else { 0.62 });
         let mut action = None;
+        let mut switch_interacted = false;
+        let mut status_rect: Option<Rect> = None;
+        let mut switch_rect: Option<Rect> = None;
 
         let (_, row_resp) = ui.key(format!("plugin-row-{idx}-{}", row.id), |ui| {
             ui.row()
@@ -438,7 +438,6 @@ impl ShellView {
                                 .font_weight(weight(600))
                                 .truncate();
                                 mono_chip(ui, &p, &version_chip_text);
-                                status_pill(ui, &p, st, status_text);
                                 if is_core {
                                     info_pill(ui, &p, "核心组件");
                                 }
@@ -487,7 +486,7 @@ impl ShellView {
                         });
                     });
 
-                    // Right: contextual buttons + inspect + switch
+                    // Right: contextual buttons + status pill + switch
                     ui.row().items_center().gap(8.0).children(|ui| {
                         if is_pending
                             && let Some(sha) = &row.sha256
@@ -547,6 +546,7 @@ impl ShellView {
                             {
                                 action = Some(InstalledRowAction::InstallReplacement {
                                     id: rep_id.clone(),
+                                    display_name: rep_name.to_string(),
                                     source: diag.replacement_source_id.clone(),
                                     host: rep_host,
                                 });
@@ -559,38 +559,56 @@ impl ShellView {
                             action = Some(InstalledRowAction::UpgradeApp);
                         }
 
-                        if ui.button("设置与详情").outline().small().clicked() {
-                            let should_load_ui = self.live.as_ref().is_some_and(|l| {
-                                !l.plugin_ui_cache.contains_key(&row.id)
-                                    && !l.plugin_ui_loading.contains(&row.id)
+                        let (_, status_resp) =
+                            ui.row().items_center().children_with_response(|ui| {
+                                status_pill(ui, &p, st, status_text);
                             });
-                            action = Some(InstalledRowAction::Inspect {
-                                id: row.id.clone(),
-                                should_load_ui,
-                            });
-                        }
+                        status_rect = Some(status_resp.rect());
 
-                        let mut enabled = row.enabled;
-                        if ui
-                            .switch(&mut enabled, "")
-                            .disabled(is_pending || is_broken)
-                            .changed()
-                        {
-                            action = Some(InstalledRowAction::ToggleEnabled {
-                                id: row.id.clone(),
-                                host,
-                                exclusive_slot: excl_slot.clone(),
-                                enabled,
+                        let (_, switch_resp) =
+                            ui.row().items_center().children_with_response(|ui| {
+                                let mut enabled = row.enabled;
+                                if ui
+                                    .switch(&mut enabled, "")
+                                    .disabled(is_pending || is_broken)
+                                    .changed()
+                                {
+                                    action = Some(InstalledRowAction::ToggleEnabled {
+                                        id: row.id.clone(),
+                                        host,
+                                        exclusive_slot: excl_slot.clone(),
+                                        enabled,
+                                    });
+                                }
                             });
+                        switch_rect = Some(switch_resp.rect());
+                        if switch_resp.clicked() {
+                            switch_interacted = true;
                         }
                     });
                 })
         });
+        pointer_on_hover(ui, &row_resp);
+        if action.is_none() && !switch_interacted && row_resp.clicked() {
+            let should_load_ui = self.live.as_ref().is_some_and(|l| {
+                !l.plugin_ui_cache.contains_key(&row.id) && !l.plugin_ui_loading.contains(&row.id)
+            });
+            action = Some(InstalledRowAction::Inspect {
+                id: row.id.clone(),
+                should_load_ui,
+            });
+        }
         record_debug_bounds(
             self,
             format!("installed-plugin-row-{}", row.id),
             row_resp.rect(),
         );
+        if let Some(rect) = status_rect {
+            record_debug_bounds(self, format!("installed-plugin-status-{}", row.id), rect);
+        }
+        if let Some(rect) = switch_rect {
+            record_debug_bounds(self, format!("installed-plugin-switch-{}", row.id), rect);
+        }
         action
     }
 
@@ -623,15 +641,22 @@ impl ShellView {
                     live.message = Some(format!("正在将 {id} 切换至已订阅插件来源…"));
                 }
             }
-            InstalledRowAction::InstallReplacement { id, source, host } => {
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::PreviewInstall {
-                        id: id.clone(),
-                        source,
-                        host,
-                    });
-                    live.message = Some(format!("正在加载替代插件 {id}…"));
-                }
+            InstalledRowAction::InstallReplacement {
+                id,
+                display_name,
+                source,
+                host,
+            } => {
+                let loading_msg = format!("正在加载替代插件 {id}…");
+                self.start_install_preview(InstallPreviewSpec {
+                    id,
+                    display_name,
+                    description: None,
+                    target_version: None,
+                    source,
+                    host,
+                    loading_message: Some(loading_msg),
+                });
             }
             InstalledRowAction::UpgradeApp => {
                 self.goto(PageId::Settings(SettingsSection::Storage));

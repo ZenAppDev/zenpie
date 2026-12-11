@@ -1,11 +1,10 @@
 //! 双轴插件管理与插件市场界面（`插件管理`，CPUI 即时模式）：
-//! - 第一行：主切换分段控件（`已安装的插件 (N)` | `插件市场 (M)`，附可更新/新上架提示）
+//! - 第一行：主切换分段控件（`已安装 (N)` | `插件市场 (M)`，附可更新/新上架提示）
 //!   + 独立搜索框 + 按视图切换的右侧操作区。
 //! - 第二行：双视图共用的 7 分类胶囊栏（`全部 | 核心组件 | 模型供应商 | AI 工具 | 实用工具 | 请求处理 | 用量统计`），
 //!   实时精确统计（0 已安装即显示 `0`，消除旧版 `+2` 幽灵计数与孤儿槽位）。
 //! - 右侧 `520px` 滑出式插件详情与配置抽屉 + 原生权限确认与卸载弹窗。
 
-mod core_strip;
 mod decl_form;
 mod decl_merge;
 mod decl_nodes;
@@ -39,7 +38,7 @@ use crate::plugins::{
 };
 use crate::session::Command;
 use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::{Palette, type_scale};
+use crate::tokens::{Palette, size, type_scale};
 
 // ------------------------------------------------------------------ Shared Helpers
 
@@ -213,7 +212,6 @@ fn pill_tab_bar<S: AsRef<str>>(
 
 enum Row1Action {
     ToggleAutoUpdate(bool),
-    CheckUpdates,
     ToggleSourceMenu,
     ToggleHideInstalled(bool),
     OpenSourcesDrawer,
@@ -301,8 +299,6 @@ impl ShellView {
             catalog_syncing,
             auto_update_plugins,
             tx_clone,
-            approval_opt,
-            pending_remove_opt,
         ) = {
             let live = self.live.as_ref().expect("live checked");
             let installed = live
@@ -375,8 +371,6 @@ impl ShellView {
                 live.catalog_syncing,
                 auto_update_plugins,
                 live.tx.clone(),
-                live.approval.clone(),
-                live.pending_remove.clone(),
             )
         };
 
@@ -388,9 +382,9 @@ impl ShellView {
         }
 
         let installed_tab_label = if update_count > 0 {
-            format!("已安装的插件 ({installed_len} · {update_count} 可更新)")
+            format!("已安装 ({installed_len} · {update_count} 可更新)")
         } else {
-            format!("已安装的插件 ({installed_len})")
+            format!("已安装 ({installed_len})")
         };
         let marketplace_tab_label = if new_count > 0 {
             format!("插件市场 ({catalog_total} · {new_count} 新)")
@@ -411,17 +405,53 @@ impl ShellView {
         let mut row1_action: Option<Row1Action> = None;
 
         padded_page(ui).gap(12.0).children(|ui| {
-            page_header_bar(
-                ui,
-                &p,
-                "插件管理",
-                Some("管理已安装的核心组件与扩展插件，或从插件市场发现新功能"),
-                |ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, &sync_status);
-                },
-            );
+            // 主标题栏：标题旁提供刷新图标按钮，右侧展示目录同步状态
+            ui.row()
+                .w_fill()
+                .pb(6.0)
+                .items_center()
+                .justify_between()
+                .gap(16.0)
+                .children(|ui| {
+                    ui.column().w_fill().gap(3.0).children(|ui| {
+                        ui.row().items_center().gap(6.0).children(|ui| {
+                            let (_, title_resp) =
+                                ui.row().items_center().children_with_response(|ui| {
+                                    label(ui, type_scale::H1, p.text_primary, "插件管理");
+                                });
+                            record_debug_bounds(self, "plugins-page-title", title_resp.rect());
 
-            // Row 1: Primary switch + search + contextual controls
+                            let refresh_resp = ui
+                                .button("刷新插件目录")
+                                .icon(IconName::Refresh)
+                                .ghost()
+                                .small()
+                                .icon_only()
+                                .tooltip("刷新插件目录与更新状态")
+                                .disabled(catalog_syncing)
+                                .response();
+                            record_debug_bounds(
+                                self,
+                                "plugins-header-refresh",
+                                refresh_resp.rect(),
+                            );
+                            if refresh_resp.clicked() {
+                                row1_action = Some(Row1Action::SyncMarketplace);
+                            }
+                        });
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "管理已安装的核心组件与扩展插件，或从插件市场发现新功能",
+                        );
+                    });
+                    ui.row().items_center().gap(8.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, &sync_status);
+                    });
+                });
+
+            // Row 1: Primary switch + 「管理插件源」文字入口 + search + contextual controls
             let (_, row1_resp) = ui
                 .row()
                 .w_fill()
@@ -430,14 +460,40 @@ impl ShellView {
                 .justify_between()
                 .gap(12.0)
                 .children_with_response(|ui| {
-                    if let Some(picked) = segmented_control(
-                        ui,
-                        &p,
-                        &[installed_tab_label.as_str(), marketplace_tab_label.as_str()],
-                        section_idx,
-                    ) {
-                        next_section_idx = Some(picked);
-                    }
+                    ui.row().items_center().gap(12.0).children(|ui| {
+                        let (_, tabs_resp) = ui.row().items_center().children_with_response(|ui| {
+                            if let Some(picked) = segmented_control(
+                                ui,
+                                &p,
+                                &[installed_tab_label.as_str(), marketplace_tab_label.as_str()],
+                                section_idx,
+                            ) {
+                                next_section_idx = Some(picked);
+                            }
+                        });
+                        record_debug_bounds(self, "plugins-section-tabs", tabs_resp.rect());
+
+                        let hover_bg = state_layer_hover(&p, false);
+                        let (_, manage_resp) = ui
+                            .row()
+                            .items_center()
+                            .px(8.0)
+                            .py(4.0)
+                            .rounded(size::COMPACT_CONTROL_RADIUS)
+                            .hover(|s| s.bg(hover_bg))
+                            .children_with_response(|ui| {
+                                label(ui, type_scale::SUB, p.accent_text(), "管理插件源");
+                            });
+                        pointer_on_hover(ui, &manage_resp);
+                        record_debug_bounds(
+                            self,
+                            "plugins-manage-sources-link",
+                            manage_resp.rect(),
+                        );
+                        if manage_resp.clicked() {
+                            row1_action = Some(Row1Action::OpenSourcesDrawer);
+                        }
+                    });
 
                     ui.row()
                         .flex_wrap()
@@ -446,20 +502,20 @@ impl ShellView {
                         .gap(10.0)
                         .children(|ui| {
                             self.render_plugin_search_bar(ui, section);
-                            if let Some(act) = render_row1_contextual_controls(
-                                ui,
-                                &p,
-                                Row1ControlsCtx {
-                                    section,
-                                    auto_update_plugins,
-                                    catalog_syncing,
-                                    sources_len,
-                                    source_filter: source_filter.as_deref(),
-                                    source_menu_open,
-                                    hide_installed,
-                                },
-                            ) {
-                                row1_action = Some(act);
+                            if section == PluginSection::Marketplace && sources_len > 1 {
+                                let source_btn_label = match source_filter.as_deref() {
+                                    Some(src) => format!("插件来源：{src} ▾"),
+                                    None => "插件来源 ▾".to_string(),
+                                };
+                                let btn = ui.button(&source_btn_label).small();
+                                let styled = if source_menu_open || source_filter.is_some() {
+                                    btn.primary()
+                                } else {
+                                    btn.outline()
+                                };
+                                if styled.clicked() {
+                                    row1_action = Some(Row1Action::ToggleSourceMenu);
+                                }
                             }
                         });
                 });
@@ -472,12 +528,63 @@ impl ShellView {
                 self.render_source_filter_strip(ui, live, source_filter.as_deref());
             }
 
-            // Row 2: Shared 7-category pill bar
-            let (_, row2_resp) = ui.row().w_fill().children_with_response(|ui| {
-                if let Some(picked) = pill_tab_bar(ui, &p, &category_labels, selected_cat_idx) {
-                    next_cat_idx = Some(picked);
-                }
-            });
+            // Row 2: Shared 7-category pill bar + right-aligned section toggle
+            let (_, row2_resp) = ui
+                .row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .children_with_response(|ui| {
+                    if let Some(picked) = pill_tab_bar(ui, &p, &category_labels, selected_cat_idx) {
+                        next_cat_idx = Some(picked);
+                    }
+                    match section {
+                        PluginSection::Installed => {
+                            let mut auto_upd = auto_update_plugins;
+                            let (_, auto_resp) = ui
+                                .row()
+                                .items_center()
+                                .gap(6.0)
+                                .children_with_response(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "自动更新常规插件",
+                                    );
+                                    if ui.switch(&mut auto_upd, "").changed() {
+                                        row1_action = Some(Row1Action::ToggleAutoUpdate(auto_upd));
+                                    }
+                                });
+                            record_debug_bounds(
+                                self,
+                                "plugins-auto-update-toggle",
+                                auto_resp.rect(),
+                            );
+                        }
+                        PluginSection::Marketplace => {
+                            let mut hide_inst = hide_installed;
+                            let (_, hide_resp) = ui
+                                .row()
+                                .items_center()
+                                .gap(6.0)
+                                .children_with_response(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, "隐藏已安装");
+                                    if ui.switch(&mut hide_inst, "").changed() {
+                                        row1_action =
+                                            Some(Row1Action::ToggleHideInstalled(hide_inst));
+                                    }
+                                });
+                            record_debug_bounds(
+                                self,
+                                "plugins-hide-installed-toggle",
+                                hide_resp.rect(),
+                            );
+                        }
+                    }
+                });
             record_debug_bounds(self, "plugins-header-row2", row2_resp.rect());
 
             if section == PluginSection::Installed {
@@ -550,15 +657,6 @@ impl ShellView {
                         let _ = live.tx.send(Command::SetUpdatePrefs(next));
                     }
                 }
-                Row1Action::CheckUpdates => {
-                    if let Some(live) = &mut self.live {
-                        let _ = live.tx.send(Command::SyncPlugins {
-                            force: true,
-                            mark_seen: false,
-                        });
-                        live.message = Some("正在检查插件更新…".into());
-                    }
-                }
                 Row1Action::ToggleSourceMenu => {
                     with_plugins_ui_mut(self, |st| {
                         st.marketplace_source_menu_open = !st.marketplace_source_menu_open;
@@ -570,13 +668,14 @@ impl ShellView {
                     });
                 }
                 Row1Action::OpenSourcesDrawer => {
+                    self.clear_plugin_inspector();
                     self.open_plugin_sources_drawer(&tx_clone);
                 }
                 Row1Action::SyncMarketplace => {
                     if let Some(live) = &self.live {
                         let _ = live.tx.send(Command::SyncPlugins {
                             force: true,
-                            mark_seen: true,
+                            mark_seen: section == PluginSection::Marketplace,
                         });
                     }
                 }
@@ -586,8 +685,10 @@ impl ShellView {
         // Slide-over 520px plugin inspector drawer, sources sheet, and native modals
         self.render_plugin_inspector_slide_over(ui, inspected_row);
         self.render_plugin_sources_drawer(ui, &tx_clone);
-        if let Some(dialog) = approval_opt.as_ref() {
-            self.render_approval_modal(ui, dialog);
+        let approval_opt = self.live.as_ref().and_then(|l| l.approval.clone());
+        let pending_remove_opt = self.live.as_ref().and_then(|l| l.pending_remove.clone());
+        if let Some(modal) = approval_opt.as_ref() {
+            self.render_approval_modal(ui, modal);
         }
         if let Some(rm) = pending_remove_opt.as_ref() {
             self.render_remove_confirm_modal(ui, rm);
@@ -596,102 +697,6 @@ impl ShellView {
         // Synchronously drain test tap events if running under headless integration tests
         pump_test_tap(self);
     }
-}
-
-struct Row1ControlsCtx<'a> {
-    section: PluginSection,
-    auto_update_plugins: bool,
-    catalog_syncing: bool,
-    sources_len: usize,
-    source_filter: Option<&'a str>,
-    source_menu_open: bool,
-    hide_installed: bool,
-}
-
-fn render_row1_contextual_controls(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    ctx: Row1ControlsCtx<'_>,
-) -> Option<Row1Action> {
-    let mut action = None;
-    match ctx.section {
-        PluginSection::Installed => {
-            let mut auto_upd = ctx.auto_update_plugins;
-            ui.row().items_center().gap(10.0).children(|ui| {
-                ui.row().items_center().gap(6.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "自动更新常规插件");
-                    if ui.switch(&mut auto_upd, "").changed() {
-                        action = Some(Row1Action::ToggleAutoUpdate(auto_upd));
-                    }
-                });
-                if ui
-                    .button(if ctx.catalog_syncing {
-                        "检查中…"
-                    } else {
-                        "检查更新"
-                    })
-                    .icon(IconName::Refresh)
-                    .outline()
-                    .small()
-                    .disabled(ctx.catalog_syncing)
-                    .clicked()
-                {
-                    action = Some(Row1Action::CheckUpdates);
-                }
-            });
-        }
-        PluginSection::Marketplace => {
-            let mut hide_inst = ctx.hide_installed;
-            ui.row().items_center().gap(10.0).children(|ui| {
-                if ctx.sources_len > 1 {
-                    let source_btn_label = match ctx.source_filter {
-                        Some(src) => format!("插件来源：{src} ▾"),
-                        None => "插件来源 ▾".to_string(),
-                    };
-                    let btn = ui.button(&source_btn_label).small();
-                    let styled = if ctx.source_menu_open || ctx.source_filter.is_some() {
-                        btn.primary()
-                    } else {
-                        btn.outline()
-                    };
-                    if styled.clicked() {
-                        action = Some(Row1Action::ToggleSourceMenu);
-                    }
-                }
-
-                ui.row().items_center().gap(6.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "隐藏已安装");
-                    if ui.switch(&mut hide_inst, "").changed() {
-                        action = Some(Row1Action::ToggleHideInstalled(hide_inst));
-                    }
-                });
-
-                if ui
-                    .button("从链接或本地安装…")
-                    .icon(IconName::Plus)
-                    .outline()
-                    .small()
-                    .clicked()
-                {
-                    action = Some(Row1Action::OpenSourcesDrawer);
-                }
-
-                if ui
-                    .button("刷新市场")
-                    .icon(IconName::Refresh)
-                    .ghost()
-                    .small()
-                    .icon_only()
-                    .tooltip("刷新插件市场目录")
-                    .disabled(ctx.catalog_syncing)
-                    .clicked()
-                {
-                    action = Some(Row1Action::SyncMarketplace);
-                }
-            });
-        }
-    }
-    action
 }
 
 #[cfg(test)]

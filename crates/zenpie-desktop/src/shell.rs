@@ -71,13 +71,13 @@ impl SettingsSection {
     }
 }
 
-/// Primary 2-way view axis in `插件管理` (`已安装的插件` vs `插件市场`).
+/// Primary 2-way view axis in `插件管理` (`已安装` vs `插件市场`).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PluginSection {
-    /// 已安装的插件。
+    /// 已安装。
     #[default]
     Installed,
     /// 官方与自定义来源插件市场。
@@ -104,7 +104,7 @@ impl PluginSection {
     /// Plain-Chinese display label.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Installed => "已安装的插件",
+            Self::Installed => "已安装",
             Self::Marketplace => "插件市场",
         }
     }
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn plugin_category_partitions_all_canonical_slots_with_plain_labels() {
         assert_eq!(PluginSection::ALL.len(), 2);
-        assert_eq!(PluginSection::Installed.label(), "已安装的插件");
+        assert_eq!(PluginSection::Installed.label(), "已安装");
         assert_eq!(PluginSection::Marketplace.label(), "插件市场");
 
         assert_eq!(PluginCategory::ALL.len(), 7);
