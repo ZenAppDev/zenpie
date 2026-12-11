@@ -65,7 +65,7 @@ impl CapabilitiesView {
                         .zp_tabular_nums()
                         .child(match origin_hint {
                             Some(hint) => {
-                                format!("{hint} · 已选 {} 项", draft.selected_agents.len())
+                                format!("{hint}，已选 {} 项", draft.selected_agents.len())
                             }
                             None => format!("已选 {} 项", draft.selected_agents.len()),
                         }),
@@ -225,7 +225,7 @@ impl CapabilitiesView {
                             .child(
                                 OverflowTooltipText::new(
                                     "cap-skill-review-repo",
-                                    format!("{} · {short_commit}", review.repository()),
+                                    format!("{}@{short_commit}", review.repository()),
                                 )
                                 .role(tokens.typography.mono)
                                 .color(c.ink_3)
@@ -250,7 +250,7 @@ impl CapabilitiesView {
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.mono, &fonts)
                         .child(format!(
-                            "SHA-256 {short_sha}… · {} 个文件：{}",
+                            "{} 个文件：{}（SHA-256 {short_sha}…）",
                             file_paths.len(),
                             file_paths.join("、")
                         )),
@@ -309,7 +309,7 @@ impl CapabilitiesView {
                         div()
                             .text_color(c.warn_fg)
                             .zp_text(tokens.typography.mono, &fonts)
-                            .child(format!("{loc} · {}", f.reason)),
+                            .child(format!("{loc}：{}", f.reason)),
                     );
                 }
                 warn_box.into_any_element()

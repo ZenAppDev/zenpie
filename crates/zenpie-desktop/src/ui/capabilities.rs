@@ -210,9 +210,7 @@ impl CapabilitiesView {
             cx.new(|cx| InputState::new(window, cx).placeholder("https://mcp.example.com/mcp"));
         let mcp_edit_headers = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(
-                    "Authorization: Bearer <token>\n每行 Header: Value，留空保持现有密钥不变",
-                )
+                .placeholder("Authorization: Bearer <token>")
                 .rows(3)
         });
         let smart_paste_input = cx.new(|cx| {
@@ -279,6 +277,15 @@ impl CapabilitiesView {
             },
         );
 
+        // 名称与地址是设置行：回车或失焦时提交，值没变就不写。
+        let [mcp_label_sub, mcp_url_sub] = [&mcp_edit_label, &mcp_edit_url].map(|input| {
+            cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_mcp_fields_if_changed(window, cx);
+                }
+            })
+        });
+
         let initial_snapshot = current_drawer_snapshot(store.read(cx).model());
 
         let mut view = Self {
@@ -328,6 +335,8 @@ impl CapabilitiesView {
                 smart_paste_sub,
                 intake_sub,
                 catalog_sub,
+                mcp_label_sub,
+                mcp_url_sub,
             ],
         };
         view.sync_lit_events(&store, cx);

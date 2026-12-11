@@ -145,7 +145,7 @@ impl CapabilitiesView {
                             .zp_text(tokens.typography.mono, &fonts)
                             .zp_tabular_nums()
                             .child(format!(
-                                "{} 字节 · 已同步 {synced_count} / {} 个 Agent",
+                                "{} 字节，已同步到 {synced_count} / {} 个 Agent",
                                 rules.bytes,
                                 managed.len()
                             )),

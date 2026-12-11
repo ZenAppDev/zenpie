@@ -220,12 +220,12 @@ impl AppShell {
             .unwrap_or_else(|| "密钥 —".to_string());
         let uptime_part = gw_status
             .as_ref()
-            .map(|gw| format!(" · 运行 {}", format_uptime(gw.uptime_secs)))
+            .map(|gw| format!("，已运行 {}", format_uptime(gw.uptime_secs)))
             .unwrap_or_default();
         let console_hint = if runtime_console_open {
             "点击返回原页面"
         } else {
-            "点击打开运行控制台（请求记录 / 运行日志）"
+            "点击打开运行控制台"
         };
 
         let (gw_dot_color, gw_text_color, gw_hover_color, gw_label, gw_tip) = match gateway_health {
@@ -235,7 +235,7 @@ impl AppShell {
                 c.ink,
                 "运行中",
                 SharedString::from(format!(
-                    "网关运行中 · {endpoint_part} · {keys_part}{uptime_part} · {console_hint}"
+                    "网关运行中，{endpoint_part}，{keys_part}{uptime_part}。{console_hint}"
                 )),
             ),
             GatewayHealth::Failover => (
@@ -244,7 +244,7 @@ impl AppShell {
                 c.warn_fg,
                 "故障转移",
                 SharedString::from(format!(
-                    "{rate_limited_keys} 把密钥触发 429 限流 · {endpoint_part} · {keys_part} · {console_hint}"
+                    "{rate_limited_keys} 把密钥触发 429 限流，{endpoint_part}，{keys_part}。{console_hint}"
                 )),
             ),
             GatewayHealth::Disconnected => (
@@ -252,7 +252,7 @@ impl AppShell {
                 c.err_fg,
                 c.err_fg,
                 "未连接",
-                SharedString::from(format!("本机网关未连接 · {console_hint}")),
+                SharedString::from(format!("本机网关未连接。{console_hint}")),
             ),
         };
 

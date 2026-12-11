@@ -34,7 +34,9 @@ pub use format::{
     truncate_sha_safe,
 };
 pub use header_tabs::{PageHead, PageHeadKv, SegmentItem, SegmentedUnderline};
-pub use list_meter::{KeySegmentState, ListRow, MeterSegments, MeterSize, SettingRow};
+pub use list_meter::{
+    KeySegmentState, ListRow, MeterSegments, MeterSize, SectionLabel, SettingRow,
+};
 pub use motion::StatusTone;
 pub(crate) use motion::{
     LeadingOpacitySpec, POPOVER_SLIDE_OFFSET_PX, blend_event_lit_color, event_lit_alpha,

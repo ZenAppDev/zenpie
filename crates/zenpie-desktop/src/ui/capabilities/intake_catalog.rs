@@ -67,7 +67,7 @@ impl CapabilitiesView {
                                         .text_color(c.ink_3)
                                         .zp_text(tokens.typography.mono, &fonts)
                                         .child(format!(
-                                            "{} @ {} · {short_sha}…",
+                                            "{}@{}（{short_sha}…）",
                                             preview.listing.name, preview.listing.version
                                         )),
                                 ),
@@ -265,7 +265,11 @@ impl CapabilitiesView {
                                 .child(
                                     OverflowTooltipText::new(
                                         SharedString::from(format!("cap-catalog-mcp-desc-{ix}")),
-                                        format!("{} · {}", item.name, item.description),
+                                        if item.description.trim().is_empty() {
+                                            item.name.clone()
+                                        } else {
+                                            item.description.clone()
+                                        },
                                     )
                                     .role(tokens.typography.label)
                                     .color(c.ink_3)
@@ -550,7 +554,7 @@ impl CapabilitiesView {
                     div()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
-                        .child("不会在启动或打开页面时自动扫描磁盘。仅在点击下方按钮后，只读扫描以下本机全局技能目录："),
+                        .child("扫描范围"),
                 )
                 .child(
                     div()
@@ -561,8 +565,15 @@ impl CapabilitiesView {
                         .border_color(c.line_strong)
                         .text_color(c.ink_2)
                         .zp_text(tokens.typography.mono, &fonts)
-                        .child(
-                            "~/.agents/skills · ~/.claude/skills · ~/.codex/skills · ~/.config/opencode/skills · ~/.pi/agent/skills",
+                        .children(
+                            [
+                                "~/.agents/skills",
+                                "~/.claude/skills",
+                                "~/.codex/skills",
+                                "~/.config/opencode/skills",
+                                "~/.pi/agent/skills",
+                            ]
+                            .map(|path| div().child(path)),
                         ),
                 )
                 .child(register_test_target(
@@ -581,8 +592,7 @@ impl CapabilitiesView {
                                 })
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
-                                    store_scan
-                                        .update(cx, |s, cx| s.scan_external_skills_flow(cx));
+                                    store_scan.update(cx, |s, cx| s.scan_external_skills_flow(cx));
                                 }),
                         ),
                 ));
@@ -692,7 +702,7 @@ impl CapabilitiesView {
                         .iter()
                         .map(|o| o.source_label.as_str())
                         .collect::<Vec<_>>()
-                        .join(" · ");
+                        .join("、");
                     let path_text = item.primary_path.display().to_string();
                     let status_note = match &item.status {
                         ExternalSkillStatus::Unmanaged => None,

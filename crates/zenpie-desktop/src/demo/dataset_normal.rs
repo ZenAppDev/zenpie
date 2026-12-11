@@ -156,7 +156,7 @@ pub(super) fn build_normal_dataset() -> DemoDataset {
         },
         Assignment {
             id: "peer:hk-gpu".into(),
-            label: "远程节点 · 香港 GPU".into(),
+            label: "香港 GPU".into(),
             enabled: false,
             targets: Targets::Specific { agents: Vec::new() },
             load_mode: LoadMode::Dynamic,
@@ -522,7 +522,7 @@ pub(super) fn build_normal_dataset() -> DemoDataset {
                 strategy: "failover".into(),
                 candidates: vec![RouterCandidateDto {
                     id: Some("peer-hk-deepseek".into()),
-                    description: Some("远程节点 · 香港 GPU".into()),
+                    description: Some("香港 GPU".into()),
                     target: Some("peer".into()),
                     peer_id: Some("hk-gpu".into()),
                     model: "deepseek-r1".into(),

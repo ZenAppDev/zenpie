@@ -339,7 +339,7 @@ pub fn capability_row_subtitle(row: &MatrixRow, model: &DesktopModel) -> String 
                         .map(|s| s.id.as_str())
                         .collect();
                     if !sources.is_empty() {
-                        return format!("web_search · {}", sources.join(", "));
+                        return sources.join("、");
                     }
                 }
                 row.assignment.id.clone()

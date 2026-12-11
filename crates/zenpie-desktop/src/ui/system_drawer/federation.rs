@@ -1,20 +1,20 @@
-//! 系统抽屉分区 1：远程节点（`SystemSection::Federation`）本机信息、签发横幅与节点清单。
+//! 系统抽屉分区：远程节点（`SystemSection::Federation`）。
+//!
+//! 本机信息是设置行；节点是 56px 对象行，点击行在下方展开编辑表单，移除放在表单里。
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled, TestSupportExt as _, Window, div,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div,
 };
 use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest};
 
 use super::SystemDrawerView;
-use super::helpers::{
-    field_label, kv_row, network_zone_from_id, network_zone_id, rem_px, section_heading,
-};
+use super::helpers::{group_label, network_zone_from_id, network_zone_id, rem_px};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::ui::components::{
-    OverflowTooltipText, SegmentItem, SegmentedUnderline, StatusTone, ZpButton, ZpInput,
+    OverflowTooltipText, SegmentItem, SegmentedUnderline, SettingRow, StatusTone, ZpButton, ZpInput,
 };
 use crate::ui::state::DangerAction;
 
@@ -186,20 +186,22 @@ impl SystemDrawerView {
             ),
         };
 
-        // 1. 本机节点信息
-        let local_section = v_flex()
+        let local_group = v_flex()
             .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .border_b_1()
-            .border_color(c.line)
-            .gap(tokens.spacing.sm)
-            .child(section_heading("本机节点", cx))
-            .child(kv_row("节点标识", local_id, true, cx))
-            .child(kv_row("安全域", local_zone, false, cx))
-            .child(kv_row("网关地址", inference_addr, true, cx));
+            .child(
+                SettingRow::new("system-local-node-id", "节点标识")
+                    .status(local_id, StatusTone::Neutral),
+            )
+            .child(
+                SettingRow::new("system-local-node-zone", "安全域")
+                    .status(local_zone, StatusTone::Neutral),
+            )
+            .child(
+                SettingRow::new("system-local-node-addr", "网关地址")
+                    .status(inference_addr, StatusTone::Neutral),
+            );
 
-        // 2. 一次性签发密钥横幅（明文仅显示一次，提供显式复制与关闭）
+        // 一次性签发密钥横幅：明文只显示一次，必须能复制。
         let issued_banner_el = issued_banner.map(|banner| {
             let kind_text = if banner.kind == "admin_key" {
                 "管理密钥"
@@ -217,45 +219,15 @@ impl SystemDrawerView {
                 .px(tokens.spacing.xl)
                 .py(tokens.spacing.md)
                 .bg(c.warn_soft)
+                .border_t_1()
                 .border_b_1()
                 .border_color(c.warn_line)
-                .gap(tokens.spacing.xs)
+                .gap(tokens.spacing.sm)
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.sm)
-                        .child(
-                            div()
-                                .text_color(c.warn_fg)
-                                .zp_text(tokens.typography.name, &fonts)
-                                .child(format!("新签发{kind_text}（仅展示一次）")),
-                        )
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .items_center()
-                                .gap(tokens.spacing.xs)
-                                .child(
-                                    OverflowTooltipText::new(
-                                        "system-issued-key-label",
-                                        banner.label,
-                                    )
-                                    .role(tokens.typography.label)
-                                    .color(c.ink_2)
-                                    .flex_1(),
-                                )
-                                .when_some(banner_id, |this, id| {
-                                    this.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(c.ink_3)
-                                            .zp_text(tokens.typography.mono, &fonts)
-                                            .child(id),
-                                    )
-                                }),
-                        ),
+                    div()
+                        .text_color(c.warn_fg)
+                        .zp_text(tokens.typography.name, &fonts)
+                        .child(format!("新{kind_text}只显示这一次")),
                 )
                 .child(
                     OverflowTooltipText::new("system-issued-key-secret", banner.secret)
@@ -266,8 +238,34 @@ impl SystemDrawerView {
                 .child(
                     h_flex()
                         .w_full()
-                        .justify_end()
+                        .items_center()
                         .gap(tokens.spacing.xs)
+                        .child(
+                            OverflowTooltipText::new("system-issued-key-label", banner.label)
+                                .role(tokens.typography.label)
+                                .color(c.ink_3)
+                                .flex_1(),
+                        )
+                        .when_some(banner_id, |this, id| {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .child(id),
+                            )
+                        })
+                        .child(
+                            ZpButton::new("system-issued-key-dismiss")
+                                .ghost()
+                                .small()
+                                .label("关闭")
+                                .on_click(move |_, _, cx| {
+                                    store_dismiss.update(cx, |s, cx| {
+                                        s.dismiss_issued_key_banner(cx);
+                                    });
+                                }),
+                        )
                         .child(
                             ZpButton::new("system-issued-key-copy")
                                 .primary()
@@ -278,60 +276,46 @@ impl SystemDrawerView {
                                         secret_copy.clone(),
                                     ));
                                     store_copy.update(cx, |s, cx| {
-                                        s.notify_system_toast(
-                                            "已复制密钥至剪贴板",
-                                            StatusTone::Live,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        )
-                        .child(
-                            ZpButton::new("system-issued-key-dismiss")
-                                .ghost()
-                                .small()
-                                .label("关闭提示")
-                                .on_click(move |_, _, cx| {
-                                    store_dismiss.update(cx, |s, cx| {
-                                        s.dismiss_issued_key_banner(cx);
+                                        s.notify_system_toast("已复制密钥", StatusTone::Live, cx);
                                     });
                                 }),
                         ),
                 )
         });
 
-        // 3. 远程节点清单 + 添加/编辑表单
-        let mut peers_section = v_flex().w_full().border_b_1().border_color(c.line).child(
+        // 接入：配对码是主路径，手动填写是备用路径，两者在同一行。
+        let manual_open = self.peer_form_open && self.peer_editing_id.is_none();
+        let intake_bar = self.inputs.as_ref().map(|inputs| {
+            let pairing_non_empty = !inputs.peer_pairing_uri.read(cx).value().trim().is_empty();
             h_flex()
+                .id("system-peer-pairing-bar")
                 .w_full()
                 .px(tokens.spacing.xl)
-                .pt(tokens.spacing.lg)
-                .pb(tokens.spacing.sm)
+                .py(tokens.spacing.sm)
                 .items_center()
-                .justify_between()
                 .gap(tokens.spacing.sm)
+                .child(div().flex_1().min_w_0().child(ZpInput::new(
+                    "system-peer-pairing-input",
+                    &inputs.peer_pairing_uri,
+                )))
                 .child(
-                    h_flex()
-                        .items_baseline()
-                        .gap(tokens.spacing.xs)
-                        .child(section_heading("远程节点", cx))
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(peers.len().to_string()),
-                        ),
+                    ZpButton::new("system-peer-pairing-submit")
+                        .small()
+                        .disabled(!pairing_non_empty)
+                        .label("配对")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_pairing_uri(window, cx);
+                        })),
                 )
                 .child(
                     ZpButton::new("system-peer-add-toggle")
+                        .ghost()
                         .small()
-                        .fixed_width(rem_px(window, 104.0))
-                        .label(if self.peer_form_open && self.peer_editing_id.is_none() {
-                            "收起表单"
+                        .fixed_width(rem_px(window, 76.0))
+                        .label(if manual_open {
+                            "收起"
                         } else {
-                            "添加远程节点"
+                            "手动添加"
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.peer_form_open && this.peer_editing_id.is_none() {
@@ -341,105 +325,73 @@ impl SystemDrawerView {
                                 this.open_add_peer_form(window, cx);
                             }
                         })),
-                ),
-        );
+                )
+        });
 
-        if let Some(inputs) = self.inputs.as_ref() {
-            let pairing_non_empty = !inputs.peer_pairing_uri.read(cx).value().trim().is_empty();
-            peers_section = peers_section.child(
-                h_flex()
-                    .id("system-peer-pairing-bar")
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .pb(tokens.spacing.md)
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .child(div().flex_1().min_w_0().child(ZpInput::new(
-                        "system-peer-pairing-input",
-                        &inputs.peer_pairing_uri,
-                    )))
-                    .child(
-                        ZpButton::new("system-peer-pairing-submit")
-                            .small()
-                            .fixed_width(rem_px(window, 76.0))
-                            .disabled(!pairing_non_empty)
-                            .label("一键配对")
-                            .tooltip("粘贴 docker logs 或 zenpie key pair 生成的配对串直连转发")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_pairing_uri(window, cx);
-                            })),
-                    ),
-            );
-        }
-
-        if self.peer_form_open
-            && let Some(inputs) = self.inputs.as_ref()
-        {
-            let zone_id_str = network_zone_id(self.peer_zone);
-            let zone_items = vec![
-                SegmentItem::new("local", "本机"),
-                SegmentItem::new("intranet", "内网"),
-                SegmentItem::new("external", "远端"),
-            ];
-            let submit_label = if self.peer_editing_id.is_some() {
-                "保存节点修改"
-            } else {
-                "保存远程节点"
+        let peer_form =
+            |editing: Option<&str>, cx: &mut Context<Self>| {
+                let inputs = self.inputs.as_ref()?;
+                let zone_items = vec![
+                    SegmentItem::new("local", "本机"),
+                    SegmentItem::new("intranet", "内网"),
+                    SegmentItem::new("external", "远端"),
+                ];
+                let field = |id: &'static str,
+                         label: &'static str,
+                         state: &gpui_kit::Entity<gpui_kit::component::input::InputState>| {
+                SettingRow::new(SharedString::from(format!("{id}-row")), label)
+                    .control(div().w(rem_px(window, 260.0)).child(ZpInput::new(id, state)))
             };
-            peers_section = peers_section.child(
-                v_flex()
-                    .id("system-peer-form")
-                    .test_support()
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .py(tokens.spacing.md)
-                    .bg(c.bench)
-                    .border_t_1()
-                    .border_color(c.line)
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(tokens.spacing.xs)
-                            .child(field_label("节点名称", cx))
-                            .child(ZpInput::new("system-peer-name-input", &inputs.peer_name)),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(tokens.spacing.xs)
-                            .child(field_label("推理端点 URL", cx))
-                            .child(ZpInput::new("system-peer-url-input", &inputs.peer_url)),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(tokens.spacing.xs)
-                            .child(field_label("管理端点 URL（可选）", cx))
-                            .child(ZpInput::new(
-                                "system-peer-admin-url-input",
-                                &inputs.peer_admin_url,
-                            )),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(tokens.spacing.xs)
-                            .child(field_label("访问密钥（推理 / 管理密钥）", cx))
-                            .child(ZpInput::new("system-peer-key-input", &inputs.peer_api_key)),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(tokens.spacing.sm)
-                            .child(field_label("安全域", cx))
-                            .child(
+                let remove_button = editing.map(|peer_id| {
+                    let danger = DangerAction::RemovePeer {
+                        id: peer_id.to_string(),
+                    };
+                    let armed = self.store.read(cx).model().is_danger_armed(&danger);
+                    let store_remove = self.store.clone();
+                    ZpButton::new(SharedString::from(format!("system-peer-remove-{peer_id}")))
+                        .when(armed, |b| b.danger().confirm_pending(true))
+                        .when(!armed, ZpButton::ghost)
+                        .small()
+                        .fixed_width(rem_px(window, 112.0))
+                        .label(if armed {
+                            danger.confirm_label()
+                        } else {
+                            "移除节点"
+                        })
+                        .on_click(move |_, _, cx| {
+                            store_remove.update(cx, |s, cx| {
+                                s.trigger_danger_action(danger.clone(), cx);
+                            });
+                        })
+                });
+                Some(
+                    v_flex()
+                        .id("system-peer-form")
+                        .test_support()
+                        .w_full()
+                        .py(tokens.spacing.sm)
+                        .bg(c.bench)
+                        .border_t_1()
+                        .border_b_1()
+                        .border_color(c.line)
+                        .child(field("system-peer-name-input", "名称", &inputs.peer_name))
+                        .child(field("system-peer-url-input", "推理地址", &inputs.peer_url))
+                        .child(field(
+                            "system-peer-admin-url-input",
+                            "管理地址",
+                            &inputs.peer_admin_url,
+                        ))
+                        .child(field(
+                            "system-peer-key-input",
+                            "访问密钥",
+                            &inputs.peer_api_key,
+                        ))
+                        .child(
+                            SettingRow::new("system-peer-zone-row", "安全域").control(
                                 SegmentedUnderline::new(
                                     "system-peer-zone-select",
                                     zone_items,
-                                    zone_id_str,
+                                    network_zone_id(self.peer_zone),
                                 )
                                 .on_select(cx.listener(
                                     |this, id: &SharedString, _, cx| {
@@ -448,244 +400,147 @@ impl SystemDrawerView {
                                     },
                                 )),
                             ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap(tokens.spacing.xs)
-                            .child(
-                                ZpButton::new("system-peer-form-cancel")
-                                    .ghost()
-                                    .small()
-                                    .label("取消")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.peer_form_open = false;
-                                        this.peer_editing_id = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                ZpButton::new("system-peer-form-submit")
-                                    .primary()
-                                    .small()
-                                    .label(submit_label)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_peer_form(window, cx);
-                                    })),
-                            ),
-                    ),
-            );
-        }
-
-        if peers.is_empty() {
-            peers_section = peers_section.child(
-                div()
-                    .px(tokens.spacing.xl)
-                    .pb(tokens.spacing.lg)
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.body, &fonts)
-                    .child("尚未添加远程节点"),
-            );
-        } else {
-            let mut list = v_flex().w_full();
-            for peer in peers {
-                let peer_clone = peer.clone();
-                let peer_id = peer.id.clone();
-                let (health_label, health_fg, dot_color) = match peer.health {
-                    PeerHealth::Online => ("在线", c.ink_2, None),
-                    PeerHealth::Degraded => ("降级", c.warn_fg, Some(c.warn)),
-                    PeerHealth::Unreachable | _ => ("不可达", c.err_fg, Some(c.err)),
-                };
-                let danger = DangerAction::RemovePeer {
-                    id: peer_id.clone(),
-                };
-                let armed = self.store.read(cx).model().is_danger_armed(&danger);
-                let remove_label = if armed {
-                    danger.confirm_label()
-                } else {
-                    "移除节点"
-                };
-
-                let store_probe = self.store.clone();
-                let id_probe = peer_id.clone();
-                let store_remove = self.store.clone();
-
-                let latency_str = peer
-                    .latency_ms
-                    .map(|ms| format!("{ms}ms"))
-                    .unwrap_or_else(|| "—".to_string());
-
-                list = list.child(
-                    v_flex()
-                        .id(SharedString::from(format!("system-peer-row-{peer_id}")))
-                        .w_full()
-                        .px(tokens.spacing.xl)
-                        .py(tokens.spacing.sm)
-                        .border_t_1()
-                        .border_color(c.line)
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .gap(tokens.spacing.sm)
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(tokens.spacing.xxs)
-                                        .child(
-                                            OverflowTooltipText::new(
-                                                SharedString::from(format!(
-                                                    "system-peer-name-{peer_id}"
-                                                )),
-                                                if peer.name.is_empty() {
-                                                    peer_id.clone()
-                                                } else {
-                                                    peer.name
-                                                },
-                                            )
-                                            .role(tokens.typography.name)
-                                            .color(c.ink)
-                                            .w_full(),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .min_w_0()
-                                                .items_baseline()
-                                                .gap(tokens.spacing.sm)
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .whitespace_nowrap()
-                                                        .text_color(c.ink_3)
-                                                        .zp_text(tokens.typography.label, &fonts)
-                                                        .child(peer.zone.label()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .whitespace_nowrap()
-                                                        .text_color(c.ink_3)
-                                                        .zp_text(tokens.typography.mono, &fonts)
-                                                        .zp_tabular_nums()
-                                                        .child(latency_str),
-                                                )
-                                                .child(
-                                                    OverflowTooltipText::new(
-                                                        SharedString::from(format!(
-                                                            "system-peer-url-{peer_id}"
-                                                        )),
-                                                        peer.inference_url,
-                                                    )
-                                                    .role(tokens.typography.mono)
-                                                    .color(c.ink_3)
-                                                    .flex_1(),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap(tokens.spacing.xs)
-                                        .child(
-                                            div()
-                                                .size(tokens.layout.status_dot_size)
-                                                .rounded(tokens.radius.full)
-                                                .flex_shrink_0()
-                                                .when_some(dot_color, |this, dc| this.bg(dc))
-                                                .opacity(if dot_color.is_some() {
-                                                    1.0
-                                                } else {
-                                                    0.0
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_color(health_fg)
-                                                .zp_text(tokens.typography.label, &fonts)
-                                                .child(health_label),
-                                        ),
-                                ),
                         )
                         .child(
                             h_flex()
                                 .w_full()
+                                .px(tokens.spacing.xl)
+                                .pt(tokens.spacing.sm)
                                 .items_center()
-                                .justify_between()
-                                .gap(tokens.spacing.sm)
+                                .gap(tokens.spacing.xs)
+                                .when_some(remove_button, |this, b| this.child(b))
+                                .child(div().flex_1())
                                 .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(tokens.spacing.md)
-                                        .child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_color(c.ink_3)
-                                                .zp_text(tokens.typography.label, &fonts)
-                                                .zp_tabular_nums()
-                                                .child(format!("模型 {}", peer.model_count)),
-                                        )
-                                        .child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_color(c.ink_3)
-                                                .zp_text(tokens.typography.label, &fonts)
-                                                .zp_tabular_nums()
-                                                .child(format!("MCP {}", peer.mcp_tool_count)),
-                                        ),
+                                    ZpButton::new("system-peer-form-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label("取消")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.peer_form_open = false;
+                                            this.peer_editing_id = None;
+                                            cx.notify();
+                                        })),
                                 )
                                 .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(tokens.spacing.xs)
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "system-peer-edit-{peer_id}"
-                                            )))
-                                            .ghost()
-                                            .small()
-                                            .label("编辑")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_edit_peer_form(&peer_clone, window, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "system-peer-probe-{peer_id}"
-                                            )))
-                                            .small()
-                                            .label("测试连通")
-                                            .on_click(move |_, _, cx| {
-                                                store_probe.update(cx, |s, cx| {
-                                                    s.probe_peer_flow(id_probe.clone(), cx);
-                                                });
-                                            }),
-                                        )
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "system-peer-remove-{peer_id}"
-                                            )))
-                                            .when(armed, |b| b.danger().confirm_pending(true))
-                                            .when(!armed, ZpButton::ghost)
-                                            .small()
-                                            .fixed_width(rem_px(window, 112.0))
-                                            .label(remove_label)
-                                            .on_click(move |_, _, cx| {
-                                                store_remove.update(cx, |s, cx| {
-                                                    s.trigger_danger_action(danger.clone(), cx);
-                                                });
-                                            }),
-                                        ),
+                                    ZpButton::new("system-peer-form-submit")
+                                        .primary()
+                                        .small()
+                                        .label(if editing.is_some() {
+                                            "保存修改"
+                                        } else {
+                                            "添加节点"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit_peer_form(window, cx);
+                                        })),
                                 ),
                         ),
-                );
+                )
+            };
+
+        let mut peers_group = v_flex()
+            .w_full()
+            .child(group_label(format!("远程节点 {}", peers.len()), cx))
+            .when_some(intake_bar, |this, el| this.child(el));
+        if manual_open && let Some(form) = peer_form(None, cx) {
+            peers_group = peers_group.child(form);
+        }
+
+        for peer in peers {
+            let peer_id = peer.id.clone();
+            let editing_this =
+                self.peer_form_open && self.peer_editing_id.as_deref() == Some(peer_id.as_str());
+            let (status_text, status_color) = match peer.health {
+                PeerHealth::Online => (
+                    peer.latency_ms
+                        .map_or_else(|| "在线".to_string(), |ms| format!("{ms}ms")),
+                    c.ink_2,
+                ),
+                PeerHealth::Degraded => ("降级".to_string(), c.warn_fg),
+                PeerHealth::Unreachable | _ => ("不可达".to_string(), c.err_fg),
+            };
+            let store_probe = self.store.clone();
+            let id_probe = peer_id.clone();
+            let peer_for_edit = peer.clone();
+
+            peers_group = peers_group.child(
+                h_flex()
+                    .id(SharedString::from(format!("system-peer-row-{peer_id}")))
+                    .test_support()
+                    .w_full()
+                    .h(tokens.height.list_row)
+                    .px(tokens.spacing.xl)
+                    .when(editing_this, |el| el.bg(c.bench))
+                    .border_t_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .gap(tokens.spacing.md)
+                    .when(!editing_this, |el| {
+                        el.hover(move |s| s.bg(c.hover_on(c.slab)))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.peer_editing_id.as_deref() == Some(peer_for_edit.id.as_str()) {
+                            this.peer_form_open = false;
+                            this.peer_editing_id = None;
+                            cx.notify();
+                        } else {
+                            this.open_edit_peer_form(&peer_for_edit, window, cx);
+                        }
+                    }))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(tokens.spacing.xxs)
+                            .child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!("system-peer-name-{peer_id}")),
+                                    if peer.name.is_empty() {
+                                        peer_id.clone()
+                                    } else {
+                                        peer.name.clone()
+                                    },
+                                )
+                                .role(tokens.typography.name)
+                                .color(c.ink)
+                                .w_full(),
+                            )
+                            .child(
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!("system-peer-url-{peer_id}")),
+                                    peer.inference_url.clone(),
+                                )
+                                .role(tokens.typography.mono)
+                                .color(c.ink_3)
+                                .w_full(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(rem_px(window, 56.0))
+                            .flex()
+                            .justify_end()
+                            .whitespace_nowrap()
+                            .text_color(status_color)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .zp_tabular_nums()
+                            .child(status_text),
+                    )
+                    .child(
+                        ZpButton::new(SharedString::from(format!("system-peer-probe-{peer_id}")))
+                            .small()
+                            .label("测试连通")
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                store_probe.update(cx, |s, cx| {
+                                    s.probe_peer_flow(id_probe.clone(), cx);
+                                });
+                            }),
+                    ),
+            );
+            if editing_this && let Some(form) = peer_form(Some(peer_id.as_str()), cx) {
+                peers_group = peers_group.child(form);
             }
-            peers_section = peers_section.child(list);
         }
 
         let keys_section = self.render_federation_keys_section(window, cx);
@@ -694,9 +549,9 @@ impl SystemDrawerView {
         v_flex()
             .id("system-section-federation")
             .w_full()
-            .child(local_section)
+            .child(local_group)
             .when_some(issued_banner_el, |this, el| this.child(el))
-            .child(peers_section)
+            .child(peers_group)
             .child(keys_section)
             .child(zones_section)
     }

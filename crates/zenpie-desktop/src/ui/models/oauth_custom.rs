@@ -12,8 +12,8 @@ use zenpie_api::PoolStatus;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    DetailDrawer, OverflowTooltipText, SegmentItem, SegmentedUnderline, ZpButton, ZpButtonVariant,
-    ZpInput,
+    DetailDrawer, OverflowTooltipText, SectionLabel, SegmentItem, SegmentedUnderline, ZpButton,
+    ZpButtonVariant, ZpInput,
 };
 use crate::ui::state::{CustomProviderDraft, OAuthFlowStage};
 use crate::ui::state_models::normalize_std_protocol;
@@ -298,13 +298,7 @@ impl RenderOnce for CustomProviderDrawerView {
                 )
                 .into_any_element()
             } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child("保存后自动授予出站域名白名单")
-                    .into_any_element()
+                div().flex_1().into_any_element()
             })
             .child(
                 h_flex()
@@ -551,313 +545,309 @@ impl ModelsView {
         let view_for_finish = cx.entity().clone();
         let copied = self.oauth_copied_feedback;
 
+        let method_label = method.as_deref().map(oauth_method_label);
         v_flex()
             .id("models-drawer-oauth-section")
             .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .border_b_1()
-            .border_color(c.line)
-            .gap(tokens.spacing.sm)
             .child(
-                h_flex()
-                    .w_full()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(
+                SectionLabel::new("账号授权").when_some(method_label, |this, m| {
+                    this.trailing(
                         div()
-                            .text_color(c.ink)
-                            .zp_text(tokens.typography.headline, &fonts)
-                            .child("账号授权"),
-                    )
-                    .when_some(method, |this, m| {
-                        this.child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child(oauth_method_label(&m)),
-                        )
-                    }),
-            )
-            .child(match active_flow {
-                None => h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(tokens.spacing.md)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
+                            .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.label, &fonts)
-                            .child("通过浏览器设备码登录，凭据自动加密入池"),
+                            .child(m),
                     )
-                    .child(register_test_target(
-                        div().id("models-oauth-start-wrap").child(
-                            ZpButton::new("models-oauth-start")
-                                .small()
-                                .with_variant(oauth_primary_variant)
-                                .icon(IconName::ExternalLink)
-                                .label("浏览器授权登录")
-                                .on_click(move |_, _, cx| {
-                                    store_for_start.update(cx, |s, cx| {
-                                        s.start_provider_oauth(
-                                            &start_plugin,
-                                            &start_provider,
-                                            start_method.as_deref(),
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        ),
-                    ))
-                    .into_any_element(),
-                Some(flow) if flow.stage == OAuthFlowStage::Authorizing => h_flex()
+                }),
+            )
+            .child(
+                v_flex()
                     .w_full()
-                    .items_center()
-                    .justify_between()
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.sm)
                     .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(c.ink_2)
-                            .zp_text(tokens.typography.control, &fonts)
-                            .child("正在获取设备授权码…"),
-                    )
-                    .child(register_test_target(
-                        div().id("models-oauth-cancel-wrap").child(
-                            ZpButton::new("models-oauth-cancel")
-                                .small()
-                                .ghost()
-                                .label("取消")
-                                .on_click(move |_, _, cx| {
-                                    store_for_cancel.update(cx, |s, cx| {
-                                        s.cancel_provider_oauth(cx);
-                                    });
-                                }),
-                        ),
-                    ))
-                    .into_any_element(),
-                Some(flow) if flow.stage == OAuthFlowStage::Succeeded => h_flex()
-                    .id("models-oauth-succeeded")
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
+                    .child(match active_flow {
+                        None => h_flex()
+                            .w_full()
                             .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.md)
+                            .child(div().flex_1())
+                            .child(register_test_target(
+                                div().id("models-oauth-start-wrap").child(
+                                    ZpButton::new("models-oauth-start")
+                                        .small()
+                                        .with_variant(oauth_primary_variant)
+                                        .icon(IconName::ExternalLink)
+                                        .label("浏览器授权登录")
+                                        .on_click(move |_, _, cx| {
+                                            store_for_start.update(cx, |s, cx| {
+                                                s.start_provider_oauth(
+                                                    &start_plugin,
+                                                    &start_provider,
+                                                    start_method.as_deref(),
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                ),
+                            ))
+                            .into_any_element(),
+                        Some(flow) if flow.stage == OAuthFlowStage::Authorizing => h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
                             .gap(tokens.spacing.sm)
                             .child(
                                 div()
-                                    .size(tokens.layout.status_dot_size)
-                                    .flex_shrink_0()
-                                    .rounded(tokens.radius.full)
-                                    .bg(c.live),
-                            )
-                            .child(
-                                div()
+                                    .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_color(c.live_fg)
+                                    .text_color(c.ink_2)
                                     .zp_text(tokens.typography.control, &fonts)
-                                    .child("授权凭据已加密入池"),
-                            ),
-                    )
-                    .child(register_test_target(
-                        div().id("models-oauth-dismiss-wrap").child(
-                            ZpButton::new("models-oauth-dismiss")
-                                .small()
-                                .ghost()
-                                .label("完成授权")
-                                .on_click(move |_, _, cx| {
-                                    store_for_cancel.update(cx, |s, cx| {
-                                        s.cancel_provider_oauth(cx);
-                                    });
-                                }),
-                        ),
-                    ))
-                    .into_any_element(),
-                Some(flow) => {
-                    let is_finishing = flow.stage == OAuthFlowStage::Finishing;
-                    let code_opt = flow.user_code.clone();
-                    let uri_opt = flow.verification_uri.clone();
-                    let err_opt = flow.error.clone();
-                    let expires_text = flow
-                        .expires_in_secs
-                        .filter(|&s| s > 0)
-                        .map(|s| format!("有效期 {} 分钟", s.div_ceil(60)));
-
-                    v_flex()
-                        .id("models-oauth-active-panel")
-                        .w_full()
-                        .p(tokens.spacing.md)
-                        .rounded(tokens.radius.md)
-                        .bg(c.bench)
-                        .border_t_1()
-                        .border_color(c.line)
-                        .gap(tokens.spacing.sm)
-                        .when_some(code_opt, |this, code| {
-                            let copy_code = code.clone();
-                            this.child(
+                                    .child("正在获取设备授权码…"),
+                            )
+                            .child(register_test_target(
+                                div().id("models-oauth-cancel-wrap").child(
+                                    ZpButton::new("models-oauth-cancel")
+                                        .small()
+                                        .ghost()
+                                        .label("取消")
+                                        .on_click(move |_, _, cx| {
+                                            store_for_cancel.update(cx, |s, cx| {
+                                                s.cancel_provider_oauth(cx);
+                                            });
+                                        }),
+                                ),
+                            ))
+                            .into_any_element(),
+                        Some(flow) if flow.stage == OAuthFlowStage::Succeeded => h_flex()
+                            .id("models-oauth-succeeded")
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(
                                 h_flex()
-                                    .w_full()
+                                    .flex_1()
+                                    .min_w_0()
                                     .items_center()
-                                    .justify_between()
                                     .gap(tokens.spacing.sm)
                                     .child(
-                                        v_flex()
-                                            .flex_1()
+                                        div()
+                                            .size(tokens.layout.status_dot_size)
+                                            .flex_shrink_0()
+                                            .rounded(tokens.radius.full)
+                                            .bg(c.live),
+                                    )
+                                    .child(
+                                        div()
                                             .min_w_0()
-                                            .gap(tokens.spacing.xxs)
+                                            .truncate()
+                                            .text_color(c.live_fg)
+                                            .zp_text(tokens.typography.control, &fonts)
+                                            .child("授权凭据已加密入池"),
+                                    ),
+                            )
+                            .child(register_test_target(
+                                div().id("models-oauth-dismiss-wrap").child(
+                                    ZpButton::new("models-oauth-dismiss")
+                                        .small()
+                                        .ghost()
+                                        .label("完成授权")
+                                        .on_click(move |_, _, cx| {
+                                            store_for_cancel.update(cx, |s, cx| {
+                                                s.cancel_provider_oauth(cx);
+                                            });
+                                        }),
+                                ),
+                            ))
+                            .into_any_element(),
+                        Some(flow) => {
+                            let is_finishing = flow.stage == OAuthFlowStage::Finishing;
+                            let code_opt = flow.user_code.clone();
+                            let uri_opt = flow.verification_uri.clone();
+                            let err_opt = flow.error.clone();
+                            let expires_text = flow
+                                .expires_in_secs
+                                .filter(|&s| s > 0)
+                                .map(|s| format!("有效期 {} 分钟", s.div_ceil(60)));
+
+                            v_flex()
+                                .id("models-oauth-active-panel")
+                                .w_full()
+                                .p(tokens.spacing.md)
+                                .rounded(tokens.radius.md)
+                                .bg(c.bench)
+                                .border_t_1()
+                                .border_color(c.line)
+                                .gap(tokens.spacing.sm)
+                                .when_some(code_opt, |this, code| {
+                                    let copy_code = code.clone();
+                                    this.child(
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(tokens.spacing.sm)
                                             .child(
-                                                div()
-                                                    .text_color(c.ink_3)
-                                                    .zp_text(tokens.typography.label, &fonts)
-                                                    .child("设备授权码"),
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(tokens.spacing.xxs)
+                                                    .child(
+                                                        div()
+                                                            .text_color(c.ink_3)
+                                                            .zp_text(
+                                                                tokens.typography.label,
+                                                                &fonts,
+                                                            )
+                                                            .child("设备授权码"),
+                                                    )
+                                                    .child(register_test_target(
+                                                        div()
+                                                            .id("models-oauth-user-code")
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_color(c.ink)
+                                                            .zp_text(tokens.typography.mono, &fonts)
+                                                            .child(code),
+                                                    )),
                                             )
                                             .child(register_test_target(
-                                                div()
-                                                    .id("models-oauth-user-code")
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_color(c.ink)
-                                                    .zp_text(tokens.typography.mono, &fonts)
-                                                    .child(code),
+                                                div().id("models-oauth-copy-code-wrap").child(
+                                                    ZpButton::new("models-oauth-copy-code")
+                                                        .small()
+                                                        .icon(if copied {
+                                                            IconName::Check
+                                                        } else {
+                                                            IconName::Copy
+                                                        })
+                                                        .fixed_width(
+                                                            px_to_rems(88.0).to_pixels(rem_size),
+                                                        )
+                                                        .label(if copied {
+                                                            "已复制"
+                                                        } else {
+                                                            "复制授权码"
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            view_for_copy.update(cx, |this, cx| {
+                                                                this.copy_oauth_code(
+                                                                    &copy_code, cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                ),
                                             )),
                                     )
-                                    .child(register_test_target(
-                                        div().id("models-oauth-copy-code-wrap").child(
-                                            ZpButton::new("models-oauth-copy-code")
-                                                .small()
-                                                .icon(if copied {
-                                                    IconName::Check
-                                                } else {
-                                                    IconName::Copy
-                                                })
-                                                .fixed_width(px_to_rems(88.0).to_pixels(rem_size))
-                                                .label(if copied {
-                                                    "已复制"
-                                                } else {
-                                                    "复制授权码"
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    view_for_copy.update(cx, |this, cx| {
-                                                        this.copy_oauth_code(&copy_code, cx);
-                                                    });
-                                                }),
-                                        ),
-                                    )),
-                            )
-                        })
-                        .when_some(uri_opt, |this, uri| {
-                            let open_uri = uri.clone();
-                            this.child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(tokens.spacing.sm)
-                                    .child(
-                                        OverflowTooltipText::new("models-oauth-uri", uri)
-                                            .role(tokens.typography.mono)
-                                            .color(c.ink_2)
-                                            .flex_1(),
-                                    )
-                                    .child(register_test_target(
-                                        div().id("models-oauth-open-link-wrap").child(
-                                            ZpButton::new("models-oauth-open-link")
-                                                .small()
-                                                .ghost()
-                                                .icon(IconName::ExternalLink)
-                                                .label("打开验证页")
-                                                .on_click(move |_, _, cx| {
-                                                    cx.open_url(&open_uri);
-                                                }),
-                                        ),
-                                    )),
-                            )
-                        })
-                        .when_some(expires_text, |this, exp| {
-                            this.child(
-                                div()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child(exp),
-                            )
-                        })
-                        .child(
-                            ZpInput::new("models-oauth-callback-input", &self.oauth_callback_input)
-                                .disabled(is_finishing),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_end()
-                                .gap(tokens.spacing.sm)
-                                .child(register_test_target(
-                                    div().id("models-oauth-cancel-wrap").child(
-                                        ZpButton::new("models-oauth-cancel")
-                                            .small()
-                                            .ghost()
-                                            .disabled(is_finishing)
-                                            .label("取消")
-                                            .on_click(move |_, _, cx| {
-                                                store_for_cancel.update(cx, |s, cx| {
-                                                    s.cancel_provider_oauth(cx);
-                                                });
-                                            }),
-                                    ),
-                                ))
-                                .child(register_test_target(
-                                    div().id("models-oauth-finish-wrap").child(
-                                        ZpButton::new("models-oauth-finish")
-                                            .small()
-                                            .with_variant(oauth_primary_variant)
-                                            .fixed_width(
-                                                px_to_rems(100.0).to_pixels(window.rem_size()),
+                                })
+                                .when_some(uri_opt, |this, uri| {
+                                    let open_uri = uri.clone();
+                                    this.child(
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(tokens.spacing.sm)
+                                            .child(
+                                                OverflowTooltipText::new("models-oauth-uri", uri)
+                                                    .role(tokens.typography.mono)
+                                                    .color(c.ink_2)
+                                                    .flex_1(),
                                             )
-                                            .disabled(is_finishing)
-                                            .label(if is_finishing {
-                                                "验证中…"
-                                            } else {
-                                                "完成授权入池"
-                                            })
-                                            .on_click(move |_, window, cx| {
-                                                view_for_finish.update(cx, |this, cx| {
-                                                    this.submit_oauth_finish(window, cx);
-                                                });
-                                            }),
-                                    ),
-                                )),
-                        )
-                        // 校验报错置于操作行下方，防止点击「完成授权入池」后按钮被向下推离指针
-                        .when_some(err_opt, |this, err| {
-                            this.child(
-                                div()
-                                    .id("models-oauth-error")
-                                    .w_full()
-                                    .px(tokens.spacing.sm)
-                                    .py(tokens.spacing.xs)
-                                    .rounded(tokens.radius.sm)
-                                    .bg(c.err_soft)
-                                    .border_1()
-                                    .border_color(c.err_line)
-                                    .text_color(c.err_fg)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child(err),
-                            )
-                        })
-                        .into_any_element()
-                }
-            })
+                                            .child(register_test_target(
+                                                div().id("models-oauth-open-link-wrap").child(
+                                                    ZpButton::new("models-oauth-open-link")
+                                                        .small()
+                                                        .ghost()
+                                                        .icon(IconName::ExternalLink)
+                                                        .label("打开验证页")
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.open_url(&open_uri);
+                                                        }),
+                                                ),
+                                            )),
+                                    )
+                                })
+                                .when_some(expires_text, |this, exp| {
+                                    this.child(
+                                        div()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child(exp),
+                                    )
+                                })
+                                .child(
+                                    ZpInput::new(
+                                        "models-oauth-callback-input",
+                                        &self.oauth_callback_input,
+                                    )
+                                    .disabled(is_finishing),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(tokens.spacing.sm)
+                                        .child(register_test_target(
+                                            div().id("models-oauth-cancel-wrap").child(
+                                                ZpButton::new("models-oauth-cancel")
+                                                    .small()
+                                                    .ghost()
+                                                    .disabled(is_finishing)
+                                                    .label("取消")
+                                                    .on_click(move |_, _, cx| {
+                                                        store_for_cancel.update(cx, |s, cx| {
+                                                            s.cancel_provider_oauth(cx);
+                                                        });
+                                                    }),
+                                            ),
+                                        ))
+                                        .child(register_test_target(
+                                            div().id("models-oauth-finish-wrap").child(
+                                                ZpButton::new("models-oauth-finish")
+                                                    .small()
+                                                    .with_variant(oauth_primary_variant)
+                                                    .fixed_width(
+                                                        px_to_rems(100.0)
+                                                            .to_pixels(window.rem_size()),
+                                                    )
+                                                    .disabled(is_finishing)
+                                                    .label(if is_finishing {
+                                                        "验证中…"
+                                                    } else {
+                                                        "完成授权入池"
+                                                    })
+                                                    .on_click(move |_, window, cx| {
+                                                        view_for_finish.update(cx, |this, cx| {
+                                                            this.submit_oauth_finish(window, cx);
+                                                        });
+                                                    }),
+                                            ),
+                                        )),
+                                )
+                                // 校验报错置于操作行下方，防止点击「完成授权入池」后按钮被向下推离指针
+                                .when_some(err_opt, |this, err| {
+                                    this.child(
+                                        div()
+                                            .id("models-oauth-error")
+                                            .w_full()
+                                            .px(tokens.spacing.sm)
+                                            .py(tokens.spacing.xs)
+                                            .rounded(tokens.radius.sm)
+                                            .bg(c.err_soft)
+                                            .border_1()
+                                            .border_color(c.err_line)
+                                            .text_color(c.err_fg)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child(err),
+                                    )
+                                })
+                                .into_any_element()
+                        }
+                    }),
+            )
     }
 
     pub(super) fn render_custom_provider_drawer(

@@ -250,7 +250,7 @@ impl PluginsView {
             rows.push(
                 SettingRow::new(sid("flush", key), "事件投递")
                     .status(
-                        format!("待写入 {} · 已投递 {}", obs.queued, obs.delivered_events),
+                        format!("待写入 {}，已投递 {}", obs.queued, obs.delivered_events),
                         StatusTone::Neutral,
                     )
                     .control(

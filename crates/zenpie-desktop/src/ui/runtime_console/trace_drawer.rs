@@ -16,7 +16,8 @@ use crate::federation::TraceRow;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    DetailDrawer, SettingRow, StatusTone, ZpButton, compact_latency_ms, compact_tps_label,
+    DetailDrawer, SectionLabel, SettingRow, StatusTone, ZpButton, compact_latency_ms,
+    compact_tps_label,
 };
 use crate::ui::state::{DesktopModel, DesktopStore};
 
@@ -43,25 +44,6 @@ impl TraceDetailDrawer {
             store,
         }
     }
-}
-
-/// 分区标签：Label 字号、`ink-3`，上方一条 `line`（DESIGN.md 设置面板的分区写法）。
-fn section_label(text: &'static str, cx: &App) -> AnyElement {
-    let tokens = zp_tokens(cx);
-    let c = tokens.colors;
-    let fonts = zp_fonts(cx);
-    div()
-        .w_full()
-        .h(px_to_rems(32.0))
-        .px(tokens.spacing.xl)
-        .flex()
-        .items_center()
-        .border_t_1()
-        .border_color(c.line)
-        .text_color(c.ink_3)
-        .zp_text(tokens.typography.label, &fonts)
-        .child(text)
-        .into_any_element()
 }
 
 impl RenderOnce for TraceDetailDrawer {
@@ -330,10 +312,10 @@ impl RenderOnce for TraceDetailDrawer {
             })
             .child(summary)
             .when(!hop_rows.is_empty(), |this| {
-                this.child(section_label("链路", cx))
+                this.child(SectionLabel::new("链路"))
                     .child(v_flex().w_full().pb(tokens.spacing.sm).children(hop_rows))
             })
-            .child(section_label("下一步", cx))
+            .child(SectionLabel::new("下一步"))
             .child(v_flex().w_full().children(next_rows))
     }
 }

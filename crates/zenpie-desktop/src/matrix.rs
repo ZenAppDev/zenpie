@@ -139,13 +139,13 @@ pub fn rows_with_peers(
         );
         let mut peer_ids: Vec<(String, String)> = peers
             .iter()
-            .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), format!("节点 · {name}")))
+            .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), name.clone()))
             .collect();
         for a in &assigned {
             if let Some(id) = a.id.strip_prefix(PEER_PREFIX)
                 && !peer_ids.iter().any(|(pid, _)| pid == &a.id)
             {
-                peer_ids.push((a.id.clone(), format!("节点 · {id}（已解绑）")));
+                peer_ids.push((a.id.clone(), format!("{id}（已解绑）")));
             }
         }
         entries.extend(peer_ids);
@@ -375,7 +375,7 @@ mod tests {
                 "peer:old-node"
             ]
         );
-        assert_eq!(rows[2].assignment.label, "节点 · 公司机房");
+        assert_eq!(rows[2].assignment.label, "公司机房");
         assert!(rows[2].assignment.enabled, "已分配的节点沿用分配记录");
         assert!(!rows[3].assignment.enabled, "未分配的节点默认不可见");
         assert!(rows[4].assignment.label.contains("已解绑"));

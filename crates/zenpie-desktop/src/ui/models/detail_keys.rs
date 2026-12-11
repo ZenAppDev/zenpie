@@ -11,7 +11,8 @@ use zenpie_api::{PoolKeyStatus, PoolStatus};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    KeySegmentState, OverflowTooltipText, StatusTone, ZpButton, ZpButtonVariant, ZpInput,
+    KeySegmentState, OverflowTooltipText, SectionLabel, StatusTone, ZpButton, ZpButtonVariant,
+    ZpInput,
 };
 use crate::ui::state::DangerAction;
 
@@ -211,7 +212,10 @@ impl ModelsView {
         for (idx, (key, seg_state, requests, last_error, is_armed)) in
             ordered_snapshots.into_iter().enumerate()
         {
-            let req_text = format_request_count(requests);
+            let req_text = match requests {
+                0 => "—".to_string(),
+                _ => format!("今日 {}", format_request_count(requests)),
+            };
             let (cue_text, cue_tone) = key_segment_cue(seg_state, key.cooldown_secs);
             let cue_color = match cue_tone {
                 StatusTone::Err => c.err_fg,
@@ -603,88 +607,65 @@ impl ModelsView {
 
         v_flex()
             .w_full()
-            .py(tokens.spacing.lg)
-            .border_b_1()
-            .border_color(c.line)
+            .pb(tokens.spacing.sm)
             .gap(tokens.spacing.xs)
             .child(
-                h_flex()
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .pb(tokens.spacing.xs)
-                    .items_baseline()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .text_color(c.ink)
-                            .zp_text(tokens.typography.headline, &fonts)
-                            .child("密钥列表"),
-                    )
-                    .child(
-                        h_flex()
-                            .items_baseline()
-                            .gap(tokens.spacing.sm)
-                            .when(supports_api_key, |this| {
-                                this.child(register_test_target(
-                                    div().id("models-drawer-add-key-toggle-wrap").child(
-                                        ZpButton::new("models-drawer-add-key-toggle")
-                                            .small()
-                                            .ghost()
-                                            .icon(IconName::Plus)
-                                            .selected(add_open_now)
-                                            .label("添加密钥")
-                                            .on_click(move |_, window, cx| {
-                                                view_for_toggle_add.update(cx, |this, cx| {
-                                                    if this.add_key_open {
-                                                        this.close_add_key_form(window, cx);
-                                                    } else {
-                                                        this.open_add_key_form(
-                                                            &add_btn_plugin,
-                                                            &add_btn_pool,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                });
-                                            }),
-                                    ),
-                                ))
-                            })
-                            .when(show_demo_429_toggle, |this| {
-                                this.child(register_test_target(
-                                    div().id("models-drawer-demo-429-wrap").child(
-                                        ZpButton::new("models-drawer-demo-429")
-                                            .small()
-                                            .ghost()
-                                            .fixed_width(px_to_rems(68.0).to_pixels(rem_size))
-                                            .label(if demo_429_active {
-                                                "恢复正常"
-                                            } else {
-                                                "模拟限流"
-                                            })
-                                            .tooltip(if demo_429_active {
-                                                "结束演示 429 限流并恢复主密钥"
-                                            } else {
-                                                "模拟主密钥触发 429 限流并切换备用"
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                store_for_demo_429.update(cx, |s, cx| {
-                                                    s.toggle_demo_429_simulation(cx);
-                                                });
-                                            }),
-                                    ),
-                                ))
-                            })
-                            .child(
-                                div()
-                                    .pr(px_to_rems(32.0))
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child("今日请求"),
-                            ),
-                    ),
+                SectionLabel::new("密钥").trailing(
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .when(supports_api_key, |this| {
+                            this.child(register_test_target(
+                                div().id("models-drawer-add-key-toggle-wrap").child(
+                                    ZpButton::new("models-drawer-add-key-toggle")
+                                        .small()
+                                        .ghost()
+                                        .icon(IconName::Plus)
+                                        .selected(add_open_now)
+                                        .label("添加密钥")
+                                        .on_click(move |_, window, cx| {
+                                            view_for_toggle_add.update(cx, |this, cx| {
+                                                if this.add_key_open {
+                                                    this.close_add_key_form(window, cx);
+                                                } else {
+                                                    this.open_add_key_form(
+                                                        &add_btn_plugin,
+                                                        &add_btn_pool,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                        }),
+                                ),
+                            ))
+                        })
+                        .when(show_demo_429_toggle, |this| {
+                            this.child(register_test_target(
+                                div().id("models-drawer-demo-429-wrap").child(
+                                    ZpButton::new("models-drawer-demo-429")
+                                        .small()
+                                        .ghost()
+                                        .fixed_width(px_to_rems(68.0).to_pixels(rem_size))
+                                        .label(if demo_429_active {
+                                            "恢复正常"
+                                        } else {
+                                            "模拟限流"
+                                        })
+                                        .tooltip(if demo_429_active {
+                                            "结束演示 429 限流并恢复主密钥"
+                                        } else {
+                                            "模拟主密钥触发 429 限流并切换备用"
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            store_for_demo_429.update(cx, |s, cx| {
+                                                s.toggle_demo_429_simulation(cx);
+                                            });
+                                        }),
+                                ),
+                            ))
+                        }),
+                ),
             )
             .when_some(add_key_panel, |this, panel| this.child(panel))
             .when(key_rows.is_empty(), |this| {

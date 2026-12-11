@@ -512,7 +512,7 @@ pub fn pairing_preview_label(raw: &str) -> Option<String> {
         .or(parsed.api_key.as_deref())
         .map(mask_secret_preview)
         .unwrap_or_else(|| "无密钥".to_string());
-    Some(format!("{} · {}", parsed.name, key_badge))
+    Some(format!("{}（{}）", parsed.name, key_badge))
 }
 
 #[cfg(test)]

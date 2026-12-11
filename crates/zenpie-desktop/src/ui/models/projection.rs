@@ -197,7 +197,7 @@ pub fn key_segment_cue(
     cooldown_secs: Option<u64>,
 ) -> (SharedString, StatusTone) {
     match state {
-        KeySegmentState::Active => (SharedString::from("承接请求"), StatusTone::Neutral),
+        KeySegmentState::Active => (SharedString::from("使用中"), StatusTone::Neutral),
         KeySegmentState::Standby => (SharedString::from("备用"), StatusTone::Neutral),
         KeySegmentState::Disabled => (SharedString::from("已停用"), StatusTone::Neutral),
         KeySegmentState::RateLimited => {

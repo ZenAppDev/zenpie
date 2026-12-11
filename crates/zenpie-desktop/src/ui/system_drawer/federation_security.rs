@@ -9,7 +9,7 @@ use gpui_kit::{
 use zenpie_api::{NetworkZone, NewKeyRequest, ZoneProfile};
 
 use super::SystemDrawerView;
-use super::helpers::{field_label, rem_px, section_heading};
+use super::helpers::{field_label, rem_px};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{OverflowTooltipText, ZpButton, ZpInput};
@@ -148,7 +148,12 @@ impl SystemDrawerView {
                             .size(px_to_rems(13.0))
                             .text_color(c.ink_3),
                         )
-                        .child(section_heading("本机推理与管理密钥", cx)),
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.body, &fonts)
+                                .child("访问密钥"),
+                        ),
                 )
                 .child(
                     div()
@@ -157,7 +162,7 @@ impl SystemDrawerView {
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .zp_tabular_nums()
-                        .child(format!("{total_keys} 把密钥")),
+                        .child(total_keys.to_string()),
                 ),
         );
 
@@ -418,7 +423,12 @@ impl SystemDrawerView {
                             .size(px_to_rems(13.0))
                             .text_color(c.ink_3),
                         )
-                        .child(section_heading("安全域策略", cx)),
+                        .child(
+                            div()
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.body, &fonts)
+                                .child("安全域策略"),
+                        ),
                 )
                 .child(
                     div()
@@ -427,7 +437,7 @@ impl SystemDrawerView {
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .zp_tabular_nums()
-                        .child(format!("{zones_count} 条策略")),
+                        .child(zones_count.to_string()),
                 ),
         );
 

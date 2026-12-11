@@ -178,7 +178,7 @@ impl SystemDrawerView {
         } else {
             SettingRow::new("system-network-effective", "当前生效")
                 .status(
-                    format!("{effective_proxy} · {effective_source}"),
+                    format!("{effective_proxy}（{effective_source}）"),
                     StatusTone::Neutral,
                 )
                 .into_any_element()
@@ -197,7 +197,7 @@ impl SystemDrawerView {
         let (status_text, status_tone) = match &test_result {
             _ if testing => ("测试中…".to_string(), StatusTone::Neutral),
             Some(Ok(res)) => (
-                format!("HTTP {} · {}ms", res.status, res.latency_ms),
+                format!("HTTP {}，{}ms", res.status, res.latency_ms),
                 StatusTone::Live,
             ),
             Some(Err(_)) => ("连接失败".to_string(), StatusTone::Err),

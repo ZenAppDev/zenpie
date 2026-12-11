@@ -377,7 +377,7 @@ impl RenderOnce for PoolListRow {
                 .whitespace_nowrap()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.label, &fonts)
-                .child("无配额接口")
+                .child("不支持查询")
                 .into_any_element(),
             PoolRowQuotaView::Unconfigured => div()
                 .w(px_to_rems(budget.quota_col_px))

@@ -14,7 +14,10 @@ use crate::icons::agent_icon_path;
 use crate::matrix::MatrixRow;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{OverflowTooltipText, ZpButton, ZpInput, smart_truncate_path};
+use crate::ui::components::{
+    OverflowTooltipText, SectionLabel, SettingRow, StatusTone, ZpButton, ZpInput,
+    smart_truncate_path,
+};
 
 use super::helpers::{agent_write_location, smart_truncate_key_path};
 use super::{CapabilitiesView, register_test_target};
@@ -54,35 +57,22 @@ impl CapabilitiesView {
             })
             .count();
 
-        let mut assignment_section = v_flex().w_full().border_b_1().border_color(c.line).child(
-            h_flex()
-                .w_full()
-                .px(tokens.spacing.xl)
-                .pt(tokens.spacing.lg)
-                .pb(tokens.spacing.sm)
-                .items_baseline()
-                .justify_between()
-                .child(
-                    div()
-                        .text_color(c.ink)
-                        .zp_text(tokens.typography.headline, &fonts)
-                        .child("Agent 分配"),
-                )
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .zp_tabular_nums()
-                        .child(format!("{assigned_agents_count} / {eligible_count}")),
-                ),
+        let mut assignment_section = v_flex().w_full().child(
+            SectionLabel::new("Agent 分配").trailing(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .zp_tabular_nums()
+                    .child(format!("{assigned_agents_count} / {eligible_count}")),
+            ),
         );
 
         if managed_agents.is_empty() {
             assignment_section = assignment_section.child(
                 div()
                     .px(tokens.spacing.xl)
-                    .pb(tokens.spacing.lg)
+                    .py(tokens.spacing.md)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("当前没有已接管的 Agent"),
@@ -194,10 +184,8 @@ impl CapabilitiesView {
                         )))
                         .group(row_group)
                         .w_full()
-                        .h(px_to_rems(36.0))
+                        .h(tokens.height.dense_row)
                         .px(tokens.spacing.xl)
-                        .border_t_1()
-                        .border_color(c.line)
                         .items_center()
                         .justify_between()
                         .gap(tokens.spacing.sm)
@@ -278,27 +266,23 @@ impl CapabilitiesView {
             })
             .collect();
 
-        let mut write_section = v_flex()
-            .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .gap(tokens.spacing.sm)
-            .child(
-                div()
-                    .text_color(c.ink)
-                    .zp_text(tokens.typography.headline, &fonts)
-                    .child("写入位置"),
-            );
+        let mut write_section = v_flex().w_full().child(SectionLabel::new("写入位置"));
 
         if write_targets.is_empty() {
             write_section = write_section.child(
                 div()
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.md)
                     .text_color(c.ink_3)
-                    .zp_text(tokens.typography.control, &fonts)
+                    .zp_text(tokens.typography.body, &fonts)
                     .child("尚未分配给任何 Agent"),
             );
         } else {
-            let mut locations = v_flex().w_full().gap(tokens.spacing.sm);
+            let mut locations = v_flex()
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.md)
+                .gap(tokens.spacing.sm);
             for (agent, state) in write_targets {
                 let (file_path, key_path) = agent_write_location(agent, row);
                 let display_file = smart_truncate_path(&file_path, 38);
@@ -424,101 +408,49 @@ impl CapabilitiesView {
         let fonts = zp_fonts(cx);
 
         let server_id = server.id.clone();
-        let existing_headers_summary: Vec<String> = server
-            .auth_headers
-            .iter()
-            .map(|h| {
-                let mode = if h.bearer { "Bearer" } else { "Header" };
-                let mask = h
-                    .keys
-                    .first()
-                    .map(|k| k.masked.as_str())
-                    .unwrap_or("未配置密钥");
-                format!("{}（{mode} · {mask}）", h.name)
-            })
-            .collect();
+        let headers_status: Option<String> = (!server.auth_headers.is_empty()).then(|| {
+            server
+                .auth_headers
+                .iter()
+                .map(|h| match h.keys.first() {
+                    Some(k) => format!("{} {}", h.name, k.masked),
+                    None => h.name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("、")
+        });
 
         v_flex()
             .id(SharedString::from(format!("cap-mcp-edit-{server_id}")))
             .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .border_b_1()
-            .border_color(c.line)
-            .gap(tokens.spacing.sm)
+            .child(SectionLabel::new("服务配置"))
             .child(
-                h_flex()
+                SettingRow::new("cap-mcp-edit-label-row", "名称").control(
+                    div()
+                        .w(px_to_rems(260.0))
+                        .child(ZpInput::new("cap-mcp-edit-label", &self.mcp_edit_label)),
+                ),
+            )
+            .child(
+                SettingRow::new("cap-mcp-edit-url-row", "地址").control(
+                    div()
+                        .w(px_to_rems(260.0))
+                        .child(ZpInput::new("cap-mcp-edit-url", &self.mcp_edit_url)),
+                ),
+            )
+            .child({
+                let row = SettingRow::new("cap-mcp-edit-headers-row", "鉴权请求头");
+                match headers_status {
+                    Some(text) => row.status(text, StatusTone::Neutral),
+                    None => row.status("未设置", StatusTone::Neutral),
+                }
+            })
+            .child(
+                v_flex()
                     .w_full()
-                    .items_center()
-                    .justify_between()
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.md)
                     .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .text_color(c.ink)
-                            .zp_text(tokens.typography.headline, &fonts)
-                            .child("服务配置"),
-                    )
-                    .child(register_test_target(
-                        div()
-                            .id(SharedString::from(format!("cap-save-mcp-wrap-{server_id}")))
-                            .child(
-                                ZpButton::new(SharedString::from(format!(
-                                    "cap-save-mcp-{server_id}"
-                                )))
-                                .small()
-                                .label("保存配置")
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        let _ = this.save_mcp_server_edit(&server_id, window, cx);
-                                    },
-                                )),
-                            ),
-                    )),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(tokens.spacing.xs)
-                    .child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("展示名称"),
-                    )
-                    .child(ZpInput::new("cap-mcp-edit-label", &self.mcp_edit_label)),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(tokens.spacing.xs)
-                    .child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("端点地址（Streamable HTTP）"),
-                    )
-                    .child(ZpInput::new("cap-mcp-edit-url", &self.mcp_edit_url)),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(tokens.spacing.xs)
-                    .child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("鉴权请求头（每行 Header: Value）"),
-                    )
-                    .when(!existing_headers_summary.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .w_full()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(format!("已存：{}", existing_headers_summary.join("、"))),
-                        )
-                    })
                     .child(
                         div()
                             .w_full()
@@ -529,16 +461,43 @@ impl CapabilitiesView {
                                     .bordered(true)
                                     .appearance(true),
                             ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(c.err_fg)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .when_some(self.mcp_edit_error.clone(), |el, err| {
+                                        el.child(err)
+                                    }),
+                            )
+                            .child(register_test_target(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "cap-save-mcp-wrap-{server_id}"
+                                    )))
+                                    .child(
+                                        ZpButton::new(SharedString::from(format!(
+                                            "cap-save-mcp-{server_id}"
+                                        )))
+                                        .small()
+                                        .label("更新请求头")
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                let _ = this
+                                                    .save_mcp_server_edit(&server_id, window, cx);
+                                            }),
+                                        ),
+                                    ),
+                            )),
                     ),
             )
-            .when_some(self.mcp_edit_error.clone(), |el, err| {
-                el.child(
-                    div()
-                        .w_full()
-                        .text_color(c.err_fg)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .child(err),
-                )
-            })
     }
 }

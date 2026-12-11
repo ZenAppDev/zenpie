@@ -430,6 +430,8 @@ impl DesktopStore {
     }
 
     /// 保存 `zenpie-decl 1.1` 声明式插件配置字段（Live 通过 `Command::PluginAction(SaveDetail)` 持久化）。
+    ///
+    /// 配置项是设置行，改动即生效，不弹成功提示。
     pub fn save_plugin_ui_settings(
         &mut self,
         plugin_id: String,
@@ -450,7 +452,6 @@ impl DesktopStore {
                     }
                 }
             }
-            self.emit_toast(format!("已保存插件 {plugin_id} 设置"), StatusTone::Live, cx);
         } else {
             let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
             self.send_command(Command::PluginAction {
@@ -463,11 +464,6 @@ impl DesktopStore {
                 }),
                 reply: reply_tx,
             });
-            self.emit_toast(
-                format!("正在保存插件 {plugin_id} 设置…"),
-                StatusTone::Neutral,
-                cx,
-            );
         }
         cx.notify();
     }

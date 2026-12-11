@@ -334,7 +334,7 @@ impl WorkbenchRenderSnapshot {
                 } else if is_live {
                     let ttft_suffix = model
                         .agent_ttft_ms(&agent.agent_id)
-                        .map(|ms| format!(" · TTFT {}", compact_latency_ms(ms)))
+                        .map(|ms| format!("，首字 {}", compact_latency_ms(ms)))
                         .unwrap_or_default();
                     (
                         SidebarDotKind::Live,

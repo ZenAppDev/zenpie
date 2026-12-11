@@ -607,14 +607,7 @@ impl RenderOnce for AdvancedRoutingDrawerView {
             .items_center()
             .justify_between()
             .gap(tokens.spacing.sm)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child("同步保存路由表与全局上下文上限"),
-            )
+            .child(div().flex_1())
             .child(
                 h_flex()
                     .items_center()

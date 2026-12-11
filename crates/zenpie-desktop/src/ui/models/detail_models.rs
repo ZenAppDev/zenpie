@@ -14,7 +14,9 @@ use zenpie_api::{PoolStatus, ProviderModelFetchStatus};
 
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{OverflowTooltipText, ZpButton, ZpCheckbox, strip_model_display_noise};
+use crate::ui::components::{
+    OverflowTooltipText, SectionLabel, ZpButton, ZpCheckbox, strip_model_display_noise,
+};
 use crate::ui::state_models::split_remote_node_model;
 
 use super::projection::{
@@ -293,65 +295,51 @@ impl ModelsView {
 
         v_flex()
             .w_full()
-            .py(tokens.spacing.lg)
             .gap(tokens.spacing.xs)
             .child(
-                h_flex()
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .pb(tokens.spacing.xs)
-                    .items_baseline()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        h_flex()
-                            .items_baseline()
-                            .gap(tokens.spacing.sm)
-                            .child(
-                                div()
-                                    .text_color(c.ink)
-                                    .zp_text(tokens.typography.headline, &fonts)
-                                    .child("模型可见性"),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(count_color)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(format!("{enabled_count}/{total_count}")),
+                SectionLabel::new("模型可见性").trailing(
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(count_color)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(format!("{enabled_count} / {total_count}")),
+                        )
+                        .child(register_test_target(
+                            div().id("models-drawer-refresh-models-wrap").child(
+                                ZpButton::new("models-drawer-refresh-models")
+                                    .small()
+                                    .ghost()
+                                    .fixed_width(px_to_rems(88.0).to_pixels(rem_size))
+                                    .disabled(refreshing)
+                                    .label(if refreshing {
+                                        "刷新中…"
+                                    } else {
+                                        "刷新模型目录"
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        store_for_refresh.update(cx, |s, cx| {
+                                            s.refresh_provider_models(
+                                                Some(refresh_plugin.clone()),
+                                                Some(refresh_provider.clone()),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                        view_for_refresh.update(cx, |this, cx| {
+                                            this.restart_store_lit_in_demo(
+                                                &["models".to_string(), provider_lit_key.clone()],
+                                                cx,
+                                            );
+                                        });
+                                    }),
                             ),
-                    )
-                    .child(register_test_target(
-                        div().id("models-drawer-refresh-models-wrap").child(
-                            ZpButton::new("models-drawer-refresh-models")
-                                .small()
-                                .ghost()
-                                .fixed_width(px_to_rems(88.0).to_pixels(rem_size))
-                                .disabled(refreshing)
-                                .label(if refreshing {
-                                    "刷新中…"
-                                } else {
-                                    "刷新模型目录"
-                                })
-                                .on_click(move |_, _, cx| {
-                                    store_for_refresh.update(cx, |s, cx| {
-                                        s.refresh_provider_models(
-                                            Some(refresh_plugin.clone()),
-                                            Some(refresh_provider.clone()),
-                                            true,
-                                            cx,
-                                        );
-                                    });
-                                    view_for_refresh.update(cx, |this, cx| {
-                                        this.restart_store_lit_in_demo(
-                                            &["models".to_string(), provider_lit_key.clone()],
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        ),
-                    )),
+                        )),
+                ),
             )
             .when_some(fetch_error, |this, err| {
                 this.child(

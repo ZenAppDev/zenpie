@@ -528,3 +528,70 @@ impl fmt::Debug for SettingRow {
             .finish()
     }
 }
+
+// ---------------------------------------------------------------------------
+// 9. SectionLabel
+// ---------------------------------------------------------------------------
+
+/// 抽屉与设置面板的分区标签（`DESIGN.md` 设置面板：Label 字号、`ink-3`、上下各一条 `line`）。
+///
+/// 所有抽屉的分区都用它，不再用 Headline 大标题；右侧可放计数或一个 ghost 按钮。
+#[derive(IntoElement)]
+pub struct SectionLabel {
+    text: SharedString,
+    trailing: Option<AnyElement>,
+}
+
+impl SectionLabel {
+    /// 创建分区标签。
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            trailing: None,
+        }
+    }
+
+    /// 右侧元素：计数或一个 ghost 按钮。
+    pub fn trailing(mut self, el: impl IntoElement) -> Self {
+        self.trailing = Some(el.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SectionLabel {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        h_flex()
+            .w_full()
+            .h(px_to_rems(32.0))
+            .flex_shrink_0()
+            .px(tokens.spacing.xl)
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .bg(c.bench)
+            .border_t_1()
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(self.text),
+            )
+            .when_some(self.trailing, |this, el| {
+                this.child(h_flex().flex_shrink_0().items_center().child(el))
+            })
+    }
+}
+
+impl fmt::Debug for SectionLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SectionLabel")
+            .field("text", &self.text)
+            .finish()
+    }
+}

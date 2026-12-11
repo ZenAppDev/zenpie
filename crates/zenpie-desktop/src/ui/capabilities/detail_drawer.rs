@@ -119,12 +119,11 @@ impl CapabilitiesView {
             } else {
                 "移除服务"
             };
+            // 底栏只在确认移除时说明后果，平时不放说明文字（The Silent Footer Rule）。
             let footer_note = if armed {
                 "再次点击将从网关配置中移除该服务"
-            } else if !server.auth_headers.is_empty() || server.auth_pool.is_some() {
-                "密钥由本机密钥池保管"
             } else {
-                "由 MCP 核心服务托管"
+                ""
             };
             let note_color = if armed { c.err_fg } else { c.ink_3 };
             let store_delete = self.store.clone();

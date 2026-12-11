@@ -86,6 +86,25 @@ impl CapabilitiesView {
         cx.notify();
     }
 
+    /// 名称或地址与已保存的值不同时提交编辑表单。
+    pub(super) fn commit_mcp_fields_if_changed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server_id) = self.editing_mcp_server_id.clone() else {
+            return;
+        };
+        let Some(server) = find_mcp_server(self.store.read(cx).model(), &server_id).cloned() else {
+            return;
+        };
+        let label = self.mcp_edit_label.read(cx).value().trim().to_string();
+        let url = self.mcp_edit_url.read(cx).value().trim().to_string();
+        if label != server.label || url != server.url {
+            let _ = self.save_mcp_server_edit(&server_id, window, cx);
+        }
+    }
+
     /// 保存当前选中远程 MCP 服务的编辑表单（展示名、端点地址与可选 `Header: Value` 鉴权头）。
     pub fn save_mcp_server_edit(
         &mut self,

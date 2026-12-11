@@ -197,9 +197,8 @@ impl SystemDrawerView {
         if self.inputs.is_some() {
             return;
         }
-        let peer_pairing_uri = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("粘贴 zenpie://connect?... 配对码一键接入")
-        });
+        let peer_pairing_uri =
+            cx.new(|cx| InputState::new(window, cx).placeholder("粘贴配对码 zenpie://connect?…"));
         let peer_name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：香港 GPU"));
         let peer_url =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://node.example.com:3625"));
@@ -514,14 +513,7 @@ impl Render for SystemDrawerView {
             }
         }
 
-        let (subtitle, instant_swap) = {
-            let model = self.store.read(cx).model();
-            let sub = match model.gateway_status() {
-                Some(status) => format!("v{}  {}", status.version, status.inference_addr),
-                None => format!("v{}", env!("CARGO_PKG_VERSION")),
-            };
-            (sub, model.system_drawer_instant_swap())
-        };
+        let instant_swap = self.store.read(cx).model().system_drawer_instant_swap();
 
         let section_body = match section {
             SystemSection::Network => self.render_network_section(window, cx).into_any_element(),
@@ -539,7 +531,6 @@ impl Render for SystemDrawerView {
             .track_focus(&self.focus_handle)
             .child(
                 DetailDrawer::new("zenpie-system-drawer", section.label())
-                    .subtitle(subtitle)
                     .content_key(SharedString::from(section.id()))
                     .instant_swap(instant_swap)
                     .instant_open(instant_swap)

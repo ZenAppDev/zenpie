@@ -492,7 +492,6 @@ impl CapabilitiesView {
 
         DetailDrawer::new("cap-detail-drawer", "联网搜索配置")
             .icon_path("icons/search.svg")
-            .subtitle("按优先级顺序自动故障转移 · 点击引擎展开详情")
             .content_key("search-config")
             .instant_swap(self.keyboard_nav_active)
             .instant_open(self.keyboard_nav_active)

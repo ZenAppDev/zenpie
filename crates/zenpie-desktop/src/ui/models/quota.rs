@@ -220,7 +220,7 @@ pub fn derive_pool_quota(model: &DesktopModel, pool: &PoolStatus) -> PoolQuotaDi
             entry
                 .message
                 .clone()
-                .unwrap_or_else(|| "无配额接口".to_string()),
+                .unwrap_or_else(|| "不支持查询".to_string()),
         ),
         ProviderQuotaStatus::Unconfigured => PoolQuotaDisplay::Unconfigured(
             entry

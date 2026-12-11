@@ -248,7 +248,7 @@ impl AppShell {
                 let visible_icons = agents.iter().take(4);
                 let overflow_agents = agents.len().saturating_sub(4);
                 let status_text = if has_drift {
-                    format!("存在外部改动冲突 · {total_changes} 处待处理")
+                    format!("存在外部改动冲突，{total_changes} 处待处理")
                 } else {
                     format!("{total_changes} 处配置待写入")
                 };

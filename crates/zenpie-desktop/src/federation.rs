@@ -754,7 +754,7 @@ impl FederationWorkspace {
             NodeAccessMode::InferenceOnly => "仅推理只读",
         };
         Some(format!(
-            "当前正在管理远程节点：{}（{} · {}）—— 修改将实时作用于该节点",
+            "正在管理远程节点 {}（{}，{}），修改会直接作用于该节点",
             snap.config.name,
             zone_label(snap.config.zone),
             access_hint

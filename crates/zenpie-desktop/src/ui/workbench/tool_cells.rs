@@ -135,7 +135,7 @@ pub(super) fn build_global_rules_cell_data(
     let rules = model.global_rules();
     let detail_summary = if rules.exists {
         format!(
-            "{} · {} 字节",
+            "{}（{} 字节）",
             smart_truncate_path(&rules.path.display().to_string(), 40),
             rules.bytes
         )

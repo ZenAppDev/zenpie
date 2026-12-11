@@ -12,7 +12,7 @@ use gpui_kit::{
 use zenpie_api::{SyncConfigDto, SyncResolutionChoice};
 
 use super::SystemDrawerView;
-use super::helpers::{field_label, kv_row, section_heading};
+use super::helpers::{field_label, group_label, kv_row, section_heading};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
@@ -120,7 +120,7 @@ impl SystemDrawerView {
         } else if !sync.local_ahead.is_empty() || !sync.remote_ahead.is_empty() {
             (
                 format!(
-                    "待推送 {} · 待拉取 {}",
+                    "待推送 {}，待拉取 {}",
                     sync.local_ahead.len(),
                     sync.remote_ahead.len()
                 ),
@@ -225,23 +225,7 @@ impl SystemDrawerView {
                     .into_any_element(),
             );
         }
-        rows.push(
-            div()
-                .w_full()
-                .h(px_to_rems(32.0))
-                .mt(tokens.spacing.sm)
-                .px(tokens.spacing.xl)
-                .flex()
-                .items_center()
-                .bg(c.bench)
-                .border_t_1()
-                .border_b_1()
-                .border_color(c.line)
-                .text_color(c.ink_3)
-                .zp_text(tokens.typography.label, &fonts)
-                .child("同步内容")
-                .into_any_element(),
-        );
+        rows.push(group_label("同步内容", cx).into_any_element());
         rows.push(prefs_row);
         rows.push(agents_row);
         rows.push(secrets_row);
@@ -611,13 +595,6 @@ impl SystemDrawerView {
                     .text_color(c.ink_2)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("高级"),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child("Git 信息、SSH 公钥、配置快照"),
             );
 
         v_flex()

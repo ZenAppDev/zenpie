@@ -15,8 +15,8 @@ use crate::icons::{agent_icon_path, provider_icon_path};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    DetailDrawer, OverflowTooltipText, VernierScaleView, VernierTone, ZpButton, ZpButtonVariant,
-    strip_model_display_noise,
+    DetailDrawer, OverflowTooltipText, SectionLabel, VernierScaleView, VernierTone, ZpButton,
+    ZpButtonVariant, strip_model_display_noise,
 };
 use crate::ui::state::{DangerAction, DesktopStore};
 use crate::ui::state_models::split_remote_node_model;
@@ -152,7 +152,7 @@ impl RenderOnce for DrawerMetaStrip {
                 .whitespace_nowrap()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.control, &fonts)
-                .child("无配额接口")
+                .child("不支持查询")
                 .into_any_element(),
             DrawerQuotaMetaView::Unconfigured => div()
                 .flex_shrink_0()
@@ -444,32 +444,17 @@ impl RenderOnce for DrawerRoutesSection {
         v_flex()
             .id("models-drawer-routes-section")
             .w_full()
-            .py(tokens.spacing.lg)
-            .border_b_1()
-            .border_color(c.line)
+            .pb(tokens.spacing.sm)
             .gap(tokens.spacing.xs)
             .child(
-                h_flex()
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .pb(tokens.spacing.xs)
-                    .items_baseline()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .text_color(c.ink)
-                            .zp_text(tokens.typography.headline, &fonts)
-                            .child("路由到这里"),
-                    )
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.mono, &fonts)
-                            .zp_tabular_nums()
-                            .child(format!("{dependent_count} 个 Agent")),
-                    ),
+                SectionLabel::new("路由到这里").trailing(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .zp_tabular_nums()
+                        .child(format!("{dependent_count} 个 Agent")),
+                ),
             )
             .when(route_rows.is_empty(), |this| {
                 this.child(
@@ -803,10 +788,11 @@ impl ModelsView {
         cx: &mut Context<Self>,
     ) -> DrawerFooter {
         let armed = self.armed_remove_provider.as_deref() == Some(pool.pool.as_str());
+        // 底栏只在确认移除时说明影响范围，平时不放说明文字（The Silent Footer Rule）。
         let note_text = if armed {
             build_remove_provider_impact(routes)
         } else {
-            "密钥经本机网关加密保存，不写入 Agent 明文配置".to_string()
+            String::new()
         };
 
         DrawerFooter {
