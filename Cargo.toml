@@ -86,9 +86,9 @@ mimalloc = "0.1.52"
 vc-ltl = "5.3.1"
 
 # 桌面 UI 与系统钥匙串（纯 Rust 零 C 编译 CPUI + 零依赖图标集 + 系统托盘/单实例；ADR-0005：keyring 纯 Rust zbus）
-cpui = { git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
-cpui-desktop = { git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
-cpui-icons = { git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
+cpui = { version = "0.2.1", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
+cpui-desktop = { version = "0.2.1", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
+cpui-icons = { version = "0.2.1", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
 keyring = { version = "4.2", default-features = false, features = ["v1"] }
 
 # 通用
