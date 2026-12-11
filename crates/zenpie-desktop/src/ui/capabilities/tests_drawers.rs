@@ -837,3 +837,104 @@ async fn capabilities_search_accordion_five_compact_rows_and_batch_skipped_cap(
     })
     .expect("verify batch skipped cap");
 }
+
+#[gpui_kit::test]
+async fn capabilities_mcp_name_and_url_commit_on_enter_or_blur_only_when_changed(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::component::input::InputEvent;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_fonts(cx);
+        apply_theme(ThemeMode::Light, cx);
+        bind_capabilities_keys(cx);
+    });
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+    let store_clone = store.clone();
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1400.0), px(960.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| CapabilitiesView::new(store_clone, window, cx)),
+            )
+        })
+        .await
+        .expect("open capabilities window");
+
+    let enter = InputEvent::PressEnter {
+        secondary: false,
+        shift: false,
+    };
+    // 输入框事件在每次 update_window 结束时才分发给订阅者，所以触发和断言分在相邻两次调用里。
+    let (original, label_inp, url_inp, headers_inp) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click_at("cap-row-mcp-context7", point(px(80.0), px(28.0)), cx);
+            window.render_frame(cx);
+
+            let original = find_mcp_server(store.read(cx).model(), "context7")
+                .expect("context7")
+                .clone();
+            let label_inp = view.read(cx).mcp_edit_label_input().clone();
+            let url_inp = view.read(cx).mcp_edit_url_input().clone();
+            let headers_inp = view.read(cx).mcp_edit_headers_input().clone();
+            headers_inp.update(cx, |ta, cx| {
+                ta.set_value("Authorization: Bearer draft-token", window, cx);
+            });
+            // 名称和地址都没改：失焦和回车都不写入，鉴权头草稿保持原样。
+            label_inp.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+            url_inp.update(cx, |_, cx| cx.emit(enter.clone()));
+            (original, label_inp, url_inp, headers_inp)
+        })
+        .expect("open drawer and emit unchanged events");
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            find_mcp_server(store.read(cx).model(), "context7").expect("context7"),
+            &original
+        );
+        assert_eq!(
+            headers_inp.read(cx).value().as_ref(),
+            "Authorization: Bearer draft-token"
+        );
+
+        // 改了名称后失焦：立即写入。
+        label_inp.update(cx, |i, cx| i.set_value("Context7 Docs", window, cx));
+        label_inp.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+    })
+    .expect("assert unchanged, emit label blur");
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            find_mcp_server(store.read(cx).model(), "context7")
+                .expect("context7")
+                .label,
+            "Context7 Docs"
+        );
+
+        // 改了地址后回车：立即写入。
+        url_inp.update(cx, |i, cx| {
+            i.set_value("https://mcp.context7.example.com/v2/mcp", window, cx);
+        });
+        url_inp.update(cx, |_, cx| cx.emit(enter.clone()));
+    })
+    .expect("assert label commit, emit url enter");
+
+    cx.update_window(handle, |_, _, cx| {
+        assert_eq!(
+            find_mcp_server(store.read(cx).model(), "context7")
+                .expect("context7")
+                .url,
+            "https://mcp.context7.example.com/v2/mcp"
+        );
+    })
+    .expect("verify mcp field commit");
+}

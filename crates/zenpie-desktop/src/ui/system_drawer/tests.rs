@@ -722,3 +722,59 @@ async fn system_drawer_sse_reactive_form_sync_respects_dirty_state(
     })
     .expect("dirty SSE guard check");
 }
+
+#[gpui_kit::test]
+async fn system_drawer_peer_row_click_toggles_prefilled_edit_form(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemeMode::Light, cx);
+    });
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+    let store_win = store.clone();
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(520.0), px(1200.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |_, cx| cx.new(|cx| SystemDrawerView::new(store_win, cx)),
+            )
+        })
+        .await
+        .expect("open SystemDrawerView window");
+
+    cx.update_window(handle, |_, window, cx| {
+        store.update(cx, |s, cx| {
+            s.open_system_drawer(SystemSection::Federation, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("system-peer-form").is_none());
+
+        window.click("system-peer-row-hk-gpu", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("system-peer-form").is_some());
+        let name_input = view
+            .read(cx)
+            .inputs
+            .as_ref()
+            .expect("inputs initialized")
+            .peer_name
+            .clone();
+        assert_eq!(name_input.read(cx).value().as_ref(), "香港 GPU");
+
+        window.click("system-peer-row-hk-gpu", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("system-peer-form").is_none());
+    })
+    .expect("peer row toggles edit form");
+}

@@ -642,4 +642,19 @@ mod tests {
         assert_eq!(s.recent_impulses[1].tone, StatusTone::Warn);
         assert_eq!(s.recent_impulses[2].tone, StatusTone::Neutral);
     }
+
+    #[test]
+    fn summarize_trace_telemetry_counts_inline_recovered_hop_as_fallback() {
+        let mut r = base_trace("req_retry", 100);
+        r.hops = vec![zenpie_api::TraceHop {
+            target: "provider".into(),
+            status: Some(429),
+            outcome: "failed".into(),
+            ..Default::default()
+        }];
+        let s = summarize_trace_telemetry(&[r]);
+        assert_eq!(s.error_count, 0);
+        assert_eq!(s.fallback_count, 1);
+        assert_eq!(s.success_ratio, Some(1.0));
+    }
 }

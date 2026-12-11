@@ -654,3 +654,49 @@ fn pairing_uri_and_plugin_sources_repo_install_and_safe_updates_work(
         );
     });
 }
+
+#[gpui_kit::test]
+fn plugin_config_save_applies_without_toast(cx: &mut gpui_kit::TestAppContext) {
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Plugins, cx));
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.save_plugin_ui_settings(
+                "middleware-redact".into(),
+                PluginHost::Gateway,
+                "default".into(),
+                serde_json::json!({ "mode": "strict" }),
+                cx,
+            );
+        });
+        let model = store.read(cx).model();
+        assert!(model.toast.is_none(), "配置项改动即生效，不弹提示条");
+        let mode = model.plugin_ui_cache["middleware-redact"]
+            .describe
+            .as_ref()
+            .and_then(|d| d.config_schema.as_ref())
+            .and_then(|s| s.fields.iter().find(|f| f.key == "mode"))
+            .and_then(|f| f.default.clone());
+        assert_eq!(mode, Some(serde_json::json!("strict")));
+    });
+
+    let (cmd_tx, mut cmd_rx) = unbounded_channel::<Command>();
+    let (_upd_tx, upd_rx) = unbounded_channel::<Update>();
+    let live = cx.new(|cx| DesktopStore::from_live_channel(NavTab::Plugins, cmd_tx, upd_rx, cx));
+    cx.update(|cx| {
+        live.update(cx, |s, cx| {
+            s.save_plugin_ui_settings(
+                "middleware-redact".into(),
+                PluginHost::Gateway,
+                "default".into(),
+                serde_json::json!({ "mode": "strict" }),
+                cx,
+            );
+        });
+        assert!(live.read(cx).model().toast.is_none());
+    });
+    let mut sent_save = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        sent_save |= matches!(cmd, Command::PluginAction { .. });
+    }
+    assert!(sent_save, "Live 模式应发送保存命令");
+}

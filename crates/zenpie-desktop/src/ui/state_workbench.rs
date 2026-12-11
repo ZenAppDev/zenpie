@@ -826,4 +826,54 @@ mod tests {
         assert!(model.system_drawer.is_none());
         assert!(model.is_trace_drawer_open());
     }
+
+    #[test]
+    fn trace_recovered_by_fallback_counts_as_fallback_not_error() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        let mut row = model
+            .trace_rows()
+            .iter()
+            .find(|r| r.status == 200 && !DesktopModel::trace_is_error(r))
+            .expect("demo has a 200 trace")
+            .clone();
+        row.request_id = "req_recovered".into();
+        row.status = 200;
+        row.error_summary = None;
+        row.cross_zone_fallback = false;
+        row.hops = vec![
+            zenpie_api::TraceHop {
+                target: "provider".into(),
+                provider: Some("anthropic".into()),
+                status: Some(429),
+                outcome: "failed".into(),
+                ..Default::default()
+            },
+            zenpie_api::TraceHop {
+                target: "provider".into(),
+                provider: Some("openai".into()),
+                status: Some(200),
+                outcome: "ok".into(),
+                ..Default::default()
+            },
+        ];
+        let mut inline_retry = row.clone();
+        inline_retry.request_id = "req_inline_retry".into();
+        inline_retry.hops.truncate(1);
+        model.trace_rows = vec![row.clone(), inline_retry.clone()];
+
+        assert!(!DesktopModel::trace_is_error(&row));
+        assert_eq!(
+            DesktopModel::trace_final_status_tone(&row),
+            StatusTone::Warn
+        );
+        assert!(!DesktopModel::trace_is_error(&inline_retry));
+        assert_eq!(
+            DesktopModel::trace_final_status_tone(&inline_retry),
+            StatusTone::Warn
+        );
+        let (all_n, err_n, _) = model.trace_counts();
+        assert_eq!((all_n, err_n), (2, 0));
+        model.set_trace_filter(TraceFilter::Errors);
+        assert!(model.filtered_trace_rows("").is_empty());
+    }
 }

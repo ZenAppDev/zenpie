@@ -672,6 +672,20 @@ mod tests {
         assert_eq!(tone, StatusTone::Warn);
         assert_eq!(trace_status_label(&row, tone), "故障转移");
         assert_eq!(trace_outcome_headline(&row), "已改用远程节点 corp-gpu 完成");
+
+        let to_provider = TraceRow {
+            status: 200,
+            hops: vec![
+                hop("anthropic", Some(429), "failed"),
+                hop("openai", Some(200), "ok"),
+            ],
+            ..TraceRow::default()
+        };
+        assert_eq!(
+            trace_cause(&to_provider).0,
+            "anthropic 返回 429，已改用 openai"
+        );
+        assert_eq!(trace_outcome_headline(&to_provider), "已改用 openai 完成");
     }
 
     #[test]
