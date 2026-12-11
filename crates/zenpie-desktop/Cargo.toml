@@ -11,6 +11,10 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+default = []
+inspector = ["gpui-kit/inspector"]
+
 # §8 分层约束：zenpie-desktop UI 库只能经由管理 API 契约（zenpie-api / zenpie-client）
 # 与网关通信，不得依赖 zenpie-core / zenpie-gateway / zenpie-plugin / zenpie-host。
 # 这条红线由 tests/deps 的 layering 规则强制。

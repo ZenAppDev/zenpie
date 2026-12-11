@@ -1,0 +1,7 @@
+# ZenPie 开发与桌面端 Vibe Coding 快捷命令（零全局 rustflags，不污染 wasm32 夹具与跨平台依赖树）
+[alias]
+ui = "run -p zenpie -- --gui --demo"
+ui-worst = "run -p zenpie -- --gui --demo --worst-case"
+ui-gallery = "run -p zenpie -- --gui --gallery"
+ui-inspector = "run -p zenpie --features inspector -- --gui --demo"
+ui-shot = "run -p zenpie -- --gui --demo --snapshot-dir target/ui-snapshots"

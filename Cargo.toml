@@ -126,6 +126,15 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+[profile.dev]
+# 仅保留行号表用于崩溃回溯，避免生成数十 MB DWARF 类型符号（消除 macOS ld 16MB __eh_frame 警告并提速增量链接）
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# 第三方依赖（gpui-kit / image / wasmi 等）只编译一次并缓存，开启优化保证开发期 UI、离屏纹理与截图满帧丝滑；
+# 工作区内部 crate 仍保持 opt-level = 0 以获得最快增量重编速度。
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "fat"

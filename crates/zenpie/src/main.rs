@@ -190,6 +190,23 @@ struct Cli {
     #[arg(long, requires = "gui", value_name = "MS")]
     exit_after_ms: Option<u64>,
 
+    /// 单进程多状态自动截图与状态清单输出目录（完成后自动退出）。
+    #[arg(long, requires = "gui", value_name = "DIR")]
+    snapshot_dir: Option<PathBuf>,
+
+    /// 配合 --snapshot-dir 指定逗号分隔的状态步骤（如 workbench,models:drawer,dark:workbench）。
+    #[arg(long, requires = "gui", value_name = "STEPS")]
+    story: Option<String>,
+
+    /// 开发期 0 秒 Token JSON 热刷文件路径（文件不存在时自动生成默认模板）。
+    #[arg(
+        long,
+        requires = "gui",
+        env = "ZENPIE_TOKENS_WATCH",
+        value_name = "FILE"
+    )]
+    watch_tokens: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<cli::Command>,
 }
@@ -322,6 +339,9 @@ fn main() -> ExitCode {
                 parsed.gallery,
                 parsed.worst_case,
                 parsed.minimized,
+                parsed.snapshot_dir,
+                parsed.story.as_deref(),
+                parsed.watch_tokens,
             ) {
                 Ok(a) => a,
                 Err(e) => {

@@ -138,14 +138,26 @@ pub fn register_fonts(cx: &mut App) -> FontFamilies {
 
 /// 将指定 `ThemeMode` 的完整 `DESIGN.md` Token 同步到 ZenPie 全局与 GPUI Component `Theme`。
 ///
+/// 若当前开发会话已激活 `token_hot_reload` 覆盖，会自动叠加最新覆盖值，确保切换浅/深主题后不丢失热刷样式。
+pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
+    let base = DesignTokens::for_mode(mode);
+    let tokens = cx
+        .try_global::<crate::token_hot_reload::ActiveTokenOverride>()
+        .and_then(|ov| ov.0.as_ref())
+        .and_then(|ov| crate::token_hot_reload::apply_overrides_to_tokens(base, ov).ok())
+        .unwrap_or(base);
+    apply_design_tokens(tokens, cx);
+}
+
+/// 将任意已计算好的 [`DesignTokens`] 快照同步到 ZenPie 全局与 GPUI Component `Theme`。
+///
 /// 注意：先通过 `Theme::change` 切换亮/暗模式基础配置，再通过 `Theme::update` 覆盖色板、字体、
 /// 圆角与动效，避免 `Theme::edit` 在同一次闭包中因 mode 变更而重载内置默认主题。
-pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
+pub fn apply_design_tokens(tokens: DesignTokens, cx: &mut App) {
     let families = cx.try_global::<FontFamilies>().cloned().unwrap_or_default();
-    let tokens = DesignTokens::for_mode(mode);
     cx.set_global(ZpThemeState(tokens));
 
-    let gpui_mode = match mode {
+    let gpui_mode = match tokens.mode {
         ThemeMode::Light => GpuiThemeMode::Light,
         ThemeMode::Dark => GpuiThemeMode::Dark,
     };

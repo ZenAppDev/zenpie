@@ -16,6 +16,7 @@ path = "src/main.rs"
 [features]
 default = ["gui"]
 gui = ["dep:zenpie-desktop", "dep:gpui-kit", "dep:windows"]
+inspector = ["gui", "zenpie-desktop/inspector", "gpui-kit/inspector"]
 
 [dependencies]
 clap.workspace = true

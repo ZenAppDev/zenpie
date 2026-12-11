@@ -24,7 +24,7 @@
 | 表面分层与边框 | Web 卡片偏好大圆角加投影；Geist 与 GPUI 桌面端强调克制几何 | 普通内容区用背景色阶 + 单次 1px 细边框分层，禁止卡片套卡片，禁止叠加半透明边框；投影仅用于浮层（Popover、Menu、Dialog、Sheet）。 |
 | 动效决策与实现 | `emil-design-eng` / `animate` 示例基于 CSS 与 Framer Motion；桌面端运行在 GPUI GPU 管线 | 采纳 Emil 决策法则（高频键盘动作 0ms 无动画、普通 UI 过渡 `<= 280ms`、入场强 `ease-out`、退出快于入场、可中途打断）；代码实现只使用 `gpui_kit::component::theme::MotionTokens`、`Animation` 与 `Spring`，不照搬 CSS 属性。 |
 | 交互文案与多语言 | Web 指南默认英文 Title Case；ZenPie 桌面端以简体中文为主、术语保留英文 | 按钮用具体“动词+宾语”（如“应用配置变更”而非“确定”）；错误提示必须给出原因与下一步；加载态结尾用 `…`；品牌名固定写作 **ZenPie**；技术 ID/路径/命令用等宽字体，其余正文与数值用无衬线 + 等宽数字对齐。 |
-| 验证与截图工具 | Impeccable 的 `detect`/`shot` 面向 HTML/CSS 网页；GPUI 为原生二进制 | 视觉决策原型期可用 Impeccable 决策页；进入 Rust 代码后，行为回归用 `#[gpui_kit::test]` / `TestAppContext`，真窗渲染与交互截图用 `gpui_kit::driver`（`GPUI_KIT_DRIVER=stdin`）与 `VisualTestAppContext`，跳过仅针对 HTML/CSS 的 `impeccable detect`。 |
+| 验证与截图工具 | Impeccable 的 `detect`/`shot` 面向 HTML/CSS 网页；GPUI 为原生二进制 | 视觉决策原型期可用 Impeccable 决策页；进入 Rust 代码后，行为回归用 `#[gpui_kit::test]` / `TestAppContext` / `VisualTestContext`，单进程多状态真窗实拍与遥测用 `cargo ui-shot`（`--snapshot-dir` + `--story`），交互排障用 `cargo ui-inspector`（`⌘⌥I` / `Ctrl+Shift+I`），调色/圆角/动效用 `--watch-tokens` 0 秒热刷；跳过仅针对 HTML/CSS 的 `impeccable detect`。 |
 
 ## 3. 项目级 Skill 索引
 
@@ -58,7 +58,7 @@
 4. **行为 + 极端数据 + 真实渲染三重验证**：
    - 运行 `cargo test -p zenpie-desktop` 验证无头状态机、偏好持久化与交互逻辑。
    - 按 `break-ui` 准备极端数据夹具检查截断、换行、零态与窄宽（`960x640` 最小窗口）表现。
-   - 使用 `gpui_kit::driver` 或 `zenpie-desktop --demo` 实拍浅/深双主题真实窗口截图并逐屏审查。
+   - 使用 `cargo ui-shot`（支持 `--story "workbench,models:drawer,dark:workbench,worst:models"`）在单个进程内连拍浅/深双主题与抽屉态真实窗口 PNG 并输出 `manifest.json` 供逐屏审查；调样式时可配合 `cargo ui-inspector`（`⌘⌥I` / `Ctrl+Shift+I`）与 `cargo ui -- --watch-tokens target/tokens.dev.json` 实现 0 秒免重编热刷。
 5. **沉淀规范与运行仓库门禁**：界面成型后生成并同步根目录 DESIGN.md 与 Impeccable 设计元数据，提交前运行：
 
 ```bash

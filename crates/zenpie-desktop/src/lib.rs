@@ -20,6 +20,7 @@ pub mod prefs;
 mod session;
 pub mod shell;
 pub mod theme;
+pub mod token_hot_reload;
 pub mod tokens;
 pub mod ui;
 pub mod updater;

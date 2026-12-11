@@ -1,9 +1,12 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
+use zenpie_desktop::demo::DemoMode;
 use zenpie_desktop::orrery::CameraPose;
 use zenpie_desktop::tokens::ThemeMode;
-use zenpie_desktop::ui::NavTab;
+use zenpie_desktop::ui::{NavTab, SystemSection};
 
+use super::story_runner::{DEFAULT_STORY_SPEC, StoryTarget, parse_story_spec};
 use super::{GuiArgs, LifecyclePolicy, WindowCloseOutcome};
 
 #[test]
@@ -19,6 +22,9 @@ fn parses_gui_cli_options_and_rejects_invalid_values() {
         true,
         true,
         true,
+        Some(PathBuf::from("target/ui-snapshots")),
+        Some("workbench,dark:models:drawer"),
+        Some(PathBuf::from("target/tokens.dev.json")),
     )
     .expect("valid gui args");
     assert_eq!(
@@ -33,6 +39,9 @@ fn parses_gui_cli_options_and_rejects_invalid_values() {
             gallery: true,
             worst_case: true,
             minimized: true,
+            snapshot_dir: Some(PathBuf::from("target/ui-snapshots")),
+            story_spec: Some("workbench,dark:models:drawer".into()),
+            watch_tokens: Some(PathBuf::from("target/tokens.dev.json")),
         }
     );
 
@@ -47,6 +56,9 @@ fn parses_gui_cli_options_and_rejects_invalid_values() {
         false,
         false,
         false,
+        None,
+        None,
+        None,
     )
     .expect("compat page alias");
     assert_eq!(compat.page, Some(NavTab::Capabilities));
@@ -63,7 +75,10 @@ fn parses_gui_cli_options_and_rejects_invalid_values() {
             false,
             false,
             false,
-            false
+            false,
+            None,
+            None,
+            None
         )
         .is_err()
     );
@@ -78,10 +93,64 @@ fn parses_gui_cli_options_and_rejects_invalid_values() {
             false,
             false,
             false,
-            false
+            false,
+            None,
+            None,
+            None
         )
         .is_err()
     );
+    assert!(
+        GuiArgs::from_cli(
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            false,
+            false,
+            false,
+            false,
+            None,
+            Some("unknown_step"),
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn parses_default_and_custom_story_specs() {
+    let default_steps = parse_story_spec(DEFAULT_STORY_SPEC).expect("default story");
+    assert_eq!(default_steps.len(), 6);
+    assert_eq!(default_steps[0].target, StoryTarget::Workbench);
+    assert_eq!(
+        default_steps[1].target,
+        StoryTarget::Models { drawer: true }
+    );
+    assert_eq!(
+        default_steps[2].target,
+        StoryTarget::Capabilities { drawer: true }
+    );
+    assert_eq!(default_steps[4].theme, Some(ThemeMode::Dark));
+    assert_eq!(default_steps[5].demo_mode, Some(DemoMode::WorstCase));
+
+    let custom = parse_story_spec("dark:operational:system:updates,cmdk,diff,console")
+        .expect("custom story");
+    assert_eq!(custom.len(), 4);
+    assert_eq!(custom[0].theme, Some(ThemeMode::Dark));
+    assert_eq!(custom[0].pose, Some(CameraPose::Operational));
+    assert_eq!(
+        custom[0].target,
+        StoryTarget::System(SystemSection::Updates)
+    );
+    assert_eq!(custom[1].target, StoryTarget::CommandPalette);
+    assert_eq!(custom[2].target, StoryTarget::SyncDiff);
+    assert_eq!(custom[3].target, StoryTarget::RuntimeConsole);
+
+    assert!(parse_story_spec(" , ").is_err());
+    assert!(parse_story_spec("bogus:step").is_err());
 }
 
 #[test]

@@ -9,6 +9,9 @@
 
 #[cfg(target_os = "macos")]
 mod mac_tray;
+#[cfg(target_os = "macos")]
+mod mac_window_capture;
+mod story_runner;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -194,6 +197,9 @@ pub(crate) struct GuiArgs {
     pub(crate) gallery: bool,
     pub(crate) worst_case: bool,
     pub(crate) minimized: bool,
+    pub(crate) snapshot_dir: Option<PathBuf>,
+    pub(crate) story_spec: Option<String>,
+    pub(crate) watch_tokens: Option<PathBuf>,
 }
 
 fn parse_gui_page(raw: &str) -> Option<NavTab> {
@@ -224,6 +230,9 @@ impl GuiArgs {
         gallery: bool,
         worst_case: bool,
         minimized: bool,
+        snapshot_dir: Option<PathBuf>,
+        story: Option<&str>,
+        watch_tokens: Option<PathBuf>,
     ) -> Result<Self, String> {
         let page = match page {
             Some(v) => Some(parse_gui_page(v).ok_or_else(|| {
@@ -257,6 +266,13 @@ impl GuiArgs {
             }
             None => None,
         };
+        let story_spec = match story {
+            Some(s) => {
+                let _ = story_runner::parse_story_spec(s)?;
+                Some(s.to_string())
+            }
+            None => None,
+        };
         Ok(Self {
             page,
             theme,
@@ -267,6 +283,9 @@ impl GuiArgs {
             gallery,
             worst_case,
             minimized,
+            snapshot_dir,
+            story_spec,
+            watch_tokens,
         })
     }
 }
@@ -369,6 +388,12 @@ fn acquire_desktop_instance(
     }
 }
 
+struct PendingSnapshotJob {
+    dir: PathBuf,
+    spec: String,
+    steps: Vec<story_runner::StoryStep>,
+}
+
 /// 运行期主窗口与托盘共享状态（单线程 GPUI 主循环持有）。
 struct RuntimeState {
     policy: LifecyclePolicy,
@@ -385,6 +410,7 @@ struct RuntimeState {
     is_demo_launch: bool,
     worst_case: bool,
     last_tab: NavTab,
+    pending_snapshot: Option<PendingSnapshotJob>,
 }
 
 fn build_window_options(
@@ -637,9 +663,24 @@ fn show_or_reopen_workbench(
             st.opening_window = false;
             if let Ok((handle, shell)) = res {
                 st.active_window = Some(handle);
-                st.active_shell = Some(shell);
+                st.active_shell = Some(shell.clone());
+                let pending_snapshot = st.pending_snapshot.take();
                 drop(st);
-                cx.activate(true);
+                if let Some(job) = pending_snapshot {
+                    cx.activate(true);
+                    let st_done = Rc::clone(&state_for_task);
+                    story_runner::spawn_story_runner(
+                        handle,
+                        shell,
+                        job.dir,
+                        job.spec,
+                        job.steps,
+                        Rc::new(move |cx| request_full_quit(&st_done, cx)),
+                        cx,
+                    );
+                } else {
+                    cx.activate(true);
+                }
             }
         });
     })
@@ -708,7 +749,8 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         zenpie_x::logging::init_file_logging(&dirs.logs, "zenpie-gui", cfg!(debug_assertions))
     });
 
-    let is_demo_launch = args.demo || args.worst_case;
+    let is_demo_launch = args.demo || args.worst_case || args.snapshot_dir.is_some();
+    let is_ephemeral_run = args.exit_after.is_some() || args.snapshot_dir.is_some();
 
     // Windows 自安装（位于 --zenpie-apply-update 之后、单实例锁之前）
     if !args.gallery
@@ -721,7 +763,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         match win_install::maybe_self_install(
             dirs,
             is_demo_launch,
-            args.exit_after.is_some(),
+            is_ephemeral_run,
             &forward_args,
             signal_existing_instance,
         ) {
@@ -769,7 +811,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     let mut _single_instance: Option<DesktopSingleInstance> = None;
     if !is_demo_launch
         && !args.gallery
-        && args.exit_after.is_none()
+        && !is_ephemeral_run
         && let Some(dirs) = resolved_dirs.as_ref()
     {
         let _ = dirs.ensure();
@@ -818,6 +860,9 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
             .install(cx);
         zenpie_desktop::theme::register_fonts(cx);
         zenpie_desktop::theme::apply_theme(initial_theme, cx);
+        if let Some(watch_path) = args.watch_tokens.clone() {
+            zenpie_desktop::token_hot_reload::install_token_watcher(watch_path, cx);
+        }
         bind_shell_keys(cx);
         bind_workbench_keys(cx);
         bind_models_keys(cx);
@@ -825,7 +870,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         bind_plugins_keys(cx);
         install_native_menus(cx);
 
-        let tray = if LifecyclePolicy::should_init_tray(args.gallery, args.exit_after.is_some()) {
+        let tray = if LifecyclePolicy::should_init_tray(args.gallery, is_ephemeral_run) {
             NativeTray::install(tray_tx.clone())
         } else {
             NativeTray::disabled()
@@ -834,13 +879,22 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
             tray_available: tray.is_available(),
             is_demo: is_demo_launch,
             is_gallery: args.gallery,
-            has_exit_after: args.exit_after.is_some(),
+            has_exit_after: is_ephemeral_run,
         };
+
+        let pending_snapshot = args.snapshot_dir.clone().and_then(|dir| {
+            let spec = args
+                .story_spec
+                .clone()
+                .unwrap_or_else(|| story_runner::DEFAULT_STORY_SPEC.to_string());
+            let steps = story_runner::parse_story_spec(&spec).ok()?;
+            Some(PendingSnapshotJob { dir, spec, steps })
+        });
 
         let initial_tab = args.page.unwrap_or(NavTab::Workbench);
         let shell_options = AppShellOptions::new()
             .with_initial_tab(initial_tab)
-            .demo_mode(args.demo)
+            .demo_mode(is_demo_launch)
             .worst_case(args.worst_case)
             .with_orrery_pose(args.orrery.unwrap_or(CameraPose::Expanded));
 
@@ -859,6 +913,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
             is_demo_launch,
             worst_case: args.worst_case,
             last_tab: initial_tab,
+            pending_snapshot,
         }));
 
         // 全局应用菜单 / Dock 菜单 / 快捷键动作
