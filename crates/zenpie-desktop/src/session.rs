@@ -521,17 +521,57 @@ pub(crate) enum Update {
     Error(String),
 }
 
-pub(crate) fn connect() -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
+/// 共享给后台会话转发协程的 CPUI 唤醒槽位；窗口启动后由 `App::update` 注入 `cpui::Waker`。
+pub(crate) type SessionWakeSlot = std::sync::Arc<std::sync::RwLock<Option<cpui::Waker>>>;
+
+fn notify_wake_slot(slot: &SessionWakeSlot) {
+    if let Ok(guard) = slot.read()
+        && let Some(waker) = guard.as_ref()
+    {
+        waker.wake();
+    }
+}
+
+pub(crate) fn connect_with_waker(
+    wake_slot: SessionWakeSlot,
+) -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
     let (commands, requests) = unbounded_channel();
+    let (raw_events, mut raw_rx) = unbounded_channel();
     let (events, updates) = unbounded_channel();
     std::thread::spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| e.to_string())
-            .and_then(|rt| rt.block_on(worker::run(requests, &events)));
+            .and_then(|rt| {
+                let forwarder_events = events.clone();
+                let forwarder_wake = wake_slot.clone();
+                rt.block_on(async move {
+                    let forwarder = tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                _ = forwarder_events.closed() => break,
+                                ev = raw_rx.recv() => match ev {
+                                    Some(update) => {
+                                        if forwarder_events.send(update).is_err() {
+                                            break;
+                                        }
+                                        notify_wake_slot(&forwarder_wake);
+                                    }
+                                    None => break,
+                                }
+                            }
+                        }
+                    });
+                    let res = worker::run(requests, &raw_events).await;
+                    drop(raw_events);
+                    let _ = forwarder.await;
+                    res
+                })
+            });
         if let Err(message) = result {
             let _ = events.send(Update::Error(message));
+            notify_wake_slot(&wake_slot);
         }
         crate::tray_memory::collect_allocator_memory();
     });

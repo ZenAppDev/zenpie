@@ -1,13 +1,11 @@
-//! `middleware-redact` `test_redact` 脱敏前后对比预览面板与解析辅助。
+//! `middleware-redact` `test_redact` 脱敏前后对比预览面板与解析辅助（CPUI 即时模式）。
 
-use gpui_kit::*;
+use cpui::Ui;
 use serde_json::Value;
 
 use crate::pages::Status;
-use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{
-    c, mono, mono_chip, status_pill, subtle_pill, text, tonal_section, weight,
-};
+use crate::tokens::{Palette, type_scale};
+use crate::ui::components::{label, mono_chip, mono_text, status_pill, subtle_pill, tonal_section};
 
 /// 单条占位符替换映射记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,49 +105,8 @@ pub(super) fn parse_redact_diff_model(value: &Value) -> Option<RedactDiffModel> 
     })
 }
 
-fn render_code_compare_block(
-    p: &Palette,
-    title: &str,
-    accent: u32,
-    content: &str,
-    cx: &App,
-) -> Div {
-    let body = if content.trim().is_empty() {
-        "（空）".to_string()
-    } else {
-        content.to_string()
-    };
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(text(type_scale::CAPTION, accent, title.to_string()).font_weight(weight(600)))
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(size::CONTROL_RADIUS))
-                .bg(c(p.canvas))
-                .border_1()
-                .border_color(c(p.hairline))
-                .child(mono(p.text_primary, body, cx)),
-        )
-}
-
-const REDACT_PLACEHOLDER_COL_W: f32 = 180.0;
-const REDACT_KIND_COL_W: f32 = 88.0;
-
-/// 渲染「脱敏前后对比预览」卡片（置于 `PluginInspectorView` 操作区正下方）。
-#[inline(never)]
-pub(super) fn render_redact_diff_section(
-    p: &Palette,
-    model: &RedactDiffModel,
-    cx: &App,
-) -> AnyElement {
+/// 渲染「脱敏前后对比预览」卡片。
+pub(super) fn render_redact_diff_section(ui: &mut Ui<'_>, p: &Palette, model: &RedactDiffModel) {
     let (restore_status, restore_label) = if model.unrestored_count == 0 {
         (Status::Ok, "还原校验通过".to_string())
     } else {
@@ -159,162 +116,36 @@ pub(super) fn render_redact_diff_section(
         )
     };
 
-    let mut chips = div().flex().flex_wrap().items_center().gap(px(6.));
-    if model.placeholder_count == 0 && model.replaced_counts.is_empty() {
-        chips = chips.child(subtle_pill(p, "未命中敏感信息"));
-    } else {
-        chips = chips.child(subtle_pill(
-            p,
-            format!("共替换 {} 处", model.placeholder_count),
-        ));
-        for (kind, count) in &model.replaced_counts {
-            chips = chips.child(subtle_pill(p, format!("{kind} ×{count}")));
+    tonal_section(ui, p).children(|ui| {
+        ui.row().w_fill().gap(8.0).items_center().children(|ui| {
+            label(ui, type_scale::GROUP, p.text_primary, "脱敏前后对比预览");
+            ui.spacer();
+            status_pill(ui, p, restore_status, restore_label);
+        });
+        if !model.message.trim().is_empty() {
+            label(ui, type_scale::SUB, p.text_secondary, &model.message);
         }
-    }
-
-    let mut card = tonal_section(p)
-        .debug_selector(|| "inspector-redact-diff-panel".to_string())
-        .flex_shrink_0()
-        .p(px(14.))
-        .gap(px(10.))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .child(text(type_scale::GROUP, p.text_primary, "脱敏前后对比预览"))
-                .child(status_pill(p, restore_status, restore_label)),
-        );
-
-    if !model.message.trim().is_empty() {
-        card = card.child(text(
-            type_scale::SUB,
-            p.text_secondary,
-            model.message.clone(),
-        ));
-    }
-
-    card = card
-        .child(chips)
-        .child(render_code_compare_block(
-            p,
-            "原始文本",
-            p.text_secondary,
-            &model.original_text,
-            cx,
-        ))
-        .child(render_code_compare_block(
-            p,
-            "发送给模型的脱敏文本",
-            p.accent_text(),
-            &model.redacted_text,
-            cx,
-        ))
-        .child(render_code_compare_block(
-            p,
-            "响应还原文本",
-            p.ok,
-            &model.restored_text,
-            cx,
-        ));
-
-    if !model.replacements.is_empty() {
-        let mut table = div()
-            .debug_selector(|| "inspector-redact-diff-table".to_string())
-            .w_full()
-            .min_w_0()
-            .rounded(px(size::CONTROL_RADIUS))
-            .bg(c(p.canvas))
-            .border_1()
-            .border_color(c(p.hairline))
-            .overflow_hidden()
-            .flex()
-            .flex_col();
-
-        table = table.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .px(px(10.))
-                .py(px(7.))
-                .bg(c(p.surface_container_high))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .debug_selector(|| "redact-diff-hdr-placeholder".to_string())
-                        .w(px(REDACT_PLACEHOLDER_COL_W))
-                        .flex_none()
-                        .child(text(type_scale::CAPTION, p.text_secondary, "占位符")),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "redact-diff-hdr-kind".to_string())
-                        .w(px(REDACT_KIND_COL_W))
-                        .flex_none()
-                        .child(text(type_scale::CAPTION, p.text_secondary, "类型")),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "redact-diff-hdr-original".to_string())
-                        .flex_1()
-                        .min_w_0()
-                        .child(text(type_scale::CAPTION, p.text_secondary, "原始内容")),
-                ),
-        );
-
-        for (idx, row) in model.replacements.iter().enumerate() {
-            table = table.child(
-                div()
-                    .debug_selector(move || format!("redact-diff-row-{idx}"))
-                    .w_full()
-                    .min_w_0()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .border_t_1()
-                    .border_color(c(p.hairline))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .debug_selector(move || format!("redact-diff-row-{idx}-placeholder"))
-                            .w(px(REDACT_PLACEHOLDER_COL_W))
-                            .flex_none()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .child(mono_chip(p, row.placeholder.clone(), cx)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("redact-diff-row-{idx}-kind"))
-                            .w(px(REDACT_KIND_COL_W))
-                            .flex_none()
-                            .child(
-                                text(type_scale::CAPTION, p.text_secondary, row.kind.clone())
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("redact-diff-row-{idx}-original"))
-                            .flex_1()
-                            .min_w_0()
-                            .child(mono(p.text_primary, row.original.clone(), cx)),
-                    ),
-            );
+        ui.row().gap(6.0).flex_wrap().children(|ui| {
+            if model.placeholder_count == 0 && model.replaced_counts.is_empty() {
+                subtle_pill(ui, p, "未命中敏感信息");
+            } else {
+                subtle_pill(ui, p, format!("共替换 {} 处", model.placeholder_count));
+                for (kind, count) in &model.replaced_counts {
+                    subtle_pill(ui, p, format!("{kind} ×{count}"));
+                }
+            }
+        });
+        mono_text(ui, p.text_secondary, format!("原始：{}", model.original_text));
+        mono_text(ui, p.accent_text(), format!("脱敏：{}", model.redacted_text));
+        mono_text(ui, p.ok, format!("还原：{}", model.restored_text));
+        for row in &model.replacements {
+            ui.row().gap(8.0).items_center().children(|ui| {
+                mono_chip(ui, p, &row.placeholder);
+                label(ui, type_scale::CAPTION, p.text_secondary, &row.kind);
+                mono_text(ui, p.text_primary, &row.original);
+            });
         }
-
-        card = card.child(table);
-    }
-
-    card.into_any_element()
+    });
 }
 
 #[cfg(test)]

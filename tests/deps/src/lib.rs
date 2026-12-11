@@ -74,7 +74,7 @@ pub const GATEWAY_AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
 
 /// 允许间接引入 `cc` 的第三方 crate 与审计结论（ADR-0012 全工作区白名单）。
 ///
-/// 除 [`GATEWAY_AUDITED_CC_CONSUMERS`] 外均为桌面侧 `gpui-kit` 来源。新增条目必须同步更新 ADR 与零 C 实测报告。
+/// 除 [`GATEWAY_AUDITED_CC_CONSUMERS`] 外均为桌面侧 CPUI/winit 在 Linux 下的来源。新增条目必须同步更新 ADR 与零 C 实测报告。
 pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     AuditedCc {
         name: "libmimalloc-sys",
@@ -84,7 +84,7 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     AuditedCc {
         name: "embed-resource",
         os: &["windows", "macos", "linux"],
-        reason: "zenpie 与 gpui-pre 的 build-dependency：只在 Windows 用 rc.exe 编译 .rc 资源，不编译 C；其他平台为空操作",
+        reason: "zenpie 的 Windows build-dependency：只在 Windows 用 rc.exe 编译 .rc 资源，不编译 C；其他平台为空操作",
     },
     AuditedCc {
         name: "vswhom-sys",
@@ -93,19 +93,16 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
         reason: "embed-resource 的构建脚本依赖：仅当构建主机是 Windows MSVC 时编译一个定位 Visual Studio 的 C++ 小文件",
     },
     AuditedCc {
-        name: "freetype-sys",
-        os: &["linux"],
-        reason: "gpui 经 zed-font-kit 在 Linux 上做字体栅格化，编译 FreeType C 源码；关不掉，仅桌面 Linux",
-    },
-    AuditedCc {
         name: "wayland-backend",
         os: &["linux"],
-        reason: "gpui 开启了 log 特性，编译 log_shim.c 转发 libwayland 日志；仅桌面 Linux",
+        reason: "cpui 经 winit/softbuffer 在 Linux 下启用 wayland-backend 的 log 特性，编译 log_shim.c 转发 libwayland 日志；仅桌面 Linux",
     },
 ];
 
 /// 在指定平台的桌面树里豁免 [`BANNED_FFI_CRATES`] 的条目：`(crate, target_os)`。
-pub const DESKTOP_BANNED_EXCEPTIONS: &[(&str, &str)] = &[("freetype-sys", "linux")];
+///
+/// 迁移到纯 Rust 渲染的 CPUI 后，三平台桌面端不再需要 `freetype-sys` 豁免（全工作区零豁免）。
+pub const DESKTOP_BANNED_EXCEPTIONS: &[(&str, &str)] = &[];
 
 /// 核心、宿主与网关库根 crate：从它们可达的依赖必须真·零 C、零豁免（ADR-0012、ADR-0002，`CC=/bin/false` 可构建）。
 pub const CORE_ZERO_C_ROOTS: &[&str] = &["zenpie-gateway", "zenpie-host", "zenpie-core"];
@@ -125,6 +122,12 @@ pub const PLATFORMS: &[(&str, &str)] = &[
 
 /// `zenpie-desktop` 允许使用的图形框架；`zenpie-gateway` 与无头 `zenpie` 侧一旦出现即视为越界。
 pub const GRAPHICS_CRATES: &[&str] = &[
+    "cpui",
+    "cpui-render",
+    "cpui-desktop",
+    "cpui-icons",
+    "winit",
+    "softbuffer",
     "gpui",
     "gpui-pre",
     "gpui-kit",
@@ -728,15 +731,15 @@ mod tests {
                 "libmimalloc-sys",
                 "embed-resource",
                 "vswhom-sys",
-                "freetype-sys",
                 "wayland-backend"
             ]
         );
     }
 
-    /// 平台豁免只在对应平台生效。
+    /// 迁移 CPUI 后桌面端对 `BANNED_FFI_CRATES` 零豁免，`freetype-sys` 在所有平台均被拦截。
     #[test]
-    fn desktop_exceptions_are_platform_scoped() {
+    fn desktop_has_no_banned_ffi_exceptions() {
+        assert!(DESKTOP_BANNED_EXCEPTIONS.is_empty());
         let md = metadata(
             &format!(
                 "{},{}",
@@ -746,8 +749,9 @@ mod tests {
             &node("zenpie-desktop", &["freetype-sys"]),
             r#""zenpie-desktop""#,
         );
-        assert!(check_banned_crates_for(&md, Some("linux")).is_empty());
+        assert_eq!(check_banned_crates_for(&md, Some("linux")).len(), 1);
         assert_eq!(check_banned_crates_for(&md, Some("macos")).len(), 1);
+        assert_eq!(check_banned_crates_for(&md, Some("windows")).len(), 1);
         assert_eq!(check_banned_crates_for(&md, None).len(), 1);
     }
 
@@ -892,16 +896,16 @@ mod tests {
             &format!(
                 "{},{},{}",
                 package("zenpie-gateway", "zenpie-gateway"),
-                package("gpui", "gpui"),
-                package("gpui-component", "gpui-component")
+                package("cpui", "cpui"),
+                package("cpui-render", "cpui-render")
             ),
             &format!(
                 "{},{},{}",
-                node("zenpie-gateway", &["gpui-component"]),
-                node("gpui", &[]),
-                node("gpui-component", &["gpui"])
+                node("zenpie-gateway", &["cpui"]),
+                node("cpui", &["cpui-render"]),
+                node("cpui-render", &[])
             ),
-            r#""zenpie-gateway","gpui","gpui-component""#,
+            r#""zenpie-gateway","cpui","cpui-render""#,
         );
         let violations = check_daemon_is_headless(&md);
         let details = violations
@@ -909,8 +913,8 @@ mod tests {
             .map(|v| v.detail.clone())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(details.contains("gpui-component"), "{details}");
-        assert!(details.contains("gpui"), "{details}");
+        assert!(details.contains("cpui"), "{details}");
+        assert!(details.contains("cpui-render"), "{details}");
     }
 
     #[test]

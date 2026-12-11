@@ -1,143 +1,19 @@
-//! Slimmed shared single-key add/edit sheet & generic provider secret-pool / model-format helpers.
+//! Shared provider secret-pool discovery helpers (pure Rust) and Phase 0 CPUI modal stubs.
 //!
-//! Multi-thousand-line provider key/model and router modals have been retired in favor of inline
-//! workspaces under `ui/models/*`, while preserving shared single-key & MCP/Search helpers called
-//! across `ui/matrix*`, `ui/plugins*`, and `ui/usage*`.
+//! Phase 1 (`cpui-models` / `cpui-matrix`) will restore the interactive key/MCP sheets from
+//! `git show main:crates/zenpie-desktop/src/ui/key_sheet.rs`.
 
 mod mcp_sheets;
-mod secret_modal;
+pub(in crate::ui) mod secret_modal;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
 use serde_json::Value;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use zenpie_api::{
     KeyPoolSpec, PluginUiDescribe, PoolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
     ProviderQuotaResponse,
 };
 use zenpie_decl::{DeclNode, FieldKind};
-
-use super::components::{scaled_rem, weight};
-use crate::hub::{Request, Response};
-use crate::session::Command;
-
-pub(in crate::ui) use mcp_sheets::{open_edit_mcp_server_sheet, open_search_source_sheet};
-pub(in crate::ui) use secret_modal::{
-    compute_model_selection_request, format_context_tokens, format_protocol_name,
-    format_protocols_line, format_reasoning_summary, open_add_key_sheet, open_edit_key_sheet,
-    secret_placeholder_for_prefixes,
-};
-
-static SHEET_ANIM_SEQ: AtomicU64 = AtomicU64::new(1);
-
-pub(in crate::ui) fn next_sheet_anim_id(prefix: &str) -> SharedString {
-    let seq = SHEET_ANIM_SEQ.fetch_add(1, Ordering::Relaxed);
-    SharedString::from(format!("{prefix}-{seq}"))
-}
-
-pub(in crate::ui) fn send_hub_request<V: 'static>(
-    tx: UnboundedSender<Command>,
-    request: Request,
-    window: &Window,
-    cx: &mut Context<V>,
-    on_done: impl FnOnce(&mut V, Result<Response, String>, &mut Window, &mut Context<V>) + 'static,
-) -> Task<()> {
-    cx.spawn_in(window, async move |this, cx| {
-        let (reply, mut updates) = unbounded_channel();
-        if tx
-            .send(Command::Hub {
-                request: Box::new(request),
-                reply,
-            })
-            .is_ok()
-        {
-            while let Some((done, result)) = updates.recv().await {
-                if done {
-                    let _ = this.update_in(cx, |view, window, cx| {
-                        on_done(view, result, window, cx);
-                        cx.notify();
-                    });
-                    return;
-                }
-            }
-        }
-        let _ = this.update_in(cx, |view, window, cx| {
-            on_done(view, Err("本地服务连接已断开".into()), window, cx);
-            cx.notify();
-        });
-    })
-}
-
-pub(in crate::ui) fn field_label(
-    label: impl Into<SharedString>,
-    hint: Option<&str>,
-    cx: &App,
-) -> Div {
-    use gpui_kit::component::ActiveTheme;
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .text_size(scaled_rem(13.))
-                .font_weight(weight(500))
-                .text_color(cx.theme().foreground)
-                .child(label.into()),
-        )
-        .when_some(hint, |d, h| {
-            d.child(
-                div()
-                    .text_size(scaled_rem(12.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(h.to_string()),
-            )
-        })
-}
-
-pub(in crate::ui) fn sheet_error_box(err: &str, cx: &App) -> Div {
-    use gpui_kit::component::ActiveTheme;
-    div()
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(px(10.))
-        .bg(cx.theme().danger.opacity(0.10))
-        .text_size(scaled_rem(13.))
-        .text_color(cx.theme().danger)
-        .child(err.to_string())
-}
-
-pub(in crate::ui) fn sheet_ok_box(msg: &str, cx: &App) -> Div {
-    use gpui_kit::component::ActiveTheme;
-    div()
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(px(10.))
-        .bg(cx.theme().success.opacity(0.10))
-        .text_size(scaled_rem(13.))
-        .text_color(cx.theme().success)
-        .child(msg.to_string())
-}
-
-pub(in crate::ui) fn sheet_info_bar(msg: impl Into<SharedString>, cx: &App) -> Div {
-    use gpui_kit::component::ActiveTheme;
-    div()
-        .px(px(12.))
-        .py(px(9.))
-        .rounded(px(10.))
-        .bg(cx.theme().muted)
-        .text_size(scaled_rem(13.))
-        .text_color(cx.theme().muted_foreground)
-        .child(msg.into())
-}
-
-// =========================================================================
-// Generic provider secret-pool discovery & model formatting helpers
-// =========================================================================
 
 /// Derive effective extra secret pools for a provider without hardcoding any plugin ID.
 pub(in crate::ui) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<KeyPoolSpec> {
@@ -551,32 +427,12 @@ pub(in crate::ui) fn resolve_extra_pools(
     out
 }
 
-pub(in crate::ui) fn purpose_label_zh(purpose: &str) -> Option<&'static str> {
-    match purpose.trim().to_ascii_lowercase().as_str() {
-        "quota" => Some("用量/额度查询"),
-        "billing" => Some("账单与余额"),
-        "admin" | "management" => Some("管理接口"),
-        _ => None,
-    }
-}
-
-pub(in crate::ui) fn format_extra_pool_subtitle(spec: &KeyPoolSpec) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    if spec.optional {
-        parts.push("选填".into());
-    }
-    if let Some(p) = spec.purpose.as_deref().and_then(purpose_label_zh) {
-        parts.push(p.into());
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[core::prelude::v1::test]
-    fn extra_pools_and_selection_helpers_use_plain_chinese_and_smart_allowlist() {
+    fn resolves_extra_pools_from_legacy_decl_nodes() {
         let cap = ProviderCapabilityInfo {
             plugin_id: "provider-zenmux".into(),
             provider_id: "zenmux-builder".into(),
@@ -602,15 +458,5 @@ mod tests {
         assert_eq!(extras.len(), 1);
         assert_eq!(extras[0].pool, "zenmux-management");
         assert_eq!(extras[0].purpose.as_deref(), Some("quota"));
-
-        assert_eq!(format_context_tokens(131_072), "128K");
-        assert_eq!(format_context_tokens(1_048_576), "1M");
-        assert_eq!(format_protocol_name("anthropic"), "Claude");
-
-        let all: Vec<String> = (1..=10).map(|i| format!("m-{i}")).collect();
-        let set_few: BTreeSet<String> = ["m-1".into(), "m-3".into()].into_iter().collect();
-        let req = compute_model_selection_request("p", "prov", false, &all, &set_few);
-        assert_eq!(req.mode, "allowlist");
-        assert_eq!(req.enabled, vec!["m-1", "m-3"]);
     }
 }

@@ -140,7 +140,7 @@ pub const LAYERS: &[Layer] = &[
     // 不得依赖 zenpie-core / zenpie-gateway / zenpie-host / zenpie-plugin（§8 红线）。
     Layer {
         name: "zenpie-desktop",
-        role: "gpui 桌面端外壳库",
+        role: "cpui 桌面端外壳库",
         allows: &[
             "zenpie-agent",
             "zenpie-api",

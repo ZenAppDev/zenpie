@@ -76,9 +76,8 @@ deny = [
   { name = "bzip2-sys" },
   # 自带 C 源码的数据库驱动
   { name = "libsqlite3-sys" },
-  # 自带 C 源码的字体栈：ADR-0012 只允许 gpui 在 Linux 桌面经 zed-font-kit 引入；
-  # 核心与网关树由 tests/deps 的 gateway-zero-c 规则另行拦截，不受这里的 wrappers 影响。
-  { name = "freetype-sys", wrappers = ["zed-font-kit"] },
+  # 自带 C 源码的字体栈：迁移至纯 Rust CPUI（harfrust + skrifa + zeno）后全仓零例外封禁
+  { name = "freetype-sys" },
 ]
 
 skip-tree = []
@@ -87,4 +86,4 @@ skip-tree = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/DEEIX-AI/cpui"]

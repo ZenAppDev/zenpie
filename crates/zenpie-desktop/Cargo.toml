@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-desktop"
-description = "ZenPie Desktop 外壳库（gpui-kit UI、系统托盘编排、daemonctl 与自安装，纯安全 Rust）"
+description = "ZenPie Desktop 外壳库（CPUI 纯 Rust UI、系统托盘编排、daemonctl 与自安装，纯安全 Rust）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,16 +27,15 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tracing.workspace = true
-# gpui + gpui-component + 默认图标资源；版本锁定理由见 docs/guides/dev-environment.md
-gpui-kit = { workspace = true }
+# 纯 Rust 零 C 即时模式 UI 与内置图标集
+cpui = { workspace = true }
+cpui-icons = { workspace = true }
 # 各节点 Admin Key 存系统安全存储（ADR-0005）：macOS Keychain / Windows Credential Manager /
 # Linux 经纯 Rust zbus 访问 Secret Service（crypto-rust，零 C），不可用时回退 0600 文件
 keyring.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-# 视觉回归测试（#[gpui::test] / TestAppContext / debug_bounds）需要 test-support 编译进 gpui
-gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -297,18 +297,6 @@ fn monitor_scale_for_point(
     Some((hmon, info, scale))
 }
 
-/// Query the real per-monitor DPI scale factor at a physical screen point via `GetDpiForMonitor`.
-pub(super) fn scale_for_physical_point(x: f64, y: f64) -> f32 {
-    if !x.is_finite() || !y.is_finite() {
-        return 1.0;
-    }
-    let pt = POINT {
-        x: x.round() as i32,
-        y: y.round() as i32,
-    };
-    monitor_scale_for_point(pt).map_or(1.0, |(_, _, scale)| scale)
-}
-
 pub(super) fn probe_anchor(raw_physical_rect: Option<(f64, f64, f64, f64)>) -> Option<TrayAnchor> {
     let mut cursor = POINT::default();
     let cursor_opt = if unsafe { GetCursorPos(&mut cursor) }.is_ok() {

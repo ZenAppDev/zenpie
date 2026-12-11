@@ -1,11 +1,16 @@
-//! 顶栏（常驻「本机 ▾ / 🌐 远程服务器 ▾」工作区切换胶囊）、远程工作区细横幅与侧栏导航。
+//! 顶栏（集成标题栏、常驻「本机 ▾ / 🌐 远程服务器 ▾」工作区切换胶囊、外观与搜索触发器）、
+//! 远程工作区细横幅与两级可折叠侧栏导航（CPUI 即时模式）。
 
-use gpui_kit::component::{Icon, IconName, TitleBar};
+use cpui::{Align, CursorIcon, Side, Ui};
+use cpui_icons::IconName;
 
-use super::components::{c, dot, mono, scaled_rem, text, weight};
-use super::motion::{animate_rail_width, animate_subnav_reveal, state_layer_hover};
-use super::overlays::with_test_selector;
-use super::*;
+use super::components::{
+    c, c_alpha, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column,
+    state_layer_hover, weight,
+};
+use super::motion::motion_for;
+use super::{ShellView, state};
+use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::session::{Command, WorkspaceTarget};
 use crate::shell::{
@@ -15,30 +20,30 @@ use crate::tokens::{size, type_scale};
 
 fn nav_group_icon(group: NavGroupId) -> IconName {
     match group {
-        NavGroupId::Capabilities => IconName::Frame,
+        NavGroupId::Capabilities => IconName::Layers,
         NavGroupId::ModelsGateway => IconName::Cpu,
-        NavGroupId::Insights => IconName::ChartPie,
+        NavGroupId::Insights => IconName::Diagram,
         NavGroupId::Settings => IconName::Settings,
     }
 }
 
 fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
     match page {
-        PageId::Overview => IconName::LayoutDashboard,
-        PageId::Agents => IconName::Bot,
-        PageId::Mcp => IconName::Network,
-        PageId::Skills => IconName::BookOpen,
+        PageId::Overview => IconName::Home,
+        PageId::Agents => IconName::Wrench,
+        PageId::Mcp => IconName::Share,
+        PageId::Skills => IconName::FileMarkdown,
         PageId::Providers => IconName::Cpu,
-        PageId::Routing => IconName::Replace,
+        PageId::Routing => IconName::ArrowLeftRight,
         PageId::Gateway => IconName::Globe,
-        PageId::Usage => IconName::ChartPie,
+        PageId::Usage => IconName::Diagram,
         PageId::Requests => IconName::FileText,
-        PageId::Logs => IconName::SquareTerminal,
-        PageId::Plugins => IconName::GalleryVerticalEnd,
+        PageId::Logs => IconName::Terminal,
+        PageId::Plugins => IconName::Modules,
         PageId::Settings(SettingsSection::Appearance) => IconName::Palette,
         PageId::Settings(SettingsSection::Network) => IconName::Globe,
-        PageId::Settings(SettingsSection::General) => IconName::Settings2,
-        PageId::Settings(SettingsSection::Sync) => IconName::RefreshCw,
+        PageId::Settings(SettingsSection::General) => IconName::Gear,
+        PageId::Settings(SettingsSection::Sync) => IconName::Sync,
         PageId::Settings(SettingsSection::Storage) => IconName::HardDrive,
         PageId::Capability(id) => {
             let slot = capabilities
@@ -46,9 +51,9 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
                 .find(|c| &c.plugin_id == id)
                 .map(|c| c.slot.as_str());
             match slot {
-                Some("mcp") => IconName::Network,
-                Some("skills") => IconName::BookOpen,
-                _ => IconName::SquareTerminal,
+                Some("mcp") => IconName::Share,
+                Some("skills") => IconName::FileMarkdown,
+                _ => IconName::Terminal,
             }
         }
     }
@@ -56,13 +61,12 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
 
 impl ShellView {
     /// 聚焦在远程服务器时显示在工作区顶部的 28px 轻量横幅（带一键「切回本机」按钮）。
-    pub(in crate::ui) fn remote_workspace_banner(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let remote_name = self.active_remote_label()?;
-        let p = self.palette();
-        let hover_bg = state_layer_hover(p, false);
+    pub(in crate::ui) fn remote_workspace_banner(&mut self, ui: &mut Ui<'_>) {
+        let Some(remote_name) = self.active_remote_label() else {
+            return;
+        };
+        let p = *self.palette();
+        let hover_bg = state_layer_hover(&p, false);
         let zone_suffix = self
             .live
             .as_ref()
@@ -73,447 +77,416 @@ impl ShellView {
             })
             .unwrap_or_default();
 
-        Some(
-            with_test_selector(div(), || "remote-workspace-banner".to_string())
-                .w_full()
-                .h(px(size::REMOTE_BANNER_H))
-                .px(px(14.))
+        let mut switch_local = false;
+        ui.column().w_fill().children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(size::REMOTE_BANNER_H)
+                .px(14.0)
                 .bg(c(p.info_soft))
-                .border_b_1()
-                .border_color(c(p.info).opacity(0.24))
-                .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
+                .gap(10.0)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().gap(7.0).children(|ui| {
+                        ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
+                        ui.text(format_args!(
+                            "当前正在操作远程服务器：{remote_name}{zone_suffix}，修改将直接在该服务器生效"
+                        ))
+                        .w_fill()
+                        .text_size(12.0)
+                        .font_medium()
+                        .text_color(c(p.info))
+                        .truncate();
+                    });
+
+                    let (_, resp) = ui
+                        .row()
+                        .h(21.0)
+                        .px(9.0)
+                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                        .bg(c(p.canvas))
+                        .border(1.0, c_alpha(p.info, 0.32))
+                        .hover(|s| s.bg(hover_bg))
                         .items_center()
-                        .gap(px(7.))
-                        .child(Icon::new(IconName::Globe).size(px(13.)).text_color(c(p.info)))
-                        .child(
-                            div()
-                                .text_size(scaled_rem(12.))
-                                .font_weight(weight(500))
+                        .gap(4.0)
+                        .children_with_response(|ui| {
+                            ui.text("切回本机")
+                                .text_size(11.5)
+                                .font_semibold()
                                 .text_color(c(p.info))
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(format!(
-                                    "当前正在操作远程服务器：{remote_name}{zone_suffix}，修改将直接在该服务器生效"
-                                )),
-                        ),
-                )
-                .child(
-                    with_test_selector(
-                        div()
-                            .id("remote-banner-back-local")
-                            .flex_none()
-                            .h(px(21.))
-                            .px(px(9.))
-                            .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                            .bg(c(p.canvas))
-                            .border_1()
-                            .border_color(c(p.info).opacity(0.32))
-                            .hover(move |d| d.bg(hover_bg))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(scaled_rem(11.5))
-                                    .font_weight(weight(600))
-                                    .text_color(c(p.info))
-                                    .whitespace_nowrap()
-                                    .child("切回本机"),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(live) = &this.live {
-                                    let _ = live.tx.send(Command::SelectWorkspaceScope(
-                                        WorkspaceTarget::Local,
-                                    ));
-                                }
-                                cx.notify();
-                            })),
-                        || "remote-banner-back-local".to_string(),
-                    ),
-                )
-                .into_any_element(),
-        )
+                                .truncate();
+                        });
+                    pointer_on_hover(ui, &resp);
+                    if resp.clicked() {
+                        switch_local = true;
+                    }
+                });
+            ui.row().w_fill().h(1.0).bg(c_alpha(p.info, 0.24));
+        });
+
+        if switch_local && let Some(live) = &self.live {
+            let _ = live
+                .tx
+                .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
+        }
     }
 
-    pub(in crate::ui) fn top_bar(
-        &self,
-        effective_collapsed: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p = self.palette();
-        let left_pad = if cfg!(target_os = "macos") {
-            size::MACOS_TRAFFIC_LIGHTS + 8.
+    /// 集成标题栏与顶栏：侧栏折叠、品牌图标、常驻工作区切换胶囊、居中搜索触发器、OTA 提示、隐私模式、快捷外观与窗口控制按钮。
+    pub(in crate::ui) fn top_bar(&mut self, ui: &mut Ui<'_>, effective_collapsed: bool) {
+        let p = *self.palette();
+        let insets = ui.title_bar_insets();
+        let left_pad = if insets.left > 0.0 {
+            insets.left + 8.0
+        } else if cfg!(target_os = "macos") {
+            size::MACOS_TRAFFIC_LIGHTS + 8.0
         } else {
-            12.
+            12.0
         };
+        let bar_h = size::TOPBAR_H.max(insets.height);
         let shortcut = if cfg!(target_os = "macos") {
             "⌘K"
         } else {
             "Ctrl+K"
         };
-        let brand_img = if p.is_dark() {
+        let hover_bg = state_layer_hover(&p, false);
+        let live_status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
+        let remote_label = self.active_remote_label();
+        let is_remote = remote_label.is_some();
+        let ota_hint = self.ota_hint.clone();
+        let brand_bmp = if p.is_dark() {
             self.brand_dark.clone()
         } else {
             self.brand_light.clone()
         };
-        let hover_bg = state_layer_hover(p, false);
-        let live_status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
-        let remote_label = self.active_remote_label();
-        let is_remote = remote_label.is_some();
 
-        let sidebar_toggle = div()
-            .id("toggle-sidebar-rail")
-            .occlude()
-            .flex_none()
-            .size(px(30.))
-            .rounded(px(size::COMPACT_TRACK_RADIUS))
-            .cursor_pointer()
-            .hover(move |d| d.bg(hover_bg))
-            .flex()
+        let mut toggle_sidebar = false;
+        let mut open_palette = false;
+        let mut click_ota = false;
+        let mut toggle_privacy = false;
+        let mut ws_trigger = None;
+        let mut appearance_trigger = None;
+
+        ui.row()
+            .w_fill()
+            .h(bar_h)
+            .pl(left_pad)
+            .pr(if cfg!(target_os = "macos") { 10.0 } else { 6.0 })
             .items_center()
-            .justify_center()
-            .child(
-                Icon::new(if effective_collapsed {
-                    IconName::PanelLeftOpen
-                } else {
-                    IconName::PanelLeftClose
-                })
-                .size(px(16.))
-                .text_color(c(p.text_secondary)),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_sidebar_collapsed(cx);
-            }));
-
-        // 常驻工作区切换胶囊（`[● 本机 ▾]` vs `[🌐 <服务器名> · 远程 ▾]`），带 `.occlude()` 保证 Windows 标题栏命中
-        let pill_bg = if is_remote {
-            c(p.info_soft)
-        } else if self.federation_menu_open {
-            c(p.primary_container)
-        } else if p.is_translucent() {
-            c(p.surface_container_high).opacity(0.76)
-        } else {
-            c(p.surface_container_high)
-        };
-        let pill_fg = if is_remote {
-            p.info
-        } else if self.federation_menu_open {
-            p.on_primary_container
-        } else {
-            p.text_primary
-        };
-        let pill_label = match remote_label {
-            Some(name) => format!("{name} · 远程"),
-            None => "本机".into(),
-        };
-
-        let workspace_pill = with_test_selector(
-            div()
-                .id("topbar-workspace-pill")
-                .occlude()
-                .flex_none()
-                .h(px(28.))
-                .px(px(10.))
-                .rounded(px(size::COMPACT_TRACK_RADIUS))
-                .bg(pill_bg)
-                .when(is_remote, |d| {
-                    d.border_1().border_color(c(p.info).opacity(0.32))
-                })
-                .hover(move |d| d.bg(hover_bg))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(if is_remote {
-                    Icon::new(IconName::Globe)
-                        .size(px(13.))
-                        .text_color(c(p.info))
-                        .into_any_element()
-                } else {
-                    dot(p, live_status).into_any_element()
-                })
-                .child(
-                    text(type_scale::SUB, pill_fg, pill_label)
-                        .font_weight(weight(600))
-                        .whitespace_nowrap(),
-                )
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .size(px(12.))
-                        .text_color(c(if is_remote { p.info } else { p.text_secondary })),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.appearance_menu_open = false;
-                    this.palette_open = false;
-                    this.federation_menu_open = !this.federation_menu_open;
-                    this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
-                    if this.federation_menu_open
-                        && let Some(live) = &this.live
-                    {
-                        let _ = live.tx.send(Command::RefreshWorkspaceServers);
+            .justify_between()
+            .gap(12.0)
+            .drag_window()
+            .children(|ui| {
+                // Left zone: sidebar toggle + ZenPie brand + workspace switcher pill
+                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                    let (_, rail_resp) = ui
+                        .row()
+                        .size(30.0, 30.0)
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .hover(|s| s.bg(hover_bg))
+                        .center()
+                        .children_with_response(|ui| {
+                            ui.icon(if effective_collapsed {
+                                IconName::SidebarCollapsed
+                            } else {
+                                IconName::Sidebar
+                            })
+                            .size(16.0)
+                            .text_color(c(p.text_secondary));
+                        });
+                    ui.tooltip(&rail_resp, "折叠/展开侧边栏 (Ctrl+B)");
+                    pointer_on_hover(ui, &rail_resp);
+                    if rail_resp.clicked() {
+                        toggle_sidebar = true;
                     }
-                    cx.notify();
-                })),
-            || "topbar-workspace-pill".to_string(),
-        );
 
-        let left_zone = div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(sidebar_toggle)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(img(brand_img).size(px(22.)).rounded(px(6.)))
-                    .child(
-                        div()
-                            .text_size(scaled_rem(15.5))
-                            .font_weight(weight(600))
-                            .line_height(scaled_rem(20.))
+                    // Brand logo + title
+                    ui.row().items_center().gap(8.0).children(|ui| {
+                        if let Some(bmp) = &brand_bmp {
+                            ui.image(bmp).size(22.0, 22.0);
+                        }
+                        ui.text("ZenPie")
+                            .text_size(15.5)
+                            .font_semibold()
+                            .line_height(20.0)
                             .text_color(c(p.text_primary))
-                            .whitespace_nowrap()
-                            .child("ZenPie"),
-                    ),
-            )
-            .child(workspace_pill);
+                            .truncate();
+                    });
 
-        let search_bg = if p.is_translucent() {
-            c(p.canvas).opacity(if p.is_dark() { 0.56 } else { 0.72 })
-        } else {
-            c(p.surface_container_high)
-        };
-        let center_cmd = div()
-            .id("open-command-palette")
-            .occlude()
-            .flex_initial()
-            .w(px(360.))
-            .min_w(px(200.))
-            .max_w(px(size::COMMAND_BAR_W.1))
-            .h(px(30.))
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .rounded(px(size::COMPACT_TRACK_RADIUS))
-            .bg(search_bg)
-            .hover(move |d| d.bg(hover_bg))
-            .cursor_pointer()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Icon::new(IconName::Search)
-                            .size(px(13.5))
-                            .text_color(c(p.text_secondary)),
-                    )
-                    .child(
-                        text(
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "搜索页面、工具、主题或粘贴配对码…",
-                        )
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis(),
-                    ),
-            )
-            .child(mono(p.text_tertiary, shortcut, cx).whitespace_nowrap())
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.appearance_menu_open = false;
-                this.federation_menu_open = false;
-                this.palette_open = !this.palette_open;
-                this.palette_query.clear();
-                this.palette_selected = 0;
-                this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
-                if let Some(fh) = &this.focus_handle {
-                    window.focus(fh, cx);
-                }
-                cx.notify();
-            }));
+                    // Workspace switcher pill
+                    let pill_bg = if is_remote {
+                        c(p.info_soft)
+                    } else if p.is_translucent() {
+                        c_alpha(p.surface_container_high, 0.76)
+                    } else {
+                        c(p.surface_container_high)
+                    };
+                    let pill_fg = if is_remote { p.info } else { p.text_primary };
+                    let pill_label = match &remote_label {
+                        Some(name) => format!("{name} · 远程"),
+                        None => "本机".into(),
+                    };
 
-        let privacy_bg = if self.hide_accounts {
-            c(p.primary_container)
-        } else {
-            Hsla::transparent_black()
-        };
-        let privacy_fg = if self.hide_accounts {
-            p.on_primary_container
-        } else {
-            p.text_secondary
-        };
-
-        let appearance_btn_bg = if self.appearance_menu_open {
-            c(p.primary_container)
-        } else if p.is_translucent() {
-            c(p.canvas).opacity(if p.is_dark() { 0.45 } else { 0.65 })
-        } else {
-            c(p.surface_container_high)
-        };
-        let appearance_btn_fg = if self.appearance_menu_open {
-            p.on_primary_container
-        } else {
-            p.text_primary
-        };
-
-        let right_zone = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(6.))
-            .when_some(self.ota_hint.clone(), |bar, hint| {
-                bar.child(
-                    div()
-                        .id("ota-hint")
-                        .occlude()
-                        .flex_none()
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(size::COMPACT_TRACK_RADIUS))
-                        .bg(c(p.primary_container))
-                        .cursor_pointer()
-                        .flex()
+                    let (_, resp) = ui
+                        .row()
+                        .h(28.0)
+                        .px(10.0)
+                        .gap(6.0)
                         .items_center()
-                        .child(
-                            div()
-                                .text_size(scaled_rem(12.))
-                                .font_weight(weight(500))
-                                .text_color(c(p.on_primary_container))
-                                .whitespace_nowrap()
-                                .child(hint),
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if state::dismiss_applied_ota_hint(&mut this.ota_hint) {
-                                this.ota_hint_dismiss_task = None;
-                                this.ota_hint_dismiss_pending = false;
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .bg(pill_bg)
+                        .when(is_remote, |r| r.border(1.0, c_alpha(p.info, 0.32)))
+                        .hover(|s| s.bg(hover_bg))
+                        .children_with_response(|ui| {
+                            if is_remote {
+                                ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
+                            } else {
+                                dot(ui, &p, live_status);
                             }
-                            this.goto(PageId::Settings(SettingsSection::Storage));
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                div()
-                    .id("toggle-hide-accounts")
-                    .occlude()
-                    .flex_none()
-                    .size(px(30.))
-                    .rounded(px(size::COMPACT_TRACK_RADIUS))
-                    .bg(privacy_bg)
-                    .hover(move |d| d.bg(hover_bg))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(if self.hide_accounts {
-                            IconName::EyeOff
-                        } else {
-                            IconName::Eye
-                        })
-                        .size(px(15.))
-                        .text_color(c(privacy_fg)),
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.toggle_hide_accounts(cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("toggle-appearance-menu")
-                    .occlude()
-                    .flex_none()
-                    .h(px(30.))
-                    .px(px(10.))
-                    .rounded(px(size::COMPACT_TRACK_RADIUS))
-                    .bg(appearance_btn_bg)
-                    .hover(move |d| d.bg(hover_bg))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        Icon::new(if self.theme_preset.is_translucent() {
-                            IconName::Palette
-                        } else if p.is_dark() {
-                            IconName::Moon
-                        } else {
-                            IconName::Sun
-                        })
-                        .size(px(14.))
-                        .text_color(c(appearance_btn_fg)),
-                    )
-                    .child(
-                        div()
-                            .text_size(scaled_rem(12.))
-                            .font_weight(weight(500))
-                            .text_color(c(appearance_btn_fg))
-                            .whitespace_nowrap()
-                            .child(self.theme_preset.label()),
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.palette_open = false;
-                        this.federation_menu_open = false;
-                        this.appearance_menu_open = !this.appearance_menu_open;
-                        this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
-                        cx.notify();
-                    })),
-            );
+                            label(ui, type_scale::SUB, pill_fg, &pill_label)
+                                .font_semibold()
+                                .truncate();
+                            ui.icon(IconName::ChevronDown).size(12.0).text_color(c(
+                                if is_remote { p.info } else { p.text_secondary },
+                            ));
+                        });
+                    pointer_on_hover(ui, &resp);
+                    ws_trigger = Some(resp);
+                });
 
-        let content = div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .pr(px(10.))
-            .child(left_zone)
-            .child(center_cmd)
-            .child(right_zone);
+                // Center command palette trigger
+                let search_bg = if p.is_translucent() {
+                    c_alpha(p.canvas, if p.is_dark() { 0.56 } else { 0.72 })
+                } else {
+                    c(p.surface_container_high)
+                };
+                let (_, cmd_resp) = ui
+                    .row()
+                    .w(340.0)
+                    .min_w(180.0)
+                    .max_w(size::COMMAND_BAR_W.1)
+                    .h(30.0)
+                    .px(12.0)
+                    .gap(8.0)
+                    .items_center()
+                    .justify_between()
+                    .rounded(size::COMPACT_TRACK_RADIUS)
+                    .bg(search_bg)
+                    .hover(|s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            ui.icon(IconName::Search)
+                                .size(13.5)
+                                .text_color(c(p.text_secondary));
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "搜索页面、工具、主题或粘贴配对码…",
+                            )
+                            .w_fill()
+                            .truncate();
+                        });
+                        mono_text(ui, p.text_tertiary, shortcut).truncate();
+                    });
+                pointer_on_hover(ui, &cmd_resp);
+                if cmd_resp.clicked() {
+                    open_palette = true;
+                }
 
-        TitleBar::new()
-            .h(px(size::TOPBAR_H))
-            .pl(px(left_pad))
-            .bg(Hsla::transparent_black())
-            .child(content)
+                // Right zone: OTA hint + Privacy toggle + Appearance trigger + Window controls
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_end()
+                    .gap(6.0)
+                    .children(|ui| {
+                        if let Some(hint) = &ota_hint {
+                            let (_, ota_resp) = ui
+                                .row()
+                                .h(28.0)
+                                .px(10.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .bg(c(p.primary_container))
+                                .items_center()
+                                .children_with_response(|ui| {
+                                    ui.text(hint)
+                                        .text_size(12.0)
+                                        .font_medium()
+                                        .text_color(c(p.on_primary_container))
+                                        .truncate();
+                                });
+                            pointer_on_hover(ui, &ota_resp);
+                            if ota_resp.clicked() {
+                                click_ota = true;
+                            }
+                        }
+
+                        // Privacy mode eye toggle
+                        let privacy_fg = if self.hide_accounts {
+                            p.on_primary_container
+                        } else {
+                            p.text_secondary
+                        };
+                        let (_, priv_resp) = ui
+                            .row()
+                            .size(30.0, 30.0)
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .when(self.hide_accounts, |r| r.bg(c(p.primary_container)))
+                            .hover(|s| s.bg(hover_bg))
+                            .center()
+                            .children_with_response(|ui| {
+                                ui.icon(if self.hide_accounts {
+                                    IconName::EyeOff
+                                } else {
+                                    IconName::Eye
+                                })
+                                .size(15.0)
+                                .text_color(c(privacy_fg));
+                            });
+                        ui.tooltip(
+                            &priv_resp,
+                            if self.hide_accounts {
+                                "隐私模式已开启：点击显示账号与备注"
+                            } else {
+                                "隐藏账号与敏感信息（隐私模式）"
+                            },
+                        );
+                        pointer_on_hover(ui, &priv_resp);
+                        if priv_resp.clicked() {
+                            toggle_privacy = true;
+                        }
+
+                        // Quick appearance menu trigger
+                        let app_bg = if p.is_translucent() {
+                            c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.65 })
+                        } else {
+                            c(p.surface_container_high)
+                        };
+                        let (_, app_resp) = ui
+                            .row()
+                            .h(30.0)
+                            .px(10.0)
+                            .gap(6.0)
+                            .items_center()
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .bg(app_bg)
+                            .hover(|s| s.bg(hover_bg))
+                            .children_with_response(|ui| {
+                                ui.icon(if self.theme_preset.is_translucent() {
+                                    IconName::Palette
+                                } else if p.is_dark() {
+                                    IconName::Moon
+                                } else {
+                                    IconName::Sun
+                                })
+                                .size(14.0)
+                                .text_color(c(p.text_primary));
+                                ui.text(self.theme_preset.label())
+                                    .text_size(12.0)
+                                    .font_medium()
+                                    .text_color(c(p.text_primary))
+                                    .truncate();
+                            });
+                        pointer_on_hover(ui, &app_resp);
+                        appearance_trigger = Some(app_resp);
+
+                        // Custom window controls on non-macOS (Windows / Linux with decorations=false)
+                        if !cfg!(target_os = "macos") {
+                            ui.row().pl(4.0).items_center().gap(2.0).children(|ui| {
+                                if ui
+                                    .button("最小化")
+                                    .icon(IconName::Minus)
+                                    .ghost()
+                                    .small()
+                                    .icon_only()
+                                    .tooltip("最小化")
+                                    .clicked()
+                                {
+                                    ui.minimize_window();
+                                }
+                                let is_max = ui.window_maximized();
+                                if ui
+                                    .button(if is_max { "还原" } else { "最大化" })
+                                    .icon(if is_max {
+                                        IconName::WindowRestore
+                                    } else {
+                                        IconName::WindowMaximize
+                                    })
+                                    .ghost()
+                                    .small()
+                                    .icon_only()
+                                    .tooltip(if is_max { "还原窗口" } else { "最大化窗口" })
+                                    .maximize_button()
+                                    .clicked()
+                                {
+                                    ui.set_window_maximized(!is_max);
+                                }
+                                let close_hover = c(p.error);
+                                let (_, close_resp) = ui
+                                    .row()
+                                    .size(28.0, 28.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .hover(|s| s.bg(close_hover))
+                                    .center()
+                                    .children_with_response(|ui| {
+                                        ui.icon(IconName::Close)
+                                            .size(14.0)
+                                            .text_color(c(p.text_secondary));
+                                    });
+                                ui.tooltip(&close_resp, "关闭窗口");
+                                if close_resp.hovered() {
+                                    ui.set_cursor(CursorIcon::Pointer);
+                                }
+                                if close_resp.clicked() {
+                                    ui.request_close();
+                                }
+                            });
+                        }
+                    });
+            });
+
+        if toggle_sidebar {
+            self.toggle_sidebar_collapsed();
+        }
+        if open_palette {
+            self.palette_open = !self.palette_open;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+        }
+        if click_ota {
+            if state::dismiss_applied_ota_hint(&mut self.ota_hint) {
+                self.ota_hint_deadline = None;
+            }
+            self.goto(PageId::Settings(SettingsSection::Storage));
+        }
+        if toggle_privacy {
+            self.toggle_hide_accounts();
+        }
+
+        // Attach CPUI anchored popovers right after their trigger responses
+        if let Some(resp) = ws_trigger {
+            if resp.clicked()
+                && let Some(live) = &self.live
+            {
+                let _ = live.tx.send(Command::RefreshWorkspaceServers);
+            }
+            self.workspace_popover_for(ui, &resp);
+        }
+        if let Some(resp) = appearance_trigger {
+            self.appearance_popover_for(ui, &resp);
+        }
     }
 
     fn nav_leaf_pill(
-        &self,
+        &mut self,
+        ui: &mut Ui<'_>,
         item: &NavItem,
         collapsed: bool,
         is_child: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
+    ) {
+        let p = *self.palette();
         let active = item.page == self.page;
-        let target = item.page.clone();
         let icon = nav_icon(&item.page, &self.capabilities);
         let update_count = if item.page == PageId::Plugins {
             self.live
@@ -536,89 +509,68 @@ impl ShellView {
         } else {
             p.text_secondary
         };
-        let hover_bg = state_layer_hover(p, active);
-        let row_h = if is_child { 31. } else { 35. };
+        let hover_bg = state_layer_hover(&p, active);
+        let row_h = if is_child { 31.0 } else { 35.0 };
+        let mx = if collapsed || !is_child { 10.0 } else { 0.0 };
 
-        div()
-            .id(SharedString::from(format!("nav-{}", item.page.as_key())))
-            .mx(px(if collapsed {
-                10.
-            } else if is_child {
-                0.
-            } else {
-                10.
-            }))
-            .h(px(row_h))
-            .px(px(if collapsed { 0. } else { 11. }))
-            .rounded(px(size::COMPACT_TRACK_RADIUS))
-            .cursor_pointer()
-            .flex()
+        let (_, resp) = ui
+            .row()
+            .w_fill()
+            .mx(mx)
+            .h(row_h)
+            .px(if collapsed { 0.0 } else { 11.0 })
+            .gap(8.0)
+            .rounded(size::COMPACT_TRACK_RADIUS)
             .items_center()
-            .when(collapsed, |d| d.justify_center())
-            .when(!collapsed, |d| d.justify_between())
-            .gap(px(8.))
-            .when(active, |d| d.bg(c(p.primary_container)))
-            .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_w_0()
-                    .when(!is_child || collapsed, |d| {
-                        d.child(Icon::new(icon).size(px(16.)).text_color(c(icon_fg)))
-                    })
-                    .when(!collapsed, |d| {
+            .when(collapsed, |r| r.justify_center())
+            .when(!collapsed, |r| r.justify_between())
+            .when(active, |r| r.bg(c(p.primary_container)))
+            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+            .children_with_response(|ui| {
+                ui.row().items_center().gap(10.0).children(|ui| {
+                    if !is_child || collapsed {
+                        ui.icon(icon).size(16.0).text_color(c(icon_fg));
+                    }
+                    if !collapsed {
                         let scale = if is_child {
                             type_scale::SUB
                         } else {
                             type_scale::BODY
                         };
-                        d.child(
-                            text(scale, fg, item.label.clone())
-                                .font_weight(weight(if active { 600 } else { 500 }))
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis(),
-                        )
-                    }),
-            )
-            .when(!collapsed, |d| {
-                d.when_some(update_count, |d, count| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .text_size(scaled_rem(12.))
-                            .font_weight(weight(600))
-                            .text_color(c(if active {
-                                p.on_primary_container
-                            } else {
-                                p.accent_text
-                            }))
-                            .child(count.to_string()),
-                    )
-                })
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.goto(target.clone());
-                this.drawer = false;
-                cx.notify();
-            }))
-            .into_any_element()
+                        label(ui, scale, fg, &item.label)
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .truncate();
+                    }
+                });
+                if !collapsed && let Some(count) = update_count {
+                    ui.text(count)
+                        .text_size(12.0)
+                        .font_semibold()
+                        .text_color(c(if active {
+                            p.on_primary_container
+                        } else {
+                            p.accent_text
+                        }));
+                }
+            });
+        if collapsed {
+            ui.tooltip_with(&resp, &item.label)
+                .side(Side::Right)
+                .align(Align::Center);
+        }
+        pointer_on_hover(ui, &resp);
+        if resp.clicked() {
+            self.goto(item.page.clone());
+            self.drawer = false;
+        }
     }
 
-    fn nav_group_block(
-        &self,
-        group: &NavGroup,
-        collapsed: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
+    fn nav_group_block(&mut self, ui: &mut Ui<'_>, group: &NavGroup, collapsed: bool) {
+        let p = *self.palette();
         let has_active_child = group.contains_page(&self.page);
         let group_id = group.id;
-        let default_target = group.default_page.clone();
         let expanded = self.expanded_groups.contains(&group_id);
-        let hover_bg = state_layer_hover(p, has_active_child && collapsed);
+        let hover_bg = state_layer_hover(&p, has_active_child && collapsed);
 
         if collapsed {
             let fg = if has_active_child {
@@ -626,31 +578,29 @@ impl ShellView {
             } else {
                 p.text_secondary
             };
-            return div()
-                .id(SharedString::from(format!(
-                    "nav-group-{}",
-                    group_id.as_key()
-                )))
-                .mx(px(10.))
-                .h(px(35.))
-                .rounded(px(size::COMPACT_TRACK_RADIUS))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(has_active_child, |d| d.bg(c(p.primary_container)))
-                .when(!has_active_child, move |d| d.hover(move |h| h.bg(hover_bg)))
-                .child(
-                    Icon::new(nav_group_icon(group_id))
-                        .size(px(16.))
-                        .text_color(c(fg)),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.goto(default_target.clone());
-                    this.drawer = false;
-                    cx.notify();
-                }))
-                .into_any_element();
+            let (_, resp) = ui
+                .row()
+                .w_fill()
+                .mx(10.0)
+                .h(35.0)
+                .rounded(size::COMPACT_TRACK_RADIUS)
+                .center()
+                .when(has_active_child, |r| r.bg(c(p.primary_container)))
+                .when(!has_active_child, |r| r.hover(|s| s.bg(hover_bg)))
+                .children_with_response(|ui| {
+                    ui.icon(nav_group_icon(group_id))
+                        .size(16.0)
+                        .text_color(c(fg));
+                });
+            ui.tooltip_with(&resp, &group.label)
+                .side(Side::Right)
+                .align(Align::Center);
+            pointer_on_hover(ui, &resp);
+            if resp.clicked() {
+                self.goto(group.default_page.clone());
+                self.drawer = false;
+            }
+            return;
         }
 
         let parent_fg = if has_active_child && !expanded {
@@ -664,238 +614,195 @@ impl ShellView {
             p.text_secondary
         };
 
-        let header_row = div()
-            .id(SharedString::from(format!(
-                "nav-group-{}",
-                group_id.as_key()
-            )))
-            .mx(px(10.))
-            .h(px(35.))
-            .px(px(11.))
-            .rounded(px(size::COMPACT_TRACK_RADIUS))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .when(has_active_child && !expanded, |d| {
-                d.bg(c(p.primary_container))
-            })
-            .when(!(has_active_child && !expanded), move |d| {
-                d.hover(move |h| h.bg(hover_bg))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_w_0()
-                    .child(
-                        Icon::new(nav_group_icon(group_id))
-                            .size(px(16.))
-                            .text_color(c(parent_icon_fg)),
-                    )
-                    .child(
-                        text(type_scale::BODY, parent_fg, group.label.clone())
-                            .font_weight(weight(if has_active_child { 600 } else { 500 }))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    ),
-            )
-            .child(
-                Icon::new(if expanded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(px(13.))
-                .text_color(c(parent_icon_fg)),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if group_id == NavGroupId::Settings && !this.expanded_groups.contains(&group_id) {
-                    this.goto(default_target.clone());
-                    this.drawer = false;
-                    cx.notify();
-                } else {
-                    this.toggle_nav_group(group_id, cx);
-                }
-            }));
-
-        let mut wrapper = div().flex().flex_col().gap(px(2.)).child(header_row);
-        if expanded {
-            let epoch = self.group_anim_epochs.get(&group_id).copied().unwrap_or(0);
-            let sub_list = div()
-                .ml(px(24.))
-                .mr(px(10.))
-                .pl(px(10.))
-                .py(px(2.))
-                .border_l_1()
-                .border_color(c(p.outline_variant()))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .children(
-                    group
-                        .children
-                        .iter()
-                        .map(|child| self.nav_leaf_pill(child, false, true, cx)),
-                );
-            wrapper = wrapper.child(animate_subnav_reveal(
-                sub_list,
-                SharedString::from(format!("nav-sub-{}-{epoch}", group_id.as_key())),
-                self.reduce_motion,
-            ));
-        }
-        wrapper.into_any_element()
-    }
-
-    pub(in crate::ui) fn sidebar(
-        &self,
-        effective_collapsed: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
-        let target_w = if effective_collapsed {
-            size::SIDEBAR_COLLAPSED_W
-        } else {
-            size::SIDEBAR_W
-        };
-        let prev_w = if self.sidebar_prev_collapsed {
-            size::SIDEBAR_COLLAPSED_W
-        } else {
-            size::SIDEBAR_W
-        };
-
-        let mut main_list = div()
-            .id("sidebar-nav-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .py(px(8.))
-            .flex()
-            .flex_col()
-            .gap(px(3.));
-
-        let mut prev_section: Option<NavSection> = None;
-        for node in self.nav.main_nodes() {
-            let sec = node.section();
-            if prev_section != Some(sec) {
-                if prev_section.is_some() {
-                    main_list = main_list.child(div().h(px(6.)));
-                }
-                if !effective_collapsed && let Some(heading) = sec.heading() {
-                    main_list = main_list.child(
-                        div().px(px(22.)).pt(px(2.)).pb(px(3.)).child(
-                            div()
-                                .text_size(scaled_rem(11.5))
-                                .font_weight(weight(500))
-                                .line_height(scaled_rem(16.))
-                                .text_color(c(p.text_tertiary))
-                                .child(heading),
-                        ),
-                    );
-                }
-                prev_section = Some(sec);
-            }
-            main_list = main_list.child(match node {
-                NavNode::Item(item) => self.nav_leaf_pill(item, effective_collapsed, false, cx),
-                NavNode::Group(group) => self.nav_group_block(group, effective_collapsed, cx),
-            });
-        }
-
-        let (_, gw_status) = self.gateway_endpoint_and_status();
-        let hover_bg = state_layer_hover(p, false);
-        let is_remote = self.active_remote_label().is_some();
-        let gw_alert_pill = (gw_status != Status::Ok).then(|| {
-            let alert_text = match gw_status {
-                Status::Warn => "运行受限",
-                Status::Error => {
-                    if is_remote {
-                        "当前服务器未连接"
-                    } else {
-                        "本地服务未连接"
-                    }
-                }
-                Status::Idle => "正在连接…",
-                Status::Ok => "",
-            };
-            let pill_bg = if p.is_translucent() {
-                c(p.canvas).opacity(if p.is_dark() { 0.45 } else { 0.68 })
-            } else {
-                c(p.surface_container_high)
-            };
-            div()
-                .id("footer-gateway-alert-pill")
-                .mx(px(10.))
-                .h(px(32.))
-                .px(px(if effective_collapsed { 0. } else { 12. }))
-                .rounded(px(size::COMPACT_TRACK_RADIUS))
-                .bg(pill_bg)
-                .hover(move |d| d.bg(hover_bg))
-                .cursor_pointer()
-                .flex()
+        let mut clicked_header = false;
+        ui.column().w_fill().gap(2.0).children(|ui| {
+            let (_, resp) = ui
+                .row()
+                .w_fill()
+                .mx(10.0)
+                .h(35.0)
+                .px(11.0)
+                .gap(8.0)
+                .rounded(size::COMPACT_TRACK_RADIUS)
                 .items_center()
-                .when(effective_collapsed, |d| d.justify_center())
-                .gap(px(8.))
-                .child(dot(p, gw_status))
-                .when(!effective_collapsed, |d| {
-                    d.child(
-                        div()
-                            .text_size(scaled_rem(12.))
-                            .font_weight(weight(500))
-                            .text_color(c(if gw_status == Status::Error {
-                                p.error
-                            } else {
-                                p.text_secondary
-                            }))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(alert_text),
-                    )
+                .justify_between()
+                .when(has_active_child && !expanded, |r| {
+                    r.bg(c(p.primary_container))
                 })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.goto(PageId::Gateway);
-                    cx.notify();
-                }))
+                .when(!(has_active_child && !expanded), |r| {
+                    r.hover(|s| s.bg(hover_bg))
+                })
+                .children_with_response(|ui| {
+                    ui.row().items_center().gap(10.0).children(|ui| {
+                        ui.icon(nav_group_icon(group_id))
+                            .size(16.0)
+                            .text_color(c(parent_icon_fg));
+                        label(ui, type_scale::BODY, parent_fg, &group.label)
+                            .font_weight(weight(if has_active_child { 600 } else { 500 }))
+                            .truncate();
+                    });
+                    ui.icon(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(13.0)
+                    .text_color(c(parent_icon_fg));
+                });
+            pointer_on_hover(ui, &resp);
+            if resp.clicked() {
+                clicked_header = true;
+            }
+
+            if expanded {
+                ui.row().w_fill().pl(24.0).pr(10.0).py(2.0).gap(10.0).children(|ui| {
+                    ui.column()
+                        .w(1.0)
+                        .h_fill()
+                        .bg(c(p.outline_variant()));
+                    ui.column().w_fill().gap(2.0).children(|ui| {
+                        for child in &group.children {
+                            self.nav_leaf_pill(ui, child, false, true);
+                        }
+                    });
+                });
+            }
         });
 
-        let mut footer = div()
-            .flex_none()
-            .pt(px(8.))
-            .pb(px(10.))
-            .border_t_1()
-            .border_color(c(p.outline_variant()).opacity(0.75))
-            .flex()
-            .flex_col()
-            .gap(px(6.));
-
-        for node in self.nav.footer_nodes() {
-            footer = footer.child(match node {
-                NavNode::Item(item) => self.nav_leaf_pill(item, effective_collapsed, false, cx),
-                NavNode::Group(group) => self.nav_group_block(group, effective_collapsed, cx),
-            });
+        if clicked_header {
+            if group_id == NavGroupId::Settings && !self.expanded_groups.contains(&group_id) {
+                self.goto(group.default_page.clone());
+                self.drawer = false;
+            } else {
+                self.toggle_nav_group(group_id);
+            }
         }
-        if let Some(alert) = gw_alert_pill {
-            footer = footer.child(alert);
-        }
+    }
 
-        let rail = div()
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
+    /// 左侧两级可折叠导航抽屉（`228px` / `64px` 平滑宽度动画），底部固定设置组与服务异常胶囊。
+    pub(in crate::ui) fn sidebar(&mut self, ui: &mut Ui<'_>, effective_collapsed: bool) {
+        let p = *self.palette();
+        let target_t = if effective_collapsed { 1.0 } else { 0.0 };
+        let t = ui.animate_with(
+            "sidebar-width",
+            target_t,
+            motion_for(self.reduce_motion, 0.18),
+        );
+        let rail_w = size::SIDEBAR_W + (size::SIDEBAR_COLLAPSED_W - size::SIDEBAR_W) * t;
+
+        let main_nodes: Vec<NavNode> = self.nav.main_nodes().cloned().collect();
+        let footer_nodes: Vec<NavNode> = self.nav.footer_nodes().cloned().collect();
+        let (_, gw_status) = self.gateway_endpoint_and_status();
+        let is_remote = self.active_remote_label().is_some();
+        let hover_bg = state_layer_hover(&p, false);
+        let mut goto_gateway = false;
+
+        ui.column()
+            .w(rail_w)
+            .h_fill()
             .justify_between()
-            .child(main_list)
-            .child(footer);
+            .overflow_hidden()
+            .children(|ui| {
+                // Scrollable main navigation list
+                scroll_column(ui).py(8.0).gap(3.0).children(|ui| {
+                    let mut prev_section: Option<NavSection> = None;
+                    for node in &main_nodes {
+                        let sec = node.section();
+                        if prev_section != Some(sec) {
+                            if prev_section.is_some() {
+                                ui.row().h(6.0);
+                            }
+                            if !effective_collapsed && let Some(heading) = sec.heading() {
+                                ui.row().px(22.0).pt(2.0).pb(3.0).children(|ui| {
+                                    ui.text(heading)
+                                        .text_size(11.5)
+                                        .font_medium()
+                                        .line_height(16.0)
+                                        .text_color(c(p.text_tertiary))
+                                        .truncate();
+                                });
+                            }
+                            prev_section = Some(sec);
+                        }
+                        match node {
+                            NavNode::Item(item) => {
+                                self.nav_leaf_pill(ui, item, effective_collapsed, false);
+                            }
+                            NavNode::Group(group) => {
+                                self.nav_group_block(ui, group, effective_collapsed);
+                            }
+                        }
+                    }
+                });
 
-        animate_rail_width(
-            rail,
-            SharedString::from(format!("sidebar-rail-{}", self.sidebar_anim_epoch)),
-            prev_w,
-            target_w,
-            self.reduce_motion,
-        )
+                // Pinned footer: divider + Settings group + optional gateway alert pill
+                ui.column().w_fill().pt(6.0).pb(10.0).gap(6.0).children(|ui| {
+                    hairline_h(ui, &p);
+                    for node in &footer_nodes {
+                        match node {
+                            NavNode::Item(item) => {
+                                self.nav_leaf_pill(ui, item, effective_collapsed, false);
+                            }
+                            NavNode::Group(group) => {
+                                self.nav_group_block(ui, group, effective_collapsed);
+                            }
+                        }
+                    }
+
+                    if gw_status != Status::Ok {
+                        let alert_text = match gw_status {
+                            Status::Warn => "运行受限",
+                            Status::Error => {
+                                if is_remote {
+                                    "当前服务器未连接"
+                                } else {
+                                    "本地服务未连接"
+                                }
+                            }
+                            Status::Idle => "正在连接…",
+                            Status::Ok => "",
+                        };
+                        let pill_bg = if p.is_translucent() {
+                            c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.68 })
+                        } else {
+                            c(p.surface_container_high)
+                        };
+                        let (_, resp) = ui
+                            .row()
+                            .w_fill()
+                            .mx(10.0)
+                            .h(32.0)
+                            .px(if effective_collapsed { 0.0 } else { 12.0 })
+                            .gap(8.0)
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .bg(pill_bg)
+                            .hover(|s| s.bg(hover_bg))
+                            .items_center()
+                            .when(effective_collapsed, |r| r.justify_center())
+                            .children_with_response(|ui| {
+                                dot(ui, &p, gw_status);
+                                if !effective_collapsed {
+                                    ui.text(alert_text)
+                                        .text_size(12.0)
+                                        .font_medium()
+                                        .text_color(c(if gw_status == Status::Error {
+                                            p.error
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .truncate();
+                                }
+                            });
+                        pointer_on_hover(ui, &resp);
+                        if resp.clicked() {
+                            goto_gateway = true;
+                        }
+                    }
+                });
+            });
+
+        if goto_gateway {
+            self.goto(PageId::Gateway);
+        }
     }
 }

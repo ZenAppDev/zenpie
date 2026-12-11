@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::PageId;
 
 impl LiveMatrix {
     pub(in crate::ui) fn new_for_test() -> (Self, tokio::sync::mpsc::UnboundedReceiver<Command>) {
@@ -114,6 +115,13 @@ fn unified_diff_computes_added_removed_and_context_lines() {
         text: "extra = true".into(),
     }));
     assert!(unified_diff_lines(Some(after), Some(after)).is_empty());
+}
+
+#[core::prelude::v1::test]
+fn live_matrix_test_constructor_starts_on_local_workspace() {
+    let (live, _rx) = LiveMatrix::new_for_test();
+    assert_eq!(live.active_workspace, WorkspaceTarget::Local);
+    assert!(live.rows.is_empty());
 }
 
 #[core::prelude::v1::test]

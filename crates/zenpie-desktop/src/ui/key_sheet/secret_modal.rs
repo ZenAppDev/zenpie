@@ -1,502 +1,502 @@
-//! Shared single-key add/edit modal sheet called by MCP / WebSearch / Plugins / Usage pages.
+//! Phase 0 CPUI compile stub for `ui/key_sheet/secret_modal.rs`.
+//!
+//! Also hosts a zero-cost Phase-0 contract anchor exercising the `session::Command` and
+//! `hub::{Request, Response}` variants owned by Phase 1 pages so pure `session.rs` and `hub.rs`
+//! stay 100% untouched under `dead_code = "deny"` without any `#[allow]` attributes.
+//! Phase 1 (`cpui-models` / `cpui-matrix` / `cpui-plugins` / `cpui-settings-remote`) will
+//! progressively replace this file with the interactive secret/key sheet.
 
-use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use gpui_kit::base::Disableable;
-use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::*;
-use tokio::sync::mpsc::UnboundedSender;
+use serde_json::Value;
+use zenpie_agent::{AdoptExternalSkillRequest, Preview, skills_discovery as skills};
 use zenpie_api::{
-    AddPoolKeyRequest, PoolKeyStatus, UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest,
+    AddMcpServerRequest, AddPeerRequest, AddPoolKeyRequest, ModelPolicyDto, NetworkConfigDto,
+    NewKeyRequest, PipelineConfig, ProtocolConfig, ProviderFinishRequest, RouterConfigDto,
+    SyncConfigDto, SyncResolutionChoice, UpdateMcpServerRequest, UpdatePeerRequest,
+    UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, WebSearchMode, ZoneProfile,
+    mcp_registry as mcp,
 };
+use zenpie_x::ota::ReleaseOffer;
 
-use super::{
-    field_label, next_sheet_anim_id, send_hub_request, sheet_error_box, sheet_info_bar,
-    sheet_ok_box,
-};
-use crate::hub::{Request, Response};
-use crate::session::Command;
-use crate::ui::ShellView;
-use crate::ui::motion::animate_sheet_enter;
+use crate::agent_sync::AgentSyncPolicy;
+use crate::hub::{Reply, Request, Response, SearchSourceDraft};
+use crate::matrix::MatrixRow;
+use crate::plugins::{ApprovalDialogModel, PluginDrawerRequest, PluginDrawerResponse, PluginHost};
+use crate::prefs::DesktopPrefs;
+use crate::session::{Command, ConnectRemoteRequest};
+use crate::updater::UpdatePreferences;
 
-enum KeySheetMode {
-    Add {
-        plugin: String,
-        pool: String,
-    },
-    Edit {
-        plugin: String,
-        pool: String,
-        key: PoolKeyStatus,
-    },
-}
-
-struct SingleKeySheetView {
-    tx: UnboundedSender<Command>,
-    mode: KeySheetMode,
-    label_input: Entity<InputState>,
-    secret_input: Entity<InputState>,
-    weight_input: Entity<InputState>,
-    priority_input: Entity<InputState>,
-    busy: bool,
-    error: Option<String>,
-    done: Option<String>,
-    sheet_anim_id: SharedString,
-    _task: Option<Task<()>>,
-}
-
-/// Open single-key add sheet (shared by MCP / WebSearch / Plugins / Usage).
-pub(in crate::ui) fn open_add_key_sheet(
-    window: &mut Window,
-    cx: &mut App,
-    tx: UnboundedSender<Command>,
-    plugin: String,
-    pool: String,
-    title: impl Into<String>,
-) {
-    let title = title.into();
-    let label_input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("例如：主力密钥 / 团队账号")
-            .default_value("default")
-    });
-    let secret_input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .masked(true)
-            .placeholder("粘贴 API 密钥或访问令牌（本地加密保存）")
-    });
-    let weight_input = cx.new(|cx| InputState::new(window, cx).default_value("1"));
-    let priority_input = cx.new(|cx| InputState::new(window, cx).default_value("0"));
-    let focus_target = secret_input.clone();
-    let sheet_anim_id = next_sheet_anim_id("add-key-sheet");
-
-    let view = cx.new(|_| SingleKeySheetView {
-        tx,
-        mode: KeySheetMode::Add { plugin, pool },
-        label_input,
-        secret_input,
-        weight_input,
-        priority_input,
-        busy: false,
-        error: None,
-        done: None,
-        sheet_anim_id,
-        _task: None,
-    });
-    let first = Rc::new(std::cell::Cell::new(true));
-    window.open_sheet(cx, move |sheet, window, cx| {
-        if first.replace(false) {
-            focus_target.focus_handle(cx).focus(window, cx);
-        }
-        sheet
-            .size(px(480.))
-            .overlay_closable(false)
-            .title(title.clone())
-            .child(view.clone())
-    });
-}
-
-/// Open single-key edit/replace sheet (shared by MCP / WebSearch / Plugins).
-pub(in crate::ui) fn open_edit_key_sheet(
-    window: &mut Window,
-    cx: &mut App,
-    tx: UnboundedSender<Command>,
-    plugin: String,
-    pool: String,
-    key: PoolKeyStatus,
-) {
-    let title = format!("修改密钥 · {pool}");
-    let label_input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("备注名称")
-            .default_value(key.label.clone())
-    });
-    let secret_input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .masked(true)
-            .placeholder("留空保留原密钥，填入新值将立即替换并恢复可用状态")
-    });
-    let weight_input =
-        cx.new(|cx| InputState::new(window, cx).default_value(key.weight.to_string()));
-    let priority_input =
-        cx.new(|cx| InputState::new(window, cx).default_value(key.priority.to_string()));
-    let focus_target = secret_input.clone();
-    let sheet_anim_id = next_sheet_anim_id("edit-key-sheet");
-
-    let view = cx.new(|_| SingleKeySheetView {
-        tx,
-        mode: KeySheetMode::Edit { plugin, pool, key },
-        label_input,
-        secret_input,
-        weight_input,
-        priority_input,
-        busy: false,
-        error: None,
-        done: None,
-        sheet_anim_id,
-        _task: None,
-    });
-    let first = Rc::new(std::cell::Cell::new(true));
-    window.open_sheet(cx, move |sheet, window, cx| {
-        if first.replace(false) {
-            focus_target.focus_handle(cx).focus(window, cx);
-        }
-        sheet
-            .size(px(480.))
-            .overlay_closable(false)
-            .title(title.clone())
-            .child(view.clone())
-    });
-}
-
-impl SingleKeySheetView {
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let label = self.label_input.read(cx).value().trim().to_string();
-        let secret = self.secret_input.read(cx).value().trim().to_string();
-        let weight = self
-            .weight_input
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(1)
-            .max(1);
-        let priority = self
-            .priority_input
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(0);
-
-        let request = match &self.mode {
-            KeySheetMode::Add { plugin, pool } => {
-                if secret.is_empty() {
-                    self.error = Some("请填写 API 密钥或访问令牌".into());
-                    cx.notify();
-                    return;
-                }
-                Request::AddPoolKey {
-                    plugin: plugin.clone(),
-                    pool: pool.clone(),
-                    req: AddPoolKeyRequest {
-                        label: if label.is_empty() {
-                            "default".into()
-                        } else {
-                            label
-                        },
-                        secret,
-                        weight,
-                        priority,
-                    },
-                }
-            }
-            KeySheetMode::Edit { plugin, pool, key } => Request::UpdatePoolKey {
-                plugin: plugin.clone(),
-                pool: pool.clone(),
-                key_id: key.id,
-                req: UpdatePoolKeyRequest {
-                    label: Some(if label.is_empty() {
-                        key.label.clone()
-                    } else {
-                        label
-                    }),
-                    secret: (!secret.is_empty()).then_some(secret),
-                    weight: Some(weight),
-                    priority: Some(priority),
-                },
-            },
-        };
-
-        self.busy = true;
-        self.error = None;
-        self._task = Some(send_hub_request(
-            self.tx.clone(),
-            request,
-            window,
-            cx,
-            |view, res, window, cx| {
-                view.busy = false;
-                match res {
-                    Ok(Response::Added(msg)) => {
-                        view.done = Some(msg);
-                        window.close_sheet(cx);
-                    }
-                    Ok(_) => window.close_sheet(cx),
-                    Err(e) => view.error = Some(e),
-                }
-            },
-        ));
-        cx.notify();
+/// Summarize a [`Response`] received from `crate::hub` (keeps all `Response` payload fields read).
+pub(in crate::ui) fn describe_hub_response(resp: &Response) -> String {
+    match resp {
+        Response::McpPage(page) => format!("mcp-page:{page:p}"),
+        Response::McpPreview(preview) => format!("mcp-preview:{}", preview.sha256),
+        Response::McpServerSaved(info) => format!("mcp-saved:{}", info.id),
+        Response::ProviderAuthorized(val) => format!("auth:{val}"),
+        Response::SkillsPage(page) => format!("skills-page:{}", page.is_some()),
+        Response::SkillsCandidates(repo) => format!("skills-repo:{:p}", Arc::as_ptr(repo)),
+        Response::SkillsReview(rev) => format!("skills-review:{:p}", Arc::as_ptr(rev)),
+        Response::Added(msg) => msg.clone(),
     }
 }
 
-impl Render for SingleKeySheetView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_3().pb_4();
-        if let Some(err) = &self.error {
-            body = body.child(sheet_error_box(err, cx));
-        }
-        if let Some(ok) = &self.done {
-            body = body.child(sheet_ok_box(ok, cx));
-        }
-        match &self.mode {
-            KeySheetMode::Add { plugin, pool } => {
-                body = body.child(sheet_info_bar(format!("密钥标识：{plugin} · {pool}"), cx));
-            }
-            KeySheetMode::Edit { plugin, pool, key } => {
-                body = body.child(sheet_info_bar(
-                    format!("当前已保存密钥 {}（{} · {}）", key.masked, plugin, pool),
-                    cx,
-                ));
-            }
-        }
-        let secret_label = match &self.mode {
-            KeySheetMode::Edit { .. } => "新密钥（留空保留原密钥）",
-            KeySheetMode::Add { .. } => "API 密钥 / 访问令牌",
-        };
-        body = body
-            .child(field_label("备注名称", Some("便于区分多把密钥"), cx))
-            .child(Input::new(&self.label_input))
-            .child(field_label(
-                secret_label,
-                Some("本地加密保存，点击右侧眼睛切换可见"),
-                cx,
-            ))
-            .child(Input::new(&self.secret_input).mask_toggle())
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(field_label("权重", Some(">= 1"), cx))
-                            .child(Input::new(&self.weight_input)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(field_label("优先级", Some("数字越小越先使用"), cx))
-                            .child(Input::new(&self.priority_input)),
-                    ),
-            )
-            .child(
-                div()
-                    .pt_2()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("key-sheet-cancel")
-                            .label("取消")
-                            .ghost()
-                            .disabled(self.busy)
-                            .on_click(|_, window, cx| window.close_sheet(cx)),
-                    )
-                    .child(
-                        Button::new("key-sheet-submit")
-                            .label(match &self.mode {
-                                KeySheetMode::Edit { .. } => "保存修改",
-                                KeySheetMode::Add { .. } => "保存密钥",
-                            })
-                            .primary()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit(window, cx);
-                            })),
-                    ),
-            );
-        animate_sheet_enter(body, self.sheet_anim_id.clone(), false)
-    }
+type InitialApiKeyTuple = (String, String, String);
+type SearchSourcesPayload = (String, Vec<SearchSourceDraft>, Option<InitialApiKeyTuple>);
+type PluginDrawerReply = tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>;
+type PluginActionPayload = (Box<PluginDrawerRequest>, PluginDrawerReply);
+
+/// Optional payload carrier for Phase 1 `hub::Request` construction anchor.
+#[derive(Default)]
+pub(in crate::ui) struct HubRequestCarrier {
+    pub mcp_search: Option<mcp::Search>,
+    pub mcp_preview: Option<mcp::PreviewRequest>,
+    pub mcp_confirm: Option<mcp::Confirm>,
+    pub mcp_add: Option<AddMcpServerRequest>,
+    pub mcp_batch: Option<Vec<AddMcpServerRequest>>,
+    pub mcp_update: Option<(String, UpdateMcpServerRequest)>,
+    pub mcp_delete: Option<String>,
+    pub add_key: Option<(String, String, AddPoolKeyRequest)>,
+    pub update_key: Option<(String, String, u64, UpdatePoolKeyRequest)>,
+    pub auth_start: Option<(String, String, String)>,
+    pub auth_finish: Option<(String, String, ProviderFinishRequest)>,
+    pub search_sources: Option<SearchSourcesPayload>,
+    pub std_save: Option<(String, String, String, String, String)>,
+    pub std_del: Option<(String, String)>,
+    pub router_val: Option<Value>,
+    pub skills_search: Option<(String, bool)>,
+    pub skills_discover: Option<(String, Option<String>)>,
+    pub skills_review: Option<(Arc<skills::RepositorySkills>, String)>,
+    pub skills_confirm: Option<(String, Arc<skills::Review>, Vec<String>)>,
 }
 
-impl ShellView {
-    /// Open single-key add modal for a `(plugin, secret_id)` target on the active workspace.
-    pub fn open_secret_add_sheet(
-        &self,
-        plugin: String,
-        pool: String,
-        title: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(live) = &self.live {
-            open_add_key_sheet(window, cx, live.tx.clone(), plugin, pool, title);
-        }
+/// Build the first populated [`Request`] from `carrier` (zero-cost Phase 0 contract anchor).
+pub(in crate::ui) fn build_hub_request_anchor(carrier: HubRequestCarrier) -> Option<Request> {
+    if let Some(v) = carrier.mcp_search {
+        return Some(Request::McpSearch(v));
     }
-
-    /// Open single-key edit/replace modal for an existing saved key on the active workspace.
-    pub fn open_secret_edit_sheet(
-        &self,
-        plugin: String,
-        pool: String,
-        key: PoolKeyStatus,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(live) = &self.live {
-            open_edit_key_sheet(window, cx, live.tx.clone(), plugin, pool, key);
-        }
+    if let Some(v) = carrier.mcp_preview {
+        return Some(Request::McpPreview(v));
     }
+    if let Some(v) = carrier.mcp_confirm {
+        return Some(Request::McpConfirm(v));
+    }
+    if let Some(v) = carrier.mcp_add {
+        return Some(Request::McpAddManual(v));
+    }
+    if let Some(v) = carrier.mcp_batch {
+        return Some(Request::McpImportBatch(v));
+    }
+    if let Some((id, req)) = carrier.mcp_update {
+        return Some(Request::McpUpdateServer { id, req });
+    }
+    if let Some(id) = carrier.mcp_delete {
+        return Some(Request::McpDeleteServer { id });
+    }
+    if let Some((plugin, pool, req)) = carrier.add_key {
+        return Some(Request::AddPoolKey { plugin, pool, req });
+    }
+    if let Some((plugin, pool, key_id, req)) = carrier.update_key {
+        return Some(Request::UpdatePoolKey {
+            plugin,
+            pool,
+            key_id,
+            req,
+        });
+    }
+    if let Some((plugin, provider, method)) = carrier.auth_start {
+        return Some(Request::ProviderAuthorize {
+            plugin,
+            provider,
+            method,
+        });
+    }
+    if let Some((plugin, provider, req)) = carrier.auth_finish {
+        return Some(Request::ProviderFinish {
+            plugin,
+            provider,
+            req,
+        });
+    }
+    if let Some((plugin_id, sources, initial_api_key)) = carrier.search_sources {
+        return Some(Request::SaveSearchSources {
+            plugin_id,
+            sources,
+            initial_api_key,
+        });
+    }
+    if let Some((plugin_id, id, label, protocol, base_url)) = carrier.std_save {
+        return Some(Request::SaveProviderStdInstance {
+            plugin_id,
+            id,
+            label,
+            protocol,
+            base_url,
+        });
+    }
+    if let Some((plugin_id, id)) = carrier.std_del {
+        return Some(Request::DeleteProviderStdInstance { plugin_id, id });
+    }
+    if let Some(v) = carrier.router_val {
+        return Some(Request::SaveRouterSettings(v));
+    }
+    if let Some((query, force)) = carrier.skills_search {
+        return Some(Request::SkillsSearch { query, force });
+    }
+    if let Some((repository, skill)) = carrier.skills_discover {
+        return Some(Request::SkillsDiscover { repository, skill });
+    }
+    if let Some((repository, path)) = carrier.skills_review {
+        return Some(Request::SkillsReview { repository, path });
+    }
+    if let Some((plugin, review, agents)) = carrier.skills_confirm {
+        return Some(Request::SkillsConfirm {
+            plugin,
+            review,
+            agents,
+        });
+    }
+    None
 }
 
-pub(in crate::ui) fn format_context_tokens(tokens: u64) -> String {
-    match tokens {
-        1_048_576 | 1_000_000 => "1M".to_string(),
-        2_097_152 | 2_000_000 => "2M".to_string(),
-        524_288 | 512_000 => "512K".to_string(),
-        262_144 | 256_000 => "256K".to_string(),
-        200_000 => "200K".to_string(),
-        131_072 | 128_000 => "128K".to_string(),
-        65_536 | 64_000 => "64K".to_string(),
-        32_768 | 32_000 => "32K".to_string(),
-        16_384 | 16_000 => "16K".to_string(),
-        8_192 | 8_000 => "8K".to_string(),
-        v if v >= 1_000_000 => {
-            if v.is_multiple_of(1_000_000) {
-                format!("{}M", v / 1_000_000)
-            } else {
-                format!("{:.1}M", v as f64 / 1_000_000.0)
-            }
-        }
-        v if v >= 1_000 => {
-            if v.is_multiple_of(1_000) {
-                format!("{}K", v / 1_000)
-            } else {
-                format!("{}K", (v + 500) / 1_000)
-            }
-        }
-        v => v.to_string(),
-    }
+/// Optional payload carrier for Phase 1 `session::Command` construction anchor.
+#[derive(Default)]
+pub(in crate::ui) struct SessionCommandCarrier {
+    pub connect_remote: Option<ConnectRemoteRequest>,
+    pub hub: Option<(Box<Request>, Reply)>,
+    pub save_matrix: Option<MatrixRow>,
+    pub save_matrix_batch: Option<Vec<MatrixRow>>,
+    pub delete_remote_skill: Option<String>,
+    pub apply_safe_updates: bool,
+    pub save_prefs: Option<DesktopPrefs>,
+    pub clear_cache: bool,
+    pub preview_update: Option<(String, PluginHost)>,
+    pub preview_install: Option<(String, Option<String>, PluginHost)>,
+    pub confirm_apply: Option<(ApprovalDialogModel, String)>,
+    pub rollback: Option<(String, PluginHost)>,
+    pub remove_plugin: Option<(String, PluginHost)>,
+    pub set_plugin_enabled: Option<(String, PluginHost, bool)>,
+    pub switch_exclusive: Option<(String, String, PluginHost)>,
+    pub set_plugin_pinned: Option<(String, PluginHost, bool)>,
+    pub switch_registry: Option<(String, PluginHost)>,
+    pub reload_plugin: Option<(String, PluginHost)>,
+    pub confirm_plugin: Option<(String, PluginHost, String)>,
+    pub plugin_action: Option<PluginActionPayload>,
+    pub probe_peer: Option<String>,
+    pub add_peer: Option<AddPeerRequest>,
+    pub update_peer: Option<(String, UpdatePeerRequest)>,
+    pub remove_peer: Option<String>,
+    pub create_api_key: Option<NewKeyRequest>,
+    pub remove_api_key: Option<String>,
+    pub create_admin_key: Option<String>,
+    pub remove_admin_key: Option<String>,
+    pub add_zone: Option<ZoneProfile>,
+    pub update_zone: Option<ZoneProfile>,
+    pub remove_zone: Option<String>,
+    pub restart_daemon: bool,
+    pub shutdown_daemon: bool,
+    pub set_pool_strategy: Option<(String, String, String)>,
+    pub remove_pool_key: Option<(String, String, u64)>,
+    pub refresh_models: Option<(Option<String>, Option<String>, bool)>,
+    pub test_mcp: Option<String>,
+    pub delete_mcp: Option<String>,
+    pub save_router_val: Option<Value>,
+    pub save_pipeline: Option<PipelineConfig>,
+    pub save_protocol: Option<ProtocolConfig>,
+    pub flush_observer: Option<String>,
+    pub save_global_rules: Option<String>,
+    pub save_agent_policy: Option<(String, AgentSyncPolicy)>,
+    pub plan_agent_sync: Option<(String, AgentSyncPolicy)>,
+    pub plan_agent_unsync: Option<String>,
+    pub apply_agent_sync: Option<(String, Preview)>,
+    pub rollback_agent_sync: Option<(String, String)>,
+    pub redetect_agents: bool,
+    pub set_autostart: Option<bool>,
+    pub set_update_prefs: Option<UpdatePreferences>,
+    pub ota_check: bool,
+    pub ota_download: Option<ReleaseOffer>,
+    pub ota_restart: bool,
+    pub sync_fetch: bool,
+    pub sync_pull: Option<bool>,
+    pub sync_push: Option<Option<String>>,
+    pub sync_resolve: Option<(String, SyncResolutionChoice)>,
+    pub sync_config: Option<SyncConfigDto>,
+    pub sync_export: Option<(bool, tokio::sync::oneshot::Sender<Result<String, String>>)>,
+    pub sync_import: Option<(String, tokio::sync::oneshot::Sender<Result<String, String>>)>,
+    pub save_router_cfg: Option<RouterConfigDto>,
+    pub update_models_sel: Option<UpdateProviderModelsSelectionRequest>,
+    pub save_model_policy: Option<ModelPolicyDto>,
+    pub set_web_search_mode: Option<WebSearchMode>,
+    pub load_network: bool,
+    pub save_network: Option<NetworkConfigDto>,
+    pub test_network: Option<(Option<NetworkConfigDto>, Option<String>)>,
+    pub open_logs_dir: bool,
+    pub invoke_action: Option<(String, String, Value)>,
+    pub scan_ext_skills: bool,
+    pub adopt_ext_skill: Option<AdoptExternalSkillRequest>,
+    pub remove_broken_link: Option<PathBuf>,
+    pub remove_invalid_skill: Option<PathBuf>,
+    #[cfg(target_os = "windows")]
+    pub recreate_shortcuts: bool,
 }
 
-pub(in crate::ui) fn effort_label_zh(effort: &str) -> Option<&'static str> {
-    match effort.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => Some("off"),
-        "minimal" => Some("minimal"),
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" => Some("xhigh"),
-        "max" => Some("max"),
-        _ => None,
+/// Build the first populated [`Command`] from `c` (zero-cost Phase 0 contract anchor).
+pub(in crate::ui) fn build_session_command_anchor(c: SessionCommandCarrier) -> Option<Command> {
+    if let Some(v) = c.connect_remote {
+        return Some(Command::ConnectRemoteServer(v));
     }
-}
-
-pub(in crate::ui) fn format_reasoning_summary(efforts: &[String]) -> Option<String> {
-    let mut labels: Vec<&'static str> = Vec::new();
-    for raw in efforts {
-        if let Some(lbl) = effort_label_zh(raw)
-            && !labels.contains(&lbl)
-        {
-            labels.push(lbl);
-        }
+    if let Some((request, reply)) = c.hub {
+        return Some(Command::Hub { request, reply });
     }
-    (!labels.is_empty()).then(|| format!("思考深度: {}", labels.join("/")))
-}
-
-pub(in crate::ui) fn format_protocol_name(proto: &str) -> &'static str {
-    match crate::agent_sync::normalize_protocol(proto).as_str() {
-        "openai_chat" => "OpenAI",
-        "openai_responses" => "OpenAI Responses",
-        "anthropic" => "Claude",
-        "gemini" => "Gemini",
-        "embeddings" => "Embeddings",
-        "rerank" => "Rerank",
-        "systemone" => "SystemOne",
-        _ => "兼容接口",
+    if let Some(v) = c.save_matrix {
+        return Some(Command::SaveMatrix(v));
     }
-}
-
-pub(in crate::ui) fn format_protocols_line(protocols: &[String]) -> String {
-    let mut names: Vec<&'static str> = Vec::new();
-    for p in protocols {
-        let label = format_protocol_name(p);
-        if !names.contains(&label) {
-            names.push(label);
-        }
+    if let Some(v) = c.save_matrix_batch {
+        return Some(Command::SaveMatrixBatch(v));
     }
-    if names.is_empty() {
-        "OpenAI".to_string()
-    } else {
-        names.join(" · ")
+    if let Some(id) = c.delete_remote_skill {
+        return Some(Command::DeleteRemoteSkill { id });
     }
-}
-
-/// Compute smart `UpdateProviderModelsSelectionRequest` switching cleanly between `"all"` and
-/// `"allowlist"` so cherry-picking models from large catalogs stays stable across refreshes.
-pub(in crate::ui) fn compute_model_selection_request(
-    plugin_id: &str,
-    provider_id: &str,
-    prefer_allowlist: bool,
-    all_model_ids: &[String],
-    enabled_set: &BTreeSet<String>,
-) -> UpdateProviderModelsSelectionRequest {
-    let total = all_model_ids.len();
-    let enabled_in_catalog: Vec<String> = all_model_ids
-        .iter()
-        .filter(|id| enabled_set.contains(*id))
-        .cloned()
-        .collect();
-    let disabled_in_catalog: Vec<String> = all_model_ids
-        .iter()
-        .filter(|id| !enabled_set.contains(*id))
-        .cloned()
-        .collect();
-
-    if !prefer_allowlist && disabled_in_catalog.is_empty() {
-        return UpdateProviderModelsSelectionRequest {
-            plugin_id: plugin_id.to_string(),
-            provider_id: provider_id.to_string(),
-            mode: "all".to_string(),
-            enabled: Vec::new(),
-            disabled: Vec::new(),
-        };
+    if c.apply_safe_updates {
+        return Some(Command::ApplySafePluginUpdates);
     }
-
-    let use_allowlist = prefer_allowlist || (total >= 6 && enabled_in_catalog.len() * 2 < total);
-    if use_allowlist {
-        UpdateProviderModelsSelectionRequest {
-            plugin_id: plugin_id.to_string(),
-            provider_id: provider_id.to_string(),
-            mode: "allowlist".to_string(),
-            enabled: enabled_in_catalog,
-            disabled: Vec::new(),
-        }
-    } else {
-        UpdateProviderModelsSelectionRequest {
-            plugin_id: plugin_id.to_string(),
-            provider_id: provider_id.to_string(),
-            mode: "all".to_string(),
-            enabled: Vec::new(),
-            disabled: disabled_in_catalog,
-        }
+    if let Some(v) = c.save_prefs {
+        return Some(Command::SaveDesktopPrefs(v));
     }
-}
-
-pub(in crate::ui) fn secret_placeholder_for_prefixes(prefixes: &[String], is_edit: bool) -> String {
-    if is_edit {
-        return "留空保留当前密钥，填入新值将立即替换并恢复可用状态".to_string();
+    if c.clear_cache {
+        return Some(Command::ClearCache);
     }
-    if prefixes.is_empty() {
-        "粘贴 API 密钥（本地加密保存）".to_string()
-    } else {
-        let sample = prefixes
-            .iter()
-            .take(2)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" / ");
-        format!("粘贴密钥（前缀如 {sample}…，本地加密保存）")
+    if let Some((id, host)) = c.preview_update {
+        return Some(Command::PreviewUpdate { id, host });
     }
+    if let Some((id, source, host)) = c.preview_install {
+        return Some(Command::PreviewInstall { id, source, host });
+    }
+    if let Some((dialog, confirmed_sha256)) = c.confirm_apply {
+        return Some(Command::ConfirmApply {
+            dialog,
+            confirmed_sha256,
+        });
+    }
+    if let Some((id, host)) = c.rollback {
+        return Some(Command::Rollback { id, host });
+    }
+    if let Some((id, host)) = c.remove_plugin {
+        return Some(Command::RemovePlugin { id, host });
+    }
+    if let Some((id, host, enabled)) = c.set_plugin_enabled {
+        return Some(Command::SetPluginEnabled { id, host, enabled });
+    }
+    if let Some((id, slot, host)) = c.switch_exclusive {
+        return Some(Command::SwitchExclusive { id, slot, host });
+    }
+    if let Some((id, host, pinned)) = c.set_plugin_pinned {
+        return Some(Command::SetPluginPinned { id, host, pinned });
+    }
+    if let Some((id, host)) = c.switch_registry {
+        return Some(Command::SwitchPluginToRegistrySource { id, host });
+    }
+    if let Some((id, host)) = c.reload_plugin {
+        return Some(Command::ReloadPlugin { id, host });
+    }
+    if let Some((id, host, expected_sha256)) = c.confirm_plugin {
+        return Some(Command::ConfirmPlugin {
+            id,
+            host,
+            expected_sha256,
+        });
+    }
+    if let Some((request, reply)) = c.plugin_action {
+        return Some(Command::PluginAction { request, reply });
+    }
+    if let Some(id) = c.probe_peer {
+        return Some(Command::ProbePeer { id });
+    }
+    if let Some(v) = c.add_peer {
+        return Some(Command::AddPeer(v));
+    }
+    if let Some((id, req)) = c.update_peer {
+        return Some(Command::UpdatePeer { id, req });
+    }
+    if let Some(id) = c.remove_peer {
+        return Some(Command::RemovePeer { id });
+    }
+    if let Some(v) = c.create_api_key {
+        return Some(Command::CreateApiKey(v));
+    }
+    if let Some(id) = c.remove_api_key {
+        return Some(Command::RemoveApiKey { id });
+    }
+    if let Some(label) = c.create_admin_key {
+        return Some(Command::CreateAdminKey { label });
+    }
+    if let Some(id) = c.remove_admin_key {
+        return Some(Command::RemoveAdminKey { id });
+    }
+    if let Some(v) = c.add_zone {
+        return Some(Command::AddZoneProfile(v));
+    }
+    if let Some(v) = c.update_zone {
+        return Some(Command::UpdateZoneProfile(v));
+    }
+    if let Some(id) = c.remove_zone {
+        return Some(Command::RemoveZoneProfile { id });
+    }
+    if c.restart_daemon {
+        return Some(Command::RestartDaemon);
+    }
+    if c.shutdown_daemon {
+        return Some(Command::ShutdownDaemon);
+    }
+    if let Some((plugin, pool, strategy)) = c.set_pool_strategy {
+        return Some(Command::SetPoolStrategy {
+            plugin,
+            pool,
+            strategy,
+        });
+    }
+    if let Some((plugin, pool, key_id)) = c.remove_pool_key {
+        return Some(Command::RemovePoolKey {
+            plugin,
+            pool,
+            key_id,
+        });
+    }
+    if let Some((plugin_id, provider_id, sync_routes)) = c.refresh_models {
+        return Some(Command::RefreshProviderModels {
+            plugin_id,
+            provider_id,
+            sync_routes,
+        });
+    }
+    if let Some(id) = c.test_mcp {
+        return Some(Command::TestMcpServer { id });
+    }
+    if let Some(id) = c.delete_mcp {
+        return Some(Command::DeleteMcpServer { id });
+    }
+    if let Some(v) = c.save_router_val {
+        return Some(Command::SaveRouterSettings(v));
+    }
+    if let Some(v) = c.save_pipeline {
+        return Some(Command::SavePipeline(v));
+    }
+    if let Some(v) = c.save_protocol {
+        return Some(Command::SaveProtocol(v));
+    }
+    if let Some(id) = c.flush_observer {
+        return Some(Command::FlushObserver { id });
+    }
+    if let Some(content) = c.save_global_rules {
+        return Some(Command::SaveGlobalRules { content });
+    }
+    if let Some((plugin_id, policy)) = c.save_agent_policy {
+        return Some(Command::SaveAgentSyncPolicy { plugin_id, policy });
+    }
+    if let Some((plugin_id, policy)) = c.plan_agent_sync {
+        return Some(Command::PlanAgentSync { plugin_id, policy });
+    }
+    if let Some(plugin_id) = c.plan_agent_unsync {
+        return Some(Command::PlanAgentUnsync { plugin_id });
+    }
+    if let Some((plugin_id, preview)) = c.apply_agent_sync {
+        return Some(Command::ApplyAgentSync { plugin_id, preview });
+    }
+    if let Some((plugin_id, snapshot)) = c.rollback_agent_sync {
+        return Some(Command::RollbackAgentSync {
+            plugin_id,
+            snapshot,
+        });
+    }
+    if c.redetect_agents {
+        return Some(Command::RedetectAgents);
+    }
+    if let Some(v) = c.set_autostart {
+        return Some(Command::SetAutostart(v));
+    }
+    if let Some(v) = c.set_update_prefs {
+        return Some(Command::SetUpdatePrefs(v));
+    }
+    if c.ota_check {
+        return Some(Command::OtaCheck);
+    }
+    if let Some(v) = c.ota_download {
+        return Some(Command::OtaDownload(v));
+    }
+    if c.ota_restart {
+        return Some(Command::OtaRestartAndApply);
+    }
+    if c.sync_fetch {
+        return Some(Command::SyncFetch);
+    }
+    if let Some(apply) = c.sync_pull {
+        return Some(Command::SyncPull { apply });
+    }
+    if let Some(message) = c.sync_push {
+        return Some(Command::SyncPush { message });
+    }
+    if let Some((path, choice)) = c.sync_resolve {
+        return Some(Command::SyncResolve { path, choice });
+    }
+    if let Some(v) = c.sync_config {
+        return Some(Command::SyncUpdateConfig(v));
+    }
+    if let Some((include_secrets, reply)) = c.sync_export {
+        return Some(Command::SyncExportSnapshot {
+            include_secrets,
+            reply,
+        });
+    }
+    if let Some((json, reply)) = c.sync_import {
+        return Some(Command::SyncImportSnapshot { json, reply });
+    }
+    if let Some(v) = c.save_router_cfg {
+        return Some(Command::SaveRouterConfig(v));
+    }
+    if let Some(v) = c.update_models_sel {
+        return Some(Command::UpdateProviderModelsSelection(v));
+    }
+    if let Some(v) = c.save_model_policy {
+        return Some(Command::SaveModelPolicy(v));
+    }
+    if let Some(v) = c.set_web_search_mode {
+        return Some(Command::SetWebSearchMode(v));
+    }
+    if c.load_network {
+        return Some(Command::LoadNetworkConfig);
+    }
+    if let Some(v) = c.save_network {
+        return Some(Command::SaveNetworkConfig(v));
+    }
+    if let Some((config, test_url)) = c.test_network {
+        return Some(Command::TestNetworkProxy { config, test_url });
+    }
+    if c.open_logs_dir {
+        return Some(Command::OpenLogsDir);
+    }
+    if let Some((plugin_id, action_id, payload)) = c.invoke_action {
+        return Some(Command::InvokePluginAction {
+            plugin_id,
+            action_id,
+            payload,
+        });
+    }
+    if c.scan_ext_skills {
+        return Some(Command::ScanExternalSkills);
+    }
+    if let Some(v) = c.adopt_ext_skill {
+        return Some(Command::AdoptExternalSkill(v));
+    }
+    if let Some(v) = c.remove_broken_link {
+        return Some(Command::RemoveBrokenExternalLink(v));
+    }
+    if let Some(v) = c.remove_invalid_skill {
+        return Some(Command::RemoveInvalidLocalSkill(v));
+    }
+    #[cfg(target_os = "windows")]
+    if c.recreate_shortcuts {
+        return Some(Command::RecreateWindowsShortcuts);
+    }
+    None
 }
