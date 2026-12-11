@@ -139,10 +139,7 @@ fn workspace_contains_the_expected_crates() {
         "zenpie-decl",
         "zenpie-abi",
         "zenpie-plugin",
-        "zenpie-plugin-test",
         "zenpie-api",
-        "zenpie-client",
-        "zenpie-edit",
         "zenpie-x",
         "zenpie-host",
         "zenpie-core",
@@ -156,7 +153,13 @@ fn workspace_contains_the_expected_crates() {
             "§8 布局缺少 crate `{expected}`，当前成员：{names:?}"
         );
     }
-    for removed in ["zenpied", "desktop"] {
+    for removed in [
+        "zenpied",
+        "desktop",
+        "zenpie-edit",
+        "zenpie-client",
+        "zenpie-plugin-test",
+    ] {
         assert!(
             !names.iter().any(|n| n == removed),
             "旧拆仓 crate `{removed}` 不应再存在，当前成员：{names:?}"

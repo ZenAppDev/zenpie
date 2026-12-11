@@ -149,7 +149,12 @@ impl ShellView {
                             .rounded(size::COMPACT_TRACK_RADIUS)
                             .bg(c(p.surface_container_high))
                             .children(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, &md.search_placeholder);
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    &md.search_placeholder,
+                                );
                             });
                         if let Some(next) = segmented_control(ui, &p, &md.filters, self.filter) {
                             self.filter = next;
@@ -177,11 +182,21 @@ impl ShellView {
                                         .justify_between()
                                         .children(|ui| {
                                             ui.column().w_fill().children(|ui| {
-                                                label(ui, type_scale::BODY, p.text_primary, &row.title)
-                                                    .font_medium()
-                                                    .truncate();
-                                                label(ui, type_scale::SUB, p.text_secondary, &row.summary)
-                                                    .truncate();
+                                                label(
+                                                    ui,
+                                                    type_scale::BODY,
+                                                    p.text_primary,
+                                                    &row.title,
+                                                )
+                                                .font_medium()
+                                                .truncate();
+                                                label(
+                                                    ui,
+                                                    type_scale::SUB,
+                                                    p.text_secondary,
+                                                    &row.summary,
+                                                )
+                                                .truncate();
                                             });
                                             dot(ui, &p, row.status);
                                         });
@@ -233,10 +248,7 @@ impl ShellView {
                                 },
                                 tab,
                             );
-                            ui.row()
-                                .w_fill()
-                                .h(2.0)
-                                .when(i == 1, |r| r.bg(c(p.accent)));
+                            ui.row().w_fill().h(2.0).when(i == 1, |r| r.bg(c(p.accent)));
                         });
                     }
                 });
@@ -330,7 +342,12 @@ impl ShellView {
                     .border_dashed()
                     .bg(c(p.surface_container))
                     .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "此区域需更新桌面端后显示");
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "此区域需更新桌面端后显示",
+                        );
                     });
             }
             DeclRender::Other(text) => {
@@ -538,7 +555,12 @@ impl ShellView {
                     .items_center()
                     .justify_between()
                     .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "历史备份（随时还原）");
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "历史备份（随时还原）",
+                        );
                         ui.row().gap(8.0).children(|ui| {
                             if ui.button("取消").ghost().clicked() {
                                 closed = true;
@@ -585,7 +607,8 @@ impl ShellView {
                                                         ui.switch(&mut val, "");
                                                     }
                                                     Control::Segmented(opts, sel) => {
-                                                        let _ = segmented_control(ui, &p, opts, *sel);
+                                                        let _ =
+                                                            segmented_control(ui, &p, opts, *sel);
                                                     }
                                                     Control::Text(v) => {
                                                         mono_text(ui, p.text_primary, v);
@@ -593,7 +616,12 @@ impl ShellView {
                                                 }
                                             });
                                             ui.row().pl(size::FORM_LABEL_W).children(|ui| {
-                                                label(ui, type_scale::SUB, p.text_secondary, &row.help);
+                                                label(
+                                                    ui,
+                                                    type_scale::SUB,
+                                                    p.text_secondary,
+                                                    &row.help,
+                                                );
                                             });
                                         });
                                     }
@@ -632,52 +660,55 @@ impl ShellView {
         let max = d.series.iter().copied().fold(f64::MIN, f64::max).max(1.0);
         let chart_h = 140.0_f32;
         padded_page(ui).children(|ui| {
-            scroll_column(ui).pb(28.0).gap(size::SECTION_GAP).children(|ui| {
-                label(ui, type_scale::H1, p.text_primary, title);
+            scroll_column(ui)
+                .pb(28.0)
+                .gap(size::SECTION_GAP)
+                .children(|ui| {
+                    label(ui, type_scale::H1, p.text_primary, title);
 
-                ui.row().w_fill().py(8.0).children(|ui| {
-                    for (i, m) in d.metrics.iter().enumerate() {
-                        if i > 0 {
-                            hairline_v(ui, &p);
-                        }
-                        ui.column().w_fill().px(16.0).gap(2.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, &m.label);
-                            label(ui, type_scale::METRIC, p.text_primary, &m.value)
-                                .font_weight(weight(600));
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                dot(ui, &p, m.status);
-                                label(ui, type_scale::SUB, p.text_secondary, &m.note);
-                            });
-                        });
-                    }
-                });
-                hairline_h(ui, &p);
-
-                ui.column().w_fill().gap(8.0).children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, &d.chart_title);
-                    ui.row()
-                        .w_fill()
-                        .h(chart_h)
-                        .items_end()
-                        .gap(6.0)
-                        .children(|ui| {
-                            for v in &d.series {
-                                let bar_h = ((v / max) * f64::from(chart_h - 8.0)) as f32;
-                                ui.column()
-                                    .w_fill()
-                                    .h(bar_h.max(2.0))
-                                    .rounded_t(4.0)
-                                    .bg(c(p.accent));
+                    ui.row().w_fill().py(8.0).children(|ui| {
+                        for (i, m) in d.metrics.iter().enumerate() {
+                            if i > 0 {
+                                hairline_v(ui, &p);
                             }
-                        });
+                            ui.column().w_fill().px(16.0).gap(2.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, &m.label);
+                                label(ui, type_scale::METRIC, p.text_primary, &m.value)
+                                    .font_weight(weight(600));
+                                ui.row().items_center().gap(6.0).children(|ui| {
+                                    dot(ui, &p, m.status);
+                                    label(ui, type_scale::SUB, p.text_secondary, &m.note);
+                                });
+                            });
+                        }
+                    });
                     hairline_h(ui, &p);
-                });
 
-                ui.column().w_fill().gap(8.0).children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "最近请求");
-                    self.demo_table(ui, &d.columns, &d.rows);
+                    ui.column().w_fill().gap(8.0).children(|ui| {
+                        label(ui, type_scale::GROUP, p.text_primary, &d.chart_title);
+                        ui.row()
+                            .w_fill()
+                            .h(chart_h)
+                            .items_end()
+                            .gap(6.0)
+                            .children(|ui| {
+                                for v in &d.series {
+                                    let bar_h = ((v / max) * f64::from(chart_h - 8.0)) as f32;
+                                    ui.column()
+                                        .w_fill()
+                                        .h(bar_h.max(2.0))
+                                        .rounded_t(4.0)
+                                        .bg(c(p.accent));
+                                }
+                            });
+                        hairline_h(ui, &p);
+                    });
+
+                    ui.column().w_fill().gap(8.0).children(|ui| {
+                        label(ui, type_scale::GROUP, p.text_primary, "最近请求");
+                        self.demo_table(ui, &d.columns, &d.rows);
+                    });
                 });
-            });
         });
     }
 

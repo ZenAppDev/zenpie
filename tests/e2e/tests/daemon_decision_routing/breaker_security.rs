@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use zenpie_decl::{DeclNode, PageLayout};
 use zenpie_e2e::official::plugins_repo;
 use zenpie_e2e::upstream::Reply;
-use zenpie_plugin_test::{ConformanceSuite, ManifestCheckInput, PluginCapabilitiesSpec};
+use zenpie_plugin::testing::{ConformanceSuite, ManifestCheckInput, PluginCapabilitiesSpec};
 
 use crate::{Env, jev_reply, standard_anthropic_candidates};
 

@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use zenpie_api::{LogEntry, NetworkZone, PeerInfo, PluginInfo, PoolStatus, RequestTrace, Status};
 
-use crate::{AdminClient, ClientError};
+use super::{AdminClient, ClientError};
 
 /// 节点在桌面端控制面中的访问权限形态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

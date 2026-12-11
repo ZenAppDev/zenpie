@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::client::AdminClient;
 use serde::Deserialize;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     McpServerInfo, ModelPolicyDto, ProviderQuotaResponse, ProviderQuotaStatus, RequestTrace,
     RouterConfigDto, Status as GatewayStatus,
 };
-use zenpie_client::AdminClient;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
 

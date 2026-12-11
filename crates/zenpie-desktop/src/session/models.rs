@@ -3,36 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::client::AdminClient;
 use zenpie_agent::LocalHost;
 use zenpie_api::{
     InferenceModelItem, KeySummary, ModelPolicyDto, ModelProviderOrigin, ProviderModelFetchStatus,
-    ProviderModelLimit, ProviderModelsResponse,
+    ProviderModelLimit, ProviderModelsResponse, normalize_effort_list,
 };
-use zenpie_client::AdminClient;
 
 use crate::agent_sync::AgentKeyStore;
-
-const EFFORT_ORDER: &[&str] = &[
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-];
-
-fn normalize_effort_list(efforts: &[String]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut normalized = Vec::new();
-    for raw in efforts {
-        let lower = raw.trim().to_ascii_lowercase();
-        if !lower.is_empty() && seen.insert(lower.clone()) {
-            normalized.push(lower);
-        }
-    }
-    normalized.sort_by_key(|e| {
-        EFFORT_ORDER
-            .iter()
-            .position(|&known| known == e)
-            .unwrap_or(EFFORT_ORDER.len())
-    });
-    normalized
-}
 
 /// 本地合成 `/v1/models` 详细模型列表，支持启用筛选、供应商归属、同名冲突消歧、思考强度与上下文上限。
 pub(super) fn synthesize_detailed_models(

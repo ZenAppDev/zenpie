@@ -2,8 +2,6 @@
 //!
 //! 依赖 `zenpie-api` 契约，并统一复用 `zenpie_x::tls::client_config` 注入纯 Rust `rustls-graviola` provider（ADR-0012）。
 
-#![forbid(unsafe_code)]
-
 mod discovery_sync;
 pub mod manager;
 mod sse;
@@ -64,15 +62,7 @@ fn json_body<B: Serialize + ?Sized>(
 
 /// 查询参数百分号编码（只保留 RFC 3986 非保留字符）。
 pub(crate) fn encode_query(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    zenpie_x::percent_encode(raw)
 }
 
 pub(crate) fn http_err(e: &reqwest::Error) -> ClientError {

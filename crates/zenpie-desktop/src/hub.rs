@@ -10,6 +10,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use crate::client::AdminClient;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, skills_discovery as skills};
@@ -18,7 +19,6 @@ use zenpie_api::{
     ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
     mcp_registry as mcp,
 };
-use zenpie_client::AdminClient;
 
 pub(crate) use provider_router::{
     ProviderStdInstance, RouterCandidateDraft, RouterRouteDraft, apply_router_settings,
@@ -201,74 +201,7 @@ pub(crate) fn normalize_mcp_url(raw: &str) -> String {
     format!("{scheme}://{clean_auth}{path}{query}")
 }
 
-fn mcp_slug_core(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in raw.trim().chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_alphanumeric() {
-            out.push(lower);
-            prev_dash = false;
-        } else if !out.is_empty() && !prev_dash {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    let mut s = out.trim_matches('-').to_string();
-    loop {
-        let next = if let Some(rest) = s.strip_prefix("mcp-") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-mcp-server") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-mcp") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-server") {
-            rest.to_string()
-        } else {
-            break;
-        };
-        let trimmed = next.trim_matches('-').to_string();
-        if trimmed.is_empty() || trimmed == s {
-            break;
-        }
-        s = trimmed;
-    }
-    s
-}
-
-fn is_generic_mcp_slug(slug: &str) -> bool {
-    matches!(
-        slug,
-        "" | "mcp"
-            | "server"
-            | "remote"
-            | "api"
-            | "http"
-            | "sse"
-            | "docs"
-            | "client"
-            | "official"
-            | "app"
-    )
-}
-
-/// Extract a canonical core slug from an MCP server ID, label, or registry name (e.g. `io.github.upstash/context7`).
-pub(crate) fn canonical_mcp_slug(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some((ns, tail)) = trimmed.rsplit_once('/') {
-        let tail_core = mcp_slug_core(tail);
-        if !is_generic_mcp_slug(&tail_core) {
-            return tail_core;
-        }
-        let ns_tail = ns.rsplit('.').next().unwrap_or(ns);
-        let ns_core = mcp_slug_core(ns_tail);
-        if !is_generic_mcp_slug(&ns_core) {
-            return ns_core;
-        }
-        return tail_core;
-    }
-    mcp_slug_core(trimmed)
-}
+pub(crate) use zenpie_api::mcp_registry::{canonical_mcp_slug, is_generic_mcp_slug};
 
 /// Find whether a candidate MCP server matches an already-installed entry by ID, normalized URL, registry name, or canonical slug.
 pub(crate) fn find_installed_mcp_server<'a>(

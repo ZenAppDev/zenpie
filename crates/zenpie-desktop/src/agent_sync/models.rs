@@ -789,67 +789,9 @@ pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
     })
 }
 
-/// Canonical reasoning effort ladder ordered from lowest to highest intensity (matches `zenpie`).
-const CANONICAL_EFFORT_ORDER: &[&str] = &[
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-];
-
-fn effort_rank(level: &str) -> Option<usize> {
-    CANONICAL_EFFORT_ORDER.iter().position(|&e| e == level)
-}
-
 /// Clamp `desired` effort onto the nearest supported level in `efforts`.
-///
-/// Exact match wins first, then `"off"` <-> `"none"` equivalence, then minimum distance along
-/// [`CANONICAL_EFFORT_ORDER`] with ties preferring the lower (safer) effort level.
 fn clamp_effort_nearest(desired: &str, efforts: &[String]) -> Option<String> {
-    if efforts.is_empty() {
-        return None;
-    }
-    let norm = desired.trim().to_ascii_lowercase();
-    if norm.is_empty() || norm == "default" {
-        return None;
-    }
-    if let Some(matched) = efforts
-        .iter()
-        .find(|e| e.trim().eq_ignore_ascii_case(&norm))
-    {
-        return Some(matched.trim().to_string());
-    }
-    if norm == "off"
-        && let Some(matched) = efforts
-            .iter()
-            .find(|e| e.trim().eq_ignore_ascii_case("none"))
-    {
-        return Some(matched.trim().to_string());
-    }
-    if norm == "none"
-        && let Some(matched) = efforts
-            .iter()
-            .find(|e| e.trim().eq_ignore_ascii_case("off"))
-    {
-        return Some(matched.trim().to_string());
-    }
-    let want_rank = effort_rank(&norm)?;
-    let mut best: Option<(usize, usize, &str)> = None;
-    for candidate in efforts {
-        let trimmed = candidate.trim();
-        let cand_lower = trimmed.to_ascii_lowercase();
-        let Some(rank) = effort_rank(&cand_lower) else {
-            continue;
-        };
-        let dist = want_rank.abs_diff(rank);
-        match best {
-            None => best = Some((dist, rank, trimmed)),
-            Some((best_dist, best_rank, _))
-                if dist < best_dist || (dist == best_dist && rank < best_rank) =>
-            {
-                best = Some((dist, rank, trimmed));
-            }
-            _ => {}
-        }
-    }
-    best.map(|(_, _, s)| s.to_string())
+    zenpie_api::clamp_effort(desired, efforts)
 }
 
 /// Reconcile a saved thinking effort against a target model's supported `efforts`.

@@ -14,7 +14,9 @@ use zenpie_e2e::{FakeHttp, GuestVariant, PluginSpec, echo_handler, guest_wasm};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, SlotBus};
 use zenpie_host::wasm::{CallError, HostServices, RuntimeConfig, WasmRuntime};
-use zenpie_plugin_test::{ConformanceSuite, FakeHost, ManifestCheckInput, PluginCapabilitiesSpec};
+use zenpie_plugin::testing::{
+    ConformanceSuite, FakeHost, ManifestCheckInput, PluginCapabilitiesSpec,
+};
 
 /// E2E-PLUGIN-001：
 /// 1. 使用 `zenpie-plugin-test::ConformanceSuite` 跑完 7 项核心一致性检查；

@@ -7,12 +7,14 @@ mod navigation;
 mod tests;
 
 pub(in crate::ui) use appearance::FontDownloadOutcome;
+use helpers::initial_install_info;
 pub use helpers::{
     DiffKind, DiffLine, compact_host_port, format_bytes, format_synced_ago,
     pipeline_status_to_config, unified_diff_lines,
 };
-pub(in crate::ui) use helpers::{PaletteAction, PaletteItem, RowKey, filter_palette_items, row_key};
-use helpers::initial_install_info;
+pub(in crate::ui) use helpers::{
+    PaletteAction, PaletteItem, RowKey, filter_palette_items, row_key,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, mpsc};

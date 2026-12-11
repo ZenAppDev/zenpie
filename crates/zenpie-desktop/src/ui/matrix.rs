@@ -173,7 +173,10 @@ pub(super) struct MatrixAlignmentProbes {
 
 impl MatrixWorkbenchState {
     pub(super) fn sync_with_props(&mut self, props: &WorkbenchProps, ui: &mut Ui<'_>) {
-        if self.last_capability.is_some_and(|prev| prev != props.capability) {
+        if self
+            .last_capability
+            .is_some_and(|prev| prev != props.capability)
+        {
             self.bulk_popover_col = None;
             self.hovered_col = None;
             self.inspected_entry_id = None;

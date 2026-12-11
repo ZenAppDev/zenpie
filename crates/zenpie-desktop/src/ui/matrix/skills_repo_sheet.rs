@@ -241,7 +241,10 @@ impl SkillsDirectoryState {
                                         ui,
                                         type_scale::SUB,
                                         p.text_secondary,
-                                        format!("勾选要添加的技能（已选 {} 项）", modal.checked.len()),
+                                        format!(
+                                            "勾选要添加的技能（已选 {} 项）",
+                                            modal.checked.len()
+                                        ),
                                     );
                                     ui.row().gap(6.0).children(|ui| {
                                         if ui.button("全选未安装").ghost().small().clicked() {
@@ -256,11 +259,11 @@ impl SkillsDirectoryState {
                         }
 
                         // Skill checklist items
-                        for (idx, (key, item_title, is_installed)) in
-                            modal.items.iter().enumerate()
+                        for (idx, (key, item_title, is_installed)) in modal.items.iter().enumerate()
                         {
                             let mut is_checked = modal.checked.contains(key);
-                            let is_previewing = modal.previewing_id.as_deref() == Some(key.as_str());
+                            let is_previewing =
+                                modal.previewing_id.as_deref() == Some(key.as_str());
                             ui.key(("repo-item", idx), |ui| {
                                 ui.row()
                                     .w_fill()
@@ -307,8 +310,7 @@ impl SkillsDirectoryState {
                                             .clicked()
                                         {
                                             if let Some(repo) = &modal.repo_discovered {
-                                                load_review_req =
-                                                    Some((repo.clone(), key.clone()));
+                                                load_review_req = Some((repo.clone(), key.clone()));
                                             } else {
                                                 modal.previewing_id = Some(key.clone());
                                             }

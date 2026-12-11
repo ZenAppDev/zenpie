@@ -238,24 +238,7 @@ pub fn popup_border_color(palette: &Palette, is_windows: bool) -> Color {
 
 /// Mask sensitive account / provider labels when `hide_accounts` privacy mode is enabled.
 pub fn mask_if_hidden(value: &str, hide_accounts: bool) -> String {
-    if !hide_accounts {
-        return value.to_string();
-    }
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if let Some((local, domain)) = trimmed.split_once('@') {
-        let head: String = local.chars().take(2).collect();
-        return format!("{head}•••@{domain}");
-    }
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 4 {
-        return "••••".into();
-    }
-    let head: String = chars.iter().take(2).collect();
-    let tail: String = chars[chars.len() - 2..].iter().collect();
-    format!("{head}••••{tail}")
+    crate::ui::components::mask_account(value, hide_accounts)
 }
 
 /// Callback used by [`TrayPopoverView`] to emit [`TrayEvent`] actions to the application host.

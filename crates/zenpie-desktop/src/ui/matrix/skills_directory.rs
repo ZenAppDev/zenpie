@@ -94,11 +94,7 @@ impl Default for SkillsDirectoryState {
 
 impl SkillsDirectoryState {
     pub(super) fn installed_skill_ids(props: &WorkbenchProps) -> BTreeSet<String> {
-        props
-            .rows
-            .iter()
-            .map(|r| r.assignment.id.clone())
-            .collect()
+        props.rows.iter().map(|r| r.assignment.id.clone()).collect()
     }
 
     pub(super) fn start_search(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps, force: bool) {
@@ -458,8 +454,7 @@ impl MatrixWorkbenchState {
                     label(ui, type_scale::CAPTION, p.text_tertiary, note);
                 }
 
-                if repo_match.is_some()
-                    && ui.button("查找仓库技能").primary().small().clicked()
+                if repo_match.is_some() && ui.button("查找仓库技能").primary().small().clicked()
                 {
                     trigger_discover = true;
                 }

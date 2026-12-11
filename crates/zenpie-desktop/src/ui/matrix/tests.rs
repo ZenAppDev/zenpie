@@ -8,12 +8,11 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use zenpie_api::McpServerInfo;
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
+use super::MatrixPageTab;
 use super::app_grid::{
-    GRID_HEADER_PX, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX,
-    WEBSEARCH_GROUP_ROW_ID,
+    GRID_HEADER_PX, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX, WEBSEARCH_GROUP_ROW_ID,
 };
 use super::paste_import::PasteImportState;
-use super::MatrixPageTab;
 use crate::hub::Request;
 use crate::matrix::{Capability, MatrixRow, apply_column_bulk_toggle, toggle_agent_on_assignment};
 use crate::pages::demo_capabilities;
@@ -116,8 +115,8 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
 
     let (live, _rx) = sample_live_matrix();
     let mut shell = make_shell(PageId::Mcp, live);
-    let mut off = Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0)
-        .expect("offscreen");
+    let mut off =
+        Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
 
     // Frame 1 computes layout; frame 2 exposes final placed rectangles via Response::rect().
@@ -160,8 +159,8 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
 fn matrix_top_switch_toggles_assigned_and_yellow_pages_on_mcp_and_skills() {
     let (live, mut rx) = sample_live_matrix();
     let mut shell = make_shell(PageId::Mcp, live);
-    let mut off = Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0)
-        .expect("offscreen");
+    let mut off =
+        Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
 
     ctx.frame(&mut off, &mut shell);
@@ -304,8 +303,8 @@ fn matrix_missing_core_module_and_hide_to_tray_reset_cleanly_offscreen() {
     shell.capabilities.clear();
     shell.live = Some(live);
 
-    let mut off = Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0)
-        .expect("offscreen");
+    let mut off =
+        Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
     ctx.frame(&mut off, &mut shell);
     assert!(!off.snapshot().pixels.is_empty());

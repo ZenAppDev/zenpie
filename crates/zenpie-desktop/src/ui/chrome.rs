@@ -246,9 +246,9 @@ impl ShellView {
                             label(ui, type_scale::SUB, pill_fg, &pill_label)
                                 .font_semibold()
                                 .truncate();
-                            ui.icon(IconName::ChevronDown).size(12.0).text_color(c(
-                                if is_remote { p.info } else { p.text_secondary },
-                            ));
+                            ui.icon(IconName::ChevronDown)
+                                .size(12.0)
+                                .text_color(c(if is_remote { p.info } else { p.text_secondary }));
                         });
                     pointer_on_hover(ui, &resp);
                     ws_trigger = Some(resp);
@@ -416,7 +416,11 @@ impl ShellView {
                                     .ghost()
                                     .small()
                                     .icon_only()
-                                    .tooltip(if is_max { "还原窗口" } else { "最大化窗口" })
+                                    .tooltip(if is_max {
+                                        "还原窗口"
+                                    } else {
+                                        "最大化窗口"
+                                    })
                                     .maximize_button()
                                     .clicked()
                                 {
@@ -478,13 +482,7 @@ impl ShellView {
         }
     }
 
-    fn nav_leaf_pill(
-        &mut self,
-        ui: &mut Ui<'_>,
-        item: &NavItem,
-        collapsed: bool,
-        is_child: bool,
-    ) {
+    fn nav_leaf_pill(&mut self, ui: &mut Ui<'_>, item: &NavItem, collapsed: bool, is_child: bool) {
         let p = *self.palette();
         let active = item.page == self.page;
         let icon = nav_icon(&item.page, &self.capabilities);
@@ -655,17 +653,20 @@ impl ShellView {
             }
 
             if expanded {
-                ui.row().w_fill().pl(24.0).pr(10.0).py(2.0).gap(10.0).children(|ui| {
-                    ui.column()
-                        .w(1.0)
-                        .h_fill()
-                        .bg(c(p.outline_variant()));
-                    ui.column().w_fill().gap(2.0).children(|ui| {
-                        for child in &group.children {
-                            self.nav_leaf_pill(ui, child, false, true);
-                        }
+                ui.row()
+                    .w_fill()
+                    .pl(24.0)
+                    .pr(10.0)
+                    .py(2.0)
+                    .gap(10.0)
+                    .children(|ui| {
+                        ui.column().w(1.0).h_fill().bg(c(p.outline_variant()));
+                        ui.column().w_fill().gap(2.0).children(|ui| {
+                            for child in &group.children {
+                                self.nav_leaf_pill(ui, child, false, true);
+                            }
+                        });
                     });
-                });
             }
         });
 
@@ -736,69 +737,74 @@ impl ShellView {
                 });
 
                 // Pinned footer: divider + Settings group + optional gateway alert pill
-                ui.column().w_fill().pt(6.0).pb(10.0).gap(6.0).children(|ui| {
-                    hairline_h(ui, &p);
-                    for node in &footer_nodes {
-                        match node {
-                            NavNode::Item(item) => {
-                                self.nav_leaf_pill(ui, item, effective_collapsed, false);
-                            }
-                            NavNode::Group(group) => {
-                                self.nav_group_block(ui, group, effective_collapsed);
+                ui.column()
+                    .w_fill()
+                    .pt(6.0)
+                    .pb(10.0)
+                    .gap(6.0)
+                    .children(|ui| {
+                        hairline_h(ui, &p);
+                        for node in &footer_nodes {
+                            match node {
+                                NavNode::Item(item) => {
+                                    self.nav_leaf_pill(ui, item, effective_collapsed, false);
+                                }
+                                NavNode::Group(group) => {
+                                    self.nav_group_block(ui, group, effective_collapsed);
+                                }
                             }
                         }
-                    }
 
-                    if gw_status != Status::Ok {
-                        let alert_text = match gw_status {
-                            Status::Warn => "运行受限",
-                            Status::Error => {
-                                if is_remote {
-                                    "当前服务器未连接"
-                                } else {
-                                    "本地服务未连接"
+                        if gw_status != Status::Ok {
+                            let alert_text = match gw_status {
+                                Status::Warn => "运行受限",
+                                Status::Error => {
+                                    if is_remote {
+                                        "当前服务器未连接"
+                                    } else {
+                                        "本地服务未连接"
+                                    }
                                 }
+                                Status::Idle => "正在连接…",
+                                Status::Ok => "",
+                            };
+                            let pill_bg = if p.is_translucent() {
+                                c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.68 })
+                            } else {
+                                c(p.surface_container_high)
+                            };
+                            let (_, resp) = ui
+                                .row()
+                                .w_fill()
+                                .mx(10.0)
+                                .h(32.0)
+                                .px(if effective_collapsed { 0.0 } else { 12.0 })
+                                .gap(8.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .bg(pill_bg)
+                                .hover(|s| s.bg(hover_bg))
+                                .items_center()
+                                .when(effective_collapsed, |r| r.justify_center())
+                                .children_with_response(|ui| {
+                                    dot(ui, &p, gw_status);
+                                    if !effective_collapsed {
+                                        ui.text(alert_text)
+                                            .text_size(12.0)
+                                            .font_medium()
+                                            .text_color(c(if gw_status == Status::Error {
+                                                p.error
+                                            } else {
+                                                p.text_secondary
+                                            }))
+                                            .truncate();
+                                    }
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                goto_gateway = true;
                             }
-                            Status::Idle => "正在连接…",
-                            Status::Ok => "",
-                        };
-                        let pill_bg = if p.is_translucent() {
-                            c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.68 })
-                        } else {
-                            c(p.surface_container_high)
-                        };
-                        let (_, resp) = ui
-                            .row()
-                            .w_fill()
-                            .mx(10.0)
-                            .h(32.0)
-                            .px(if effective_collapsed { 0.0 } else { 12.0 })
-                            .gap(8.0)
-                            .rounded(size::COMPACT_TRACK_RADIUS)
-                            .bg(pill_bg)
-                            .hover(|s| s.bg(hover_bg))
-                            .items_center()
-                            .when(effective_collapsed, |r| r.justify_center())
-                            .children_with_response(|ui| {
-                                dot(ui, &p, gw_status);
-                                if !effective_collapsed {
-                                    ui.text(alert_text)
-                                        .text_size(12.0)
-                                        .font_medium()
-                                        .text_color(c(if gw_status == Status::Error {
-                                            p.error
-                                        } else {
-                                            p.text_secondary
-                                        }))
-                                        .truncate();
-                                }
-                            });
-                        pointer_on_hover(ui, &resp);
-                        if resp.clicked() {
-                            goto_gateway = true;
                         }
-                    }
-                });
+                    });
             });
 
         if goto_gateway {

@@ -90,11 +90,7 @@ pub(super) fn open_agent_model_sheet_state(
 }
 
 /// Render the `AGENTS.md` global rules editor sheet when active.
-pub(super) fn render_agents_md_sheet(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    tx: &UnboundedSender<Command>,
-) {
+pub(super) fn render_agents_md_sheet(ui: &mut Ui<'_>, p: &Palette, tx: &UnboundedSender<Command>) {
     if ui.dialog_dismissed(AGENTS_MD_SHEET_KEY) {
         with_agents_ui(|s| s.agents_md_sheet = None);
         return;
@@ -122,12 +118,9 @@ pub(super) fn render_agents_md_sheet(
                     ),
                 );
 
-                ui.textarea(&mut state.content)
-                    .h(380.0)
-                    .mono()
-                    .placeholder(
-                        "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯与规则…",
-                    );
+                ui.textarea(&mut state.content).h(380.0).mono().placeholder(
+                    "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯与规则…",
+                );
 
                 let is_empty = state.content.trim().is_empty();
                 ui.row()
@@ -138,7 +131,8 @@ pub(super) fn render_agents_md_sheet(
                     .gap(8.0)
                     .children(|ui| {
                         ui.row().items_center().children(|ui| {
-                            if is_empty && ui.button("填入常用模板").outline().small().clicked() {
+                            if is_empty && ui.button("填入常用模板").outline().small().clicked()
+                            {
                                 state.content = AGENTS_MD_TEMPLATE.to_string();
                             }
                         });
@@ -388,7 +382,8 @@ pub(super) fn render_agent_model_picker_body(
                     } else {
                         for (idx, entry) in filtered.iter().enumerate() {
                             hairline_h(ui, p);
-                            let is_selected = current.is_some_and(|cur| entry.matches_model_id(cur));
+                            let is_selected =
+                                current.is_some_and(|cur| entry.matches_model_id(cur));
                             let is_gw = state
                                 .gateway_default
                                 .as_deref()
@@ -410,10 +405,8 @@ pub(super) fn render_agent_model_picker_body(
                                 }
                             }
                             if !entry.reasoning_efforts.is_empty() {
-                                meta_parts.push(format!(
-                                    "{} 档思考强度",
-                                    entry.reasoning_efforts.len()
-                                ));
+                                meta_parts
+                                    .push(format!("{} 档思考强度", entry.reasoning_efforts.len()));
                             }
                             if is_gw {
                                 meta_parts.push("当前默认".to_string());

@@ -15,7 +15,7 @@ pub struct Layer {
     pub allows: &'static [&'static str],
 }
 
-/// L0：零内部依赖的基础 crate（系统原语、格式保持编辑）。
+/// L0：零内部依赖的基础 crate（系统原语）。
 const L0: &[&str] = &[];
 
 /// 整个分层表，从上到下即依赖方向（上层只能往下看）。
@@ -24,11 +24,6 @@ pub const LAYERS: &[Layer] = &[
     Layer {
         name: "zenpie-x",
         role: "三平台系统原语",
-        allows: L0,
-    },
-    Layer {
-        name: "zenpie-edit",
-        role: "保格式编辑器",
         allows: L0,
     },
     // ---------- L1 公开契约（独立发版，不得反向依赖任何宿主实现） ----------
@@ -56,39 +51,22 @@ pub const LAYERS: &[Layer] = &[
     Layer {
         name: "zenpie-host",
         role: "插件加载器与能力槽位总线",
-        allows: &[
-            "zenpie-abi",
-            "zenpie-core",
-            "zenpie-decl",
-            "zenpie-edit",
-            "zenpie-x",
-        ],
+        allows: &["zenpie-abi", "zenpie-core", "zenpie-decl", "zenpie-x"],
     },
-    // 插件作者 SDK：只能看契约，看不到宿主实现，否则社区插件会绑死宿主版本。
+    // 插件作者 SDK（含可选 `testing` 合规测试套件）：只能看契约，看不到宿主实现，否则社区插件会绑死宿主版本。
     Layer {
         name: "zenpie-plugin",
-        role: "插件作者 SDK（双端编译）",
+        role: "插件作者 SDK（双端编译，含 testing 特性）",
         allows: &["zenpie-abi", "zenpie-decl"],
-    },
-    Layer {
-        name: "zenpie-plugin-test",
-        role: "插件一致性测试套件",
-        allows: &["zenpie-abi", "zenpie-decl", "zenpie-plugin"],
-    },
-    Layer {
-        name: "zenpie-client",
-        role: "管理 API 客户端",
-        allows: &["zenpie-api", "zenpie-x"],
     },
     // ---------- L3 外壳与进程 ----------
     Layer {
         name: "zenpie-agent",
-        role: "桌面端内嵌本地加载器",
+        role: "桌面端内嵌本地加载器与保格式配置同步",
         allows: &[
             "zenpie-abi",
             "zenpie-core",
             "zenpie-decl",
-            "zenpie-edit",
             "zenpie-host",
             "zenpie-plugin",
             "zenpie-x",
@@ -116,18 +94,15 @@ pub const LAYERS: &[Layer] = &[
         name: "zenpie-e2e",
         role: "端到端测试承载 crate（仅本仓库，不发布）",
         allows: &[
-            // Layer C：无头驱动 zenpie-desktop 的 daemonctl 与能力中心矩阵（06-e2e-testing.md §1）
+            // Layer C：无头驱动 zenpie-desktop 的 daemonctl、内置 client 与能力中心矩阵（06-e2e-testing.md §1）
             "zenpie-desktop",
             "zenpie-abi",
             "zenpie-agent",
             "zenpie-api",
-            "zenpie-client",
             "zenpie-core",
             "zenpie-decl",
-            "zenpie-edit",
             "zenpie-host",
             "zenpie-plugin",
-            "zenpie-plugin-test",
             "zenpie-x",
         ],
     },
@@ -136,18 +111,12 @@ pub const LAYERS: &[Layer] = &[
         role: "插件声明式界面与桌面页面离线预览工具（不发布）",
         allows: &["zenpie-decl", "zenpie-host", "zenpie-desktop"],
     },
-    // 桌面端库：只能经管理 API 契约与网关通信；内嵌 zenpie-agent 见 D5；
+    // 桌面端库：只能经管理 API 契约（zenpie-api + 内置 client）与网关通信；内嵌 zenpie-agent 见 D5；
     // 不得依赖 zenpie-core / zenpie-gateway / zenpie-host / zenpie-plugin（§8 红线）。
     Layer {
         name: "zenpie-desktop",
         role: "cpui 桌面端外壳库",
-        allows: &[
-            "zenpie-agent",
-            "zenpie-api",
-            "zenpie-client",
-            "zenpie-decl",
-            "zenpie-x",
-        ],
+        allows: &["zenpie-agent", "zenpie-api", "zenpie-decl", "zenpie-x"],
     },
     // 统一单二进制入口：组合 CLI/网关与可选 GUI（`gui` feature），
     // 核心隔离红线继续由 `zenpie-gateway` 与 `zenpie-desktop` 的严格分层保证。

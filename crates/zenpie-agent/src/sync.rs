@@ -12,10 +12,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
-use zenpie_edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
 use zenpie_x::crypto::sha256_hex;

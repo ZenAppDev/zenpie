@@ -167,11 +167,7 @@ impl ShellView {
                                                     },
                                                     &srv.name,
                                                 )
-                                                .font_weight(weight(if is_sel {
-                                                    600
-                                                } else {
-                                                    500
-                                                }))
+                                                .font_weight(weight(if is_sel { 600 } else { 500 }))
                                                 .truncate();
                                                 label(
                                                     ui,

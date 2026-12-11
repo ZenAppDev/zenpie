@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::client::{AdminClient, EventStream};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::LocalHost;
 use zenpie_api::PeerInfo;
-use zenpie_client::{AdminClient, EventStream};
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
 use super::commands::{CommandFlow, dispatch_command};

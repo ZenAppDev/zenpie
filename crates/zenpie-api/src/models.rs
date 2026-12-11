@@ -51,28 +51,41 @@ pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
     if norm.is_empty() || norm == "default" {
         return None;
     }
-    if supported.iter().any(|s| s == &norm) {
-        return Some(norm);
+    if let Some(matched) = supported
+        .iter()
+        .find(|s| s.trim().eq_ignore_ascii_case(&norm))
+    {
+        return Some(matched.trim().to_string());
     }
-    if norm == "off" && supported.iter().any(|s| s == "none") {
-        return Some("none".to_string());
+    if norm == "off"
+        && let Some(matched) = supported
+            .iter()
+            .find(|s| s.trim().eq_ignore_ascii_case("none"))
+    {
+        return Some(matched.trim().to_string());
     }
-    if norm == "none" && supported.iter().any(|s| s == "off") {
-        return Some("off".to_string());
+    if norm == "none"
+        && let Some(matched) = supported
+            .iter()
+            .find(|s| s.trim().eq_ignore_ascii_case("off"))
+    {
+        return Some(matched.trim().to_string());
     }
     let want_rank = effort_rank(&norm)?;
     let mut best: Option<(usize, usize, &str)> = None;
     for candidate in supported {
-        let Some(rank) = effort_rank(candidate) else {
+        let trimmed = candidate.trim();
+        let cand_lower = trimmed.to_ascii_lowercase();
+        let Some(rank) = effort_rank(&cand_lower) else {
             continue;
         };
         let dist = want_rank.abs_diff(rank);
         match best {
-            None => best = Some((dist, rank, candidate.as_str())),
+            None => best = Some((dist, rank, trimmed)),
             Some((best_dist, best_rank, _))
                 if dist < best_dist || (dist == best_dist && rank < best_rank) =>
             {
-                best = Some((dist, rank, candidate.as_str()));
+                best = Some((dist, rank, trimmed));
             }
             _ => {}
         }

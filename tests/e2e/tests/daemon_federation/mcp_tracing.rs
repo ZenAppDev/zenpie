@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use zenpie_api::{AddPoolKeyRequest, NetworkZone, NewKeyRequest, PeerHealth, federation_headers};
-use zenpie_client::InstanceConfig;
+use zenpie_desktop::client::InstanceConfig;
 use zenpie_desktop::federation::{FederationWorkspace, trace_row};
 use zenpie_e2e::daemon::http_client;
 use zenpie_e2e::upstream::{Reply, Upstream};

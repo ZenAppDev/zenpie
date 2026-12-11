@@ -327,9 +327,7 @@ pub(super) fn render_agent_preview_drawer(
                                     .justify_between()
                                     .gap(8.0)
                                     .children(|ui| {
-                                        mono_text(ui, p.text_primary, &ch.path)
-                                            .w_fill()
-                                            .truncate();
+                                        mono_text(ui, p.text_primary, &ch.path).w_fill().truncate();
                                         label(ui, type_scale::SUB, kind_color, kind_label);
                                     });
                                 let diff_lines =

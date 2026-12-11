@@ -356,40 +356,36 @@ impl MatrixWorkbenchState {
                 .gap(8.0)
                 .children(|ui| {
                     label(ui, type_scale::GROUP, p.text_primary, "接口连接与访问密钥");
-                    ui.row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(6.0)
-                        .children(|ui| {
-                            if ui
-                                .button("测试连接")
-                                .icon(IconName::Refresh)
-                                .outline()
-                                .small()
-                                .clicked()
-                            {
-                                let _ = props.tx.send(Command::TestMcpServer {
+                    ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                        if ui
+                            .button("测试连接")
+                            .icon(IconName::Refresh)
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            let _ = props.tx.send(Command::TestMcpServer {
+                                id: server.id.clone(),
+                            });
+                        }
+                        if ui.button("编辑连接").outline().small().clicked() {
+                            effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
+                        }
+                        if confirming {
+                            if ui.button("确认删除").danger().small().clicked() {
+                                self.pending_delete_mcp = None;
+                                let _ = props.tx.send(Command::DeleteMcpServer {
                                     id: server.id.clone(),
                                 });
+                                deleted_close = true;
                             }
-                            if ui.button("编辑连接").outline().small().clicked() {
-                                effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
+                            if ui.button("取消").ghost().small().clicked() {
+                                self.pending_delete_mcp = None;
                             }
-                            if confirming {
-                                if ui.button("确认删除").danger().small().clicked() {
-                                    self.pending_delete_mcp = None;
-                                    let _ = props.tx.send(Command::DeleteMcpServer {
-                                        id: server.id.clone(),
-                                    });
-                                    deleted_close = true;
-                                }
-                                if ui.button("取消").ghost().small().clicked() {
-                                    self.pending_delete_mcp = None;
-                                }
-                            } else if ui.button("删除").danger().small().clicked() {
-                                self.pending_delete_mcp = Some(server.id.clone());
-                            }
-                        });
+                        } else if ui.button("删除").danger().small().clicked() {
+                            self.pending_delete_mcp = Some(server.id.clone());
+                        }
+                    });
                 });
 
             mono_text(ui, p.text_primary, &server.url).truncate();

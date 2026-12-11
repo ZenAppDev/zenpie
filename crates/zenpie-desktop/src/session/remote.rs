@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::client::AdminClient;
 use zenpie_api::{
     AddPeerRequest, NetworkZone, NewKeyRequest, PeerHealth, PeerInfo, ProviderModelFetchStatus,
     UpdatePeerRequest,
 };
-use zenpie_client::AdminClient;
 
 use super::{ConnectRemoteRequest, RemoteProbeReport, WorkspaceServerSummary};
 use crate::federation::{

@@ -5,8 +5,8 @@ use cpui::{Color, Motion, Ui};
 
 use crate::tokens::{Palette, size, type_scale};
 
-use super::components::{c, label, tonal_section};
 pub use super::components::state_layer_hover;
+use super::components::{c, label, tonal_section};
 
 /// Brisk cubic deceleration curve (strictly monotonic ease-out, zero overshoot).
 #[inline]

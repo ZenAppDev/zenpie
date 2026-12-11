@@ -361,96 +361,80 @@ impl MatrixWorkbenchState {
                     .justify_between()
                     .gap(8.0)
                     .children(|ui| {
-                        ui.row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(8.0)
-                            .children(|ui| {
-                                ui.row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(6.0)
-                                    .children(|ui| {
-                                        for src in McpRegistrySource::ALL {
-                                            let active = self.mcp_directory.source == src;
-                                            let hover_bg = state_layer_hover(&p, false);
-                                            let (_, resp) = ui
-                                                .row()
-                                                .h(26.0)
-                                                .px(10.0)
-                                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                                .bg(c(if active {
-                                                    p.segment_thumb
-                                                } else {
-                                                    p.surface_container
-                                                }))
-                                                .border(
-                                                    1.0,
-                                                    c(if active {
-                                                        p.border_strong
-                                                    } else {
-                                                        p.hairline
-                                                    }),
-                                                )
-                                                .when(active, |r| {
-                                                    r.shadow(
-                                                        thumb_spec.blur,
-                                                        thumb_spec.offset_y,
-                                                        thumb_shadow,
-                                                    )
-                                                })
-                                                .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                                                .items_center()
-                                                .children_with_response(|ui| {
-                                                    label(
-                                                        ui,
-                                                        type_scale::CAPTION,
-                                                        if active {
-                                                            p.text_primary
-                                                        } else {
-                                                            p.text_secondary
-                                                        },
-                                                        src.label(),
-                                                    )
-                                                    .font_weight(weight(if active {
-                                                        600
-                                                    } else {
-                                                        500
-                                                    }));
-                                                });
-                                            pointer_on_hover(ui, &resp);
-                                            if resp.clicked() && self.mcp_directory.source != src {
-                                                switch_source = Some(src);
-                                            }
-                                        }
-                                    });
-
-                                if let Some((pool, title)) =
-                                    self.mcp_directory.source.optional_registry_key_pool()
-                                {
-                                    let has_key = props.keypools.iter().any(|kp| {
-                                        kp.plugin == props.plugin_id
-                                            && kp.pool == pool
-                                            && !kp.keys.is_empty()
-                                    });
-                                    if ui
-                                        .button(if has_key {
-                                            "已配置目录密钥"
+                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                                for src in McpRegistrySource::ALL {
+                                    let active = self.mcp_directory.source == src;
+                                    let hover_bg = state_layer_hover(&p, false);
+                                    let (_, resp) = ui
+                                        .row()
+                                        .h(26.0)
+                                        .px(10.0)
+                                        .rounded(size::COMPACT_TRACK_RADIUS)
+                                        .bg(c(if active {
+                                            p.segment_thumb
                                         } else {
-                                            "配置目录搜索密钥"
+                                            p.surface_container
+                                        }))
+                                        .border(
+                                            1.0,
+                                            c(if active { p.border_strong } else { p.hairline }),
+                                        )
+                                        .when(active, |r| {
+                                            r.shadow(
+                                                thumb_spec.blur,
+                                                thumb_spec.offset_y,
+                                                thumb_shadow,
+                                            )
                                         })
-                                        .outline()
-                                        .small()
-                                        .clicked()
-                                    {
-                                        effects.push(MatrixSideEffect::OpenAddKey {
-                                            plugin: props.plugin_id.clone(),
-                                            pool: pool.to_string(),
-                                            title: title.to_string(),
+                                        .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+                                        .items_center()
+                                        .children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                if active {
+                                                    p.text_primary
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                src.label(),
+                                            )
+                                            .font_weight(weight(if active { 600 } else { 500 }));
                                         });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() && self.mcp_directory.source != src {
+                                        switch_source = Some(src);
                                     }
                                 }
                             });
+
+                            if let Some((pool, title)) =
+                                self.mcp_directory.source.optional_registry_key_pool()
+                            {
+                                let has_key = props.keypools.iter().any(|kp| {
+                                    kp.plugin == props.plugin_id
+                                        && kp.pool == pool
+                                        && !kp.keys.is_empty()
+                                });
+                                if ui
+                                    .button(if has_key {
+                                        "已配置目录密钥"
+                                    } else {
+                                        "配置目录搜索密钥"
+                                    })
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    effects.push(MatrixSideEffect::OpenAddKey {
+                                        plugin: props.plugin_id.clone(),
+                                        pool: pool.to_string(),
+                                        title: title.to_string(),
+                                    });
+                                }
+                            }
+                        });
 
                         if let Some(note) = sync_note {
                             label(ui, type_scale::CAPTION, p.text_tertiary, note);
@@ -521,8 +505,11 @@ impl MatrixWorkbenchState {
         }
         let card_w = calc_w(cols);
 
-        let filtered =
-            filter_mcp_listings(&self.mcp_directory.page.items, self.mcp_directory.category, "");
+        let filtered = filter_mcp_listings(
+            &self.mcp_directory.page.items,
+            self.mcp_directory.category,
+            "",
+        );
 
         scroll_column(ui)
             .px(24.0)

@@ -83,7 +83,7 @@ jobs:
 
   publishable:
     if: *pr-checks
-    # §8：五个「独立发版」的 1.0 契约 crate 必须能干净打包。
+    # §8：四个「独立发版」的 1.x 契约 crate 必须能干净打包。
     # 一旦它们顺手 path 依赖了宿主实现，cargo package 会在 crates.io 索引里找不到包而失败。
     name: Contract Crates Package
     runs-on: ubuntu-latest
@@ -93,8 +93,8 @@ jobs:
         with:
           toolchain: nightly
       - uses: Swatinem/rust-cache@v2
-      # zenpie-plugin 依赖 zenpie-abi：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
-      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin -p zenpie-plugin-test
+      # zenpie-plugin 依赖 zenpie-abi / zenpie-decl：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
+      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
 
   test:
     if: github.event_name == 'workflow_dispatch'

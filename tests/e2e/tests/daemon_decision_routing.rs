@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use zenpie_api::{AddPoolKeyRequest, NewKeyRequest, RequestTrace, federation_headers};
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::official::{install_official, plugins_repo};
 use zenpie_e2e::upstream::{Reply, Upstream};

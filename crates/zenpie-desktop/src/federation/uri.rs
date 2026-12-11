@@ -1,7 +1,7 @@
 //! `zenpie://connect` Docker / remote server pairing URI parser, endpoint derivation,
 //! network-zone inference, and secret masking helpers.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use thiserror::Error;
 use zenpie_api::NetworkZone;
@@ -301,64 +301,7 @@ pub fn infer_network_zone(url: &str) -> NetworkZone {
     let Ok(parsed) = parse_http_url(url) else {
         return NetworkZone::External;
     };
-    classify_host_zone(&parsed.host)
-}
-
-fn classify_host_zone(host: &str) -> NetworkZone {
-    let lower = host.trim().to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") {
-        return NetworkZone::Local;
-    }
-    if let Ok(ip) = lower.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => classify_ipv4_zone(v4),
-            IpAddr::V6(v6) => classify_ipv6_zone(v6),
-        };
-    }
-    if lower.ends_with(".local")
-        || lower.ends_with(".lan")
-        || lower.ends_with(".internal")
-        || lower.ends_with(".home.arpa")
-        || lower.ends_with(".ts.net")
-        || !lower.contains('.')
-    {
-        return NetworkZone::Intranet;
-    }
-    NetworkZone::External
-}
-
-fn classify_ipv4_zone(v4: Ipv4Addr) -> NetworkZone {
-    if v4.is_loopback() {
-        return NetworkZone::Local;
-    }
-    let oct = v4.octets();
-    let is_rfc1918 = oct[0] == 10
-        || (oct[0] == 172 && (16..=31).contains(&oct[1]))
-        || (oct[0] == 192 && oct[1] == 168);
-    // Tailscale / CGNAT `100.64.0.0/10` & link-local `169.254.0.0/16`
-    let is_cgnat_or_link =
-        (oct[0] == 100 && (64..=127).contains(&oct[1])) || (oct[0] == 169 && oct[1] == 254);
-    if is_rfc1918 || is_cgnat_or_link {
-        NetworkZone::Intranet
-    } else {
-        NetworkZone::External
-    }
-}
-
-fn classify_ipv6_zone(v6: Ipv6Addr) -> NetworkZone {
-    if v6.is_loopback() {
-        return NetworkZone::Local;
-    }
-    if let Some(mapped) = v6.to_ipv4_mapped() {
-        return classify_ipv4_zone(mapped);
-    }
-    let seg0 = v6.segments()[0];
-    // ULA `fc00::/7` or link-local `fe80::/10`
-    if (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80 {
-        NetworkZone::Intranet
-    } else {
-        NetworkZone::External
-    }
+    NetworkZone::classify_host(&parsed.host)
 }
 
 fn parse_zone_param(raw: &str) -> Option<NetworkZone> {
@@ -494,7 +437,7 @@ pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriErro
         inference_url_param.as_deref(),
     )?;
     let parsed_host = parse_http_url(&admin_url)?.host;
-    let zone = zone_param.unwrap_or_else(|| classify_host_zone(&parsed_host));
+    let zone = zone_param.unwrap_or_else(|| NetworkZone::classify_host(&parsed_host));
 
     // Classify `key=` cleanly: `zp_sk_...` without explicit `api_key=` is an AI invocation key;
     // otherwise `admin_key=` or `key=` is the management key (`X-Zenpie-Admin-Key`).
@@ -546,7 +489,7 @@ pub fn parse_connect_input(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriEr
     let cleaned = extract_address_candidate(trimmed);
     let (admin_url, inference_url) = derive_endpoints(&cleaned, None, None)?;
     let parsed_host = parse_http_url(&admin_url)?.host;
-    let zone = classify_host_zone(&parsed_host);
+    let zone = NetworkZone::classify_host(&parsed_host);
     let is_http = admin_url.starts_with("http://");
     Ok(ParsedRemoteConnect {
         id: sanitize_server_id(&parsed_host),

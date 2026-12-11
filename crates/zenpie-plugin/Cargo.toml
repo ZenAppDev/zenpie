@@ -11,9 +11,16 @@ repository.workspace = true
 # §8：独立发版，插件作者与社区直接依赖 crates.io 上的版本
 publish = true
 
+[features]
+default = []
+# 插件一致性测试套件（FakeHost + 7 项合规断言）；默认关闭以保持 wasm32 插件零额外体积
+testing = ["dep:serde", "dep:zenpie-decl"]
+
 [dependencies]
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 zenpie-abi.workspace = true
+zenpie-decl = { workspace = true, optional = true }
 
 [lints]
 workspace = true

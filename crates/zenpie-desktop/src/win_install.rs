@@ -17,9 +17,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenpie_x::dirs::Dirs;
+use zenpie_x::{strip_verbatim_prefix, suffixed, unique_stamp};
 
 pub use self::shortcuts::{
     InstallBackends, InstallInfo, KnownDirResolver, ShortcutReport, ShortcutSpec, ShortcutWriter,
@@ -44,7 +45,6 @@ pub const GUI_ARG: &str = "--gui";
 /// CLI flag passed to OS login autostart so the local gateway starts while keeping the main UI hidden/minimized.
 pub const MINIMIZED_ARG: &str = "--minimized";
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static STARTED_MINIMIZED: AtomicBool = AtomicBool::new(false);
 
 /// Record whether the current process was launched with `--minimized`.
@@ -140,17 +140,7 @@ pub fn canonical_exe(dirs: &Dirs) -> PathBuf {
 
 /// Strip Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`).
 pub fn strip_windows_verbatim(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(rest) = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-    {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
+    strip_verbatim_prefix(path)
 }
 
 /// Normalize a path for case-insensitive Windows directory comparisons.
@@ -377,19 +367,6 @@ pub fn files_identical_by_sha256(src: &Path, dst: &Path) -> io::Result<bool> {
 fn is_windows_lock_error(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::PermissionDenied
         || matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33))
-}
-
-fn unique_stamp() -> String {
-    let pid = std::process::id();
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let ms = zenpie_x::now_unix_ms();
-    format!("{pid}-{ms}-{seq}")
-}
-
-fn suffixed(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
 }
 
 fn replace_staged_binary(tmp_path: &Path, dst: &Path) -> io::Result<CopyOutcome> {

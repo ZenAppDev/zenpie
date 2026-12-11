@@ -17,6 +17,10 @@ pub use zenpie_abi::core as abi;
 #[cfg(target_arch = "wasm32")]
 pub mod guest;
 
+#[cfg(feature = "testing")]
+#[forbid(unsafe_code)]
+pub mod testing;
+
 /// SDK 标识，写进 `zenpie:abi` 段的 `sdk` 字段（仅诊断）。
 pub const SDK_ID: &str = concat!("zenpie-plugin/", env!("CARGO_PKG_VERSION"));
 

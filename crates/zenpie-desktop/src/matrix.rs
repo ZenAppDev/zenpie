@@ -16,11 +16,11 @@ pub mod skills_catalog;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::client::AdminClient;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_agent::LocalHost;
 use zenpie_api::RemoteSkillsResponse;
-use zenpie_client::AdminClient;
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
 /// 设置模块名。

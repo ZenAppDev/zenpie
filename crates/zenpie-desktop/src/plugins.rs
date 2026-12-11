@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::client::AdminClient;
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -23,7 +24,6 @@ use zenpie_api::{
     PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo, SourceInfo,
     SourceSyncInfo,
 };
-use zenpie_client::AdminClient;
 
 /// 四个核心组件（独占槽位：`router` / `protocol` / `mcp` / `skills`）。
 pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];

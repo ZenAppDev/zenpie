@@ -2,7 +2,6 @@
 //! secret-pool discovery & model formatting utilities.
 
 mod mcp_sheets;
-pub(in crate::ui) mod secret_modal;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;

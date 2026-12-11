@@ -15,12 +15,12 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
-use zenpie_client::AdminClient;
 use zenpie_desktop::agent_sync::{
     AgentKeyStore, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy,
     plan_agent_sync_with_store, plan_agent_sync_with_store_options,
     plan_agent_sync_with_store_policy,
 };
+use zenpie_desktop::client::AdminClient;
 use zenpie_desktop::federation::MemorySecrets;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 use zenpie_e2e::official::install_official;

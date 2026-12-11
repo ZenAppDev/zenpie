@@ -379,7 +379,11 @@ impl PasteImportState {
                                 },
                                 friendly_tool_label(agent),
                             )
-                            .font_weight(weight(if on { 600 } else { 500 }));
+                            .font_weight(weight(if on {
+                                600
+                            } else {
+                                500
+                            }));
                         });
                     pointer_on_hover(ui, &resp);
                     if resp.clicked() && !self.selected_agents.remove(agent) {
@@ -514,7 +518,12 @@ impl PasteImportState {
 
         if is_mcp && self.scrubbed_notice {
             ui.row().children(|ui| {
-                status_pill(ui, p, Status::Ok, "已自动将明文中的密钥剥离至下方加密输入框");
+                status_pill(
+                    ui,
+                    p,
+                    Status::Ok,
+                    "已自动将明文中的密钥剥离至下方加密输入框",
+                );
             });
         }
 
@@ -535,7 +544,9 @@ impl PasteImportState {
                         None,
                     );
                     let line = match dup {
-                        Some(ex) => format!("· {} ({}) — 已添加（{}）", item.label, item.url, ex.id),
+                        Some(ex) => {
+                            format!("· {} ({}) — 已添加（{}）", item.label, item.url, ex.id)
+                        }
                         None => format!("· {} ({})", item.label, item.url),
                     };
                     ui.row()
@@ -574,9 +585,7 @@ impl PasteImportState {
             }
         }
 
-        if !is_mcp
-            && let Some((repo, skill)) = &self.parsed_skill_repo
-        {
+        if !is_mcp && let Some((repo, skill)) = &self.parsed_skill_repo {
             let desc = match skill {
                 Some(sk) => format!("识别到 GitHub 技能仓库：{repo}（指定技能：{sk}）"),
                 None => format!("识别到 GitHub 技能仓库：{repo}（将拉取提交并执行静态安全检查）"),
@@ -682,9 +691,7 @@ impl MatrixWorkbenchState {
                         1 => {
                             if let SheetStep::SkillCandidates(repo) = &sheet.step {
                                 let repo_arc = repo.clone();
-                                if let Some(req) =
-                                    sheet.render_skill_candidates(ui, p, &repo_arc)
-                                {
+                                if let Some(req) = sheet.render_skill_candidates(ui, p, &repo_arc) {
                                     pending_hub_req = Some(req);
                                 }
                             }

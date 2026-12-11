@@ -13,6 +13,7 @@
 
 pub mod agent_sync;
 pub mod autostart;
+pub mod client;
 pub mod daemonctl;
 pub mod federation;
 mod hub;

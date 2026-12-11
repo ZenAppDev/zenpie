@@ -180,10 +180,7 @@ pub fn dot(ui: &mut Ui<'_>, p: &Palette, s: Status) {
                 });
         }
         Status::Idle => {
-            ui.row()
-                .size(7.0, 7.0)
-                .rounded_full()
-                .border(1.0, c(fg));
+            ui.row().size(7.0, 7.0).rounded_full().border(1.0, c(fg));
         }
     }
 }
@@ -238,10 +235,7 @@ pub fn status_pill(ui: &mut Ui<'_>, p: &Palette, status: Status, text: impl Disp
                     ui.icon(IconName::Error).size(11.0).text_color(c(fg));
                 }
                 Status::Idle => {
-                    ui.row()
-                        .size(7.0, 7.0)
-                        .rounded_full()
-                        .border(1.0, c(fg));
+                    ui.row().size(7.0, 7.0).rounded_full().border(1.0, c(fg));
                 }
             }
             ui.text(text)

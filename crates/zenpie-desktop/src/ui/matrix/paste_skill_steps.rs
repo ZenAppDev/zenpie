@@ -27,8 +27,7 @@ impl PasteImportState {
         let mut go_back = false;
 
         ui.column().w_fill().gap(8.0).children(|ui| {
-            label(ui, type_scale::BODY, p.text_primary, repo.repository())
-                .font_weight(weight(600));
+            label(ui, type_scale::BODY, p.text_primary, repo.repository()).font_weight(weight(600));
             ui.row().children(|ui| {
                 mono_chip(ui, p, format!("锁定提交 {short_sha}"));
             });

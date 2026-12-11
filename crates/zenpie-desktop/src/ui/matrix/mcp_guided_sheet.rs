@@ -73,7 +73,12 @@ impl McpDirectoryState {
 
                 ui.column().fill().gap(12.0).children(|ui| {
                     bounded_scroll_box(ui, 520.0).gap(12.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, &preview.listing.description);
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            &preview.listing.description,
+                        );
 
                         if preview.endpoints.len() > 1 {
                             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
@@ -94,7 +99,12 @@ impl McpDirectoryState {
 
                         if let Some(ep) = preview.endpoints.get(guided.endpoint_idx) {
                             tonal_section(ui, p).p(10.0).gap(4.0).children(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_tertiary, "即将授权连接的远程地址");
+                                label(
+                                    ui,
+                                    type_scale::CAPTION,
+                                    p.text_tertiary,
+                                    "即将授权连接的远程地址",
+                                );
                                 mono_text(ui, p.text_primary, &ep.url).truncate();
                             });
 
@@ -119,7 +129,11 @@ impl McpDirectoryState {
                                                 format!(
                                                     "{}（{}）",
                                                     field.name,
-                                                    if field.required { "必填" } else { "选填" }
+                                                    if field.required {
+                                                        "必填"
+                                                    } else {
+                                                        "选填"
+                                                    }
                                                 ),
                                             )
                                             .font_weight(weight(600));
@@ -141,18 +155,15 @@ impl McpDirectoryState {
                                             &field.description,
                                         );
                                     }
-                                    let val = guided
-                                        .secret_values
-                                        .entry(field.name.clone())
-                                        .or_default();
-                                    ui.text_input(val)
-                                        .password()
-                                        .revealable()
-                                        .placeholder(if field.required {
+                                    let val =
+                                        guided.secret_values.entry(field.name.clone()).or_default();
+                                    ui.text_input(val).password().revealable().placeholder(
+                                        if field.required {
                                             "必填密钥（自动加密存储）"
                                         } else {
                                             "选填密钥（留空则免密钥连接）"
-                                        });
+                                        },
+                                    );
                                 });
                             }
                         }
@@ -227,23 +238,23 @@ impl McpDirectoryState {
 
                     ui.spacer();
                     hairline_h(ui, p);
-                    ui.row()
-                        .w_fill()
-                        .justify_end()
-                        .gap(8.0)
-                        .children(|ui| {
-                            if ui.button("取消").ghost().clicked() {
-                                close_now = true;
-                            }
-                            if ui
-                                .button(if busy { "正在连接验证…" } else { "确认并添加" })
-                                .primary()
-                                .disabled(busy || !has_ep)
-                                .clicked()
-                            {
-                                submit_now = true;
-                            }
-                        });
+                    ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                        if ui.button("取消").ghost().clicked() {
+                            close_now = true;
+                        }
+                        if ui
+                            .button(if busy {
+                                "正在连接验证…"
+                            } else {
+                                "确认并添加"
+                            })
+                            .primary()
+                            .disabled(busy || !has_ep)
+                            .clicked()
+                        {
+                            submit_now = true;
+                        }
+                    });
                 });
             });
 
@@ -254,7 +265,9 @@ impl McpDirectoryState {
             guided.endpoint_idx = idx;
             guided.secret_values.clear();
             for field in &ep.headers {
-                guided.secret_values.insert(field.name.clone(), String::new());
+                guided
+                    .secret_values
+                    .insert(field.name.clone(), String::new());
             }
         }
 

@@ -1301,11 +1301,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
- "futures-io",
  "futures-macro",
- "futures-sink",
  "futures-task",
- "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -2724,7 +2721,6 @@ dependencies = [
  "base64",
  "bytes",
  "futures-core",
- "futures-util",
  "h2",
  "http",
  "http-body",
@@ -2742,14 +2738,12 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
- "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
  "web-sys",
 ]
 
@@ -3896,19 +3890,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-streams"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
-dependencies = [
- "futures-util",
- "js-sys",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "wasmi"
 version = "2.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4720,15 +4701,16 @@ name = "zenpie-agent"
 version = "0.0.2"
 dependencies = [
  "futures-util",
+ "jsonc-parser",
  "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml_edit",
  "zenpie-core",
  "zenpie-decl",
- "zenpie-edit",
  "zenpie-host",
  "zenpie-x",
 ]
@@ -4740,18 +4722,6 @@ dependencies = [
  "serde",
  "serde_json",
  "zenpie-decl",
-]
-
-[[package]]
-name = "zenpie-client"
-version = "0.0.2"
-dependencies = [
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "zenpie-api",
- "zenpie-x",
 ]
 
 [[package]]
@@ -4793,6 +4763,7 @@ dependencies = [
  "cpui",
  "cpui-icons",
  "keyring",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
@@ -4801,7 +4772,6 @@ dependencies = [
  "tracing",
  "zenpie-agent",
  "zenpie-api",
- "zenpie-client",
  "zenpie-decl",
  "zenpie-x",
 ]
@@ -4812,7 +4782,6 @@ version = "0.0.2"
 dependencies = [
  "axum",
  "bytes",
- "dunce",
  "flate2",
  "futures-util",
  "reqwest",
@@ -4827,25 +4796,13 @@ dependencies = [
  "toml_edit",
  "zenpie-agent",
  "zenpie-api",
- "zenpie-client",
  "zenpie-core",
  "zenpie-decl",
  "zenpie-desktop",
  "zenpie-host",
- "zenpie-plugin-test",
+ "zenpie-plugin",
  "zenpie-x",
  "zip",
-]
-
-[[package]]
-name = "zenpie-edit"
-version = "0.0.2"
-dependencies = [
- "graviola",
- "jsonc-parser",
- "serde_json",
- "thiserror 2.0.21",
- "toml_edit",
 ]
 
 [[package]]
@@ -4887,7 +4844,6 @@ dependencies = [
  "tokio",
  "toml_edit",
  "tracing",
- "url",
  "wasmi",
  "wasmparser 0.228.0",
  "wat",
@@ -4900,19 +4856,10 @@ dependencies = [
 name = "zenpie-plugin"
 version = "1.1.0"
 dependencies = [
- "serde_json",
- "zenpie-abi",
-]
-
-[[package]]
-name = "zenpie-plugin-test"
-version = "1.1.0"
-dependencies = [
  "serde",
  "serde_json",
  "zenpie-abi",
  "zenpie-decl",
- "zenpie-plugin",
 ]
 
 [[package]]
@@ -4934,10 +4881,8 @@ name = "zenpie-x"
 version = "0.0.2"
 dependencies = [
  "base64",
- "bytes",
  "dunce",
  "flate2",
- "futures-util",
  "graviola",
  "reqwest",
  "rustls",

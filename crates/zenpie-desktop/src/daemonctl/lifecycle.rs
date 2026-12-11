@@ -4,12 +4,11 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
+use crate::client::AdminClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zenpie_client::AdminClient;
 use zenpie_x::ipc::Endpoint;
 
 use super::{ADMIN_KEY_FILE, DaemonError, io};
@@ -216,43 +215,7 @@ pub(super) async fn try_http_admin_shutdown(runtime_dir: &Path, admin_addr: Opti
 ///
 /// Refuses `pid == 0` and `pid == std::process::id()` so the desktop process can never kill itself.
 pub(super) fn force_terminate_daemon_pid(pid: u32) -> bool {
-    if pid == 0 || pid == std::process::id() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        let mut cmd = std::process::Command::new("taskkill");
-        zenpie_x::process::configure_no_window(&mut cmd);
-        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd.status().is_ok_and(|s| s.success())
-    }
-    #[cfg(not(windows))]
-    {
-        let pid_str = pid.to_string();
-        let term_ok = std::process::Command::new("kill")
-            .args(["-TERM", &pid_str])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if term_ok {
-            std::thread::sleep(Duration::from_millis(300));
-            if !zenpie_x::ota::replace::is_pid_alive(pid) {
-                return true;
-            }
-        }
-        std::process::Command::new("kill")
-            .args(["-KILL", &pid_str])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
+    zenpie_x::process::force_terminate_pid(pid)
 }
 
 async fn is_daemon_pid_still_alive(pid: Option<u32>) -> bool {

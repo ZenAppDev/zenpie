@@ -461,11 +461,13 @@ impl ShellView {
                                     IconName::Search
                                 })
                                 .size(15.0)
-                                .text_color(c(if is_pairing_query {
-                                    p.info
-                                } else {
-                                    p.text_secondary
-                                }));
+                                .text_color(c(
+                                    if is_pairing_query {
+                                        p.info
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                ));
 
                                 let input_resp = ui
                                     .text_input(&mut self.palette_query)

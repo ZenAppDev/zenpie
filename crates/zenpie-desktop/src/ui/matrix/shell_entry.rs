@@ -5,9 +5,7 @@ use std::collections::BTreeSet;
 use cpui::Ui;
 use cpui_icons::IconName;
 
-use super::skill_meta::{
-    friendly_tool_label, send_save_search_sources, short_tool_column_label,
-};
+use super::skill_meta::{friendly_tool_label, send_save_search_sources, short_tool_column_label};
 use super::{AgentColumnSpec, MatrixSideEffect, WorkbenchProps};
 use crate::agent_sync::AgentOwnershipMode;
 use crate::matrix::{Capability, MatrixRow, canonical_agent_id};
@@ -235,11 +233,11 @@ impl ShellView {
             .collect();
         let agent_columns =
             build_agent_columns(cap, &live.agents, &live.agent_rows, &effective_rows);
-        let current_entry_id = live.selected.get(&plugin_id).cloned().or_else(|| {
-            effective_rows
-                .first()
-                .map(|r| r.assignment.id.clone())
-        });
+        let current_entry_id = live
+            .selected
+            .get(&plugin_id)
+            .cloned()
+            .or_else(|| effective_rows.first().map(|r| r.assignment.id.clone()));
         let tx = live.tx.clone();
 
         let props = WorkbenchProps {

@@ -4,14 +4,12 @@
 use std::sync::RwLock;
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use cpui::{
-    Appearance, Color, FontKind, FontSet, FontSpec, FontStack, TextScale, Theme, Ui,
-};
+use cpui::{Appearance, Color, FontKind, FontSet, FontSpec, FontStack, TextScale, Theme, Ui};
 use cpui_icons::IconName;
 
 use super::components::{
-    c, c_alpha, gradient_from_spec, label, mono_text, padded_page, pointer_on_hover,
-    scroll_column, segmented_control, state_layer_hover, tonal_section, weight,
+    c, c_alpha, gradient_from_spec, label, mono_text, padded_page, pointer_on_hover, scroll_column,
+    segmented_control, state_layer_hover, tonal_section, weight,
 };
 use super::{ShellView, font_store};
 use crate::tokens::{

@@ -828,7 +828,12 @@ fn render_global_rules_section(
             .gap(12.0)
             .children(|ui| {
                 ui.column().w_fill().gap(2.0).children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "全局规则 (AGENTS.md)");
+                    label(
+                        ui,
+                        type_scale::GROUP,
+                        p.text_primary,
+                        "全局规则 (AGENTS.md)",
+                    );
                     label(ui, type_scale::SUB, p.text_secondary, &status_summary);
                 });
                 ui.row().items_center().gap(8.0).children(|ui| {

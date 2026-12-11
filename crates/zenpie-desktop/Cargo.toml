@@ -11,7 +11,7 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
-# §8 分层约束：zenpie-desktop UI 库只能经由管理 API 契约（zenpie-api / zenpie-client）
+# §8 分层约束：zenpie-desktop UI 库只能经由管理 API 契约（zenpie-api / 内置 client 模块）
 # 与网关通信，不得依赖 zenpie-core / zenpie-gateway / zenpie-plugin / zenpie-host。
 # 这条红线由 tests/deps 的 layering 规则强制。
 
@@ -19,9 +19,9 @@ path = "src/lib.rs"
 # D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑）
 zenpie-agent = { workspace = true }
 zenpie-api = { workspace = true }
-zenpie-client = { workspace = true }
 zenpie-decl = { workspace = true }
 zenpie-x = { workspace = true }
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -30,6 +30,7 @@ tracing.workspace = true
 # 纯 Rust 零 C 即时模式 UI 与内置图标集
 cpui = { workspace = true }
 cpui-icons = { workspace = true }
+
 # 各节点 Admin Key 存系统安全存储（ADR-0005）：macOS Keychain / Windows Credential Manager /
 # Linux 经纯 Rust zbus 访问 Secret Service（crypto-rust，零 C），不可用时回退 0600 文件
 keyring.workspace = true

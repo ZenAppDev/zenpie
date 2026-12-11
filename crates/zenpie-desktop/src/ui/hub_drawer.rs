@@ -258,9 +258,7 @@ impl MatrixModalSheets {
                 )
             } else {
                 let k_idx = default_add_search_kind_index(&existing, preset_kind);
-                let kind = SEARCH_KIND_SPECS
-                    .get(k_idx)
-                    .map_or("tavily", |s| s.kind);
+                let kind = SEARCH_KIND_SPECS.get(k_idx).map_or("tavily", |s| s.kind);
                 let id = next_unique_search_source_id(&existing, kind);
                 let url = default_search_base_url(kind).to_string();
                 let pool = default_search_pool_for(kind, &id);
@@ -376,7 +374,12 @@ impl MatrixModalSheets {
                                 label(ui, type_scale::SUB, p.error, err);
                             });
                     }
-                    label(ui, type_scale::SUB, p.text_secondary, "密钥备注名称（选填）");
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "密钥备注名称（选填）",
+                    );
                     ui.text_input(&mut state.label_val)
                         .placeholder("例如：主账号 / 团队共享");
 
@@ -384,7 +387,11 @@ impl MatrixModalSheets {
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
-                        if is_edit { "新密钥（选填）" } else { "密钥内容" },
+                        if is_edit {
+                            "新密钥（选填）"
+                        } else {
+                            "密钥内容"
+                        },
                     );
                     let submitted = ui
                         .text_input(&mut state.secret_val)
@@ -406,7 +413,11 @@ impl MatrixModalSheets {
                                 cancel = true;
                             }
                             if ui
-                                .button(if state.busy { "保存中…" } else { "保存密钥" })
+                                .button(if state.busy {
+                                    "保存中…"
+                                } else {
+                                    "保存密钥"
+                                })
                                 .primary()
                                 .disabled(state.busy)
                                 .clicked()
@@ -656,7 +667,11 @@ impl MatrixModalSheets {
                                     cancel = true;
                                 }
                                 if ui
-                                    .button(if state.busy { "保存中…" } else { "保存更改" })
+                                    .button(if state.busy {
+                                        "保存中…"
+                                    } else {
+                                        "保存更改"
+                                    })
                                     .primary()
                                     .disabled(state.busy)
                                     .clicked()
@@ -792,7 +807,8 @@ impl MatrixModalSheets {
             .copied()
             .unwrap_or(SEARCH_KIND_SPECS[0]);
         let selectable = selectable_search_kinds(&state.existing, state.edit_index);
-        let added_cloud_names = already_added_single_instance_names(&state.existing, state.edit_index);
+        let added_cloud_names =
+            already_added_single_instance_names(&state.existing, state.edit_index);
         let title = if is_edit {
             "编辑搜索引擎".to_string()
         } else {
@@ -820,63 +836,56 @@ impl MatrixModalSheets {
                     }
 
                     label(ui, type_scale::SUB, p.text_secondary, "搜索引擎类型");
-                    ui.row()
-                        .w_fill()
-                        .flex_wrap()
-                        .gap(6.0)
-                        .children(|ui| {
-                            for &spec_idx in &selectable {
-                                let spec = SEARCH_KIND_SPECS[spec_idx];
-                                let active = spec.kind == active_spec.kind;
-                                let disabled = !is_edit
-                                    && spec.kind != "searxng"
-                                    && is_search_kind_added(&state.existing, spec.kind, None);
-                                let hover = state_layer_hover(p, active);
-                                let (_, resp) = ui
-                                    .row()
-                                    .h(28.0)
-                                    .px(11.0)
-                                    .rounded(size::COMPACT_TRACK_RADIUS)
-                                    .bg(c(if active {
-                                        p.primary_container
-                                    } else {
-                                        p.surface_container_high
-                                    }))
-                                    .when(!disabled, |r| r.hover(|s| s.bg(hover)))
-                                    .when(disabled, |r| r.opacity(0.45))
-                                    .items_center()
-                                    .children_with_response(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            if active {
-                                                p.on_primary_container
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            spec.display_name,
-                                        )
-                                        .font_weight(weight(if active { 600 } else { 500 }));
-                                    });
-                                if !disabled {
-                                    pointer_on_hover(ui, &resp);
-                                }
-                                if !disabled && resp.clicked() && !active {
-                                    state.kind_idx = spec_idx;
-                                    if !is_edit {
-                                        let next_id = next_unique_search_source_id(
-                                            &state.existing,
-                                            spec.kind,
-                                        );
-                                        state.id_val = next_id.clone();
-                                        state.base_url_val =
-                                            default_search_base_url(spec.kind).to_string();
-                                        state.pool_val =
-                                            default_search_pool_for(spec.kind, &next_id);
-                                    }
+                    ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                        for &spec_idx in &selectable {
+                            let spec = SEARCH_KIND_SPECS[spec_idx];
+                            let active = spec.kind == active_spec.kind;
+                            let disabled = !is_edit
+                                && spec.kind != "searxng"
+                                && is_search_kind_added(&state.existing, spec.kind, None);
+                            let hover = state_layer_hover(p, active);
+                            let (_, resp) = ui
+                                .row()
+                                .h(28.0)
+                                .px(11.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .bg(c(if active {
+                                    p.primary_container
+                                } else {
+                                    p.surface_container_high
+                                }))
+                                .when(!disabled, |r| r.hover(|s| s.bg(hover)))
+                                .when(disabled, |r| r.opacity(0.45))
+                                .items_center()
+                                .children_with_response(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        if active {
+                                            p.on_primary_container
+                                        } else {
+                                            p.text_primary
+                                        },
+                                        spec.display_name,
+                                    )
+                                    .font_weight(weight(if active { 600 } else { 500 }));
+                                });
+                            if !disabled {
+                                pointer_on_hover(ui, &resp);
+                            }
+                            if !disabled && resp.clicked() && !active {
+                                state.kind_idx = spec_idx;
+                                if !is_edit {
+                                    let next_id =
+                                        next_unique_search_source_id(&state.existing, spec.kind);
+                                    state.id_val = next_id.clone();
+                                    state.base_url_val =
+                                        default_search_base_url(spec.kind).to_string();
+                                    state.pool_val = default_search_pool_for(spec.kind, &next_id);
                                 }
                             }
-                        });
+                        }
+                    });
 
                     if !is_edit && !added_cloud_names.is_empty() {
                         tonal_section(ui, p).p(10.0).children(|ui| {
@@ -954,7 +963,11 @@ impl MatrixModalSheets {
                                 cancel = true;
                             }
                             if ui
-                                .button(if state.busy { "保存中…" } else { "保存搜索源" })
+                                .button(if state.busy {
+                                    "保存中…"
+                                } else {
+                                    "保存搜索源"
+                                })
                                 .primary()
                                 .disabled(state.busy)
                                 .clicked()
@@ -986,8 +999,8 @@ impl MatrixModalSheets {
                     return None;
                 }
             };
-            let initial_key_opt = (!is_edit && active_spec.kind != "searxng")
-                .then_some(state.api_key_val.as_str());
+            let initial_key_opt =
+                (!is_edit && active_spec.kind != "searxng").then_some(state.api_key_val.as_str());
             let (final_draft, initial_api_key) =
                 prepare_search_source_with_initial_key(built, is_edit, initial_key_opt);
 

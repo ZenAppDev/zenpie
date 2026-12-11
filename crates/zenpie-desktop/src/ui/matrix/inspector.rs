@@ -251,7 +251,11 @@ impl MatrixWorkbenchState {
                                 } else {
                                     Status::Idle
                                 },
-                                if group_enabled { "已启用" } else { "已停用" },
+                                if group_enabled {
+                                    "已启用"
+                                } else {
+                                    "已停用"
+                                },
                             );
                         });
                         ui.row().children(|ui| {
@@ -413,8 +417,7 @@ impl MatrixWorkbenchState {
                 });
 
             if let Some(md_body) = read_local_skill_markdown(&meta.display_path, &skill_id) {
-                let start =
-                    md_body.floor_char_boundary(self.skill_md_page * SKILL_MD_PAGE_BYTES);
+                let start = md_body.floor_char_boundary(self.skill_md_page * SKILL_MD_PAGE_BYTES);
                 let end = md_body.floor_char_boundary(
                     ((self.skill_md_page + 1) * SKILL_MD_PAGE_BYTES).min(md_body.len()),
                 );
@@ -526,12 +529,9 @@ fn render_inspector_targets_card(
             .gap(10.0)
             .children(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "分配给哪些 AI 工具");
-                if let Some(idx) = segmented_control(
-                    ui,
-                    p,
-                    &["全部工具", "指定工具"],
-                    usize::from(is_specific),
-                ) {
+                if let Some(idx) =
+                    segmented_control(ui, p, &["全部工具", "指定工具"], usize::from(is_specific))
+                {
                     let batch: Vec<MatrixRow> = target_rows
                         .iter()
                         .cloned()
@@ -587,7 +587,11 @@ fn render_inspector_targets_card(
                                 },
                                 friendly_tool_label(&col.id),
                             )
-                            .font_weight(weight(if is_on { 600 } else { 500 }));
+                            .font_weight(weight(if is_on {
+                                600
+                            } else {
+                                500
+                            }));
                         });
                     pointer_on_hover(ui, &resp);
                     if resp.clicked() {
@@ -595,11 +599,8 @@ fn render_inspector_targets_card(
                             .iter()
                             .cloned()
                             .map(|mut r| {
-                                r.assignment = toggle_agent_on_assignment(
-                                    &r.assignment,
-                                    &col.id,
-                                    &all_cols,
-                                );
+                                r.assignment =
+                                    toggle_agent_on_assignment(&r.assignment, &col.id, &all_cols);
                                 r
                             })
                             .collect();
@@ -646,12 +647,9 @@ fn render_inspector_load_mode_card(
             .gap(10.0)
             .children(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "加载方式");
-                if let Some(idx) = segmented_control(
-                    ui,
-                    p,
-                    &["常驻加载", "按需加载"],
-                    usize::from(is_dynamic),
-                ) {
+                if let Some(idx) =
+                    segmented_control(ui, p, &["常驻加载", "按需加载"], usize::from(is_dynamic))
+                {
                     let mode = if idx == 1 {
                         LoadMode::Dynamic
                     } else {

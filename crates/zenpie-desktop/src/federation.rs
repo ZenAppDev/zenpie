@@ -20,13 +20,13 @@ pub use uri::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
-use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
-use zenpie_client::{
+use crate::client::{
     AdminClient, ClientError, DiscoveredPeerHint, InstanceConfig, InstanceManager,
     InstanceSnapshot, NodeAccessMode, NodeTrace,
 };
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
 
 /// 桌面端远程服务器工作区错误。
 #[derive(Debug, Error)]

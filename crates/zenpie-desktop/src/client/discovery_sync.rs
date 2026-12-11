@@ -12,7 +12,7 @@ use zenpie_api::{
     SyncStatus, UpdatePeerRequest, UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
 };
 
-use crate::{AdminClient, ClientError, encode_query};
+use super::{AdminClient, ClientError, encode_query};
 
 impl AdminClient {
     /// 查询当前独占路由插件的动态决策窗口、熔断器与会话亲和统计。

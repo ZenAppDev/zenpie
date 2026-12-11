@@ -240,12 +240,6 @@ impl ShellView {
             st.inspector = None;
             st.inspector_instance_id = None;
         });
-        let _ = crate::ui::key_sheet::secret_modal::build_hub_request_anchor(Default::default());
-        let _ =
-            crate::ui::key_sheet::secret_modal::build_session_command_anchor(Default::default());
-        let _ = crate::ui::key_sheet::secret_modal::describe_hub_response(
-            &crate::hub::Response::Added(String::new()),
-        );
     }
 
     /// 双轴「插件管理」主页面：主分段切换 + 独立搜索 + 7 分类胶囊栏 + 已安装列表 / 插件市场卡片网格 + 520px 抽屉。

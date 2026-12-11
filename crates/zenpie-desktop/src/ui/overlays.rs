@@ -143,10 +143,7 @@ impl ShellView {
                                         })
                                         .when(preview_grad.is_none(), |r| r.bg(c(shell_rgb)))
                                         .children(|ui| {
-                                            ui.row()
-                                                .size(9.0, 5.0)
-                                                .rounded_full()
-                                                .bg(c(pill_rgb));
+                                            ui.row().size(9.0, 5.0).rounded_full().bg(c(pill_rgb));
                                             ui.row()
                                                 .w_fill()
                                                 .h_fill()
@@ -163,11 +160,7 @@ impl ShellView {
                                             ui.text(preset.label())
                                                 .w_fill()
                                                 .text_size(10.5)
-                                                .font_weight(weight(if active {
-                                                    600
-                                                } else {
-                                                    500
-                                                }))
+                                                .font_weight(weight(if active { 600 } else { 500 }))
                                                 .line_height(13.5)
                                                 .text_color(c(if active {
                                                     p.on_primary_container

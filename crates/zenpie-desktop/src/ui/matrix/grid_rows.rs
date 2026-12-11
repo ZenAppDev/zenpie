@@ -75,9 +75,7 @@ impl MatrixWorkbenchState {
                             .bg(c(p.surface_container_high))
                             .center()
                             .children(|ui| {
-                                ui.icon(dr.icon)
-                                    .size(16.0)
-                                    .text_color(c(p.text_secondary));
+                                ui.icon(dr.icon).size(16.0).text_color(c(p.text_secondary));
                             });
                         ui.column().w_fill().gap(2.0).children(|ui| {
                             ui.row().w_fill().items_center().gap(8.0).children(|ui| {
@@ -105,8 +103,7 @@ impl MatrixWorkbenchState {
                     ui.row().items_center().children(|ui| {
                         for col in columns {
                             let cell_key = (dr.row_id.clone(), col.id.clone());
-                            let col_hovered =
-                                self.hovered_col.as_deref() == Some(col.id.as_str());
+                            let col_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
                             let checked = dr
                                 .underlying_rows
                                 .iter()

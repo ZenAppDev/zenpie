@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use graviola::hashing::{Hash, Sha256};
 use thiserror::Error;
 
 const BEGIN: &str = "<!-- zenpie:begin";
@@ -25,14 +24,7 @@ fn valid_owner(owner: &str) -> bool {
 }
 
 fn digest(body: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let hash = Sha256::hash(body.as_bytes());
-    let mut out = String::with_capacity(64);
-    for &b in hash.as_ref() {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    zenpie_x::crypto::sha256_hex(body.as_bytes())
 }
 
 fn locate(doc: &str, owner: &str) -> Result<Option<Range<usize>>, BlockError> {

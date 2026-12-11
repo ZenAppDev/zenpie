@@ -79,31 +79,27 @@ pub fn suffixed(path: &Path, suffix: &str) -> PathBuf {
 /// Windows 上优先委托 [`dunce::simplified`] 保留超长/保留设备名等必须使用原样前缀的合法路径；
 /// 非 Windows 上按词法剥离，便于跨平台同步路径测试与规范化。
 pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(raw) = path.to_str()
-            && let Some(rest) = raw.strip_prefix("//?/")
+    if let Some(raw) = path.to_str() {
+        if let Some(rest) = raw
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| raw.strip_prefix(r"\\?\unc\"))
         {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix("//?/") {
             return PathBuf::from(rest);
         }
+        #[cfg(not(windows))]
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    #[cfg(windows)]
+    {
         dunce::simplified(path).to_path_buf()
     }
     #[cfg(not(windows))]
     {
-        if let Some(raw) = path.to_str() {
-            if let Some(rest) = raw
-                .strip_prefix(r"\\?\UNC\")
-                .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-            {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-            if let Some(rest) = raw
-                .strip_prefix(r"\\?\")
-                .or_else(|| raw.strip_prefix("//?/"))
-            {
-                return PathBuf::from(rest);
-            }
-        }
         path.to_path_buf()
     }
 }

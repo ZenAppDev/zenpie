@@ -2,7 +2,7 @@
 //! orbital flow instrument with top-left telemetry HUD, top-right status/hover badge,
 //! bottom-left progressive-fade live mini-ticker, and zero-idle-CPU on-demand animation.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use cpui::{Align, Sizing, Ui};
 
@@ -16,10 +16,7 @@ use crate::ui::components::{c, pointer_on_hover, weight};
 use crate::ui::state::LiveMatrix;
 
 fn current_unix_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
-        |_| zenpie_x::now_unix_secs().saturating_mul(1_000),
-        |d| d.as_millis() as u64,
-    )
+    zenpie_x::now_unix_ms()
 }
 
 /// Stateful CPUI view driving [`FlowEngine`] and rendering onto `Ui::canvas`.

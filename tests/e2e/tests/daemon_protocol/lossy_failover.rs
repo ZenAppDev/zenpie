@@ -3,7 +3,6 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use serde_json::json;
 use zenpie_api::{ProtocolConfig, ProtocolLossyMode, protocol_headers};
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
@@ -343,7 +342,7 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
         )
         .await
         .expect("set trap_response_stream");
-    let r_trap_stream = send_protocol_request(
+    let mut r_trap_stream = send_protocol_request(
         &d.inference_url(),
         &key,
         "openai_responses",
@@ -353,10 +352,9 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
     )
     .await;
     assert_eq!(r_trap_stream.status(), 200);
-    let mut stream = r_trap_stream.bytes_stream();
     let mut got_partial = false;
     let mut got_err = false;
-    while let Some(item) = stream.next().await {
+    while let Some(item) = r_trap_stream.chunk().await.transpose() {
         match item {
             Ok(b) => {
                 if String::from_utf8_lossy(&b).contains("partial") {

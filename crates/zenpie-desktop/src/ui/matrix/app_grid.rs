@@ -397,11 +397,7 @@ impl MatrixWorkbenchState {
                                     }))
                                     .border(
                                         1.0,
-                                        c(if active {
-                                            p.border_strong
-                                        } else {
-                                            p.hairline
-                                        }),
+                                        c(if active { p.border_strong } else { p.hairline }),
                                     )
                                     .when(active, |r| {
                                         r.shadow(thumb_spec.blur, thumb_spec.offset_y, thumb_shadow)
@@ -456,7 +452,8 @@ impl MatrixWorkbenchState {
                                     let batch: Vec<MatrixRow> = filtered_rows
                                         .iter()
                                         .filter(|dr| {
-                                            !use_checked || props.skills_checked.contains(&dr.row_id)
+                                            !use_checked
+                                                || props.skills_checked.contains(&dr.row_id)
                                         })
                                         .flat_map(|dr| dr.underlying_rows.iter().cloned())
                                         .filter(|r| r.assignment.load_mode != LoadMode::Static)
@@ -474,7 +471,8 @@ impl MatrixWorkbenchState {
                                     let batch: Vec<MatrixRow> = filtered_rows
                                         .iter()
                                         .filter(|dr| {
-                                            !use_checked || props.skills_checked.contains(&dr.row_id)
+                                            !use_checked
+                                                || props.skills_checked.contains(&dr.row_id)
                                         })
                                         .flat_map(|dr| dr.underlying_rows.iter().cloned())
                                         .filter(|r| r.assignment.load_mode != LoadMode::Dynamic)
@@ -628,8 +626,7 @@ impl MatrixWorkbenchState {
                 } else {
                     ui.row().items_center().children(|ui| {
                         for col in &props.agent_columns {
-                            let is_hovered =
-                                self.hovered_col.as_deref() == Some(col.id.as_str());
+                            let is_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
                             let is_popover_open =
                                 self.bulk_popover_col.as_deref() == Some(col.id.as_str());
                             let enabled_in_col = filtered_rows

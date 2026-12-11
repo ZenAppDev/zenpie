@@ -55,9 +55,8 @@ pub use state::{
     pipeline_status_to_config, unified_diff_lines,
 };
 pub use theme_sync::{
-    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set,
-    cached_font_file_count, cpui_appearance, palette_to_cpui_theme, register_backdrop_hook,
-    theme_pair_for,
+    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cached_font_file_count,
+    cpui_appearance, palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
 };
 
 const BRAND_ICON_LIGHT_PNG: &[u8] =
