@@ -594,12 +594,10 @@ impl DesktopModel {
             .map_or(0, |kp| kp.keys.len())
     }
 
-    /// 打开 468px 联网搜索引擎配置抽屉（自动关闭同侧其他抽屉避免叠加）。
+    /// 打开 468px 联网搜索引擎配置抽屉（经全局单抽屉互斥底座自动关闭其他右侧抽屉）。
     pub fn open_search_drawer(&mut self) {
+        self.close_all_right_drawers();
         self.search_drawer_open = true;
-        self.capabilities_drawer_open = false;
-        self.intake_drawer = None;
-        self.pending_danger_confirm = None;
     }
 
     /// 关闭联网搜索引擎配置抽屉。
@@ -607,13 +605,10 @@ impl DesktopModel {
         self.search_drawer_open = false;
     }
 
-    /// 打开 468px 智能入库 / 官方目录抽屉（自动关闭同侧其他抽屉）。
+    /// 打开 468px 智能入库 / 官方目录抽屉（经全局单抽屉互斥底座自动关闭其他右侧抽屉）。
     pub fn open_intake_drawer(&mut self, tab: IntakeTab) {
-        self.capabilities_drawer_open = false;
-        self.search_drawer_open = false;
-        self.pending_danger_confirm = None;
-
         let mut draft = self.intake_drawer.take().unwrap_or_default();
+        self.close_all_right_drawers();
         draft.tab = tab;
         draft.error = None;
         if self.is_demo() {
@@ -625,6 +620,41 @@ impl DesktopModel {
             }
         }
         self.intake_drawer = Some(draft);
+    }
+
+    /// 按双入口上下文总线边界应用目标 Agent 预选：
+    /// - 若来自工作台指定 Agent 的「+ 添加能力」（`intake_origin_agent = Some(origin)`），仅预选该 Agent（需已接管且支持该能力）；
+    /// - 否则（直接从能力页或 `⌘K` 进货）严格保持 0 预选。
+    pub(crate) fn apply_origin_agent_preselection(
+        &mut self,
+        capability: Capability,
+        tool_id: &str,
+    ) {
+        let eligible_origin = self.intake_origin_agent.clone().and_then(|aid| {
+            self.find_agent(&aid).and_then(|agent| {
+                (agent.is_managed()
+                    && self
+                        .eligibility
+                        .check(&agent.agent_id, capability, tool_id)
+                        .is_eligible())
+                .then(|| agent.agent_id.clone())
+            })
+        });
+        if let Some(draft) = self.intake_drawer.as_mut() {
+            draft.selected_agents.clear();
+            if let Some(agent_id) = eligible_origin {
+                draft.selected_agents.insert(agent_id);
+            }
+        }
+    }
+
+    /// 清除智能导入解析出的 MCP 批次，返回抽屉内粘贴输入态。
+    pub fn clear_intake_parsed_batch(&mut self) {
+        if let Some(draft) = self.intake_drawer.as_mut() {
+            draft.parsed_mcp_batch.clear();
+            draft.status_message = None;
+            draft.error = None;
+        }
     }
 
     /// 切换智能入库抽屉分页。
@@ -900,7 +930,19 @@ impl DesktopModel {
         } else {
             self.mcp_config.assignments.push(assignment);
         }
+        // 新增 MCP 尚未落盘至任何 Agent 原生配置：为所有受管 Agent 写入 false 基线，确保分配即进入待写入
+        let managed_ids: Vec<String> = self
+            .managed_agents()
+            .into_iter()
+            .map(|a| a.agent_id.clone())
+            .collect();
+        for agent_id in managed_ids {
+            self.synced_assignments
+                .entry((agent_id, Capability::Mcp, id.clone()))
+                .or_insert(false);
+        }
         self.recompute_pending_assignments();
+        self.newly_added_highlight_id = Some(id.clone());
         self.mark_event_lit(format!("mcp:{id}"));
         info
     }
@@ -946,7 +988,19 @@ impl DesktopModel {
             },
         };
         self.upsert_matrix_row(row);
+        // 新增 Skill 尚未落盘至任何 Agent 原生配置：为所有受管 Agent 写入 false 基线，确保分配即进入待写入
+        let managed_ids: Vec<String> = self
+            .managed_agents()
+            .into_iter()
+            .map(|a| a.agent_id.clone())
+            .collect();
+        for agent_id in managed_ids {
+            self.synced_assignments
+                .entry((agent_id, Capability::Skills, id.clone()))
+                .or_insert(false);
+        }
         self.recompute_pending_assignments();
+        self.newly_added_highlight_id = Some(id.clone());
         self.mark_event_lit(format!("skill:{id}"));
         id
     }
@@ -1176,6 +1230,12 @@ impl DesktopStore {
         cx.notify();
     }
 
+    /// 清除智能导入解析出的 MCP 批次，返回抽屉内粘贴输入态。
+    pub fn clear_intake_parsed_batch(&mut self, cx: &mut Context<Self>) {
+        self.model.clear_intake_parsed_batch();
+        cx.notify();
+    }
+
     /// 按 4 种格式智能识别输入，并打开对应审阅 / 预览流程。
     pub fn start_smart_intake(
         &mut self,
@@ -1199,6 +1259,12 @@ impl DesktopStore {
                         reqs.len()
                     ));
                 }
+                let first_id = reqs
+                    .first()
+                    .and_then(|r| r.id.as_deref())
+                    .unwrap_or("batch-mcp");
+                self.model
+                    .apply_origin_agent_preselection(Capability::Mcp, first_id);
             }
             DetectedIntake::McpUrl { id, label, url } => {
                 self.model.open_intake_drawer(IntakeTab::Smart);
@@ -1219,6 +1285,8 @@ impl DesktopStore {
                     draft.error = None;
                     draft.status_message = Some("已识别 Streamable HTTP MCP 端点".into());
                 }
+                self.model
+                    .apply_origin_agent_preselection(Capability::Mcp, id);
             }
             DetectedIntake::GitHubSkillRepo { repository } => {
                 self.model.open_intake_drawer(IntakeTab::SkillHub);
@@ -1259,6 +1327,9 @@ impl DesktopStore {
         {
             req.agents = draft.selected_agents.iter().cloned().collect();
         }
+        if let Some(origin) = self.model.take_intake_origin_agent() {
+            let _ = self.model.select_agent(&origin);
+        }
         if self.model.is_demo() {
             let info = self.model.upsert_demo_mcp_server(&req);
             self.model.close_intake_drawer();
@@ -1294,12 +1365,22 @@ impl DesktopStore {
             }
         }
         let count = reqs.len();
+        if let Some(origin) = self.model.take_intake_origin_agent() {
+            let _ = self.model.select_agent(&origin);
+        }
 
         if self.model.is_demo() {
             let mut labels = Vec::with_capacity(count);
+            let mut first_id: Option<String> = None;
             for req in &reqs {
                 let info = self.model.upsert_demo_mcp_server(req);
+                if first_id.is_none() {
+                    first_id = Some(info.id.clone());
+                }
                 labels.push(info.label);
+            }
+            if first_id.is_some() {
+                self.model.set_newly_added_highlight(first_id);
             }
             self.model.close_intake_drawer();
             self.emit_toast(
@@ -1426,6 +1507,8 @@ impl DesktopStore {
                 }),
             );
         }
+        self.model
+            .apply_origin_agent_preselection(Capability::Mcp, name);
         cx.notify();
     }
 
@@ -1443,6 +1526,9 @@ impl DesktopStore {
             return Err("请先选择要添加的 MCP 服务".into());
         };
         let agents: Vec<String> = draft.selected_agents.iter().cloned().collect();
+        if let Some(origin) = self.model.take_intake_origin_agent() {
+            let _ = self.model.select_agent(&origin);
+        }
 
         if self.model.is_demo() {
             let slug = canonical_mcp_slug(&preview.listing.name);
@@ -1590,10 +1676,12 @@ impl DesktopStore {
                 synthesize_demo_skill_review(&repo, &subpath, target_name)
                     .or_else(|| self.model.demo_sample_skill_review.clone())
             };
+            let mut rev_name: Option<String> = None;
             if let Some(d) = self.model.intake_drawer.as_mut() {
                 d.loading = false;
                 match review {
                     Some(rev) => {
+                        rev_name = Some(rev.name().to_string());
                         d.skill_review = Some(rev);
                         d.status_message =
                             Some("已拉取 SKILL.md，请审阅全文并勾选目标 Agent".into());
@@ -1603,10 +1691,17 @@ impl DesktopStore {
                     }
                 }
             }
+            if let Some(rn) = rev_name {
+                self.model
+                    .apply_origin_agent_preselection(Capability::Skills, &rn);
+            }
         } else {
             if let Some(d) = self.model.intake_drawer.as_mut() {
                 d.loading = true;
             }
+            let tool_hint = skill.as_deref().unwrap_or("skill");
+            self.model
+                .apply_origin_agent_preselection(Capability::Skills, tool_hint);
             self.send_hub_request(
                 "skill:discover",
                 hub::Request::SkillsDiscover {
@@ -1633,11 +1728,18 @@ impl DesktopStore {
             let name = path.rsplit('/').next().unwrap_or("custom-skill");
             let review = synthesize_demo_skill_review(&repository.repository(), &path, name)
                 .or_else(|| self.model.demo_sample_skill_review.clone());
+            let rev_name = review.as_ref().map(|r| r.name().to_string());
             if let Some(d) = self.model.intake_drawer.as_mut() {
                 d.loading = false;
                 d.skill_review = review;
             }
+            if let Some(rn) = rev_name {
+                self.model
+                    .apply_origin_agent_preselection(Capability::Skills, &rn);
+            }
         } else {
+            self.model
+                .apply_origin_agent_preselection(Capability::Skills, &path);
             self.send_hub_request(
                 "skill:review",
                 hub::Request::SkillsReview { repository, path },
@@ -1679,10 +1781,12 @@ impl DesktopStore {
                 synthesize_demo_skill_review(&format!("local:{}", raw_path.trim()), "", dir_name)
                     .ok_or_else(|| "无法解析本地技能目录".to_string())
             };
+            let mut rev_name: Option<String> = None;
             if let Some(d) = self.model.intake_drawer.as_mut() {
                 d.loading = false;
                 match result {
                     Ok(review) => {
+                        rev_name = Some(review.name().to_string());
                         d.skill_review = Some(review);
                         d.status_message =
                             Some("已读取本地 SKILL.md，请审阅后选择目标 Agent".into());
@@ -1692,10 +1796,16 @@ impl DesktopStore {
                     }
                 }
             }
+            if let Some(rn) = rev_name {
+                self.model
+                    .apply_origin_agent_preselection(Capability::Skills, &rn);
+            }
         } else {
             if let Some(d) = self.model.intake_drawer.as_mut() {
                 d.loading = true;
             }
+            self.model
+                .apply_origin_agent_preselection(Capability::Skills, raw_path);
             self.send_hub_request(
                 "skill:inspect_local",
                 hub::Request::SkillsInspectLocal {
@@ -1734,6 +1844,9 @@ impl DesktopStore {
             return Err(err);
         }
 
+        if let Some(origin) = self.model.take_intake_origin_agent() {
+            let _ = self.model.select_agent(&origin);
+        }
         let name = review.name().to_string();
         if self.model.is_demo() {
             let installed_id = self.model.install_demo_skill(&review, agents);
@@ -2072,5 +2185,138 @@ mod tests {
             cmd_rx.try_recv().expect("SkillsSearch"),
             Command::HubRequest { request, .. } if matches!(*request, hub::Request::SkillsSearch { .. })
         ));
+    }
+
+    #[test]
+    fn open_search_and_intake_drawers_enforce_global_right_drawer_mutex() {
+        use crate::ui::state::SystemSection;
+
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Capabilities);
+        model.open_system_drawer(SystemSection::Plugins);
+        assert!(model.system_drawer.is_some());
+
+        model.open_search_drawer();
+        assert!(model.is_search_drawer_open());
+        assert!(
+            model.system_drawer.is_none(),
+            "打开搜索源配置抽屉必须经 close_all_right_drawers 关闭系统抽屉"
+        );
+
+        model.open_system_drawer(SystemSection::Logs);
+        assert!(model.system_drawer.is_some());
+        assert!(!model.is_search_drawer_open());
+
+        model.open_intake_drawer(IntakeTab::Smart);
+        assert!(model.intake_drawer().is_some());
+        assert!(
+            model.system_drawer.is_none(),
+            "打开智能接入抽屉必须经 close_all_right_drawers 关闭系统抽屉"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dual_entry_preselection_boundary_respects_origin_agent_and_direct_zero_preselect(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+
+        // 1. 直接入库（intake_origin_agent = None）：严格保持 0 预选，确认后高亮新增行
+        cx.update(|cx| {
+            store
+                .update(cx, |s, cx| {
+                    s.start_smart_intake("https://mcp.direct.example.com/mcp", cx)
+                })
+                .expect("direct mcp url");
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("intake drawer");
+                assert!(draft.selected_agents.is_empty(), "直接入库必须保持 0 预选");
+            }
+            store
+                .update(cx, |s, cx| {
+                    s.confirm_intake_mcp_manual(
+                        AddMcpServerRequest {
+                            plugin_id: Some("mcp-hub".into()),
+                            id: Some("direct-mcp".into()),
+                            label: "Direct MCP".into(),
+                            url: "https://mcp.direct.example.com/mcp".into(),
+                            auth_headers: Vec::new(),
+                            agents: Vec::new(),
+                        },
+                        cx,
+                    )
+                })
+                .expect("confirm direct mcp");
+            assert_eq!(
+                store.read(cx).model().newly_added_highlight_id(),
+                Some("direct-mcp")
+            );
+        });
+
+        // 2. 工作台指定 Agent 跳入（intake_origin_agent = Some("claude")）：仅预选 claude，确认后写入待同步并清空 origin
+        cx.update(|cx| {
+            let pending_before = store.read(cx).model().pending_write_count();
+            store.update(cx, |s, cx| {
+                s.jump_to_intake_for_agent("claude", NavTab::Capabilities, cx);
+            });
+            store
+                .update(cx, |s, cx| {
+                    s.start_smart_intake("ZenAppDev/zenpie-skills", cx)
+                })
+                .expect("origin github skill");
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("skill review drawer");
+                assert_eq!(draft.selected_agents.len(), 1);
+                assert!(
+                    draft.selected_agents.contains("claude"),
+                    "来自 Claude Code 的入口应仅预选 claude"
+                );
+            }
+            let installed = store
+                .update(cx, |s, cx| s.confirm_skill_review(cx))
+                .expect("confirm preselected skill");
+            assert_eq!(installed, "security-audit");
+            let model = store.read(cx).model();
+            assert!(
+                model.intake_origin_agent().is_none(),
+                "确认导入后应清除 intake_origin_agent"
+            );
+            assert_eq!(model.selected_agent_id.as_deref(), Some("claude"));
+            assert_eq!(model.newly_added_highlight_id(), Some("security-audit"));
+            assert!(
+                model.pending_write_count() > pending_before,
+                "预选导入后应进入待写入变更状态"
+            );
+        });
+
+        // 3. 不支持 Skills 的来源 Agent（zed）导入 Skill 时不得预选
+        cx.update(|cx| {
+            store.update(cx, |s, cx| {
+                s.jump_to_intake_for_agent("zed", NavTab::Capabilities, cx);
+            });
+            store
+                .update(cx, |s, cx| {
+                    s.start_smart_intake("ZenAppDev/zenpie-skills", cx)
+                })
+                .expect("zed github skill");
+            let draft = store
+                .read(cx)
+                .model()
+                .intake_drawer()
+                .expect("skill review drawer");
+            assert!(
+                draft.selected_agents.is_empty(),
+                "Zed 不支持 Skills，绝不可预选"
+            );
+        });
     }
 }
