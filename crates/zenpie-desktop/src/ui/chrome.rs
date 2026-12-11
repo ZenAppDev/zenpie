@@ -165,7 +165,6 @@ impl ShellView {
         let mut click_ota = false;
         let mut toggle_privacy = false;
         let mut ws_trigger = None;
-        let mut appearance_trigger = None;
 
         ui.row()
             .w_fill()
@@ -294,7 +293,7 @@ impl ShellView {
                     open_palette = true;
                 }
 
-                // Right zone: OTA hint + Privacy toggle + Appearance trigger + Window controls
+                // Right zone: OTA hint + Privacy toggle + Window controls
                 ui.row()
                     .w_fill()
                     .items_center()
@@ -356,40 +355,6 @@ impl ShellView {
                         if priv_resp.clicked() {
                             toggle_privacy = true;
                         }
-
-                        // Quick appearance menu trigger
-                        let app_bg = if p.is_translucent() {
-                            c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.65 })
-                        } else {
-                            c(p.surface_container_high)
-                        };
-                        let (_, app_resp) = ui
-                            .row()
-                            .h(30.0)
-                            .px(10.0)
-                            .gap(6.0)
-                            .items_center()
-                            .rounded(size::COMPACT_TRACK_RADIUS)
-                            .bg(app_bg)
-                            .hover(|s| s.bg(hover_bg))
-                            .children_with_response(|ui| {
-                                ui.icon(if self.theme_preset.is_translucent() {
-                                    IconName::Palette
-                                } else if p.is_dark() {
-                                    IconName::Moon
-                                } else {
-                                    IconName::Sun
-                                })
-                                .size(14.0)
-                                .text_color(c(p.text_primary));
-                                ui.text(self.theme_preset.label())
-                                    .text_size(12.0)
-                                    .font_medium()
-                                    .text_color(c(p.text_primary))
-                                    .truncate();
-                            });
-                        pointer_on_hover(ui, &app_resp);
-                        appearance_trigger = Some(app_resp);
 
                         // Custom window controls on non-macOS (Windows / Linux with decorations=false)
                         if !cfg!(target_os = "macos") {
@@ -476,9 +441,6 @@ impl ShellView {
                 let _ = live.tx.send(Command::RefreshWorkspaceServers);
             }
             self.workspace_popover_for(ui, &resp);
-        }
-        if let Some(resp) = appearance_trigger {
-            self.appearance_popover_for(ui, &resp);
         }
     }
 

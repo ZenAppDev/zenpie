@@ -260,7 +260,7 @@ impl ShellView {
         if self.page != PageId::Plugins {
             self.clear_plugin_inspector();
         }
-        if self.page != PageId::Requests {
+        if self.page != PageId::Overview {
             self.flow_canvas_state.reset();
         }
     }

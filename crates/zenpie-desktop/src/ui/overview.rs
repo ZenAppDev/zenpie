@@ -1,14 +1,14 @@
-//! Live Overview page (`总览`): Google Material 3 tonal metrics, local service status,
+//! Live Overview page (`总览`): Google Material 3 tonal metrics, real-time orbital routing canvas,
 //! recent request traces with fixed-width right-aligned monospace columns, and multi-device connections.
 
-use cpui::{Align, Ui};
+use cpui::{Align, Key, Ui};
 use cpui_icons::IconName;
 use zenpie_api::PeerHealth;
 
 use super::ShellView;
 use super::components::{
-    c, dot, hairline_h, label, mask_account, metric_text, padded_page, page_header_bar,
-    pointer_on_hover, scroll_column, section_divider, state_layer_hover, status_color,
+    c, c_alpha, dot, hairline_h, hairline_v, label, mask_account, metric_text, mono_text,
+    padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover, status_color,
     tonal_section, weight,
 };
 use crate::federation::{TraceRow, zone_label};
@@ -66,27 +66,6 @@ fn format_compact_tokens(tokens: u64) -> String {
     }
 }
 
-/// Format uptime seconds into plain everyday Chinese.
-fn format_uptime(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs} 秒")
-    } else if secs < 3600 {
-        format!("{} 分钟", secs / 60)
-    } else if secs < 86_400 {
-        let h = secs / 3600;
-        let m = (secs % 3600) / 60;
-        if m == 0 {
-            format!("{h} 小时")
-        } else {
-            format!("{h} 小时 {m} 分钟")
-        }
-    } else {
-        let d = secs / 86_400;
-        let h = (secs % 86_400) / 3600;
-        format!("{d} 天 {h} 小时")
-    }
-}
-
 /// Format relative elapsed time for a trace timestamp (`刚刚`, `3 分钟前`, etc.).
 fn format_trace_ago(started_at_ms: u64, now_ms: u64) -> String {
     let diff_secs = now_ms.saturating_sub(started_at_ms) / 1000;
@@ -134,91 +113,41 @@ fn count_detected_agents(agent_rows: &[LiveAgentRow]) -> (usize, usize) {
     (detected_active, synced_detected)
 }
 
-/// Build the ordered list of Overview quick links strictly honoring MCP & Skills visibility flags.
-fn overview_quick_links(
-    mcp_enabled: bool,
-    skills_enabled: bool,
-) -> Vec<(&'static str, &'static str, IconName, PageId)> {
-    let mut links = vec![
-        (
-            "ov-q-agents",
-            "配置 AI 工具",
-            IconName::Wrench,
-            PageId::Agents,
-        ),
-        (
-            "ov-q-providers",
-            "模型供应商",
-            IconName::Cpu,
-            PageId::Providers,
-        ),
-        (
-            "ov-q-routing",
-            "路由与限制",
-            IconName::ArrowLeftRight,
-            PageId::Routing,
-        ),
-    ];
-    if mcp_enabled {
-        links.push(("ov-q-mcp", "MCP 工具", IconName::Share, PageId::Mcp));
-    }
-    if skills_enabled {
-        links.push((
-            "ov-q-skills",
-            "技能库",
-            IconName::FileMarkdown,
-            PageId::Skills,
-        ));
-    }
-    links.push(("ov-q-usage", "用量与额度", IconName::Diagram, PageId::Usage));
-    links
-}
-
 impl ShellView {
-    /// Live `总览` page: opens directly into workspace metrics, local service status,
+    /// Live `总览` page: opens directly into workspace metrics, real-time orbital routing canvas,
     /// recent request traces, and optional multi-device connections.
     pub(super) fn live_overview(&mut self, ui: &mut Ui<'_>) {
-        let Some(live) = self.live.as_ref() else {
+        let p = self.palette;
+        let hide_accounts = self.hide_accounts();
+        let reduce_motion = self.reduce_motion();
+        let mcp_enabled = self.is_mcp_enabled();
+        let gateway_copied = self.gateway_copied;
+        let (endpoint_url, gw_status) = self.gateway_endpoint_and_status();
+        let gw_online = !matches!(gw_status, Status::Error);
+
+        // Escape dismisses the right-side trace detail drawer when no modal overlay is open.
+        let has_selected = self
+            .live
+            .as_ref()
+            .and_then(|l| l.selected_trace_id.as_ref())
+            .is_some();
+        if has_selected && !self.palette_open && !self.remote_sheet_open && ui.take_key(Key::Escape)
+        {
+            self.select_trace(None);
+        }
+
+        let (Some(live), flow_canvas) = (self.live.as_ref(), &mut self.flow_canvas_state) else {
             return;
         };
 
-        let p = self.palette;
         let now_ms = zenpie_x::now_unix_secs().saturating_mul(1000);
         let today = summarize_today_traces(&live.traces, now_ms);
-        let hide_accounts = self.hide_accounts();
-        let mcp_enabled = self.is_mcp_enabled();
-        let skills_enabled = self.is_skills_enabled();
-        let gateway_copied = self.gateway_copied;
-        let (_endpoint_url, gw_status) = self.gateway_endpoint_and_status();
 
-        let (service_status_label, service_detail) = match &live.overview {
-            Some(ov) if ov.status.safe_mode => (
-                "运行受限",
-                format!(
-                    "安全模式 · v{} · 已运行 {} · {}/{} 扩展活跃",
-                    ov.status.version,
-                    format_uptime(ov.status.uptime_secs),
-                    ov.active_plugins,
-                    ov.total_plugins,
-                ),
-            ),
-            Some(ov) => (
-                "运行中",
-                format!(
-                    "v{} · 已运行 {} · {}/{} 扩展活跃",
-                    ov.status.version,
-                    format_uptime(ov.status.uptime_secs),
-                    ov.active_plugins,
-                    ov.total_plugins,
-                ),
-            ),
-            None if live.status == Status::Error => (
-                "未连接",
-                live.message
-                    .clone()
-                    .unwrap_or_else(|| "正在尝试重新连接网关".into()),
-            ),
-            None => ("连接中", "正在等待网关响应".into()),
+        let service_status_label = match &live.overview {
+            Some(ov) if ov.status.safe_mode => "运行受限",
+            Some(_) => "运行中",
+            None if live.status == Status::Error => "未连接",
+            None => "连接中",
         };
 
         // ------------------------------------------------------------ 4-column tonal metric strip
@@ -310,25 +239,68 @@ impl ShellView {
         } else {
             c(p.surface_container_high())
         };
-        let copy_fg = if gateway_copied {
+        let status_fg = if gateway_copied {
             p.on_primary_container()
         } else {
             p.text_primary
         };
+        let endpoint_fg = if gateway_copied {
+            p.on_primary_container()
+        } else {
+            p.text_secondary
+        };
         let copy_hover_bg = state_layer_hover(&p, gateway_copied);
-        let quick_links = overview_quick_links(mcp_enabled, skills_enabled);
+
+        let selected_id = live.selected_trace_id.clone();
+        let selected_trace = selected_id
+            .as_deref()
+            .and_then(|id| live.traces.iter().find(|t| t.request_id == id))
+            .cloned();
+        let drawer_open = selected_trace.is_some();
 
         let mut nav_target: Option<PageId> = None;
-        let mut selected_trace_id: Option<String> = None;
+        let mut next_selected: Option<Option<String>> = None;
+        let mut copy_req_id: Option<String> = None;
         let mut copy_endpoint = false;
         let mut probe_peer_id: Option<String> = None;
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        ui.row().fill().overflow_hidden().children(|ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(ui, &p, "总览", None, |ui| {
-                ui.row().items_center().gap(8.0).children(|ui| {
-                    dot(ui, &p, gw_status);
-                    label(ui, type_scale::SUB, p.text_secondary, service_status_label);
-                });
+                let (_, copy_resp) = ui
+                    .row()
+                    .h(34.0)
+                    .px(14.0)
+                    .rounded_full()
+                    .bg(copy_bg)
+                    .hover(|s| s.bg(copy_hover_bg))
+                    .items_center()
+                    .gap(8.0)
+                    .children_with_response(|ui| {
+                        dot(ui, &p, gw_status);
+                        label(ui, type_scale::SUB, status_fg, service_status_label)
+                            .font_weight(weight(500));
+                        mono_text(ui, endpoint_fg, &endpoint_url).truncate();
+                        ui.icon(if gateway_copied {
+                            IconName::Check
+                        } else {
+                            IconName::Copy
+                        })
+                        .size(13.0)
+                        .text_color(c(endpoint_fg));
+                    });
+                ui.tooltip(
+                    &copy_resp,
+                    if gateway_copied {
+                        "已复制接入地址"
+                    } else {
+                        "复制接入地址"
+                    },
+                );
+                pointer_on_hover(ui, &copy_resp);
+                if copy_resp.clicked() {
+                    copy_endpoint = true;
+                }
             });
 
             scroll_column(ui).gap(16.0).children(|ui| {
@@ -366,95 +338,12 @@ impl ShellView {
                         }
                     });
 
-                section_divider(ui, &p);
-
-                // Section 1: 网关状态 + 常用入口
-                tonal_section(ui, &p).p(20.0).gap(16.0).children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                                label(ui, type_scale::GROUP, p.text_primary, "网关状态");
-                                dot(ui, &p, gw_status);
-                                label(ui, type_scale::SUB, p.text_secondary, &service_detail)
-                                    .w_fill()
-                                    .truncate();
-                            });
-
-                            let (_, copy_resp) = ui
-                                .row()
-                                .h(34.0)
-                                .px(14.0)
-                                .rounded_full()
-                                .bg(copy_bg)
-                                .hover(|s| s.bg(copy_hover_bg))
-                                .items_center()
-                                .gap(8.0)
-                                .children_with_response(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        copy_fg,
-                                        if gateway_copied {
-                                            "已复制接入地址"
-                                        } else {
-                                            "复制接入地址"
-                                        },
-                                    )
-                                    .font_weight(weight(500))
-                                    .truncate();
-                                    ui.icon(if gateway_copied {
-                                        IconName::Check
-                                    } else {
-                                        IconName::Copy
-                                    })
-                                    .size(13.0)
-                                    .text_color(c(copy_fg));
-                                });
-                            pointer_on_hover(ui, &copy_resp);
-                            if copy_resp.clicked() {
-                                copy_endpoint = true;
-                            }
-                        });
-
-                    hairline_h(ui, &p);
-
-                    ui.column().w_fill().gap(10.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "常用入口");
-                        ui.flow().w_fill().gap(8.0).children(|ui| {
-                            for (key, title, icon, page) in &quick_links {
-                                ui.key(*key, |ui| {
-                                    let (_, resp) = ui
-                                        .row()
-                                        .h(34.0)
-                                        .px(14.0)
-                                        .rounded_full()
-                                        .bg(c(p.surface_container_high()))
-                                        .hover(|s| s.bg(hover_bg))
-                                        .items_center()
-                                        .gap(7.0)
-                                        .children_with_response(|ui| {
-                                            ui.icon(*icon)
-                                                .size(14.0)
-                                                .text_color(c(p.text_secondary));
-                                            label(ui, type_scale::SUB, p.text_primary, *title)
-                                                .font_weight(weight(500))
-                                                .truncate();
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
-                                        nav_target = Some(page.clone());
-                                    }
-                                });
-                            }
-                        });
-                    });
-                });
-
-                section_divider(ui, &p);
+                // Section 1: 实时路由（浑天仪）
+                if let Some(ticker_req) =
+                    flow_canvas.render(ui, p, reduce_motion, live, gw_online)
+                {
+                    next_selected = Some(Some(ticker_req));
+                }
 
                 // Section 2: 最近请求速览
                 tonal_section(ui, &p).children(|ui| {
@@ -530,6 +419,20 @@ impl ShellView {
                                 String::new()
                             };
 
+                            let selected =
+                                selected_id.as_deref() == Some(tr.request_id.as_str());
+                            let row_hover_bg = state_layer_hover(&p, selected);
+                            let primary_fg = if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.text_primary
+                            };
+                            let secondary_fg = if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.text_secondary
+                            };
+
                             hairline_h(ui, &p);
                             ui.key(("ov-trace", idx, &tr.request_id), |ui| {
                                 let (_, resp) = ui
@@ -537,7 +440,13 @@ impl ShellView {
                                     .w_fill()
                                     .h(52.0)
                                     .px(20.0)
-                                    .hover(|s| s.bg(hover_bg))
+                                    .when(selected, |d| {
+                                        d.bg(c_alpha(
+                                            p.primary_container(),
+                                            if p.is_dark() { 0.55 } else { 0.62 },
+                                        ))
+                                    })
+                                    .hover(|s| s.bg(row_hover_bg))
                                     .items_center()
                                     .justify_between()
                                     .gap(16.0)
@@ -555,7 +464,7 @@ impl ShellView {
                                                         label(
                                                             ui,
                                                             type_scale::BODY,
-                                                            p.text_primary,
+                                                            primary_fg,
                                                             model_display,
                                                         )
                                                         .font_weight(weight(500))
@@ -564,7 +473,7 @@ impl ShellView {
                                                         label(
                                                             ui,
                                                             type_scale::SUB,
-                                                            p.text_secondary,
+                                                            secondary_fg,
                                                             &subtitle,
                                                         )
                                                         .w_fill()
@@ -574,23 +483,26 @@ impl ShellView {
 
                                         // Fixed-width right-aligned monospace numeric columns
                                         ui.row().items_center().gap(12.0).children(|ui| {
-                                            ui.row().w(72.0).justify_end().children(|ui| {
-                                                let (tok_col, tok_val) = if tok_text.is_empty() {
-                                                    (p.text_tertiary(), "—")
-                                                } else {
-                                                    (p.text_secondary, tok_text.as_str())
-                                                };
-                                                label(ui, type_scale::SUB, tok_col, tok_val)
-                                                    .mono()
-                                                    .tabular_nums(true)
-                                                    .text_align(Align::End)
-                                                    .truncate();
-                                            });
+                                            if !drawer_open {
+                                                ui.row().w(72.0).justify_end().children(|ui| {
+                                                    let (tok_col, tok_val) = if tok_text.is_empty()
+                                                    {
+                                                        (p.text_tertiary(), "—")
+                                                    } else {
+                                                        (secondary_fg, tok_text.as_str())
+                                                    };
+                                                    label(ui, type_scale::SUB, tok_col, tok_val)
+                                                        .mono()
+                                                        .tabular_nums(true)
+                                                        .text_align(Align::End)
+                                                        .truncate();
+                                                });
+                                            }
                                             ui.row().w(68.0).justify_end().children(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
-                                                    p.text_secondary,
+                                                    secondary_fg,
                                                     format!("{} ms", tr.total_ms),
                                                 )
                                                 .mono()
@@ -620,8 +532,7 @@ impl ShellView {
                                     });
                                 pointer_on_hover(ui, &resp);
                                 if resp.clicked() {
-                                    selected_trace_id = Some(tr.request_id.clone());
-                                    nav_target = Some(PageId::Requests);
+                                    next_selected = Some(Some(tr.request_id.clone()));
                                 }
                             });
                         }
@@ -630,7 +541,6 @@ impl ShellView {
 
                 // Section 3: 多设备连接 (only when peers exist)
                 if !live.peers.is_empty() {
-                    section_divider(ui, &p);
                     tonal_section(ui, &p).children(|ui| {
                         ui.row()
                             .w_fill()
@@ -729,13 +639,34 @@ impl ShellView {
                     });
                 }
             });
+            });
+
+            // Right-side 520px Trace detail drawer
+            if let Some(trace) = &selected_trace {
+                hairline_v(ui, &p);
+                let drawer_out =
+                    super::usage::trace_drawer::render_trace_drawer(ui, &p, trace, hide_accounts);
+                if drawer_out.close_clicked {
+                    next_selected = Some(None);
+                }
+                if let Some(id) = drawer_out.copy_request_id {
+                    copy_req_id = Some(id);
+                }
+            }
         });
 
         if copy_endpoint {
             self.copy_gateway_endpoint(ui);
         }
-        if let Some(req_id) = selected_trace_id {
-            self.select_trace(Some(req_id));
+        if let Some(sel) = next_selected {
+            self.select_trace(sel);
+        }
+        if let Some(req_id) = copy_req_id {
+            ui.copy_text(&req_id);
+            if let Some(live) = &mut self.live {
+                live.message = Some("已复制请求编号到剪贴板".into());
+            }
+            self.push_toast("已复制请求编号到剪贴板", false);
         }
         if let Some(target) = nav_target {
             self.goto(target);
@@ -753,24 +684,6 @@ mod tests {
     use super::*;
     use crate::tokens::ThemeMode;
     use crate::ui::state::LiveMatrix;
-
-    #[core::prelude::v1::test]
-    fn quick_links_strictly_hide_disabled_mcp_and_skills() {
-        let none = overview_quick_links(false, false);
-        assert!(
-            !none
-                .iter()
-                .any(|(_, _, _, p)| matches!(p, PageId::Mcp | PageId::Skills))
-        );
-
-        let mcp_only = overview_quick_links(true, false);
-        assert!(mcp_only.iter().any(|(_, _, _, p)| *p == PageId::Mcp));
-        assert!(!mcp_only.iter().any(|(_, _, _, p)| *p == PageId::Skills));
-
-        let skills_only = overview_quick_links(false, true);
-        assert!(!skills_only.iter().any(|(_, _, _, p)| *p == PageId::Mcp));
-        assert!(skills_only.iter().any(|(_, _, _, p)| *p == PageId::Skills));
-    }
 
     #[core::prelude::v1::test]
     fn today_summary_counts_only_recent_24h_traces() {
@@ -857,11 +770,10 @@ mod tests {
         ];
 
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let mut shell = ShellView::new(PageId::Overview, mode, false);
-            shell.live = Some(LiveMatrix {
-                traces: live.traces.clone(),
-                ..LiveMatrix::new_for_test().0
-            });
+            let mut shell = ShellView::new(PageId::Overview, mode, false).with_preview_live();
+            if let Some(l) = shell.live.as_mut() {
+                l.traces = live.traces.clone();
+            }
             let mut target = cpui::Offscreen::new(1120.0, 720.0, 1.0).expect("offscreen");
             let theme = if mode == ThemeMode::Dark {
                 cpui::Theme::dark()
@@ -870,7 +782,26 @@ mod tests {
             };
             let mut ctx = cpui::Context::new(theme);
             ctx.frame(&mut target, &mut shell);
-            assert!(!target.snapshot().pixels.is_empty());
+            let normal_pixels = target.snapshot().pixels.clone();
+            assert!(!normal_pixels.is_empty());
+
+            shell.gateway_copied = true;
+            ctx.frame(&mut target, &mut shell);
+            let copied_pixels = target.snapshot().pixels.clone();
+            assert_ne!(
+                normal_pixels, copied_pixels,
+                "copied state should visibly highlight the header endpoint pill"
+            );
+
+            shell.gateway_copied = false;
+            shell.select_trace(Some("ov_req_1".into()));
+            ctx.frame(&mut target, &mut shell);
+            let drawer_pixels = target.snapshot().pixels.clone();
+            assert_eq!(shell.page, PageId::Overview);
+            assert_ne!(
+                normal_pixels, drawer_pixels,
+                "selecting a trace on overview should open the inline detail drawer"
+            );
         }
     }
 }

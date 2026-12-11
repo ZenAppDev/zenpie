@@ -19,9 +19,9 @@ use crate::ui::components::{
 
 /// User actions produced by the trace detail drawer during a single CPUI frame.
 #[derive(Default)]
-pub(super) struct TraceDrawerOutcome {
-    pub(super) close_clicked: bool,
-    pub(super) copy_request_id: Option<String>,
+pub(in crate::ui) struct TraceDrawerOutcome {
+    pub(in crate::ui) close_clicked: bool,
+    pub(in crate::ui) copy_request_id: Option<String>,
 }
 
 fn format_stop_reason(reason: &str) -> String {
@@ -78,7 +78,7 @@ fn render_mini_tile(ui: &mut Ui<'_>, p: &Palette, title: &str, val: &str, fg: u3
 
 /// Render the 520px right-side trace inspection drawer with routing summary, token breakdown,
 /// tool calls, forwarding hop timeline, and error diagnostics.
-pub(super) fn render_trace_drawer(
+pub(in crate::ui) fn render_trace_drawer(
     ui: &mut Ui<'_>,
     p: &Palette,
     t: &TraceRow,

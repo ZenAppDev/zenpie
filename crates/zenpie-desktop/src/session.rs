@@ -189,8 +189,6 @@ impl std::fmt::Debug for ZedCredentialUpdate {
 #[derive(Debug, Clone)]
 pub(crate) struct LiveOverview {
     pub(crate) status: GatewayStatus,
-    pub(crate) active_plugins: usize,
-    pub(crate) total_plugins: usize,
     pub(crate) agent_count: usize,
     pub(crate) pool_count: usize,
     pub(crate) key_count: usize,

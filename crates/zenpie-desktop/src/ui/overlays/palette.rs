@@ -63,7 +63,7 @@ impl ShellView {
         let overview_subtitle = if detected_agent_count > 0 {
             format!("查看当前服务运行状态、已检测到的 {detected_agent_count} 款 AI 工具与近期摘要")
         } else {
-            "查看当前服务运行状态、常用入口与近期运行摘要".into()
+            "查看当前服务运行状态、实时路由与近期运行摘要".into()
         };
 
         let mut agent_keywords = String::from("agents tools sync claude codex opencode pi dsh zed");

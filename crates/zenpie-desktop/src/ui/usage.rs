@@ -10,7 +10,7 @@ mod overview;
 mod requests;
 #[cfg(test)]
 mod tests;
-mod trace_drawer;
+pub(super) mod trace_drawer;
 
 use std::collections::BTreeSet;
 

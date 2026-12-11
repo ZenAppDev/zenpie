@@ -21,7 +21,7 @@ fn current_unix_ms() -> u64 {
 
 /// Stateful CPUI view driving [`FlowEngine`] and rendering onto `Ui::canvas`.
 ///
-/// Reset immediately when navigating away from `PageId::Requests` or hiding to tray
+/// Reset immediately when navigating away from `PageId::Overview` or hiding to tray
 /// so idle CPU stays at `0.0%`.
 #[derive(Debug)]
 pub(in crate::ui) struct FlowCanvasView {

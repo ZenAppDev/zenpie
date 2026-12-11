@@ -232,8 +232,6 @@ fn telemetry_computes_real_tps_ttft_latency_and_key_ratios() {
             skills_enabled: true,
             ..Default::default()
         },
-        active_plugins: 4,
-        total_plugins: 4,
         agent_count: 3,
         pool_count: 2,
         key_count: 16,

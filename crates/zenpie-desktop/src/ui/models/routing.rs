@@ -86,34 +86,28 @@ impl ShellView {
             });
 
             let current_section = self.models_ui.routing_section;
-            scroll_column(ui).children(|ui| {
-                ui.column().w_fill().max_w(960.0).pb(24.0).gap(16.0).children(|ui| {
-                    match current_section {
-                        RoutingSection::Routes => {
-                            if let Some(live) = self.live.as_ref() {
-                                let caps = effective_provider_capabilities(live);
-                                let router_cfg = effective_router_config(
-                                    &live.router_config,
-                                    &live.router_settings,
-                                );
-                                let snap = RouteEditorState::build_snapshot(live, &caps, &router_cfg);
-                                let tx = live.tx.clone();
-                                self.models_ui.route_editor.render(ui, &p, &tx, &snap);
-                            }
-                        }
-                        RoutingSection::ModelPolicy => {
-                            if let Some(live) = self.live.as_ref() {
-                                self.models_ui.policy_panel.render(ui, &p, live);
-                            }
-                        }
-                        RoutingSection::Protocol => {
-                            self.protocol_translation_section(ui);
-                        }
-                        RoutingSection::Pipeline => {
-                            self.middleware_order_section(ui);
-                        }
+            scroll_column(ui).gap(16.0).children(|ui| match current_section {
+                RoutingSection::Routes => {
+                    if let Some(live) = self.live.as_ref() {
+                        let caps = effective_provider_capabilities(live);
+                        let router_cfg =
+                            effective_router_config(&live.router_config, &live.router_settings);
+                        let snap = RouteEditorState::build_snapshot(live, &caps, &router_cfg);
+                        let tx = live.tx.clone();
+                        self.models_ui.route_editor.render(ui, &p, &tx, &snap);
                     }
-                });
+                }
+                RoutingSection::ModelPolicy => {
+                    if let Some(live) = self.live.as_ref() {
+                        self.models_ui.policy_panel.render(ui, &p, live);
+                    }
+                }
+                RoutingSection::Protocol => {
+                    self.protocol_translation_section(ui);
+                }
+                RoutingSection::Pipeline => {
+                    self.middleware_order_section(ui);
+                }
             });
         });
     }

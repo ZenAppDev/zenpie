@@ -1,4 +1,4 @@
-//! `PageId::Requests` (`请求记录`): orbital flow hero, filterable compact trace table,
+//! `PageId::Requests` (`请求记录`): filterable compact trace table
 //! and right-side 520px trace detail drawer with Escape dismiss.
 
 use cpui::{Align, Key, Ui};
@@ -159,13 +159,10 @@ pub(super) fn format_trace_protocol(t: &TraceRow) -> Option<String> {
 }
 
 impl ShellView {
-    /// Render `PageId::Requests` (`请求记录`) with live orbital flow hero, trace list, and detail drawer.
+    /// Render `PageId::Requests` (`请求记录`) with trace list and detail drawer.
     pub(super) fn live_requests_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
-        let reduce_motion = self.reduce_motion();
         let hide_accounts = self.hide_accounts();
-        let (_, gw_status) = self.gateway_endpoint_and_status();
-        let gw_online = !matches!(gw_status, Status::Error);
 
         // Escape dismisses the right-side trace detail drawer when no modal overlay is open.
         let has_selected = self
@@ -213,7 +210,7 @@ impl ShellView {
         let mut copy_req_id: Option<String> = None;
 
         ui.row().fill().overflow_hidden().children(|ui| {
-            // Left main column: header + scrollable flow canvas & trace table
+            // Left main column: header + scrollable trace table
             padded_page(ui).gap(14.0).children(|ui| {
                 page_header_bar(
                     ui,
@@ -229,18 +226,6 @@ impl ShellView {
                 );
 
                 scroll_column(ui).gap(14.0).children(|ui| {
-                    if let Some(live) = self.live.as_ref()
-                        && let Some(ticker_req) =
-                            self.flow_canvas_state
-                                .render(ui, p, reduce_motion, live, gw_online)
-                    {
-                        next_selected = Some(Some(ticker_req));
-                    }
-
-                    let Some(live) = self.live.as_ref() else {
-                        return;
-                    };
-
                     if filtered_indices.is_empty() {
                         empty_state_card(
                             ui,

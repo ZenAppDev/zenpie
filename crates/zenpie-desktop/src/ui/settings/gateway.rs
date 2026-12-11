@@ -6,14 +6,14 @@ use cpui_icons::IconName;
 use zenpie_api::ObserverCircuitState;
 
 use super::sheets_keys::{KeysZonesSheetsState, render_keys_zones_sheets};
-use super::{centered_settings_scroll, gateway_snippet_code, normalize_http_url};
+use super::{gateway_snippet_code, normalize_http_url};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mono_chip, mono_text, page_header_bar, section_heading,
-    segmented_control, status_pill, subtle_pill, tonal_section, weight,
+    c, dot, hairline_h, label, mono_chip, mono_text, padded_page, page_header_bar, scroll_column,
+    section_heading, segmented_control, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::protocol::ProtocolSnippetsView;
 use crate::ui::state::pipeline_status_to_config;
@@ -32,7 +32,7 @@ impl ShellView {
     pub(in crate::ui) fn live_gateway_bridge(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         if self.live.is_none() {
-            centered_settings_scroll(ui, 860.0, 20.0, |ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -40,8 +40,10 @@ impl ShellView {
                     Some("查看本地服务运行状态与接口地址，创建 AI 调用密钥并复制快速接入代码"),
                     |_| {},
                 );
-                tonal_section(ui, &p).p(20.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                    });
                 });
             });
             return;
@@ -79,7 +81,7 @@ impl ShellView {
         let mut open_api_key = false;
         let mut open_protocol_sheet = false;
 
-        centered_settings_scroll(ui, 860.0, 20.0, |ui| {
+        padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(
                 ui,
                 &p,
@@ -98,13 +100,15 @@ impl ShellView {
                 },
             );
 
-            if self.gateway_status_section(ui) {
-                open_protocol_sheet = true;
-            }
-            self.settings_access_keys_card(ui, &mut state.sheets);
-            self.gateway_snippets_section(ui, &mut state.snippet_tab, &base_url);
-            self.gateway_pipeline_section(ui);
-            self.settings_zone_profiles_card(ui, &mut state.sheets);
+            scroll_column(ui).gap(16.0).children(|ui| {
+                if self.gateway_status_section(ui) {
+                    open_protocol_sheet = true;
+                }
+                self.settings_access_keys_card(ui, &mut state.sheets);
+                self.gateway_snippets_section(ui, &mut state.snippet_tab, &base_url);
+                self.gateway_pipeline_section(ui);
+                self.settings_zone_profiles_card(ui, &mut state.sheets);
+            });
         });
 
         if open_api_key {

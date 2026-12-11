@@ -162,6 +162,11 @@ impl ShellView {
         if let Some(parent) = page.parent_group() {
             self.expanded_groups.insert(parent);
         }
+        if self.page != page
+            && let Some(live) = &mut self.live
+        {
+            live.selected_trace_id = None;
+        }
         self.page = page;
         self.clear_inactive_page_views();
         self.on_page_entered();
