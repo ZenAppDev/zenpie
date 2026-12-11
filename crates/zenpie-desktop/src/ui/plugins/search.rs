@@ -38,6 +38,8 @@ pub(super) struct PluginsShellUiState {
     pub(super) inspector: Option<PluginInspectorState>,
     pub(super) inspector_seq: u64,
     pub(super) inspector_instance_id: Option<u64>,
+    pub(super) approval_checksums_expanded: bool,
+    pub(super) approval_checksums_key: Option<String>,
     pub(super) virtual_clock_offset: Duration,
     pub(super) debug_bounds: BTreeMap<String, Rect>,
     pub(super) test_tap_bridge: Option<TestTapBridge>,
@@ -58,6 +60,8 @@ impl PluginsShellUiState {
             inspector: None,
             inspector_seq: 0,
             inspector_instance_id: None,
+            approval_checksums_expanded: false,
+            approval_checksums_key: None,
             virtual_clock_offset: Duration::ZERO,
             debug_bounds: BTreeMap::new(),
             test_tap_bridge: None,
@@ -136,9 +140,9 @@ pub(super) fn pump_test_tap(shell: &ShellView) {
                 Command::SyncPlugins { force, mark_seen } => {
                     Some(PluginDispatchedEvent::SyncCatalog { force, mark_seen })
                 }
-                Command::PreviewInstall { id, source, host } => {
-                    Some(PluginDispatchedEvent::PreviewInstall { id, source, host })
-                }
+                Command::PreviewInstall {
+                    id, source, host, ..
+                } => Some(PluginDispatchedEvent::PreviewInstall { id, source, host }),
                 Command::PreviewUpdate { id, host } => {
                     Some(PluginDispatchedEvent::PreviewUpdate { id, host })
                 }

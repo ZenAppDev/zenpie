@@ -9,8 +9,9 @@ use zenpie_api::{
 
 use super::agent_autosync::{AutoResyncScope, select_auto_resync_candidates};
 use super::commands::{
-    ProviderInstallAction, classify_installed_provider, hub_model_refresh_target,
-    hub_new_provider_target, providers_needing_default_models_enabled,
+    PostInstallActivationPlan, ProviderInstallAction, classify_installed_provider,
+    hub_model_refresh_target, hub_new_provider_target, plan_post_install_activation,
+    providers_needing_default_models_enabled,
 };
 use super::models::synthesize_detailed_models;
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
@@ -117,6 +118,72 @@ fn provider_install_classification_and_new_provider_default_models_enable_work()
     assert!(
         providers_needing_default_models_enabled(&resp, "provider-glm", None).is_empty(),
         "already-enabled provider must not be overridden"
+    );
+}
+
+#[test]
+fn post_install_activation_plan_respects_install_only_and_install_and_enable() {
+    let make_row = |id: &str, slot: &str, active: bool, enabled: bool| InstalledPluginRow {
+        id: id.into(),
+        name: id.into(),
+        version: "1.0.0".into(),
+        kind: "wasm".into(),
+        slots: vec![slot.into()],
+        host: PluginHost::Gateway,
+        source: "official".into(),
+        enabled,
+        active,
+        state_label: if active { "运行中" } else { "已停用" }.into(),
+        sha256: None,
+        update: None,
+        can_rollback: false,
+        pinned: false,
+        pending_reasons: Vec::new(),
+        capabilities: serde_json::Value::Null,
+    };
+    let local = LocalPluginsSnapshot {
+        installed: vec![
+            make_row("provider-openai", "provider", true, true),
+            make_row("tools-doctor", "tools", true, true),
+            make_row("mcp-hub", "mcp", false, false),
+            make_row("middleware-redact", "middleware", false, false),
+        ],
+        exclusive_slots: Vec::new(),
+        update_count: 0,
+        diagnostics: BTreeMap::new(),
+        descriptions: BTreeMap::new(),
+    };
+
+    // 「仅安装」：后端默认自动启用的 provider / tools 需要显式停用，其余保持未启用
+    assert_eq!(
+        plan_post_install_activation(&local, "provider-openai", false),
+        PostInstallActivationPlan::Disable
+    );
+    assert_eq!(
+        plan_post_install_activation(&local, "tools-doctor", false),
+        PostInstallActivationPlan::Disable
+    );
+    assert_eq!(
+        plan_post_install_activation(&local, "mcp-hub", false),
+        PostInstallActivationPlan::Noop { is_provider: false }
+    );
+    assert_eq!(
+        plan_post_install_activation(&local, "middleware-redact", false),
+        PostInstallActivationPlan::Noop { is_provider: false }
+    );
+
+    // 「安装并启用」：独占核心组件走 switch_exclusive，普通插件走 Enable，已自动启用的 provider 保留 is_provider
+    assert_eq!(
+        plan_post_install_activation(&local, "provider-openai", true),
+        PostInstallActivationPlan::Noop { is_provider: true }
+    );
+    assert_eq!(
+        plan_post_install_activation(&local, "mcp-hub", true),
+        PostInstallActivationPlan::SwitchExclusive { slot: "mcp".into() }
+    );
+    assert_eq!(
+        plan_post_install_activation(&local, "middleware-redact", true),
+        PostInstallActivationPlan::Enable { is_provider: false }
     );
 }
 

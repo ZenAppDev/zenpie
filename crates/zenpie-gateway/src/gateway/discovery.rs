@@ -141,9 +141,16 @@ impl Shared {
         if all.get(id).is_some() {
             return Err(GatewayError::Invalid(format!("插件来源 {id} 已存在")));
         }
+        let is_official_repo = repository
+            .trim_end_matches(".git")
+            .eq_ignore_ascii_case(discovery::OFFICIAL_REPOSITORY);
         let src = Source {
             id: id.to_string(),
-            name: id.to_string(),
+            name: if is_official_repo {
+                discovery::OFFICIAL_SOURCE_NAME.to_string()
+            } else {
+                id.to_string()
+            },
             repository,
             index_url,
             enabled: true,

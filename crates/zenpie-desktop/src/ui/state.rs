@@ -38,7 +38,8 @@ use crate::federation::TraceRow;
 use crate::matrix::MatrixRow;
 use crate::pages::Status;
 use crate::plugins::{
-    ApprovalDialogModel, LocalPluginsSnapshot, RemoteCatalogSnapshot, RemoveConfirmModel,
+    ApprovalDialogModel, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
+    RemoveConfirmModel,
 };
 use crate::prefs::DesktopPrefs;
 use crate::session::{
@@ -48,6 +49,29 @@ use crate::session::{
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::size;
 use crate::win_install::InstallInfo;
+
+/// 预览弹窗处于加载中或失败态时的本地已知上下文（点击即开骨架屏与失败重试共用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui) struct ApprovalLoadingContext {
+    pub(in crate::ui) request_id: u64,
+    pub(in crate::ui) plugin_id: String,
+    pub(in crate::ui) display_name: String,
+    pub(in crate::ui) description: Option<String>,
+    pub(in crate::ui) target_version: Option<String>,
+    pub(in crate::ui) source: Option<String>,
+    pub(in crate::ui) host: PluginHost,
+}
+
+/// 插件安装/更新权限确认弹窗状态机：加载骨架屏 -> 权限核验就绪 / 失败可重试。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui) enum ApprovalModalState {
+    Loading(ApprovalLoadingContext),
+    Ready(ApprovalDialogModel),
+    Failed {
+        context: ApprovalLoadingContext,
+        error: String,
+    },
+}
 
 #[derive(Debug)]
 pub(in crate::ui) struct LiveMatrix {
@@ -128,7 +152,8 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) plugin_ui_errors: BTreeMap<String, String>,
     pub(in crate::ui) plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
     pub(in crate::ui) install_info: InstallInfo,
-    pub(in crate::ui) approval: Option<ApprovalDialogModel>,
+    pub(in crate::ui) approval: Option<ApprovalModalState>,
+    pub(in crate::ui) approval_request_seq: u64,
     pub(in crate::ui) pending_remove: Option<RemoveConfirmModel>,
     pub(in crate::ui) agent_rows: Vec<LiveAgentRow>,
     pub(in crate::ui) global_rules: GlobalRulesSnapshot,
@@ -349,6 +374,7 @@ impl ShellView {
             plugin_action_results: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
+            approval_request_seq: 0,
             pending_remove: None,
             agent_rows: vec![],
             global_rules: GlobalRulesSnapshot::default(),
@@ -452,7 +478,7 @@ impl ShellView {
         self.bounds_save_deadline = Some(Instant::now() + Duration::from_millis(400));
     }
 
-    fn apply_session_update(&mut self, update: Update) {
+    pub(in crate::ui) fn apply_session_update(&mut self, update: Update) {
         let Some(live) = &mut self.live else { return };
         let mut toast_event: Option<(String, bool)> = None;
         let mut focus_installed_provider: Option<String> = None;
@@ -473,6 +499,7 @@ impl ShellView {
                     live.selected_trace_id = None;
                     live.reflected_tools.clear();
                     live.plugin_action_results.clear();
+                    live.approval = None;
                     self.clear_plugin_inspector();
                 }
                 self.rebuild_nav();
@@ -661,7 +688,34 @@ impl ShellView {
                 live.prefs = prefs;
                 self.hydrate_prefs(&snapshot_prefs);
             }
-            Update::Approval(dialog) => live.approval = Some(dialog),
+            Update::Approval(dialog) => live.approval = Some(ApprovalModalState::Ready(dialog)),
+            Update::InstallPreviewReady { request_id, dialog } => {
+                let matches_inflight = matches!(
+                    live.approval.as_ref(),
+                    Some(ApprovalModalState::Loading(ctx)) if ctx.request_id == request_id
+                );
+                if matches_inflight {
+                    live.approval = Some(ApprovalModalState::Ready(dialog));
+                    live.status = Status::Ok;
+                    live.message = None;
+                }
+            }
+            Update::InstallPreviewFailed { request_id, error } => {
+                let matched_ctx = match live.approval.as_ref() {
+                    Some(ApprovalModalState::Loading(ctx)) if ctx.request_id == request_id => {
+                        Some(ctx.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(context) = matched_ctx {
+                    live.approval = Some(ApprovalModalState::Failed {
+                        context,
+                        error: error.clone(),
+                    });
+                    live.status = Status::Error;
+                    live.message = Some(error);
+                }
+            }
             Update::Agents(rows) => {
                 let snaps: BTreeMap<String, String> = live
                     .agent_rows
@@ -724,7 +778,9 @@ impl ShellView {
                 focus_installed_provider = Some(plugin_id);
             }
             Update::Notice(msg) => {
-                live.approval = None;
+                if !matches!(live.approval, Some(ApprovalModalState::Loading(_))) {
+                    live.approval = None;
+                }
                 live.pending_remove = None;
                 live.status = Status::Ok;
                 live.message = Some(msg.clone());

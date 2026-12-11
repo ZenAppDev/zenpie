@@ -1,4 +1,4 @@
-//! 无头 CPUI 视觉集成测试：双轴「已安装的插件 / 插件市场」与 7 分类切换、4 卡片核心组件状态栏、
+//! 无头 CPUI 视觉集成测试：双轴「已安装 / 插件市场」与 7 分类切换、
 //! 已弃用插件默认折叠、520px 滑出式插件详情抽屉重绘复用、滚动保持、40 行表格截断与长中文自动换行。
 
 use std::collections::BTreeMap;
@@ -275,10 +275,21 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
             .plugin_debug_bounds("plugins-marketplace-section")
             .is_none()
     );
+    let glm_row = h
+        .shell
+        .plugin_debug_bounds("installed-plugin-row-provider-glm")
+        .expect("provider-glm row");
+    let glm_status = h
+        .shell
+        .plugin_debug_bounds("installed-plugin-status-provider-glm")
+        .expect("provider-glm status tag");
+    let glm_switch = h
+        .shell
+        .plugin_debug_bounds("installed-plugin-switch-provider-glm")
+        .expect("provider-glm enable switch");
     assert!(
-        h.shell
-            .plugin_debug_bounds("installed-plugin-row-provider-glm")
-            .is_some()
+        glm_status.x > glm_row.x + glm_row.w * 0.5 && glm_status.right() <= glm_switch.x + 1.0,
+        "status tag ({glm_status:?}) must sit at the trailing end of row ({glm_row:?}) next to switch ({glm_switch:?})"
     );
 
     // Cycle all 7 categories on Installed
@@ -291,19 +302,15 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
             assert!(
                 h.shell
                     .plugin_debug_bounds("plugins-core-status-strip")
-                    .is_some()
+                    .is_none(),
+                "core status strip module must be removed"
             );
-            for sel in [
-                "core-slot-card-mcp",
-                "core-slot-card-skills",
-                "core-slot-card-router",
-                "core-slot-card-protocol",
-            ] {
-                assert!(
-                    h.shell.plugin_debug_bounds(sel).is_some(),
-                    "Core category must render 4-card core status strip card `{sel}`"
-                );
-            }
+            assert!(
+                h.shell
+                    .plugin_debug_bounds("installed-plugin-row-mcp-hub")
+                    .is_some(),
+                "Core category must still list installed core plugins"
+            );
         }
         if cat == PluginCategory::Tools {
             assert!(

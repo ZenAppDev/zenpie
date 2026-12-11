@@ -244,6 +244,7 @@ pub(crate) enum Command {
         host: PluginHost,
     },
     PreviewInstall {
+        request_id: u64,
         id: String,
         source: Option<String>,
         host: PluginHost,
@@ -251,6 +252,8 @@ pub(crate) enum Command {
     ConfirmApply {
         dialog: ApprovalDialogModel,
         confirmed_sha256: String,
+        /// 首次安装时是否在落盘后立即启用（`true` = 安装并启用，`false` = 仅安装；更新时忽略）。
+        enable_after_install: bool,
     },
     Rollback {
         id: String,
@@ -503,6 +506,14 @@ pub(crate) enum Update {
     GeneratedSyncKey(String),
     DesktopPrefs(DesktopPrefs),
     Approval(ApprovalDialogModel),
+    InstallPreviewReady {
+        request_id: u64,
+        dialog: ApprovalDialogModel,
+    },
+    InstallPreviewFailed {
+        request_id: u64,
+        error: String,
+    },
     Agents(Vec<LiveAgentRow>),
     GlobalRules(GlobalRulesSnapshot),
     AgentPreview {

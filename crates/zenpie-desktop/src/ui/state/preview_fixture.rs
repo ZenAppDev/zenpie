@@ -441,6 +441,7 @@ impl ShellView {
             plugin_action_results: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
+            approval_request_seq: 0,
             pending_remove: None,
             agent_rows,
             global_rules: GlobalRulesSnapshot {

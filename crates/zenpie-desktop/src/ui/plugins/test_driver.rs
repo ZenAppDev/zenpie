@@ -23,14 +23,14 @@ use crate::federation::TraceRow;
 use crate::matrix::{Capability, MatrixRow};
 use crate::pages::Status;
 use crate::plugins::{
-    LocalPluginsSnapshot, PluginDispatchedEvent, PluginInspectorDebugSnapshot, PluginSessionTap,
-    RemoteCatalogSnapshot,
+    ApprovalDialogModel, LocalPluginsSnapshot, PluginDispatchedEvent, PluginInspectorDebugSnapshot,
+    PluginSessionTap, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
-use crate::session::{Command, LiveAgentRow, WorkspaceTarget};
+use crate::session::{Command, LiveAgentRow, Update, WorkspaceTarget};
 use crate::shell::{CapabilityPlugin, PluginCategory, PluginSection};
 use crate::ui::ShellView;
-use crate::ui::state::LiveMatrix;
+use crate::ui::state::{ApprovalModalState, LiveMatrix};
 use crate::win_install::windows_install_info;
 
 impl ShellView {
@@ -125,6 +125,7 @@ impl ShellView {
             plugin_action_results: BTreeMap::new(),
             install_info,
             approval: None,
+            approval_request_seq: 0,
             pending_remove: None,
             agent_rows: Vec::new(),
             global_rules: GlobalRulesSnapshot::default(),
@@ -252,6 +253,29 @@ impl ShellView {
     /// 当前最近一次用户提示消息（`live.message`）。
     pub fn live_status_message(&self) -> Option<String> {
         self.live.as_ref().and_then(|l| l.message.clone())
+    }
+
+    /// 当前处于加载中或失败重试态的安装确认弹窗请求序号。
+    pub fn approval_modal_request_id(&self) -> Option<u64> {
+        match self.live.as_ref()?.approval.as_ref()? {
+            ApprovalModalState::Loading(ctx) | ApprovalModalState::Failed { context: ctx, .. } => {
+                Some(ctx.request_id)
+            }
+            ApprovalModalState::Ready(_) => None,
+        }
+    }
+
+    /// 模拟后台返回安装预览成功结果（驱动真实 `apply_session_update` 路径）。
+    pub fn deliver_install_preview_ready(&mut self, request_id: u64, dialog: ApprovalDialogModel) {
+        self.apply_session_update(Update::InstallPreviewReady { request_id, dialog });
+    }
+
+    /// 模拟后台返回安装预览失败结果（驱动真实 `apply_session_update` 路径）。
+    pub fn deliver_install_preview_failed(&mut self, request_id: u64, error: impl Into<String>) {
+        self.apply_session_update(Update::InstallPreviewFailed {
+            request_id,
+            error: error.into(),
+        });
     }
 
     /// 读取当前插件详情抽屉的内部状态快照。
