@@ -1,0 +1,711 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use zenpie_api::{AddPeerRequest, NewKeyRequest, RefreshProviderModelsRequest, UpdatePeerRequest};
+
+use super::models::{save_builtin_mcp_assignments, snapshot};
+use super::types::{Command, IssuedKeyBanner, Update};
+use super::views::{
+    probe_and_init_local_agents, push_agents_if_probed, push_plugins_local, push_runtime_views,
+    spawn_catalog_sync,
+};
+use super::worker::{CommandOutcome, SessionState};
+use crate::daemonctl::{DaemonCtl, DaemonOptions};
+use crate::matrix::{Capability, Matrix, MatrixError, MatrixRow};
+use crate::plugins::{
+    ApprovalDialogModel, PluginCenter, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
+};
+use crate::prefs::DesktopPrefs;
+
+impl SessionState {
+    pub(super) async fn cmd_hub_request(
+        &self,
+        tag: String,
+        request: Box<crate::hub::Request>,
+        tx: &UnboundedSender<Update>,
+    ) {
+        let is_mut = crate::hub::is_mutating(&request);
+        let cred_mut = crate::hub::mutates_credentials(&request);
+        let refresh_target = crate::hub::model_refresh_target(&request);
+        let (hub_tx, mut hub_rx) = unbounded_channel();
+        let forward_tx = tx.clone();
+        let forward_tag = tag.clone();
+        tokio::spawn(async move {
+            while let Some((done, result)) = hub_rx.recv().await {
+                let _ = forward_tx.send(Update::HubOutcome {
+                    tag: forward_tag.clone(),
+                    done,
+                    result,
+                });
+            }
+        });
+        if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
+            if let Some(message) = crate::hub::run(*request, &self.admin, &self.host, hub_tx).await
+            {
+                if let Ok(update) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                    let _ = tx.send(update);
+                }
+                let _ = tx.send(Update::Notice(message));
+            }
+        } else {
+            let (admin, host, matrix, tx) = (
+                self.admin.clone(),
+                self.host.clone(),
+                self.matrix.clone(),
+                tx.clone(),
+            );
+            tokio::spawn(async move {
+                if let Some(message) = crate::hub::run(*request, &admin, &host, hub_tx).await {
+                    if is_mut {
+                        if let Ok(update) = snapshot(&admin, &host, &matrix).await {
+                            let _ = tx.send(update);
+                        }
+                        push_runtime_views(&admin, &host, &tx).await;
+                        if cred_mut && let Ok(quotas) = admin.provider_quotas_configured().await {
+                            let _ = tx.send(Update::ProviderQuotas(quotas));
+                        }
+                        if let Some((plugin_id, provider_id)) = refresh_target {
+                            let m_admin = admin.clone();
+                            let m_host = host.clone();
+                            let m_tx = tx.clone();
+                            tokio::spawn(async move {
+                                let req = RefreshProviderModelsRequest {
+                                    plugin_id,
+                                    provider_id,
+                                    sync_routes: true,
+                                };
+                                if let Ok(resp) = m_admin.refresh_provider_models(&req).await {
+                                    let _ = m_tx.send(Update::ProviderModels(resp));
+                                    push_runtime_views(&m_admin, &m_host, &m_tx).await;
+                                }
+                            });
+                        }
+                    }
+                    let _ = tx.send(Update::Notice(message));
+                }
+            });
+        }
+    }
+
+    pub(super) async fn cmd_probe_local_agents(&mut self, tx: &UnboundedSender<Update>) {
+        let rows = probe_and_init_local_agents(&self.host, &self.config_dir, &self.data_dir);
+        let detected_count = rows.len();
+        self.current_prefs.agents_probed = true;
+        if let Err(e) = self.current_prefs.save(&self.config_dir) {
+            let _ = tx.send(Update::Error(format!("保存探测状态失败：{e}")));
+        }
+        let _ = tx.send(Update::DesktopPrefs(self.current_prefs.clone()));
+        let _ = tx.send(Update::Agents(rows));
+        if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+            let _ = tx.send(s);
+        }
+        let _ = tx.send(Update::Notice(format!(
+            "已探测到 {detected_count} 个本机 Agent（新发现项默认不接管）"
+        )));
+    }
+
+    pub(super) async fn cmd_save_matrix(&self, row: MatrixRow, tx: &UnboundedSender<Update>) {
+        match self
+            .matrix
+            .set(row.capability, row.assignment.clone())
+            .await
+        {
+            Ok(_) => {
+                let _ = tx.send(Update::Saved(row));
+            }
+            Err(MatrixError::NoHub("mcp")) if row.capability == Capability::Mcp => {
+                match save_builtin_mcp_assignments(
+                    &self.admin,
+                    std::slice::from_ref(&row.assignment),
+                )
+                .await
+                {
+                    Ok(()) => {
+                        let _ = tx.send(Update::Saved(row));
+                        push_runtime_views(&self.admin, &self.host, tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e));
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_save_matrix_batch(
+        &self,
+        rows: Vec<MatrixRow>,
+        tx: &UnboundedSender<Update>,
+    ) {
+        if let Some(first) = rows.first() {
+            let cap = first.capability;
+            let assignments: Vec<_> = rows.iter().map(|r| r.assignment.clone()).collect();
+            match self.matrix.set_batch(cap, &assignments).await {
+                Ok(_) => {
+                    let _ = tx.send(Update::SavedBatch(rows));
+                }
+                Err(MatrixError::NoHub("mcp")) if cap == Capability::Mcp => {
+                    match save_builtin_mcp_assignments(&self.admin, &assignments).await {
+                        Ok(()) => {
+                            let _ = tx.send(Update::SavedBatch(rows));
+                            push_runtime_views(&self.admin, &self.host, tx).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            }
+        }
+    }
+
+    pub(super) fn cmd_refresh_provider_quotas(&self, tx: &UnboundedSender<Update>) {
+        if !self.quota_in_flight.swap(true, Ordering::AcqRel) {
+            let _ = tx.send(Update::ProviderQuotasLoading(true));
+            let q_admin = self.admin.clone();
+            let q_tx = tx.clone();
+            let q_guard = Arc::clone(&self.quota_in_flight);
+            tokio::spawn(async move {
+                match q_admin.provider_quotas_configured().await {
+                    Ok(resp) => {
+                        let _ = q_tx.send(Update::ProviderQuotas(resp));
+                    }
+                    Err(e) => {
+                        let _ = q_tx.send(Update::Error(format!("查询供应商配额失败：{e}")));
+                    }
+                }
+                let _ = q_tx.send(Update::ProviderQuotasLoading(false));
+                q_guard.store(false, Ordering::Release);
+            });
+        }
+    }
+
+    pub(super) fn cmd_save_desktop_prefs(
+        &mut self,
+        prefs: DesktopPrefs,
+        tx: &UnboundedSender<Update>,
+    ) {
+        self.current_prefs = prefs.clone();
+        if let Err(e) = prefs.save(&self.config_dir) {
+            let _ = tx.send(Update::Error(format!("保存桌面偏好失败：{e}")));
+        }
+    }
+
+    pub(super) async fn cmd_clear_cache(&self, tx: &UnboundedSender<Update>) {
+        match self.admin.clear_cache().await {
+            Ok(res) => {
+                let kib = res.freed_bytes.div_ceil(1024);
+                let _ = tx.send(Update::Notice(format!("已清理缓存，释放 {kib} KiB")));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+                push_plugins_local(&self.plugins, false, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    async fn refresh_after_plugin_mutation(&self, tx: &UnboundedSender<Update>) {
+        push_agents_if_probed(
+            self.current_prefs.agents_probed,
+            &self.host,
+            &self.config_dir,
+            &self.data_dir,
+            tx,
+        );
+        push_plugins_local(&self.plugins, false, tx).await;
+        if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+            let _ = tx.send(s);
+        }
+        push_runtime_views(&self.admin, &self.host, tx).await;
+    }
+
+    pub(super) async fn cmd_preview_update(
+        &self,
+        id: String,
+        host: PluginHost,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match self.plugins.preview_update(&id, host).await {
+            Ok(dialog) => {
+                let _ = tx.send(Update::Approval(dialog));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_preview_install(
+        &self,
+        id: String,
+        source: Option<String>,
+        host: PluginHost,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match self
+            .plugins
+            .preview_install(&id, source.as_deref(), host)
+            .await
+        {
+            Ok(dialog) => {
+                let _ = tx.send(Update::Approval(dialog));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_confirm_apply(
+        &self,
+        dialog: ApprovalDialogModel,
+        confirmed_sha256: String,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match self
+            .plugins
+            .confirm_and_apply(&dialog, &confirmed_sha256)
+            .await
+        {
+            Ok(res) => {
+                let msg = if res.applied {
+                    if dialog.from_version.is_none() {
+                        format!("{} 已安装 v{}", dialog.plugin_id, dialog.to_version)
+                    } else {
+                        format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
+                    }
+                } else {
+                    format!(
+                        "{} 更新失败已回退至 v{}",
+                        dialog.plugin_id,
+                        res.rolled_back.unwrap_or_default()
+                    )
+                };
+                let _ = tx.send(Update::Notice(msg));
+                self.refresh_after_plugin_mutation(tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_plugin_lifecycle(&self, cmd: Command, tx: &UnboundedSender<Update>) {
+        match cmd {
+            Command::Rollback { id, host } => match self.plugins.rollback(&id, host).await {
+                Ok(ver) => {
+                    let _ = tx.send(Update::Notice(format!("{id} 已回退至 v{ver}")));
+                    self.refresh_after_plugin_mutation(tx).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            },
+            Command::RemovePlugin { id, host } => {
+                match self.plugins.remove_plugin(&id, host).await {
+                    Ok(()) => {
+                        let _ = tx.send(Update::Notice(format!("已卸载插件 {id}")));
+                        self.refresh_after_plugin_mutation(tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+            Command::SetPluginEnabled { id, host, enabled } => {
+                match self.plugins.set_enabled(&id, host, enabled).await {
+                    Ok(()) => {
+                        let verb = if enabled { "已启用" } else { "已停用" };
+                        let _ = tx.send(Update::Notice(format!("{verb}插件 {id}")));
+                        self.refresh_after_plugin_mutation(tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+            Command::SwitchExclusive { id, slot, host } => {
+                match self.plugins.switch_exclusive(&id, &slot, host).await {
+                    Ok(()) => {
+                        let _ =
+                            tx.send(Update::Notice(format!("已将 {id} 设为 {slot} 的当前插件")));
+                        self.refresh_after_plugin_mutation(tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+            Command::SetPluginPinned { id, host, pinned } => {
+                match self.plugins.set_pinned(&id, host, pinned).await {
+                    Ok(()) => {
+                        let verb = if pinned {
+                            "已锁定版本"
+                        } else {
+                            "已取消版本锁定"
+                        };
+                        let _ = tx.send(Update::Notice(format!("{id} {verb}")));
+                        push_plugins_local(&self.plugins, false, tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+            Command::ReloadPlugin { id, host } => {
+                match self.plugins.reload_plugin(&id, host).await {
+                    Ok(()) => {
+                        let _ = tx.send(Update::Notice(format!("已热重载插件 {id}")));
+                        self.refresh_after_plugin_mutation(tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+            Command::ConfirmPlugin {
+                id,
+                host,
+                expected_sha256,
+            } => match self
+                .plugins
+                .confirm_plugin(&id, host, &expected_sha256)
+                .await
+            {
+                Ok(()) => {
+                    let _ = tx.send(Update::Notice(format!("已确认信任插件 {id}")));
+                    self.refresh_after_plugin_mutation(tx).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            },
+            _ => {}
+        }
+    }
+
+    pub(super) async fn cmd_plugin_action(
+        &self,
+        request: Box<PluginDrawerRequest>,
+        reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
+        tx: &UnboundedSender<Update>,
+    ) {
+        let out = match *request {
+            PluginDrawerRequest::ListSources => self
+                .plugins
+                .sources()
+                .await
+                .map(PluginDrawerResponse::Sources)
+                .map_err(|e| e.to_string()),
+            PluginDrawerRequest::AddSource {
+                id,
+                repository,
+                index_url,
+            } => match self
+                .plugins
+                .add_source(&id, &repository, index_url.as_deref())
+                .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(Update::Notice(format!("已添加插件订阅源 {id}")));
+                    spawn_catalog_sync(self.plugins.clone(), tx.clone(), true, false);
+                    self.plugins
+                        .sources()
+                        .await
+                        .map(PluginDrawerResponse::Sources)
+                        .map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            },
+            PluginDrawerRequest::RemoveSource { id } => match self.plugins.remove_source(&id).await
+            {
+                Ok(()) => {
+                    let _ = tx.send(Update::Notice(format!("已移除插件订阅源 {id}")));
+                    push_plugins_local(&self.plugins, false, tx).await;
+                    self.plugins
+                        .sources()
+                        .await
+                        .map(PluginDrawerResponse::Sources)
+                        .map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            },
+            PluginDrawerRequest::PreviewInstallRepo { repository } => {
+                match self.plugins.preview_install_repo(&repository).await {
+                    Ok(dialog) => {
+                        let _ = tx.send(Update::Approval(dialog));
+                        Ok(PluginDrawerResponse::PreviewReady)
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            PluginDrawerRequest::LoadDetail { id, host, module } => self
+                .plugins
+                .load_plugin_detail(&id, host, &module)
+                .await
+                .map(PluginDrawerResponse::Detail)
+                .map_err(|e| e.to_string()),
+            PluginDrawerRequest::SaveDetail {
+                id,
+                host,
+                module,
+                granted_hosts,
+                settings,
+            } => match self
+                .plugins
+                .save_plugin_detail(&id, host, &module, granted_hosts.as_deref(), &settings)
+                .await
+            {
+                Ok(detail) => {
+                    let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
+                    if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                        let _ = tx.send(s);
+                    }
+                    push_runtime_views(&self.admin, &self.host, tx).await;
+                    Ok(PluginDrawerResponse::Detail(detail))
+                }
+                Err(e) => Err(e.to_string()),
+            },
+        };
+        let _ = reply.send(out);
+    }
+
+    pub(super) async fn cmd_probe_peer(&self, id: String, tx: &UnboundedSender<Update>) {
+        match self.admin.probe_peer(&id).await {
+            Ok(info) => {
+                let health_label = match info.health {
+                    zenpie_api::PeerHealth::Online => "连接正常",
+                    zenpie_api::PeerHealth::Degraded => "连接降级",
+                    zenpie_api::PeerHealth::Unreachable => "连接失败",
+                    _ => "状态未知",
+                };
+                let _ = tx.send(Update::Notice(format!("节点 {} {health_label}", info.name)));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_add_peer(&self, req: AddPeerRequest, tx: &UnboundedSender<Update>) {
+        match self.admin.add_peer(&req).await {
+            Ok(info) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "已添加远程节点 {}（{}）",
+                    info.name, info.id
+                )));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_update_peer(
+        &self,
+        id: String,
+        req: UpdatePeerRequest,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match self.admin.update_peer(&id, &req).await {
+            Ok(info) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "已更新远程节点 {}（{}）",
+                    info.name, info.id
+                )));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_remove_peer(&self, id: String, tx: &UnboundedSender<Update>) {
+        match self.admin.remove_peer(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已移除远程节点 {id}")));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_create_api_key(
+        &self,
+        req: NewKeyRequest,
+        tx: &UnboundedSender<Update>,
+    ) {
+        let label = req.label.clone();
+        match self.admin.add_api_key(&req).await {
+            Ok(resp) => {
+                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                    kind: "api_key".into(),
+                    id: resp.id,
+                    label,
+                    secret: resp.secret,
+                }));
+                let _ = tx.send(Update::Notice("已创建新密钥，请及时保存明文".into()));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_remove_api_key(&self, id: String, tx: &UnboundedSender<Update>) {
+        match self.admin.remove_api_key(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已吊销密钥 {id}")));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_create_admin_key(&self, label: String, tx: &UnboundedSender<Update>) {
+        match self.admin.add_admin_key(&label).await {
+            Ok(resp) => {
+                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                    kind: "admin_key".into(),
+                    id: resp.id,
+                    label,
+                    secret: resp.secret,
+                }));
+                let _ = tx.send(Update::Notice("已创建新管理密钥，请及时保存明文".into()));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_remove_admin_key(&self, id: String, tx: &UnboundedSender<Update>) {
+        match self.admin.remove_admin_key(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已吊销管理密钥 {id}")));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_zone_profile(&self, cmd: Command, tx: &UnboundedSender<Update>) {
+        match cmd {
+            Command::AddZoneProfile(profile) => match self.admin.add_zone_profile(&profile).await {
+                Ok(saved) => {
+                    let _ = tx.send(Update::Notice(format!("已新增安全域策略 {}", saved.id)));
+                    push_runtime_views(&self.admin, &self.host, tx).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            },
+            Command::UpdateZoneProfile(profile) => {
+                match self.admin.update_zone_profile(&profile).await {
+                    Ok(saved) => {
+                        let _ = tx.send(Update::Notice(format!("已更新安全域策略 {}", saved.id)));
+                        push_runtime_views(&self.admin, &self.host, tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+            Command::RemoveZoneProfile { id } => match self.admin.remove_zone_profile(&id).await {
+                Ok(_) => {
+                    let _ = tx.send(Update::Notice(format!("已移除安全域策略 {id}")));
+                    push_runtime_views(&self.admin, &self.host, tx).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            },
+            _ => {}
+        }
+    }
+
+    pub(super) async fn cmd_restart_daemon(
+        &mut self,
+        tx: &UnboundedSender<Update>,
+    ) -> CommandOutcome {
+        let _ = tx.send(Update::Notice("正在等待当前请求结束并重启网关…".into()));
+        if let Some(c) = self.ctl.take() {
+            let _ = c.stop().await;
+        } else {
+            let _ = self.admin.shutdown().await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        match DaemonCtl::start(&DaemonOptions::new(self.daemon_path.clone())).await {
+            Ok(new_ctl) => {
+                self.inference_url = new_ctl.inference_url().to_string();
+                self.admin = new_ctl.admin().clone();
+                self.ctl = Some(new_ctl);
+                self.matrix = Matrix::new(self.admin.clone(), Some(self.host.clone()));
+                self.plugins = PluginCenter::new(
+                    self.admin.clone(),
+                    Some(self.host.clone()),
+                    self.data_dir.clone(),
+                    self.cache_dir.clone(),
+                );
+                let _ = tx.send(Update::SseConnected(false));
+                if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                    let _ = tx.send(s);
+                }
+                push_plugins_local(&self.plugins, false, tx).await;
+                push_runtime_views(&self.admin, &self.host, tx).await;
+                let _ = tx.send(Update::Notice("本机网关已重启".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::SseConnected(false));
+                let _ = tx.send(Update::Error(format!("重启本机网关失败：{e}")));
+            }
+        }
+        CommandOutcome::ResetStream
+    }
+
+    pub(super) async fn cmd_shutdown_daemon(
+        &mut self,
+        tx: &UnboundedSender<Update>,
+    ) -> CommandOutcome {
+        let res = if let Some(c) = self.ctl.take() {
+            c.stop().await.map_err(|e| e.to_string())
+        } else {
+            self.admin
+                .shutdown()
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        match res {
+            Ok(()) => {
+                let _ = tx.send(Update::SseConnected(false));
+                let _ = tx.send(Update::Notice("本机网关已停止".into()));
+                CommandOutcome::ResetStream
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("停止本机网关失败：{e}")));
+                CommandOutcome::Continue
+            }
+        }
+    }
+}

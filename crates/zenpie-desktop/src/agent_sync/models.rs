@@ -1,0 +1,806 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Value, json};
+use zenpie_api::{
+    InferenceModelItem, ModelPolicyDto, PoolStatus, ProviderModelFetchStatus, ProviderModelsEntry,
+    ProviderModelsResponse,
+};
+
+use super::policy::{AgentModelDetail, AgentSyncPolicy};
+
+/// 从 `skills-hub.list-index` 结果中筛选静态落盘技能，并归一化为 `{"name": <id>, "files": {...}}`。
+///
+/// `SyncExecutor` 要求技能目录名满足安全标识符规则，因此优先取 `skills-hub` 已校验的 `id` 而非展示名 `name`。
+pub fn extract_static_skills(index: &Value) -> Vec<Value> {
+    index
+        .get("skills")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|skill| skill.get("load_mode").and_then(Value::as_str) == Some("static"))
+        .filter_map(|skill| {
+            let dir_name = skill
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    skill
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })?;
+            let files = skill
+                .get("files")
+                .and_then(Value::as_object)
+                .filter(|f| !f.is_empty() && f.values().all(Value::is_string))?;
+            Some(json!({
+                "name": dir_name,
+                "files": files,
+            }))
+        })
+        .collect()
+}
+
+/// 判断某条 `ProviderModelsEntry` 是否属于当前已配置凭据的供应商。
+///
+/// - `ProviderModelFetchStatus::Unconfigured` 一律视为未配置；
+/// - 若传入了实时 `keypools` 快照，则必须存在至少一把密钥的非空 KeyPool。
+pub(crate) fn is_provider_entry_configured(
+    entry: &ProviderModelsEntry,
+    keypools: Option<&[PoolStatus]>,
+) -> bool {
+    if entry.status == ProviderModelFetchStatus::Unconfigured {
+        return false;
+    }
+    let Some(pools) = keypools else {
+        return true;
+    };
+    let eff_pool = if entry.pool.trim().is_empty() {
+        entry.provider_id.as_str()
+    } else {
+        entry.pool.trim()
+    };
+    pools.iter().any(|kp| {
+        kp.plugin == entry.plugin_id
+            && (kp.pool == eff_pool || kp.pool == entry.provider_id)
+            && !kp.keys.is_empty()
+    })
+}
+
+/// 合并运行中网关 `/v1/models` 列表与活跃路由设置，输出去重且确定有序的 `gateway.models`。
+///
+/// - 若 `router_settings` 声明了 `default_route`，仅当其仍存在于活跃模型列表（或离线回退列表）时将其置顶
+///   （绝不把已被停用的 `default_route` 重新塞回 `gateway.models`）；
+/// - 自动剔除指向已有本地路由组名的冗余短别名（如 `aliases.default -> MiniMax-M4`、`aliases.minimax -> MiniMax-M4`），
+///   避免把网关侧兼容别名当作假模型污染 Agent 模型选择器；指向远程节点（`<peer_id>/<model>`）或独立目标的别名仍原样保留；
+/// - 当 `/v1/models` 为空时，自动回退读取 `routes[].name`、非冗余 `aliases` 键与 `models[]`。
+pub fn merge_gateway_models(
+    live_models: &[String],
+    router_settings: Option<&Value>,
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push = |m: &str| {
+        let trimmed = m.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    let default_route = router_settings
+        .and_then(|s| s.get("default_route"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut route_names = BTreeSet::new();
+    let mut redundant_aliases = BTreeSet::new();
+    let mut fallback = Vec::new();
+    if let Some(settings) = router_settings {
+        for route in settings
+            .get("routes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = route
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                route_names.insert(name.to_string());
+                fallback.push(name.to_string());
+            }
+        }
+        if let Some(aliases) = settings.get("aliases").and_then(Value::as_object) {
+            let mut alias_pairs: Vec<(&str, Option<&str>)> = aliases
+                .iter()
+                .filter_map(|(k, v)| {
+                    let key = k.trim();
+                    (!key.is_empty()).then_some((key, v.as_str().map(str::trim)))
+                })
+                .collect();
+            alias_pairs.sort_unstable_by_key(|(k, _)| *k);
+            for (alias, target) in alias_pairs {
+                let points_to_existing_route = target.is_some_and(|t| route_names.contains(t));
+                if points_to_existing_route && default_route != Some(alias) {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
+                fallback.push(alias.to_string());
+            }
+        }
+        for model in settings
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = model.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                fallback.push(id.to_string());
+            }
+        }
+    }
+
+    if let Some(def) = default_route
+        && ((live_models.is_empty() && (fallback.is_empty() || fallback.iter().any(|m| m == def)))
+            || live_models.iter().any(|m| m.trim() == def))
+    {
+        push(def);
+    }
+
+    if !live_models.is_empty() {
+        for m in live_models {
+            let trimmed = m.trim();
+            if redundant_aliases.contains(trimmed) {
+                continue;
+            }
+            push(trimmed);
+        }
+    } else {
+        for m in &fallback {
+            push(m);
+        }
+    }
+
+    out
+}
+
+/// 合并实时 `/v1/models` 结果（区分明确成功返回空列表 vs 网络/未鉴权回退）与过滤后的路由/供应商目录。
+pub(crate) fn merge_live_or_fallback_models(
+    live_models: Option<&[String]>,
+    router_settings: Option<&Value>,
+    provider_models: Option<&ProviderModelsResponse>,
+) -> Vec<String> {
+    if let Some(live) = live_models {
+        if live.is_empty() {
+            return Vec::new();
+        }
+        return merge_gateway_models(live, router_settings);
+    }
+    if let Some(pm) = provider_models {
+        let empty = Value::Null;
+        let (_, filtered) = available_agent_models(router_settings.unwrap_or(&empty), pm);
+        return filtered;
+    }
+    merge_gateway_models(&[], router_settings)
+}
+
+/// 应用单个 Agent 指定的默认模型：若已配置非空 `default_model`，将其置顶到模型列表第 0 项
+/// （如原列表不存在则前置追加），使所有 Agent 插件（OpenCode / Claude / Codex / Pi / Dsh / Zed）
+/// 自动将该模型写入各自的默认模型字段，且不影响网关全局 `default_route`。
+pub fn apply_agent_default_model(
+    mut models: Vec<String>,
+    default_model: Option<&str>,
+) -> Vec<String> {
+    let Some(preferred) = default_model.map(str::trim).filter(|s| !s.is_empty()) else {
+        return models;
+    };
+    if let Some(pos) = models.iter().position(|m| m == preferred) {
+        if pos > 0 {
+            let item = models.remove(pos);
+            models.insert(0, item);
+        }
+    } else {
+        models.insert(0, preferred.to_string());
+    }
+    models
+}
+
+/// 聚合可供桌面端「Agent 接入」选择的 ZenPie 模型列表，返回 `(网关默认模型, 去重有序候选模型列表)`。
+///
+/// 排序优先级：`router-core` 的 `default_route` > 活跃 `routes[].name` > 非冗余别名（如远程节点别名）
+/// > 已配置供应商目录中已启用的模型；严格剔除已停用模型、未配置供应商对应的陈旧路由以及指向本机既有路由的冗余别名。
+pub fn available_agent_models(
+    router_settings: &Value,
+    provider_models: &ProviderModelsResponse,
+) -> (Option<String>, Vec<String>) {
+    available_agent_models_with_keypools(router_settings, provider_models, None)
+}
+
+/// 与 [`available_agent_models`] 相同，支持附加实时 `keypools` 快照进一步拦截未配置凭据的供应商。
+pub(crate) fn available_agent_models_with_keypools(
+    router_settings: &Value,
+    provider_models: &ProviderModelsResponse,
+    keypools: Option<&[PoolStatus]>,
+) -> (Option<String>, Vec<String>) {
+    let raw_default = router_settings
+        .get("default_route")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let has_catalog = !provider_models.providers.is_empty();
+    let mut entries_by_pair: BTreeMap<(&str, &str), &ProviderModelsEntry> = BTreeMap::new();
+    let mut entries_by_provider: BTreeMap<&str, Vec<&ProviderModelsEntry>> = BTreeMap::new();
+    let mut known_model_enabled: BTreeMap<&str, bool> = BTreeMap::new();
+
+    for entry in &provider_models.providers {
+        entries_by_pair.insert(
+            (entry.plugin_id.as_str(), entry.provider_id.as_str()),
+            entry,
+        );
+        entries_by_provider
+            .entry(entry.provider_id.as_str())
+            .or_default()
+            .push(entry);
+        let configured = is_provider_entry_configured(entry, keypools);
+        for item in &entry.models {
+            let id = item.id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let active = configured && item.enabled;
+            let slot = known_model_enabled.entry(id).or_insert(false);
+            if active {
+                *slot = true;
+            }
+        }
+    }
+
+    let candidate_is_active = |cand: &Value, route_name: &str, auto_discovered: bool| -> bool {
+        let is_peer = cand.get("target").and_then(Value::as_str) == Some("peer")
+            || cand.get("plugin").and_then(Value::as_str) == Some("peer");
+        if is_peer {
+            return true;
+        }
+        let plugin = cand
+            .get("plugin")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let provider = cand
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if provider.is_empty() {
+            return false;
+        }
+        let up_model = cand
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(route_name);
+
+        let matched_entry: Option<&ProviderModelsEntry> = if !plugin.is_empty() {
+            entries_by_pair.get(&(plugin, provider)).copied()
+        } else {
+            entries_by_provider
+                .get(provider)
+                .and_then(|list| list.first().copied())
+        };
+
+        if let Some(entry) = matched_entry {
+            if !is_provider_entry_configured(entry, keypools) {
+                return false;
+            }
+            if let Some(item) = entry.models.iter().find(|m| m.id.trim() == up_model) {
+                return item.enabled;
+            }
+            if entry.selection_mode.eq_ignore_ascii_case("allowlist") {
+                return false;
+            }
+            if auto_discovered
+                && entry.status == ProviderModelFetchStatus::Ok
+                && !entry.models.is_empty()
+            {
+                return false;
+            }
+            return true;
+        }
+
+        if has_catalog {
+            // Gateway already provided configured provider catalogs; a local candidate whose
+            // provider is absent from the configured catalog belongs to an unconfigured provider.
+            return false;
+        }
+        if let Some(pools) = keypools
+            && !plugin.is_empty()
+        {
+            let pool = cand
+                .get("pool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(provider);
+            return pools.iter().any(|kp| {
+                kp.plugin == plugin
+                    && (kp.pool == pool || kp.pool == provider)
+                    && !kp.keys.is_empty()
+            });
+        }
+        true
+    };
+
+    let mut all_route_names = BTreeSet::new();
+    let mut active_route_names = BTreeSet::new();
+    let mut active_routes = Vec::new();
+    let mut redundant_aliases = BTreeSet::new();
+    let mut active_aliases = Vec::new();
+
+    if let Some(obj) = router_settings.as_object() {
+        for route in obj
+            .get("routes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = route.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            all_route_names.insert(name.to_string());
+            let auto_discovered = route
+                .get("auto_discovered")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_active = match route.get("candidates").and_then(Value::as_array) {
+                Some(cands) if !cands.is_empty() => cands
+                    .iter()
+                    .any(|c| candidate_is_active(c, name, auto_discovered)),
+                _ => known_model_enabled.get(name).copied().unwrap_or(true),
+            };
+            if is_active {
+                active_route_names.insert(name.to_string());
+                active_routes.push(name.to_string());
+            }
+        }
+        if let Some(aliases) = obj.get("aliases").and_then(Value::as_object) {
+            let mut pairs: Vec<(&str, Option<&str>)> = aliases
+                .iter()
+                .filter_map(|(k, v)| {
+                    let alias = k.trim();
+                    (!alias.is_empty()).then_some((alias, v.as_str().map(str::trim)))
+                })
+                .collect();
+            pairs.sort_unstable_by_key(|(k, _)| *k);
+            for (alias, target) in pairs {
+                let target_is_local_route = target.is_some_and(|t| all_route_names.contains(t));
+                if target_is_local_route {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
+                let target_disabled = target
+                    .and_then(|t| known_model_enabled.get(t).copied())
+                    .is_some_and(|enabled| !enabled);
+                if target_disabled {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
+                active_aliases.push(alias.to_string());
+            }
+        }
+    }
+
+    let default_is_active = |def: &str| -> bool {
+        if all_route_names.contains(def) {
+            return active_route_names.contains(def);
+        }
+        if let Some(&enabled) = known_model_enabled.get(def) {
+            return enabled;
+        }
+        if let Some((prefix, rest)) = def.split_once('/')
+            && let Some(entries) = entries_by_provider.get(prefix)
+        {
+            return entries.iter().any(|entry| {
+                is_provider_entry_configured(entry, keypools)
+                    && entry
+                        .models
+                        .iter()
+                        .any(|m| m.id.trim() == rest && m.enabled)
+            });
+        }
+        !has_catalog || active_aliases.iter().any(|a| a == def)
+    };
+
+    let gateway_default = raw_default.filter(|def| default_is_active(def));
+
+    let mut seen = BTreeSet::new();
+    let mut models = Vec::new();
+    let mut push = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            models.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(def) = gateway_default.as_deref() {
+        push(def);
+    }
+    for name in &active_routes {
+        push(name);
+    }
+    for alias in &active_aliases {
+        push(alias);
+    }
+
+    for entry in &provider_models.providers {
+        if !is_provider_entry_configured(entry, keypools) {
+            continue;
+        }
+        for item in &entry.models {
+            if !item.enabled {
+                continue;
+            }
+            let id = item.id.trim();
+            if !id.is_empty() && !redundant_aliases.contains(id) {
+                push(id);
+            }
+        }
+    }
+
+    (gateway_default, models)
+}
+
+fn format_model_display_name(
+    model_id: &str,
+    provider_id: Option<&str>,
+    provider_label: Option<&str>,
+) -> Option<String> {
+    let label = provider_label.map(str::trim).filter(|s| !s.is_empty())?;
+    let base = match provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pid) => model_id
+            .strip_prefix(&format!("{pid}/"))
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(model_id),
+        None => model_id,
+    };
+    Some(format!("{base} ({label})"))
+}
+
+/// 为有序 `models` 列表组装富元数据 `gateway.model_details`（供应商展示名、裁剪后上下文上限、输出上限、思考强度）。
+///
+/// 优先使用运行中网关 `/v1/models` 返回的富条目，缺失时回退结合 `router_settings` 与 `provider_models`，
+/// 并统一应用 `ModelPolicyDto::cap_context(agent_id, native)`（绝不放大更小的模型）。
+pub fn build_agent_model_details(
+    models: &[String],
+    live_items: &[InferenceModelItem],
+    provider_models: Option<&ProviderModelsResponse>,
+    router_settings: Option<&Value>,
+    model_policy: Option<&ModelPolicyDto>,
+    agent_id: Option<&str>,
+) -> Vec<AgentModelDetail> {
+    let live_by_id: BTreeMap<&str, &InferenceModelItem> = live_items
+        .iter()
+        .map(|item| (item.id.as_str(), item))
+        .collect();
+
+    let mut provider_labels: BTreeMap<&str, String> = BTreeMap::new();
+    let mut pm_by_provider_model: BTreeMap<
+        (&str, &str),
+        (&str, &str, &zenpie_api::ProviderModelItem),
+    > = BTreeMap::new();
+    let mut pm_by_bare: BTreeMap<&str, Vec<(&str, &str, &zenpie_api::ProviderModelItem)>> =
+        BTreeMap::new();
+    if let Some(pm) = provider_models {
+        for entry in &pm.providers {
+            if entry.status == ProviderModelFetchStatus::Unconfigured {
+                continue;
+            }
+            let lbl = if entry.label.trim().is_empty() {
+                entry.provider_id.clone()
+            } else {
+                entry.label.clone()
+            };
+            provider_labels
+                .entry(entry.provider_id.as_str())
+                .or_insert_with(|| lbl.clone());
+            for item in &entry.models {
+                if !item.enabled {
+                    continue;
+                }
+                pm_by_provider_model.insert(
+                    (entry.provider_id.as_str(), item.id.as_str()),
+                    (entry.provider_id.as_str(), entry.label.as_str(), item),
+                );
+                pm_by_bare.entry(item.id.as_str()).or_default().push((
+                    entry.provider_id.as_str(),
+                    entry.label.as_str(),
+                    item,
+                ));
+            }
+        }
+    }
+
+    let mut route_candidates: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    if let Some(routes) = router_settings
+        .and_then(|s| s.get("routes"))
+        .and_then(Value::as_array)
+    {
+        for r in routes {
+            let Some(name) = r.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let cands: Vec<(String, String)> = r
+                .get("candidates")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    let prov = c.get("provider").and_then(Value::as_str)?.trim();
+                    if prov.is_empty() {
+                        return None;
+                    }
+                    let up = c
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name);
+                    Some((prov.to_string(), up.to_string()))
+                })
+                .collect();
+            if !cands.is_empty() {
+                route_candidates.insert(name.to_string(), cands);
+            }
+        }
+    }
+
+    let apply_cap = |native: Option<u64>| -> Option<u64> {
+        match model_policy {
+            Some(p) => p.cap_context(agent_id, native),
+            None => native,
+        }
+    };
+
+    models
+        .iter()
+        .map(|id| {
+            let id = id.trim();
+            if let Some(live) = live_by_id.get(id) {
+                let (provider, provider_label) = if !live.providers.is_empty() {
+                    let first_prov = live.providers[0].provider.clone();
+                    let labels: Vec<String> = live
+                        .providers
+                        .iter()
+                        .map(|p| {
+                            if !p.label.trim().is_empty() {
+                                p.label.clone()
+                            } else {
+                                p.provider.clone()
+                            }
+                        })
+                        .collect();
+                    (Some(first_prov), Some(labels.join(" → ")))
+                } else if let Some(peer) = live.owned_by.strip_prefix("peer:") {
+                    (Some(live.owned_by.clone()), Some(format!("Peer: {peer}")))
+                } else if !live.owned_by.is_empty() && live.owned_by != "zenpie" {
+                    (Some(live.owned_by.clone()), Some(live.owned_by.clone()))
+                } else {
+                    (None, None)
+                };
+                let native_ctx = live.limit.as_ref().and_then(|l| l.context);
+                let max_output = live.limit.as_ref().and_then(|l| l.output);
+                let display_name =
+                    format_model_display_name(id, provider.as_deref(), provider_label.as_deref());
+                return AgentModelDetail {
+                    id: id.to_string(),
+                    display_name,
+                    provider,
+                    provider_label,
+                    max_tokens: apply_cap(native_ctx),
+                    max_output_tokens: max_output,
+                    reasoning_efforts: live.reasoning_efforts.clone(),
+                };
+            }
+
+            // Fallback: inspect provider-qualified `{provider_id}/{model_id}` in provider_models
+            if let Some((prefix, rest)) = id.split_once('/')
+                && let Some((prov_id, lbl_raw, item)) = pm_by_provider_model.get(&(prefix, rest))
+            {
+                let lbl = if lbl_raw.trim().is_empty() {
+                    (*prov_id).to_string()
+                } else {
+                    (*lbl_raw).to_string()
+                };
+                let display_name = format_model_display_name(id, Some(prov_id), Some(&lbl));
+                return AgentModelDetail {
+                    id: id.to_string(),
+                    display_name,
+                    provider: Some((*prov_id).to_string()),
+                    provider_label: Some(lbl),
+                    max_tokens: apply_cap(item.limit.as_ref().and_then(|l| l.context)),
+                    max_output_tokens: item.limit.as_ref().and_then(|l| l.output),
+                    reasoning_efforts: item.reasoning_efforts.clone(),
+                };
+            }
+
+            // Fallback: router_settings candidates -> provider_models lookup
+            if let Some(cands) = route_candidates.get(id) {
+                let first_prov = cands[0].0.clone();
+                let mut labels = Vec::new();
+                let mut native_ctx = None;
+                let mut max_output = None;
+                let mut efforts = Vec::new();
+                for (prov, up_model) in cands {
+                    let lbl = provider_labels
+                        .get(prov.as_str())
+                        .cloned()
+                        .unwrap_or_else(|| prov.clone());
+                    if !labels.contains(&lbl) {
+                        labels.push(lbl);
+                    }
+                    if let Some((_, _, item)) =
+                        pm_by_provider_model.get(&(prov.as_str(), up_model.as_str()))
+                    {
+                        if native_ctx.is_none() {
+                            native_ctx = item.limit.as_ref().and_then(|l| l.context);
+                        }
+                        if max_output.is_none() {
+                            max_output = item.limit.as_ref().and_then(|l| l.output);
+                        }
+                        for e in &item.reasoning_efforts {
+                            if !efforts.contains(e) {
+                                efforts.push(e.clone());
+                            }
+                        }
+                    }
+                }
+                let combined_label = labels.join(" → ");
+                let display_name =
+                    format_model_display_name(id, Some(&first_prov), Some(&combined_label));
+                return AgentModelDetail {
+                    id: id.to_string(),
+                    display_name,
+                    provider: Some(first_prov),
+                    provider_label: Some(combined_label),
+                    max_tokens: apply_cap(native_ctx),
+                    max_output_tokens: max_output,
+                    reasoning_efforts: efforts,
+                };
+            }
+
+            // Fallback: bare model ID in provider_models
+            if let Some(matches) = pm_by_bare.get(id)
+                && let Some((prov_id, lbl_raw, item)) = matches.first()
+            {
+                let lbl = if lbl_raw.trim().is_empty() {
+                    (*prov_id).to_string()
+                } else {
+                    (*lbl_raw).to_string()
+                };
+                let display_name = format_model_display_name(id, Some(prov_id), Some(&lbl));
+                return AgentModelDetail {
+                    id: id.to_string(),
+                    display_name,
+                    provider: Some((*prov_id).to_string()),
+                    provider_label: Some(lbl),
+                    max_tokens: apply_cap(item.limit.as_ref().and_then(|l| l.context)),
+                    max_output_tokens: item.limit.as_ref().and_then(|l| l.output),
+                    reasoning_efforts: item.reasoning_efforts.clone(),
+                };
+            }
+
+            AgentModelDetail {
+                id: id.to_string(),
+                ..AgentModelDetail::default()
+            }
+        })
+        .collect()
+}
+
+/// 工作台自动编译维护的按 Agent 隔离主/备托管路由组名前缀。
+pub const MANAGED_AGENT_ROUTE_PREFIX: &str = "zenpie-agent-";
+
+/// 返回指定 Agent 对应的隔离托管路由组名称（`zenpie-agent-<id>`），
+/// 使单 Agent 的「主模型 + 备用模型」故障转移在 `zenpied` 中独立生效，不污染全局同名路由或其它 Agent。
+pub fn managed_agent_route_name(agent_id: &str) -> String {
+    let trimmed = agent_id.trim().to_ascii_lowercase();
+    let norm = trimmed.strip_prefix("agent-").unwrap_or(&trimmed);
+    format!("{MANAGED_AGENT_ROUTE_PREFIX}{norm}")
+}
+
+/// 按单个 Agent 的主/备模型策略计算同步给 Agent 的有序模型清单，
+/// 并在配置了与有效主模型不同的 `backup_model` 时返回 `(managed_route_id, primary, backup)`：
+/// - 先过滤掉 `merged` 中全部 `zenpie-agent-*` 托管路由条目，杜绝跨 Agent 污染与过期路由残留；
+/// - 有效主模型优先取 `policy.default_model`，为空（跟随全局默认）时回退至清理后的首位模型（与
+///   `state_workbench::compile_agent_backup_route_config` 口径一致）；
+/// - 当 `backup_model = Some(backup)` 且与有效主模型不同时，首位写入隔离托管路由 `zenpie-agent-<id>`；
+/// - 当 `backup_model = None`（自动同名跨供应商）或与有效主模型相同时，首位直接写入裸主模型。
+pub fn resolve_agent_sync_models(
+    merged: Vec<String>,
+    agent_id: &str,
+    policy: &AgentSyncPolicy,
+) -> (Vec<String>, Option<(String, String, String)>) {
+    let cleaned: Vec<String> = merged
+        .into_iter()
+        .filter(|m| !m.trim().starts_with(MANAGED_AGENT_ROUTE_PREFIX))
+        .collect();
+    let explicit_primary = policy
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let backup = policy
+        .backup_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut ordered = apply_agent_default_model(cleaned, explicit_primary);
+    let eff_primary = explicit_primary
+        .map(str::to_string)
+        .or_else(|| ordered.first().cloned());
+
+    if let (Some(primary), Some(backup)) = (eff_primary, backup)
+        && primary != backup
+    {
+        let route_id = managed_agent_route_name(agent_id);
+        if ordered.first().map(String::as_str) != Some(backup) {
+            if let Some(pos) = ordered.iter().position(|m| m == backup) {
+                let item = ordered.remove(pos);
+                let insert_at = usize::from(!ordered.is_empty());
+                ordered.insert(insert_at, item);
+            } else {
+                let insert_at = usize::from(!ordered.is_empty());
+                ordered.insert(insert_at, backup.to_string());
+            }
+        }
+        ordered.insert(0, route_id.clone());
+        return (ordered, Some((route_id, primary, backup.to_string())));
+    }
+
+    (ordered, None)
+}
+
+/// 为隔离托管路由补全清晰的展示名称（`"{primary}（备用 {backup}）"`）并按需继承主模型上下文元数据。
+pub fn annotate_managed_route_detail(
+    details: &mut [AgentModelDetail],
+    managed_route: Option<&(String, String, String)>,
+) {
+    let Some((route_id, primary, backup)) = managed_route else {
+        return;
+    };
+    let primary_meta = details.iter().find(|d| d.id == *primary).cloned();
+    if let Some(detail) = details.iter_mut().find(|d| d.id == *route_id) {
+        detail.display_name = Some(format!("{primary}（备用 {backup}）"));
+        if let Some(pm) = primary_meta {
+            if detail.max_tokens.is_none() {
+                detail.max_tokens = pm.max_tokens;
+            }
+            if detail.max_output_tokens.is_none() {
+                detail.max_output_tokens = pm.max_output_tokens;
+            }
+            if detail.reasoning_efforts.is_empty() {
+                detail.reasoning_efforts = pm.reasoning_efforts;
+            }
+            if detail.provider.is_none() {
+                detail.provider = pm.provider;
+            }
+            if detail.provider_label.is_none() {
+                detail.provider_label = pm.provider_label;
+            }
+        }
+    }
+}

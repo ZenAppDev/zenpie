@@ -1,0 +1,338 @@
+use zenpie_api::{RequestTrace, RouteDecisionTrace, TraceHop};
+
+/// 真实事件追踪（在 60s 窗口内完成，全部健康且为各 Agent 提供区分明显的 TPS 与 TTFT）。
+pub(super) fn build_normal_traces(now_ms: u64) -> Vec<RequestTrace> {
+    vec![
+        // OpenCode: Anthropic 直连（输出 176 tokens / 4000ms = 44.0 TPS，TTFT 38ms）
+        RequestTrace {
+            request_id: "req_demo_01".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 7_500,
+            kind: "inference".into(),
+            agent: Some("opencode".into()),
+            key_id: Some("key_opencode".into()),
+            model: Some("claude-sonnet-4-6".into()),
+            protocol: Some("openai".into()),
+            status: 200,
+            total_ms: 4_038,
+            ttft_ms: Some(38),
+            input_tokens: Some(12_800),
+            output_tokens: Some(176),
+            cache_read_tokens: Some(9_600),
+            actual_model: Some("claude-sonnet-4-6".into()),
+            served_model: Some("claude-sonnet-4-6-20260901".into()),
+            reasoning_effort: Some("medium".into()),
+            stop_reason: Some("end_turn".into()),
+            hops: vec![TraceHop {
+                target: "provider".into(),
+                plugin: Some("provider-std".into()),
+                provider: Some("anthropic".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                status: Some(200),
+                latency_ms: 38,
+                outcome: "ok".into(),
+                upstream_protocol: Some("anthropic".into()),
+                translated: true,
+                ..TraceHop::default()
+            }],
+            decision: Some(RouteDecisionTrace {
+                status: "affinity_hit".into(),
+                affinity: Some("hit".into()),
+                chosen_candidate: Some("anthropic-sonnet".into()),
+                latency_ms: 0,
+                ..RouteDecisionTrace::default()
+            }),
+            ..RequestTrace::default()
+        },
+        // Claude Code MCP 工具调用（Context7）
+        RequestTrace {
+            request_id: "req_demo_02".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 9_800,
+            kind: "mcp".into(),
+            agent: Some("claude".into()),
+            key_id: Some("key_claude".into()),
+            model: Some("context7".into()),
+            status: 200,
+            total_ms: 142,
+            hops: vec![TraceHop {
+                target: "mcp".into(),
+                plugin: Some("mcp-hub".into()),
+                model: Some("context7/query-docs".into()),
+                status: Some(200),
+                latency_ms: 142,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+        // Claude Code: ZenMux Builder 健康路由（输出 124 tokens / 4000ms = 31.0 TPS，TTFT 52ms）
+        RequestTrace {
+            request_id: "req_demo_03".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 13_000,
+            kind: "inference".into(),
+            agent: Some("claude".into()),
+            key_id: Some("key_claude".into()),
+            model: Some("claude-opus-4-6".into()),
+            protocol: Some("anthropic".into()),
+            status: 200,
+            total_ms: 4_052,
+            ttft_ms: Some(52),
+            input_tokens: Some(18_400),
+            output_tokens: Some(124),
+            cache_read_tokens: Some(14_200),
+            cache_write_tokens: Some(1_100),
+            actual_model: Some("claude-opus-4-6".into()),
+            served_model: Some("claude-opus-4-6-20260901".into()),
+            reasoning_effort: Some("high".into()),
+            reasoning_tokens: Some(180),
+            reasoning_observed: true,
+            stop_reason: Some("end_turn".into()),
+            hops: vec![TraceHop {
+                target: "provider".into(),
+                plugin: Some("provider-zenmux".into()),
+                provider: Some("zenmux-builder".into()),
+                model: Some("claude-opus-4-6".into()),
+                status: Some(200),
+                latency_ms: 52,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            decision: Some(RouteDecisionTrace {
+                status: "affinity_hit".into(),
+                affinity: Some("hit".into()),
+                chosen_candidate: Some("zenmux-opus".into()),
+                confidence: Some(0.96),
+                effective_timeout_ms: Some(400),
+                latency_ms: 1,
+                ..RouteDecisionTrace::default()
+            }),
+            ..RequestTrace::default()
+        },
+        // OpenCode MCP 联网搜索调用
+        RequestTrace {
+            request_id: "req_demo_04".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 18_500,
+            kind: "mcp".into(),
+            agent: Some("opencode".into()),
+            key_id: Some("key_opencode".into()),
+            model: Some("web_search".into()),
+            status: 200,
+            total_ms: 218,
+            hops: vec![TraceHop {
+                target: "mcp".into(),
+                plugin: Some("mcp-hub".into()),
+                model: Some("web_search".into()),
+                status: Some(200),
+                latency_ms: 218,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+        // Codex: OpenAI 均衡轮询（输出 232 tokens / 4000ms = 58.0 TPS，TTFT 29ms）
+        RequestTrace {
+            request_id: "req_demo_05".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 22_000,
+            kind: "inference".into(),
+            agent: Some("codex".into()),
+            key_id: Some("key_codex".into()),
+            model: Some("gpt-5.4".into()),
+            protocol: Some("openai".into()),
+            status: 200,
+            total_ms: 4_029,
+            ttft_ms: Some(29),
+            input_tokens: Some(9_400),
+            output_tokens: Some(232),
+            cache_read_tokens: Some(6_100),
+            actual_model: Some("gpt-5.4".into()),
+            served_model: Some("gpt-5.4-2026-10-01".into()),
+            reasoning_effort: Some("high".into()),
+            reasoning_tokens: Some(120),
+            reasoning_observed: true,
+            stop_reason: Some("stop".into()),
+            hops: vec![TraceHop {
+                target: "provider".into(),
+                plugin: Some("provider-std".into()),
+                provider: Some("openai".into()),
+                model: Some("gpt-5.4".into()),
+                status: Some(200),
+                latency_ms: 29,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            decision: Some(RouteDecisionTrace {
+                status: "single_candidate".into(),
+                chosen_candidate: Some("openai-gpt54".into()),
+                latency_ms: 0,
+                ..RouteDecisionTrace::default()
+            }),
+            ..RequestTrace::default()
+        },
+        // Pi: OpenAI（输出 88 tokens / 4000ms = 22.0 TPS，TTFT 64ms）
+        RequestTrace {
+            request_id: "req_demo_06".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 31_000,
+            kind: "inference".into(),
+            agent: Some("pi".into()),
+            key_id: Some("key_pi".into()),
+            model: Some("gpt-5.4".into()),
+            protocol: Some("openai".into()),
+            status: 200,
+            total_ms: 4_064,
+            ttft_ms: Some(64),
+            input_tokens: Some(5_200),
+            output_tokens: Some(88),
+            actual_model: Some("gpt-5.4".into()),
+            served_model: Some("gpt-5.4-2026-10-01".into()),
+            stop_reason: Some("stop".into()),
+            hops: vec![TraceHop {
+                target: "provider".into(),
+                plugin: Some("provider-std".into()),
+                provider: Some("openai".into()),
+                model: Some("gpt-5.4".into()),
+                status: Some(200),
+                latency_ms: 64,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+        // Zed: Anthropic 经协议转换（输出 72 tokens / 4000ms = 18.0 TPS，TTFT 47ms）
+        RequestTrace {
+            request_id: "req_demo_07".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 40_000,
+            kind: "inference".into(),
+            agent: Some("zed".into()),
+            key_id: Some("key_zed".into()),
+            model: Some("claude-sonnet-4-6".into()),
+            protocol: Some("openai".into()),
+            status: 200,
+            total_ms: 4_047,
+            ttft_ms: Some(47),
+            input_tokens: Some(7_800),
+            output_tokens: Some(72),
+            actual_model: Some("claude-sonnet-4-6".into()),
+            served_model: Some("claude-sonnet-4-6-20260901".into()),
+            stop_reason: Some("end_turn".into()),
+            hops: vec![TraceHop {
+                target: "provider".into(),
+                plugin: Some("provider-std".into()),
+                provider: Some("anthropic".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                status: Some(200),
+                latency_ms: 47,
+                outcome: "ok".into(),
+                upstream_protocol: Some("anthropic".into()),
+                translated: true,
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+        // 历史多跳故障转移追踪（位于 60s 窗口外，不影响当前实时 TPS 与最新 TTFT）
+        RequestTrace {
+            request_id: "req_demo_fallback_08".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 95_000,
+            kind: "inference".into(),
+            agent: Some("claude".into()),
+            key_id: Some("key_claude".into()),
+            model: Some("claude-opus-4-6".into()),
+            protocol: Some("anthropic".into()),
+            status: 200,
+            total_ms: 3_420,
+            ttft_ms: Some(242),
+            input_tokens: Some(15_600),
+            output_tokens: Some(156),
+            actual_model: Some("claude-opus-4-6".into()),
+            served_model: Some("claude-opus-4-6-20260901".into()),
+            reasoning_effort: Some("high".into()),
+            stop_reason: Some("end_turn".into()),
+            hops: vec![
+                TraceHop {
+                    target: "provider".into(),
+                    plugin: Some("provider-std".into()),
+                    provider: Some("anthropic".into()),
+                    model: Some("claude-opus-4-6".into()),
+                    status: Some(429),
+                    latency_ms: 180,
+                    outcome: "rate_limited".into(),
+                    detail: Some("429 限流，已自动切换至备用供应商".into()),
+                    ..TraceHop::default()
+                },
+                TraceHop {
+                    target: "provider".into(),
+                    plugin: Some("provider-zenmux".into()),
+                    provider: Some("zenmux-builder".into()),
+                    model: Some("claude-opus-4-6".into()),
+                    status: Some(200),
+                    latency_ms: 62,
+                    outcome: "ok".into(),
+                    ..TraceHop::default()
+                },
+            ],
+            ..RequestTrace::default()
+        },
+        // 历史错误追踪（远程节点连接超时）
+        RequestTrace {
+            request_id: "req_demo_error_09".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 118_000,
+            kind: "inference".into(),
+            agent: Some("opencode".into()),
+            key_id: Some("key_opencode".into()),
+            model: Some("hk-gpu/deepseek-r1".into()),
+            protocol: Some("openai".into()),
+            status: 502,
+            total_ms: 5_004,
+            ttft_ms: None,
+            input_tokens: Some(4_200),
+            output_tokens: None,
+            error_summary: Some("远程节点 hk-gpu 连接超时（502 Bad Gateway）".into()),
+            hops: vec![TraceHop {
+                target: "peer".into(),
+                peer_id: Some("hk-gpu".into()),
+                model: Some("deepseek-r1".into()),
+                status: Some(502),
+                latency_ms: 5_004,
+                outcome: "failed".into(),
+                detail: Some("上游网关超时".into()),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+        // 历史远程节点成功调用追踪
+        RequestTrace {
+            request_id: "req_demo_peer_10".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 140_000,
+            kind: "inference".into(),
+            agent: Some("codex".into()),
+            key_id: Some("key_codex".into()),
+            model: Some("hk-gpu/deepseek-r1".into()),
+            protocol: Some("openai".into()),
+            status: 200,
+            total_ms: 2_880,
+            ttft_ms: Some(88),
+            input_tokens: Some(8_100),
+            output_tokens: Some(112),
+            actual_model: Some("deepseek-r1".into()),
+            stop_reason: Some("stop".into()),
+            hops: vec![TraceHop {
+                target: "peer".into(),
+                peer_id: Some("hk-gpu".into()),
+                model: Some("deepseek-r1".into()),
+                status: Some(200),
+                latency_ms: 88,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+    ]
+}
