@@ -6,28 +6,28 @@
 //! - 列表与循环元素必须使用业务域稳定 `ElementId`；
 //! - 严禁 `unsafe` 与 `.unwrap()`。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::base::{
     Button as BaseButton, Checkbox as BaseCheckbox, CheckboxIndicator as BaseCheckboxIndicator,
-    Easing, ElementExt as _, Keyframe, Keyframes, Presence, StyledExt as _, Timing,
-    TooltipDefaults, Transition, animate_keyframes, transition,
+    Easing, ElementExt as _, Presence, StyledExt as _, TooltipDefaults, Transition, transition,
 };
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, BoxShadow, ClickEvent, ElementId,
-    Entity, Focusable as _, Font, FontFeatures, FontStyle, Global, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TestSupportExt as _,
-    TextRun, Toggled, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px,
-    size, svg,
+    AnyElement, App, Axis, Bounds, BoxShadow, ClickEvent, ElementId, Entity, Focusable as _, Font,
+    FontFeatures, FontStyle, Global, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, RenderOnce, Rgba, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, TestSupportExt as _, TextRun,
+    Toggled, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, size, svg,
 };
 
 use crate::theme::{ZpTextStyled as _, tabular_nums_features, zp_fonts, zp_tokens};
@@ -47,10 +47,33 @@ fn inset_focus_shadow(color: Hsla, width: Pixels) -> Vec<BoxShadow> {
     ]
 }
 
-/// 将 `gpui_kit::base::Easing` 包装为 `gpui_kit::Animation::with_easing` 可接受的采样闭包。
+/// 主按钮（`Primary`）键盘聚焦外环投影：先以 `1.5px` 表面色隔开，再描 `1.5px` 高对比外环，
+/// 确保浅色模式下黑色主按钮落于白色 `slab` 上仍具备清晰 WCAG 焦点轮廓。
 #[inline]
-fn easing_fn(easing: gpui_kit::base::Easing) -> impl Fn(f32) -> f32 + 'static {
-    move |t| easing.sample(t)
+fn primary_focus_shadow(gap_color: Hsla, ring_color: Hsla, width: Pixels) -> Vec<BoxShadow> {
+    let gap = px(1.5);
+    vec![
+        BoxShadow::new(px(0.0), px(0.0), gap_color)
+            .blur_radius(px(0.0))
+            .spread_radius(gap),
+        BoxShadow::new(px(0.0), px(0.0), ring_color)
+            .blur_radius(px(0.0))
+            .spread_radius(gap + width),
+    ]
+}
+
+/// 计算当前视口下的响应式抽屉宽度：宽屏采用标准 `468px`（按 `rem` 缩放），
+/// 当视口宽度 `< 1100px` 时收束为 `min(drawer_width, max(360px, viewport_w * 0.44))`。
+#[inline]
+pub(crate) fn responsive_drawer_width(window: &Window, cx: &App) -> Pixels {
+    let tokens = zp_tokens(cx);
+    let base_w = tokens.layout.drawer_width.to_pixels(window.rem_size());
+    let viewport_w = f32::from(window.viewport_size().width);
+    if viewport_w > 0.0 && viewport_w < 1100.0 {
+        px((viewport_w * 0.44).max(360.0)).min(base_w)
+    } else {
+        base_w
+    }
 }
 
 /// 浮层沿触发方向展开的标准位移量（下方弹出 `-6px → 0`，向上翻转 `+6px → 0`）。
@@ -653,6 +676,185 @@ pub fn compact_latency_ms(ms: u32) -> String {
     } else {
         format!("{ms}ms")
     }
+}
+
+/// UTF-8 安全字符截断：按 Unicode 字符（而非字节）限长，超长时以 `…` 收尾。
+#[must_use]
+pub fn truncate_chars_safe(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let head: String = s.chars().take(max_chars - 1).collect();
+    format!("{head}…")
+}
+
+/// UTF-8 安全的 SHA / 摘要中间省略（`<= 16` 字符原样返回，超长保留前 8 与后 6 字符）。
+#[must_use]
+pub fn truncate_sha_safe(sha: &str) -> String {
+    let chars: Vec<char> = sha.chars().collect();
+    if chars.len() <= 16 {
+        sha.to_owned()
+    } else {
+        let head: String = chars[..8].iter().collect();
+        let tail: String = chars[chars.len() - 6..].iter().collect();
+        format!("{head}…{tail}")
+    }
+}
+
+/// 格式化存储占用体积（支持 `B / KB / MB / GB / TB`）。
+#[must_use]
+pub fn format_storage_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+    const GB: u64 = MB * 1024;
+    const TB: u64 = GB * 1024;
+    if bytes < KB {
+        format!("{bytes} B")
+    } else if bytes < MB {
+        format!("{:.1} KB", bytes as f64 / KB as f64)
+    } else if bytes < GB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes < TB {
+        format!("{:.2} GB", bytes as f64 / GB as f64)
+    } else {
+        format!("{:.2} TB", bytes as f64 / TB as f64)
+    }
+}
+
+/// 紧凑格式化 TPS 读数：`< 1_000` 显示一位小数，`>= 1_000` 转 `K`，`>= 1_000_000` 转 `M`。
+#[must_use]
+pub fn compact_tps_label(tps: f64) -> String {
+    if !tps.is_finite() || tps <= 0.0 {
+        return "0.0".to_string();
+    }
+    if tps >= 1_000_000.0 {
+        format!("{:.1}M", tps / 1_000_000.0)
+    } else if tps >= 1_000.0 {
+        format!("{:.1}K", tps / 1_000.0)
+    } else {
+        format!("{tps:.1}")
+    }
+}
+
+#[cfg(unix)]
+fn parse_tzif_utc_offset(bytes: &[u8], now_secs: i64) -> Option<i64> {
+    fn read_u32_be(buf: &[u8], off: usize) -> Option<usize> {
+        let slice = buf.get(off..off + 4)?;
+        let arr: [u8; 4] = slice.try_into().ok()?;
+        Some(u32::from_be_bytes(arr) as usize)
+    }
+    fn read_i32_be(buf: &[u8], off: usize) -> Option<i32> {
+        let slice = buf.get(off..off + 4)?;
+        let arr: [u8; 4] = slice.try_into().ok()?;
+        Some(i32::from_be_bytes(arr))
+    }
+    fn read_i64_be(buf: &[u8], off: usize) -> Option<i64> {
+        let slice = buf.get(off..off + 8)?;
+        let arr: [u8; 8] = slice.try_into().ok()?;
+        Some(i64::from_be_bytes(arr))
+    }
+
+    if bytes.get(0..4)? != b"TZif" {
+        return None;
+    }
+    let version = *bytes.get(4)?;
+    let (hdr_off, is_64) = if version == b'2' || version == b'3' {
+        let v1_utcnt = read_u32_be(bytes, 20)?;
+        let v1_stdcnt = read_u32_be(bytes, 24)?;
+        let v1_leapcnt = read_u32_be(bytes, 28)?;
+        let v1_timecnt = read_u32_be(bytes, 32)?;
+        let v1_typecnt = read_u32_be(bytes, 36)?;
+        let v1_charcnt = read_u32_be(bytes, 40)?;
+        let v1_body = v1_timecnt
+            .checked_mul(5)?
+            .checked_add(v1_typecnt.checked_mul(6)?)?
+            .checked_add(v1_charcnt)?
+            .checked_add(v1_leapcnt.checked_mul(8)?)?
+            .checked_add(v1_stdcnt)?
+            .checked_add(v1_utcnt)?;
+        let v2_off = 44usize.checked_add(v1_body)?;
+        if bytes.get(v2_off..v2_off + 4) == Some(b"TZif") {
+            (v2_off, true)
+        } else {
+            (0, false)
+        }
+    } else {
+        (0, false)
+    };
+
+    let timecnt = read_u32_be(bytes, hdr_off + 32)?;
+    let typecnt = read_u32_be(bytes, hdr_off + 36)?;
+    if typecnt == 0 {
+        return None;
+    }
+    let time_size = if is_64 { 8 } else { 4 };
+    let times_off = hdr_off.checked_add(44)?;
+    let types_off = times_off.checked_add(timecnt.checked_mul(time_size)?)?;
+    let ttinfo_off = types_off.checked_add(timecnt)?;
+
+    let mut chosen_type = 0usize;
+    for i in 0..timecnt {
+        let t_off = times_off + i * time_size;
+        let ts = if is_64 {
+            read_i64_be(bytes, t_off)?
+        } else {
+            i64::from(read_i32_be(bytes, t_off)?)
+        };
+        if ts <= now_secs {
+            chosen_type = usize::from(*bytes.get(types_off + i)?);
+        } else {
+            break;
+        }
+    }
+    if chosen_type >= typecnt {
+        chosen_type = 0;
+    }
+    let utoff = read_i32_be(bytes, ttinfo_off + chosen_type * 6)?;
+    Some(i64::from(utoff))
+}
+
+fn local_utc_offset_secs() -> i64 {
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            if let Ok(bytes) = std::fs::read("/etc/localtime")
+                && let Some(off) = parse_tzif_utc_offset(&bytes, now_secs)
+            {
+                return off;
+            }
+        }
+        0
+    })
+}
+
+/// 按给定 UTC 偏移秒数格式化 Unix 毫秒时间戳为 `HH:MM:SS`（`0` 返回 `"—"`）。
+#[must_use]
+pub fn format_hms_with_offset(epoch_ms: u64, offset_secs: i64) -> String {
+    if epoch_ms == 0 {
+        return "—".to_string();
+    }
+    let total_secs = (epoch_ms / 1_000) as i64 + offset_secs;
+    let day_secs = total_secs.rem_euclid(86_400) as u64;
+    let hours = day_secs / 3_600;
+    let minutes = (day_secs % 3_600) / 60;
+    let seconds = day_secs % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
+}
+
+/// 将 Unix 毫秒时间戳转换为本地时区 `HH:MM:SS`（`0` 返回 `"—"`；无本地时区信息时平滑回退 UTC）。
+#[must_use]
+pub fn format_local_hms(epoch_ms: u64) -> String {
+    format_hms_with_offset(epoch_ms, local_utc_offset_secs())
 }
 
 /// 根据当前滚动偏移与最大可滚距离，判定首尾渐隐遮罩是否应显示。
@@ -1273,11 +1475,18 @@ impl RenderOnce for ZpButton {
         let pressed_state = window.use_keyed_state((self.id.clone(), "pressed"), cx, |_, _| false);
         let is_pressed = !self.disabled && *pressed_state.read(cx);
 
-        // 120ms ease-out 按下反馈（0.0 -> 1.0），在固定外框内收表面约 0.97 比例，不挤动兄弟元素
+        // 非对称按下反馈（100ms 压下 / 150ms ease-out 抬起），在固定外框内收表面并微移 ~1px，零布局抖动
+        let press_duration = if cx.reduce_motion() {
+            Duration::ZERO
+        } else if is_pressed {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(150)
+        };
         let press_t = transition(
             (self.id.clone(), "press"),
             if is_pressed { 1.0_f32 } else { 0.0_f32 },
-            Transition::new(tokens.motion.press).easing(tokens.motion.gpui_ease_out()),
+            Transition::new(press_duration).easing(tokens.motion.gpui_ease_out()),
             window,
             cx,
         );
@@ -1368,11 +1577,7 @@ impl RenderOnce for ZpButton {
         };
         // 按 press_scale (0.97) 计算四边内收量，视觉等同中心缩放 0.97 且零布局抖动
         let press_inset = btn_height_px * ((1.0 - tokens.motion.press_scale) * 0.5 * press_t);
-        let focus_ring_color = if matches!(self.variant, ZpButtonVariant::Primary) {
-            c.ink_inv
-        } else {
-            c.ink
-        };
+        let is_primary = matches!(self.variant, ZpButtonVariant::Primary);
         let focus_stroke_width = tokens.layout.focus_stroke_width;
         let resting_bg = if selected {
             selected_bg
@@ -1475,7 +1680,9 @@ impl RenderOnce for ZpButton {
                 ZpButtonSize::Small => this.h(tokens.height.small_control).px(tokens.spacing.sm),
                 ZpButtonSize::Icon => this.size(tokens.height.control),
             })
-            .when_some(self.fixed_width, |this, w| this.w(w).overflow_hidden())
+            .when_some(self.fixed_width, |this, w| {
+                this.min_w(px_to_rems(f32::from(w)))
+            })
             .when(use_instant_hover, |this| {
                 this.hover(move |s| s.text_color(hover_fg))
             })
@@ -1493,7 +1700,12 @@ impl RenderOnce for ZpButton {
             .active(move |s| s.text_color(hover_fg))
             .when(!disabled, |this| {
                 this.focus_visible(move |s| {
-                    s.shadow(inset_focus_shadow(focus_ring_color, focus_stroke_width))
+                    let shadows = if is_primary {
+                        primary_focus_shadow(c.slab, c.ink, focus_stroke_width)
+                    } else {
+                        inset_focus_shadow(c.ink, focus_stroke_width)
+                    };
+                    s.shadow(shadows)
                 })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     // 防止标题栏内点击按钮触发窗口拖动，并清除 Tooltip 预热防止点击闪出气泡
@@ -2093,6 +2305,7 @@ impl RenderOnce for PageHead {
             .gap(tokens.spacing.xl)
             .child(
                 h_flex()
+                    .min_w_0()
                     .items_center()
                     .gap(tokens.spacing.xl)
                     .child(
@@ -2160,6 +2373,7 @@ impl RenderOnce for PageHead {
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(tokens.spacing.sm)
                     .children(self.controls),
@@ -2428,6 +2642,7 @@ pub struct DetailDrawer {
     content_key: Option<SharedString>,
     instant_swap: bool,
     closing: bool,
+    sub_header: Option<AnyElement>,
     body: Vec<AnyElement>,
     footer: Option<AnyElement>,
     on_close: Option<ClickHandler>,
@@ -2444,13 +2659,14 @@ impl DetailDrawer {
             content_key: None,
             instant_swap: false,
             closing: false,
+            sub_header: None,
             body: Vec::new(),
             footer: None,
             on_close: None,
         }
     }
 
-    /// 设置副标题（技术标识 / URL / 命令，使用 `mono` 字体并允许自然换行，避免截断）。
+    /// 设置副标题（技术标识 / URL / 命令，使用单行截断 `OverflowTooltipText`，仅溢出时悬停展示完整值）。
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
         self.subtitle = Some(subtitle.into());
         self
@@ -2480,6 +2696,12 @@ impl DetailDrawer {
         self
     }
 
+    /// 设置固定子顶栏（紧贴标题栏下方、滚动体上方，不随正文滚出视口，适合分段标签与筛选栏）。
+    pub fn sub_header(mut self, el: impl IntoElement) -> Self {
+        self.sub_header = Some(el.into_any_element());
+        self
+    }
+
     /// 添加抽屉内容分区（全宽 468px，由分区自行管理内边距与发丝线）。
     pub fn child(mut self, el: impl IntoElement) -> Self {
         self.body.push(el.into_any_element());
@@ -2506,11 +2728,10 @@ impl RenderOnce for DetailDrawer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
-        let fonts = zp_fonts(cx);
         let m = tokens.motion;
 
         let drawer_id = self.id.clone();
-        let drawer_w_px = tokens.layout.drawer_width.to_pixels(window.rem_size());
+        let drawer_w_px = responsive_drawer_width(window, cx);
         let closing = self.closing;
         let has_subtitle = self.subtitle.is_some();
 
@@ -2522,53 +2743,77 @@ impl RenderOnce for DetailDrawer {
                 btn.on_click(move |ev, window, cx| cb(ev, window, cx))
             });
 
-        // 抽屉保持打开状态下切换对象时，通过 Keyframes 执行 160ms 原地轻滑 + 0.35->1.0 淡入（零白闪）
+        // 抽屉保持打开状态下切换对象时，使用固定键可打断 `transition`（160ms ease-out）执行轻滑 + 淡入，
+        // 避免单调递增值键泄露；`instant_swap` 或 `reduced_motion` 时严格 0ms 直切。
+        let body_scroll_handle = window
+            .use_keyed_state((drawer_id.clone(), "body-scroll"), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+
         let (content_opacity, content_offset_x) = match self.content_key {
             Some(key) => {
                 let swap_state = window.use_keyed_state(
                     (drawer_id.clone(), "content-swap-state"),
                     cx,
-                    |_, _| (key.clone(), 0u64),
+                    |_, _| (key.clone(), false, false),
                 );
-                let epoch = {
+                let (parity, ever_swapped) = {
                     let needs_bump = swap_state.read(cx).0 != key;
                     if needs_bump {
-                        swap_state.update(cx, |(last_key, epoch), _| {
+                        body_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                        swap_state.update(cx, |(last_key, parity, ever_swapped), _| {
                             *last_key = key.clone();
-                            *epoch = epoch.wrapping_add(1);
+                            *parity = !*parity;
+                            *ever_swapped = true;
                         });
                     }
-                    swap_state.read(cx).1
+                    let st = swap_state.read(cx);
+                    (st.1, st.2)
                 };
-                if epoch == 0 || self.instant_swap || cx.reduce_motion() {
-                    (1.0_f32, px(0.0))
-                } else if let Ok(frames) =
-                    Keyframes::try_new([Keyframe::new(0.0, 0.0_f32), Keyframe::new(1.0, 1.0_f32)])
-                {
-                    let sampled = animate_keyframes(
-                        (
-                            drawer_id.clone(),
-                            SharedString::from(format!("swap-{epoch}")),
-                        ),
-                        &frames,
-                        Timing::new(m.drawer_switch).ease(m.gpui_ease_out()),
-                        window,
-                        cx,
-                    );
-                    let t = sampled.value.clamp(0.0, 1.0);
-                    (0.35 + 0.65 * opacity_leads_motion(t), px(8.0 * (1.0 - t)))
+                let target = if parity { 1.0_f32 } else { 0.0_f32 };
+                let swap_dur = if !ever_swapped || self.instant_swap || cx.reduce_motion() {
+                    Duration::ZERO
                 } else {
+                    m.drawer_switch
+                };
+                let sampled = transition(
+                    (drawer_id.clone(), "content-swap-t"),
+                    target,
+                    Transition::new(swap_dur).easing(m.gpui_ease_out()),
+                    window,
+                    cx,
+                );
+                if !ever_swapped || self.instant_swap || cx.reduce_motion() {
                     (1.0_f32, px(0.0))
+                } else {
+                    let t = (1.0 - (target - sampled).abs()).clamp(0.0, 1.0);
+                    (0.35 + 0.65 * opacity_leads_motion(t), px(8.0 * (1.0 - t)))
                 }
             }
             None => (1.0_f32, px(0.0)),
         };
+
+        let last_scrollable = window
+            .use_keyed_state((drawer_id.clone(), "body-scrollable"), cx, |_, _| {
+                Rc::new(Cell::new(false))
+            })
+            .read(cx)
+            .clone();
+        let scroll_handle_prepaint = body_scroll_handle.clone();
 
         let body_content = v_flex()
             .relative()
             .left(content_offset_x)
             .opacity(content_opacity)
             .w_full()
+            .on_prepaint(move |_bounds, window, _cx| {
+                let scrollable = scroll_handle_prepaint.max_offset().y > px(1.0);
+                if last_scrollable.replace(scrollable) != scrollable {
+                    window.request_animation_frame();
+                }
+            })
             .children(self.body);
 
         // 基于 gpui_kit::base::Presence 的可打断抽屉进出场（64px 滑程，240ms 进 / 180ms 出，ease-drawer）
@@ -2597,7 +2842,7 @@ impl RenderOnce for DetailDrawer {
             .left(slide_offset)
             .opacity(drawer_opacity)
             .shadow(scale_shadows(&drawer_shadows, drawer_opacity.powi(3)))
-            .w(tokens.layout.drawer_width)
+            .w(drawer_w_px)
             .h_full()
             .flex_shrink_0()
             .bg(c.slab)
@@ -2607,7 +2852,7 @@ impl RenderOnce for DetailDrawer {
                 // 避免点击抽屉内部冒泡到列表空白处误关抽屉
                 cx.stop_propagation();
             })
-            // 标题栏（min_h 56px 对齐 4px 网格与 SyncDiffModal，Title 18px/600 + 可选 17px 品牌图标 + 自动换行 mono 副标题）
+            // 标题栏（min_h 56px 对齐 4px 网格与 SyncDiffModal，Title 18px/600 + 可选 17px 品牌图标 + 截断单行 mono 副标题）
             .child(
                 h_flex()
                     .id((drawer_id.clone(), "header"))
@@ -2655,25 +2900,49 @@ impl RenderOnce for DetailDrawer {
                             )
                             .when_some(self.subtitle, |this, sub| {
                                 this.child(
-                                    div()
-                                        .w_full()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.mono, &fonts)
-                                        .child(sub),
+                                    OverflowTooltipText::new((drawer_id.clone(), "subtitle"), sub)
+                                        .role(tokens.typography.mono)
+                                        .color(c.ink_3)
+                                        .w_full(),
                                 )
                             }),
                     )
                     .child(close_btn),
             )
-            // 全宽可滚动内容区（无外层 24px 边距，使分区发丝线与悬停高亮贯穿整条 468px）
+            // 可选固定子顶栏（不随正文滚动，如系统抽屉分段导航、筛选条）
+            .when_some(self.sub_header, |this, sub| {
+                this.child(div().w_full().flex_shrink_0().child(sub))
+            })
+            // 全宽可滚动内容区（自动挂载上下 ScrollEdgeFade + 垂直 Scrollbar，杜绝硬裁文字边缘）
             .child(
-                v_flex()
-                    .id((drawer_id, "body"))
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scrollbar()
-                    .child(body_content),
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .id((drawer_id.clone(), "body"))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&body_scroll_handle)
+                            .on_scroll(move |_, window, _| {
+                                window.refresh();
+                            })
+                            .child(body_content),
+                    )
+                    .child(
+                        ScrollEdgeFade::vertical(c.slab)
+                            .id((drawer_id, "body-fade"))
+                            .from_scroll_handle(&body_scroll_handle),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(Scrollbar::vertical(&body_scroll_handle)),
+                    ),
             )
             // 可选固定底栏（内凹 bench 表面）
             .when_some(self.footer, |this, footer| {
@@ -3145,7 +3414,7 @@ impl CheckboxGridCell {
         self
     }
 
-    /// 设置行尾安静元信息（如基线延迟 `"14ms"` 或 `"Skill"`，固定 `40px` 右对齐槽位）。
+    /// 设置行尾安静元信息（如基线延迟 `"14ms"` 或 `"100.0s"`，最小 `46px` 右对齐槽位）。
     pub fn trailing_meta(mut self, meta: impl Into<SharedString>) -> Self {
         self.trailing_meta = Some(meta.into());
         self
@@ -3328,7 +3597,7 @@ impl RenderOnce for CheckboxGridCell {
                         })
                         .when_some(self.trailing_meta, |this, meta| {
                             let trailing = div()
-                                .w(px_to_rems(40.0))
+                                .min_w(px_to_rems(46.0))
                                 .flex_shrink_0()
                                 .flex()
                                 .justify_end()
@@ -3823,11 +4092,11 @@ impl Toast {
 }
 
 impl RenderOnce for Toast {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
-        let fonts = zp_fonts(cx);
         let m = tokens.motion;
+        let toast_id = self.id.clone();
         let closing = self.closing;
         let base_shadows = tokens.shadow.overlay_shadows();
 
@@ -3837,10 +4106,6 @@ impl RenderOnce for Toast {
             StatusTone::Warn => Some(c.warn),
             StatusTone::Err => Some(c.err),
         };
-        let anim_id = (
-            self.id.clone(),
-            if closing { "toast-exit" } else { "toast-enter" },
-        );
         let reduced_motion = cx.reduce_motion();
         let (duration, anim_easing) = if reduced_motion {
             (Duration::ZERO, m.gpui_ease_out())
@@ -3849,17 +4114,29 @@ impl RenderOnce for Toast {
         } else {
             (m.toast_enter, m.gpui_ease_out())
         };
+        let presence = Presence::new((toast_id.clone(), "presence"), !closing)
+            .transition(Transition::new(duration).easing(anim_easing))
+            .sample(window, cx);
+        let p = presence.progress.clamp(0.0, 1.0);
+        let (opacity, y_offset) = if reduced_motion {
+            (if closing { p } else { 1.0 }, px(0.0))
+        } else if closing {
+            (p, px(14.0 * (1.0 - p)))
+        } else {
+            (opacity_leads_motion(p), px(14.0 * (1.0 - p)))
+        };
 
         h_flex()
             .id(self.id)
             .relative()
+            .top(y_offset)
+            .opacity(opacity)
+            .max_w(px_to_rems(460.0))
             .h(tokens.height.control)
             .px(tokens.spacing.md)
             .rounded(tokens.radius.md)
             .bg(c.ink)
-            .text_color(c.ink_inv)
-            .zp_text(tokens.typography.control, &fonts)
-            .whitespace_nowrap()
+            .shadow(scale_shadows(&base_shadows, opacity.powi(3)))
             .items_center()
             .gap(tokens.spacing.sm)
             .when_some(dot_color, |this, dc| {
@@ -3867,25 +4144,14 @@ impl RenderOnce for Toast {
                     div()
                         .size(tokens.layout.status_dot_size)
                         .rounded(tokens.radius.full)
+                        .flex_shrink_0()
                         .bg(dc),
                 )
             })
-            .child(self.message)
-            .with_animation(
-                anim_id,
-                Animation::new(duration).with_easing(easing_fn(anim_easing)),
-                move |this, delta| {
-                    let (opacity, y_offset) = if reduced_motion {
-                        (if closing { 1.0 - delta } else { 1.0 }, px(0.0))
-                    } else if closing {
-                        (1.0 - delta, px(14.0 * delta))
-                    } else {
-                        (opacity_leads_motion(delta), px(14.0 * (1.0 - delta)))
-                    };
-                    this.top(y_offset)
-                        .opacity(opacity)
-                        .shadow(scale_shadows(&base_shadows, opacity.powi(3)))
-                },
+            .child(
+                OverflowTooltipText::new((toast_id, "message"), self.message)
+                    .role(tokens.typography.control)
+                    .color(c.ink_inv),
             )
     }
 }
@@ -4892,8 +5158,8 @@ mod tests {
         let meta_before = meta_bounds(vcx);
         assert_eq!(
             meta_before.size.width,
-            px(40.0),
-            "trailing_meta 应为 40px 固定槽位"
+            px(46.0),
+            "trailing_meta 应至少为 46px 槽位以容纳 100.0s"
         );
 
         vcx.update(|window, cx| {
@@ -5389,5 +5655,51 @@ mod tests {
             pop.sample(0.65) > 1.0,
             "勾选框微弹曲线中段应产生轻微触感过冲"
         );
+    }
+
+    #[test]
+    fn shared_hygiene_formatters_are_utf8_safe_and_accurate() {
+        // UTF-8 字符安全截断（中文、emoji、RTL 阿拉伯文绝不 panic）
+        assert_eq!(truncate_chars_safe("短文本", 5), "短文本");
+        assert_eq!(truncate_chars_safe("你好世界🚀测试", 5), "你好世界…");
+        assert_eq!(truncate_chars_safe("مراقب القياسات", 6), "مراقب…");
+        assert_eq!(truncate_chars_safe("abc", 1), "…");
+        assert_eq!(truncate_chars_safe("abc", 0), "");
+
+        // SHA 安全中间省略（ASCII 与非 ASCII 均不 panic）
+        assert_eq!(truncate_sha_safe("a1b2c3d4"), "a1b2c3d4");
+        assert_eq!(
+            truncate_sha_safe("3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a"),
+            "3f2a1b0c…6e5f4a"
+        );
+        assert_eq!(
+            truncate_sha_safe("中文摘要前缀9a8b7c6d5e4f3a2b1c0d"),
+            "中文摘要前缀9a…2b1c0d"
+        );
+
+        // 存储体积格式化（B / KB / MB / GB / TB）
+        assert_eq!(format_storage_bytes(512), "512 B");
+        assert_eq!(format_storage_bytes(2048), "2.0 KB");
+        assert_eq!(format_storage_bytes(18 * 1024 * 1024), "18.0 MB");
+        assert_eq!(format_storage_bytes(12 * 1024 * 1024 * 1024), "12.00 GB");
+        assert_eq!(
+            format_storage_bytes(2 * 1024 * 1024 * 1024 * 1024),
+            "2.00 TB"
+        );
+
+        // 时间格式化：0 返回 "—"，偏移计算支持正负跨日回绕
+        assert_eq!(format_local_hms(0), "—");
+        assert_eq!(format_hms_with_offset(0, 28_800), "—");
+        assert_eq!(format_hms_with_offset(1_000, 0), "00:00:01");
+        assert_eq!(format_hms_with_offset(1_000, 8 * 3600), "08:00:01");
+        assert_eq!(format_hms_with_offset(1_000, -3600), "23:00:01");
+
+        // 紧凑 TPS 标签（常规 / K / M / 非法值保护）
+        assert_eq!(compact_tps_label(0.0), "0.0");
+        assert_eq!(compact_tps_label(-10.0), "0.0");
+        assert_eq!(compact_tps_label(f64::NAN), "0.0");
+        assert_eq!(compact_tps_label(42.5), "42.5");
+        assert_eq!(compact_tps_label(1_500.0), "1.5K");
+        assert_eq!(compact_tps_label(2_340_000.0), "2.3M");
     }
 }

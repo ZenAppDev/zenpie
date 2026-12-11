@@ -1726,6 +1726,101 @@ async fn load_router_settings(admin: &AdminClient) -> Option<Value> {
         .and_then(|cfg| serde_json::to_value(cfg).ok())
 }
 
+/// 工作台自动编译维护的按 Agent 隔离主/备托管路由组名前缀。
+pub const MANAGED_AGENT_ROUTE_PREFIX: &str = "zenpie-agent-";
+
+/// 返回指定 Agent 对应的隔离托管路由组名称（`zenpie-agent-<id>`），
+/// 使单 Agent 的「主模型 + 备用模型」故障转移在 `zenpied` 中独立生效，不污染全局同名路由或其它 Agent。
+pub fn managed_agent_route_name(agent_id: &str) -> String {
+    let trimmed = agent_id.trim().to_ascii_lowercase();
+    let norm = trimmed.strip_prefix("agent-").unwrap_or(&trimmed);
+    format!("{MANAGED_AGENT_ROUTE_PREFIX}{norm}")
+}
+
+/// 按单个 Agent 的主/备模型策略计算同步给 Agent 的有序模型清单，
+/// 并在配置了与有效主模型不同的 `backup_model` 时返回 `(managed_route_id, primary, backup)`：
+/// - 先过滤掉 `merged` 中全部 `zenpie-agent-*` 托管路由条目，杜绝跨 Agent 污染与过期路由残留；
+/// - 有效主模型优先取 `policy.default_model`，为空（跟随全局默认）时回退至清理后的首位模型（与
+///   `state_workbench::compile_agent_backup_route_config` 口径一致）；
+/// - 当 `backup_model = Some(backup)` 且与有效主模型不同时，首位写入隔离托管路由 `zenpie-agent-<id>`；
+/// - 当 `backup_model = None`（自动同名跨供应商）或与有效主模型相同时，首位直接写入裸主模型。
+pub fn resolve_agent_sync_models(
+    merged: Vec<String>,
+    agent_id: &str,
+    policy: &AgentSyncPolicy,
+) -> (Vec<String>, Option<(String, String, String)>) {
+    let cleaned: Vec<String> = merged
+        .into_iter()
+        .filter(|m| !m.trim().starts_with(MANAGED_AGENT_ROUTE_PREFIX))
+        .collect();
+    let explicit_primary = policy
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let backup = policy
+        .backup_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut ordered = apply_agent_default_model(cleaned, explicit_primary);
+    let eff_primary = explicit_primary
+        .map(str::to_string)
+        .or_else(|| ordered.first().cloned());
+
+    if let (Some(primary), Some(backup)) = (eff_primary, backup)
+        && primary != backup
+    {
+        let route_id = managed_agent_route_name(agent_id);
+        if ordered.first().map(String::as_str) != Some(backup) {
+            if let Some(pos) = ordered.iter().position(|m| m == backup) {
+                let item = ordered.remove(pos);
+                let insert_at = usize::from(!ordered.is_empty());
+                ordered.insert(insert_at, item);
+            } else {
+                let insert_at = usize::from(!ordered.is_empty());
+                ordered.insert(insert_at, backup.to_string());
+            }
+        }
+        ordered.insert(0, route_id.clone());
+        return (ordered, Some((route_id, primary, backup.to_string())));
+    }
+
+    (ordered, None)
+}
+
+/// 为隔离托管路由补全清晰的展示名称（`"{primary}（备用 {backup}）"`）并按需继承主模型上下文元数据。
+pub fn annotate_managed_route_detail(
+    details: &mut [AgentModelDetail],
+    managed_route: Option<&(String, String, String)>,
+) {
+    let Some((route_id, primary, backup)) = managed_route else {
+        return;
+    };
+    let primary_meta = details.iter().find(|d| d.id == *primary).cloned();
+    if let Some(detail) = details.iter_mut().find(|d| d.id == *route_id) {
+        detail.display_name = Some(format!("{primary}（备用 {backup}）"));
+        if let Some(pm) = primary_meta {
+            if detail.max_tokens.is_none() {
+                detail.max_tokens = pm.max_tokens;
+            }
+            if detail.max_output_tokens.is_none() {
+                detail.max_output_tokens = pm.max_output_tokens;
+            }
+            if detail.reasoning_efforts.is_empty() {
+                detail.reasoning_efforts = pm.reasoning_efforts;
+            }
+            if detail.provider.is_none() {
+                detail.provider = pm.provider;
+            }
+            if detail.provider_label.is_none() {
+                detail.provider_label = pm.provider_label;
+            }
+        }
+    }
+}
+
 /// 端到端构造参数并调用本机 Agent 插件生成 `Preview`（使用默认系统安全存储/0600 文件回退）。
 pub async fn plan_agent_sync(
     admin: &AdminClient,
@@ -2095,25 +2190,9 @@ async fn plan_agent_sync_with_store_policy_outcome(
             router_settings.as_ref(),
             provider_models.as_ref(),
         );
-        let mut ordered = apply_agent_default_model(merged, policy.default_model.as_deref());
-        if let Some(backup) = policy
-            .backup_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            && ordered.first().map(String::as_str) != Some(backup)
-        {
-            if let Some(pos) = ordered.iter().position(|m| m == backup) {
-                let item = ordered.remove(pos);
-                let insert_at = usize::from(!ordered.is_empty());
-                ordered.insert(insert_at, item);
-            } else {
-                let insert_at = usize::from(!ordered.is_empty());
-                ordered.insert(insert_at, backup.to_string());
-            }
-        }
+        let (ordered, managed_route) = resolve_agent_sync_models(merged, &agent_id, policy);
         let live_detailed = live_detailed_res.unwrap_or_default();
-        let details = build_agent_model_details(
+        let mut details = build_agent_model_details(
             &ordered,
             &live_detailed,
             provider_models.as_ref(),
@@ -2121,6 +2200,7 @@ async fn plan_agent_sync_with_store_policy_outcome(
             model_policy.as_ref(),
             Some(&agent_id),
         );
+        annotate_managed_route_detail(&mut details, managed_route.as_ref());
         let effort = policy
             .reasoning_effort
             .as_deref()
@@ -2899,5 +2979,96 @@ mod tests {
         let fallback = merge_live_or_fallback_models(None, Some(&router), Some(&pm));
         assert!(!fallback.contains(&"baidu/ernie-x1".to_string()));
         assert!(!fallback.contains(&"deepseek/deepseek-r1".to_string()));
+    }
+
+    #[test]
+    fn managed_agent_route_syncs_only_when_distinct_backup_is_configured() {
+        assert_eq!(managed_agent_route_name("claude"), "zenpie-agent-claude");
+        assert_eq!(
+            managed_agent_route_name("agent-claude"),
+            "zenpie-agent-claude"
+        );
+
+        let merged = vec!["claude-sonnet-4-6".to_string(), "gpt-5.4".to_string()];
+
+        // 1. 主 + 备同时配置且不同 -> 首位解析为隔离托管路由并附加可读展示名
+        let with_backup = AgentSyncPolicy {
+            default_model: Some("claude-sonnet-4-6".into()),
+            backup_model: Some("gpt-5.4".into()),
+            ..AgentSyncPolicy::default()
+        };
+        let (ordered, managed) = resolve_agent_sync_models(merged.clone(), "claude", &with_backup);
+        assert_eq!(ordered[0], "zenpie-agent-claude");
+        assert_eq!(ordered[1], "claude-sonnet-4-6");
+        assert_eq!(ordered[2], "gpt-5.4");
+        assert!(managed.is_some());
+
+        let mut details = vec![
+            AgentModelDetail {
+                id: "zenpie-agent-claude".into(),
+                ..AgentModelDetail::default()
+            },
+            AgentModelDetail {
+                id: "claude-sonnet-4-6".into(),
+                max_tokens: Some(200_000),
+                max_output_tokens: Some(64_000),
+                reasoning_efforts: vec!["medium".into(), "high".into()],
+                ..AgentModelDetail::default()
+            },
+        ];
+        annotate_managed_route_detail(&mut details, managed.as_ref());
+        assert_eq!(
+            details[0].display_name.as_deref(),
+            Some("claude-sonnet-4-6（备用 gpt-5.4）")
+        );
+        assert_eq!(details[0].max_tokens, Some(200_000));
+        assert_eq!(details[0].max_output_tokens, Some(64_000));
+
+        // 2. backup_model == None -> 直接同步裸主模型，不创建托管路由，且过滤其它 Agent 的 zenpie-agent-* 条目
+        let merged_with_other_routes = vec![
+            "zenpie-agent-claude".to_string(),
+            "zenpie-agent-opencode".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            "gpt-5.4".to_string(),
+        ];
+        let no_backup = AgentSyncPolicy {
+            default_model: Some("claude-sonnet-4-6".into()),
+            backup_model: None,
+            ..AgentSyncPolicy::default()
+        };
+        let (ordered_raw, managed_none) =
+            resolve_agent_sync_models(merged_with_other_routes.clone(), "codex", &no_backup);
+        assert_eq!(ordered_raw, vec!["claude-sonnet-4-6", "gpt-5.4"]);
+        assert!(
+            ordered_raw
+                .iter()
+                .all(|m| !m.starts_with(MANAGED_AGENT_ROUTE_PREFIX)),
+            "未配置备用的 Agent 不得泄漏其它 Agent 的托管路由：{ordered_raw:?}"
+        );
+        assert!(managed_none.is_none());
+
+        // 3. default_model == None（跟随全局默认）+ backup_model == Some(...) -> 仍生成隔离托管路由并过滤它人路由
+        let global_default_with_backup = AgentSyncPolicy {
+            default_model: None,
+            backup_model: Some("gpt-5.4".into()),
+            ..AgentSyncPolicy::default()
+        };
+        let (ordered_global, managed_global) = resolve_agent_sync_models(
+            merged_with_other_routes,
+            "codex",
+            &global_default_with_backup,
+        );
+        assert_eq!(
+            ordered_global,
+            vec!["zenpie-agent-codex", "claude-sonnet-4-6", "gpt-5.4"]
+        );
+        assert_eq!(
+            managed_global,
+            Some((
+                "zenpie-agent-codex".to_string(),
+                "claude-sonnet-4-6".to_string(),
+                "gpt-5.4".to_string(),
+            ))
+        );
     }
 }

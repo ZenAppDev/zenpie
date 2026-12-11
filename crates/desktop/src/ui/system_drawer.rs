@@ -5678,13 +5678,21 @@ mod tests {
             );
 
             // 4. 运行日志：级别过滤 + 关键词过滤
+            let total_logs = store.read(cx).model().logs().len();
             store.update(cx, |s, cx| {
                 s.open_system_drawer(SystemSection::Logs, cx);
                 s.set_log_level_filter(Some("ERROR".into()), cx);
             });
             window.render_frame(cx);
+            let (error_logs, _) = store.read(cx).model().filtered_log_lines();
+            assert!(!error_logs.is_empty());
+            assert!(error_logs.len() < total_logs);
+            assert!(
+                error_logs
+                    .iter()
+                    .all(|line| line.level.eq_ignore_ascii_case("error"))
+            );
             assert!(window.try_find(("system-log-line", 0usize)).is_some());
-            assert!(window.try_find(("system-log-line", 1usize)).is_none());
 
             // 5. 应用更新：无 install_info 时不显示 Windows 快捷方式分区，存在 storage 时显示存储统计
             store.update(cx, |s, cx| {

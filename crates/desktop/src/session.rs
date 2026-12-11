@@ -355,6 +355,7 @@ pub(crate) enum Update {
         status_view: Option<StatusView>,
         error: Option<String>,
     },
+    #[cfg_attr(not(windows), allow(dead_code))]
     InstallInfo(InstallInfo),
     Peers(Vec<PeerInfo>),
     ApiKeys(Vec<KeySummary>),
@@ -1548,9 +1549,12 @@ async fn run(
         .await
         .map_err(|e| e.to_string())?;
     let dirs = ctl.dirs().clone();
-    let _ = tx.send(Update::InstallInfo(
-        crate::win_install::windows_install_info(&dirs),
-    ));
+    #[cfg(windows)]
+    {
+        let _ = tx.send(Update::InstallInfo(
+            crate::win_install::windows_install_info(&dirs),
+        ));
+    }
     let config_dir = dirs.config.clone();
     let data_dir = dirs.data.clone();
     let cache_dir = dirs.cache.clone();
@@ -2199,7 +2203,7 @@ async fn run(
                         match admin.add_api_key(&req).await {
                             Ok(resp) => {
                                 let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
-                                    kind: "密钥".into(),
+                                    kind: "api_key".into(),
                                     id: resp.id,
                                     label,
                                     secret: resp.secret,
@@ -2220,7 +2224,7 @@ async fn run(
                     Command::CreateAdminKey { label } => match admin.add_admin_key(&label).await {
                         Ok(resp) => {
                             let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
-                                kind: "管理密钥".into(),
+                                kind: "admin_key".into(),
                                 id: resp.id,
                                 label,
                                 secret: resp.secret,
@@ -3298,8 +3302,11 @@ async fn run(
                         .and_then(|r| r);
                         match res {
                             Ok(_report) => {
-                                let info = crate::win_install::windows_install_info(&dirs);
-                                let _ = tx.send(Update::InstallInfo(info));
+                                #[cfg(windows)]
+                                {
+                                    let info = crate::win_install::windows_install_info(&dirs);
+                                    let _ = tx.send(Update::InstallInfo(info));
+                                }
                                 let _ = tx.send(Update::Notice(
                                     "已重新创建桌面与开始菜单快捷方式".into(),
                                 ));

@@ -568,6 +568,12 @@ pub struct DesktopModel {
     pub(super) sync_drift_path: Option<String>,
     pub(super) sync_drift_skip_paths: BTreeSet<String>,
     pub(super) sync_drift_overwrite_paths: BTreeSet<String>,
+    // 双入口上下文总线与跨抽屉动效协同
+    pub(super) intake_origin_agent: Option<String>,
+    pub(super) focus_intake_tab: Option<NavTab>,
+    pub(super) newly_added_highlight_id: Option<String>,
+    pub(super) system_drawer_instant_swap: bool,
+    pub(super) queued_paste_payload: Option<String>,
 
     // ---- 核心领域数据 ----
     pub(super) gateway_status: Option<GatewayStatus>,
@@ -689,6 +695,11 @@ impl DesktopModel {
             sync_drift_path: None,
             sync_drift_skip_paths: BTreeSet::new(),
             sync_drift_overwrite_paths: BTreeSet::new(),
+            intake_origin_agent: None,
+            focus_intake_tab: None,
+            newly_added_highlight_id: None,
+            system_drawer_instant_swap: false,
+            queued_paste_payload: None,
             gateway_status: None,
             agents: Vec::new(),
             local_agent_ids: Vec::new(),
@@ -1033,6 +1044,79 @@ impl DesktopModel {
     /// 本次同步中用户确认覆盖的漂移文件路径集合。
     pub fn sync_drift_overwrite_paths(&self) -> &BTreeSet<String> {
         &self.sync_drift_overwrite_paths
+    }
+
+    /// 当前是否打开了任意右侧抽屉（全局系统抽屉或当前激活页签的任意详情/配置抽屉）。
+    ///
+    /// 供 `AppShell` 调整 Toast 水平中心与底距，以及供页面将背景主按钮自动降级为 `Default`。
+    pub fn has_any_right_drawer_open(&self) -> bool {
+        if self.system_drawer.is_some() {
+            return true;
+        }
+        match self.active_tab {
+            NavTab::Workbench => self.trace_drawer_open,
+            NavTab::Models => {
+                self.models_drawer_pool.is_some()
+                    || self.advanced_routing_drawer_open
+                    || self.custom_provider_drawer.is_some()
+                    || self.oauth_flow.is_some()
+            }
+            NavTab::Capabilities => {
+                self.capabilities_drawer_open
+                    || self.search_drawer_open
+                    || self.intake_drawer.is_some()
+            }
+        }
+    }
+
+    /// 双入口上下文总线：来自工作台/能力页跳转的发起 Agent ID。
+    pub fn intake_origin_agent(&self) -> Option<&str> {
+        self.intake_origin_agent.as_deref()
+    }
+
+    /// 读取并消费发起跳入的 Agent ID。
+    pub fn take_intake_origin_agent(&mut self) -> Option<String> {
+        self.intake_origin_agent.take()
+    }
+
+    /// 消费指定页签的自动聚焦 44px 输入条请求（命中返回 `true` 并清空）。
+    pub fn take_focus_intake_for(&mut self, tab: NavTab) -> bool {
+        if self.focus_intake_tab == Some(tab) {
+            self.focus_intake_tab = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 最近新增并等待行高亮展示的对象 ID。
+    pub fn newly_added_highlight_id(&self) -> Option<&str> {
+        self.newly_added_highlight_id.as_deref()
+    }
+
+    /// 设置或清空最近新增对象的高亮标识。
+    pub fn set_newly_added_highlight(&mut self, id: Option<String>) {
+        self.newly_added_highlight_id = id;
+    }
+
+    /// 读取由 `⌘K` 粘贴识别排队待处理的配置载荷。
+    pub fn queued_paste_payload(&self) -> Option<&str> {
+        self.queued_paste_payload.as_deref()
+    }
+
+    /// 取出并清空排队待处理的粘贴配置载荷。
+    pub fn take_queued_paste_payload(&mut self) -> Option<String> {
+        self.queued_paste_payload.take()
+    }
+
+    /// 系统抽屉是否应以 `0ms` 即时切换分区内容（由 `⌘K` 命令面板打开时置 `true`）。
+    pub const fn system_drawer_instant_swap(&self) -> bool {
+        self.system_drawer_instant_swap
+    }
+
+    /// 设置系统抽屉即时切换标记。
+    pub fn set_system_drawer_instant_swap(&mut self, instant: bool) {
+        self.system_drawer_instant_swap = instant;
     }
 
     /// 网关运行状态。
@@ -1786,10 +1870,91 @@ impl DesktopModel {
 
     // ---------------------------------------------------------------- 导航与跨页上下文跳转
 
+    /// 单抽屉互斥底座：关闭所有右侧抽屉（含系统抽屉与三页全部详情/配置/接入抽屉），
+    /// 保证任意时刻全应用最多只展开一个右侧抽屉，杜绝双抽屉叠加遮挡。
+    pub(super) fn close_all_right_drawers(&mut self) {
+        self.system_drawer = None;
+        self.models_drawer_pool = None;
+        self.advanced_routing_drawer_open = false;
+        self.custom_provider_drawer = None;
+        self.oauth_flow = None;
+        self.capabilities_drawer_open = false;
+        self.search_drawer_open = false;
+        self.intake_drawer = None;
+        self.trace_drawer_open = false;
+        self.pending_danger_confirm = None;
+    }
+
     /// 切换顶层页签（保留各页上下文，不清空另一页选中态）。
     pub fn set_active_tab(&mut self, tab: NavTab) {
         self.active_tab = tab;
         self.pending_danger_confirm = None;
+    }
+
+    /// 双入口上下文总线：从指定 Agent 跳往 `Models` 或 `Capabilities` 并请求聚焦其 44px 智能输入条。
+    pub fn jump_to_intake_for_agent(&mut self, agent_id: &str, tab: NavTab) {
+        let norm = normalize_agent_id(agent_id);
+        self.intake_origin_agent = (!norm.is_empty()).then_some(norm);
+        self.focus_intake_tab = Some(tab);
+        self.close_all_right_drawers();
+        self.command_palette_open = false;
+        self.active_tab = tab;
+    }
+
+    /// `⌘K` 粘贴识别直通：排队粘贴内容并切换到目标页签聚焦输入条。
+    pub fn queue_paste_payload(&mut self, payload: String, target_tab: NavTab) {
+        self.queued_paste_payload = Some(payload);
+        self.focus_intake_tab = Some(target_tab);
+        self.close_all_right_drawers();
+        self.command_palette_open = false;
+        self.active_tab = target_tab;
+    }
+
+    /// 按优先级挑选待同步 Agent：`preferred_agent_id` → `intake_origin_agent` → `selected_agent_id` → 首个待写入 Agent。
+    pub fn resolve_pending_sync_agent_id(
+        &self,
+        preferred_agent_id: Option<&str>,
+    ) -> Option<String> {
+        let is_pending = |raw: &str| -> Option<String> {
+            let norm = normalize_agent_id(raw);
+            let agent = self.find_agent(&norm)?;
+            if agent.is_managed()
+                && (self.agent_pending_count(&agent.agent_id) > 0 || agent.pending_sync)
+            {
+                Some(agent.agent_id.clone())
+            } else {
+                None
+            }
+        };
+
+        preferred_agent_id
+            .and_then(is_pending)
+            .or_else(|| self.intake_origin_agent.as_deref().and_then(is_pending))
+            .or_else(|| self.selected_agent_id.as_deref().and_then(is_pending))
+            .or_else(|| {
+                self.pending_assignments
+                    .iter()
+                    .find_map(|p| is_pending(&p.agent_id))
+            })
+            .or_else(|| {
+                self.managed_agents()
+                    .into_iter()
+                    .find(|a| a.pending_sync)
+                    .map(|a| a.agent_id.clone())
+            })
+    }
+
+    /// 从任意页签立即为待写入 Agent 开启 `SyncDiffModal`（不强切页签，直接就地弹出确认面板）。
+    pub fn open_pending_sync_diff(
+        &mut self,
+        preferred_agent_id: Option<&str>,
+    ) -> Option<(String, AgentSyncPolicy)> {
+        let target_id = self.resolve_pending_sync_agent_id(preferred_agent_id)?;
+        self.command_palette_open = false;
+        self.system_drawer = None;
+        self.pending_danger_confirm = None;
+        let _ = self.select_agent(&target_id);
+        self.begin_plan_agent_sync(&target_id, false)
     }
 
     /// 在工作台选中指定 Agent（支持短 id 或插件 id）。
@@ -1804,10 +1969,16 @@ impl DesktopModel {
     /// 跨页跳转（Interaction Convention #8）：点击工作台计量竖条或天体仪密钥池行星后，
     /// 切换到 `NavTab::Models` 并直接打开该供应商密钥池的详情抽屉。
     pub fn open_pool_in_models(&mut self, pool_id: &str) {
+        let preserved_oauth = self
+            .oauth_flow
+            .as_ref()
+            .is_some_and(|flow| flow.provider == pool_id)
+            .then(|| self.oauth_flow.take())
+            .flatten();
+        self.close_all_right_drawers();
         self.active_tab = NavTab::Models;
         self.models_drawer_pool = Some(pool_id.to_string());
-        self.system_drawer = None;
-        self.pending_danger_confirm = None;
+        self.oauth_flow = preserved_oauth;
     }
 
     /// 关闭模型页详情抽屉。
@@ -1833,16 +2004,30 @@ impl DesktopModel {
         self.begin_plan_agent_sync(&norm, false)
     }
 
-    /// 打开指定次级系统抽屉（不新增顶层页签）。
+    /// 打开指定次级系统抽屉（不新增顶层页签，并互斥关闭其它右侧抽屉）。
     pub fn open_system_drawer(&mut self, section: SystemSection) {
+        self.close_all_right_drawers();
         self.system_drawer = Some(section);
+        self.system_drawer_instant_swap = false;
         self.command_palette_open = false;
-        self.pending_danger_confirm = None;
+    }
+
+    /// 打开指定次级系统抽屉并控制内容切换是否为 `0ms` 即时直切（供 `⌘K` 键盘直达使用）。
+    pub fn open_system_drawer_with_instant_swap(
+        &mut self,
+        section: SystemSection,
+        instant_swap: bool,
+    ) {
+        self.close_all_right_drawers();
+        self.system_drawer = Some(section);
+        self.system_drawer_instant_swap = instant_swap;
+        self.command_palette_open = false;
     }
 
     /// 关闭次级系统抽屉。
     pub fn close_system_drawer(&mut self) {
         self.system_drawer = None;
+        self.system_drawer_instant_swap = false;
         self.pending_danger_confirm = None;
     }
 
@@ -1955,6 +2140,7 @@ impl DesktopModel {
         if same_sole && self.capabilities_drawer_open {
             self.capabilities_drawer_open = false;
         } else {
+            self.close_all_right_drawers();
             self.select_single(id);
             self.capabilities_drawer_open = true;
         }
@@ -1976,6 +2162,7 @@ impl DesktopModel {
             self.capabilities_selected_ids.push(id.to_string());
             self.capabilities_selection_anchor = Some(id.to_string());
             if self.capabilities_selected_ids.len() > 1 {
+                self.close_all_right_drawers();
                 self.capabilities_drawer_open = true;
             }
         }
@@ -2011,6 +2198,7 @@ impl DesktopModel {
         };
         self.capabilities_selected_ids = visible_order[lo..=hi].to_vec();
         if self.capabilities_selected_ids.len() > 1 {
+            self.close_all_right_drawers();
             self.capabilities_drawer_open = true;
         }
         self.pending_danger_confirm = None;
@@ -2048,9 +2236,10 @@ impl DesktopModel {
         Some(next_id)
     }
 
-    /// 回车键打开能力抽屉（仅在已有选中项时生效）。
+    /// 回车键打开能力抽屉（仅在已有选中项时生效，并互斥关闭其它右侧抽屉）。
     pub fn open_capabilities_drawer(&mut self) {
         if !self.capabilities_selected_ids.is_empty() {
+            self.close_all_right_drawers();
             self.capabilities_drawer_open = true;
         }
     }
@@ -3475,11 +3664,8 @@ impl DesktopModel {
                 } else {
                     self.mcp_servers.push(info.clone());
                 }
-                if let Some(draft) = self.intake_drawer.as_mut() {
-                    draft.loading = false;
-                    draft.error = None;
-                    draft.status_message = Some(format!("已保存 MCP 服务「{}」", info.label));
-                }
+                self.intake_drawer = None;
+                self.newly_added_highlight_id = Some(info.id);
             }
             Ok(crate::hub::Response::ProviderAuthorized(val)) => {
                 let flow = self.oauth_flow.get_or_insert_with(OAuthFlowState::default);
@@ -3495,7 +3681,9 @@ impl DesktopModel {
                     .and_then(serde_json::Value::as_str)
                     .map(ToString::to_string);
                 flow.state_token = val
-                    .get("state")
+                    .get("auth_id")
+                    .or_else(|| val.get("auth-id"))
+                    .or_else(|| val.get("state"))
                     .or_else(|| val.get("device_code"))
                     .and_then(serde_json::Value::as_str)
                     .map(ToString::to_string);
@@ -3535,18 +3723,38 @@ impl DesktopModel {
                     flow.stage = OAuthFlowStage::Succeeded;
                     flow.error = None;
                 }
-                if tag.starts_with("provider_std")
-                    && let Some(draft) = self.custom_provider_drawer.as_mut()
-                {
-                    draft.saving = false;
-                    draft.error = None;
+                if tag.starts_with("provider_std") {
+                    let saved_id = self
+                        .custom_provider_drawer
+                        .as_ref()
+                        .map(|d| d.id.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    self.custom_provider_drawer = None;
+                    if saved_id.is_some() {
+                        self.newly_added_highlight_id = saved_id;
+                    }
                 }
-                if (tag.starts_with("mcp") || tag.starts_with("skill") || tag.starts_with("intake"))
-                    && let Some(draft) = self.intake_drawer.as_mut()
-                {
-                    draft.loading = false;
-                    draft.error = None;
-                    draft.status_message = Some(message);
+                if tag.starts_with("mcp") || tag.starts_with("skill") || tag.starts_with("intake") {
+                    let highlight_id = self
+                        .intake_drawer
+                        .as_ref()
+                        .and_then(|d| {
+                            d.skill_review
+                                .as_ref()
+                                .map(|r| r.name().to_owned())
+                                .or_else(|| d.mcp_preview.as_ref().map(|p| p.listing.name.clone()))
+                        })
+                        .or_else(|| {
+                            message
+                                .strip_suffix(" 已加入本机技能库")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        });
+                    self.intake_drawer = None;
+                    if highlight_id.is_some() {
+                        self.newly_added_highlight_id = highlight_id;
+                    }
                 }
             }
             Err(err) => {
@@ -4172,6 +4380,80 @@ impl DesktopStore {
         }
     }
 
+    /// 双入口上下文总线：携带来源 Agent 跳至模型页或能力页并自动聚焦 44px 输入条。
+    pub fn jump_to_intake_for_agent(
+        &mut self,
+        agent_id: &str,
+        tab: NavTab,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.jump_to_intake_for_agent(agent_id, tab);
+        cx.notify();
+    }
+
+    /// 消费指定页签的自动聚焦 44px 输入条标记。
+    pub fn take_focus_intake_for(&mut self, tab: NavTab, cx: &mut Context<Self>) -> bool {
+        let taken = self.model.take_focus_intake_for(tab);
+        if taken {
+            cx.notify();
+        }
+        taken
+    }
+
+    /// 消费双入口跳入时记录的来源 Agent ID。
+    pub fn take_intake_origin_agent(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let taken = self.model.take_intake_origin_agent();
+        if taken.is_some() {
+            cx.notify();
+        }
+        taken
+    }
+
+    /// 设置或清除最近新增对象的高亮标识。
+    pub fn set_newly_added_highlight(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.model.newly_added_highlight_id != id {
+            self.model.set_newly_added_highlight(id);
+            cx.notify();
+        }
+    }
+
+    /// `⌘K` 粘贴识别直通：排队载荷并切至目标页签聚焦输入条。
+    pub fn queue_paste_payload(
+        &mut self,
+        payload: String,
+        target_tab: NavTab,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.queue_paste_payload(payload, target_tab);
+        cx.notify();
+    }
+
+    /// 取出并消费排队待处理的粘贴配置载荷。
+    pub fn take_queued_paste_payload(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let taken = self.model.take_queued_paste_payload();
+        if taken.is_some() {
+            cx.notify();
+        }
+        taken
+    }
+
+    /// 从任意页签立即为待写入 Agent 打开 `SyncDiffModal`（优先 `preferred_agent_id` → `intake_origin_agent` → `selected_agent_id` → 首个待写入 Agent）。
+    pub fn open_pending_sync_diff(
+        &mut self,
+        preferred_agent_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((plugin_id, policy)) = self.model.open_pending_sync_diff(preferred_agent_id)
+        else {
+            return false;
+        };
+        if !self.model.is_demo() {
+            self.send_command(Command::PlanAgentSync { plugin_id, policy });
+        }
+        cx.notify();
+        true
+    }
+
     /// 选中指定 Agent。
     pub fn select_agent(&mut self, agent_or_plugin_id: &str, cx: &mut Context<Self>) -> bool {
         let ok = self.model.select_agent(agent_or_plugin_id);
@@ -4207,7 +4489,18 @@ impl DesktopStore {
 
     /// 打开次级系统抽屉并在实时模式下按需触发对应后端加载命令。
     pub fn open_system_drawer(&mut self, section: SystemSection, cx: &mut Context<Self>) {
-        self.model.open_system_drawer(section);
+        self.open_system_drawer_with_instant_swap(section, false, cx);
+    }
+
+    /// 打开次级系统抽屉，允许调用方指定 `0ms` 即时切换内容（供 `⌘K` 命令面板直达使用）。
+    pub fn open_system_drawer_with_instant_swap(
+        &mut self,
+        section: SystemSection,
+        instant_swap: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.model
+            .open_system_drawer_with_instant_swap(section, instant_swap);
         if !self.model.is_demo() {
             match section {
                 SystemSection::Plugins => self.send_command(Command::SyncPlugins {
@@ -5669,11 +5962,14 @@ mod tests {
         model.open_pool_in_models("zenmux-builder");
         assert_eq!(model.active_tab, NavTab::Models);
         assert_eq!(model.models_drawer_pool.as_deref(), Some("zenmux-builder"));
+        assert!(model.has_any_right_drawer_open());
 
-        // 依次叠加：系统抽屉 -> 同步 Diff 模态 -> 危险二次确认 -> 命令面板
+        // 单抽屉互斥：打开系统抽屉自动关闭模型页抽屉，绝不双抽屉叠加
         model.open_system_drawer(SystemSection::Network);
         assert_eq!(model.system_drawer, Some(SystemSection::Network));
+        assert!(model.models_drawer_pool.is_none());
 
+        // 依次叠加：同步 Diff 模态 -> 危险二次确认 -> 命令面板
         model.begin_plan_agent_sync("claude", false);
         assert!(model.sync_diff_modal.is_some());
 
@@ -5709,14 +6005,15 @@ mod tests {
         // Esc 4：再关系统抽屉
         assert!(model.handle_escape());
         assert!(model.system_drawer.is_none());
-        assert!(model.models_drawer_pool.is_some());
+        assert!(!model.has_any_right_drawer_open());
 
-        // Esc 5：最后关当前页详情抽屉
+        // Esc 5：无浮层可关，返回 false
+        assert!(!model.handle_escape());
+
+        // 单独验证当前页详情抽屉的 Esc 关闭
+        model.open_pool_in_models("zenmux-builder");
         assert!(model.handle_escape());
         assert!(model.models_drawer_pool.is_none());
-
-        // Esc 6：无浮层可关，返回 false
-        assert!(!model.handle_escape());
     }
 
     #[test]
@@ -6227,5 +6524,89 @@ mod tests {
             model.sync_snapshot_import_status(),
             Some(&Ok("已导入 2 个配置项".to_string()))
         );
+    }
+
+    #[test]
+    fn dual_entry_context_bus_single_drawer_exclusion_and_live_p0_5_contract() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+
+        // 1. 双入口上下文总线：从工作台带来源 Agent 跳往模型页，关闭抽屉并置自动聚焦标志
+        model.open_system_drawer(SystemSection::Plugins);
+        assert!(model.has_any_right_drawer_open());
+        model.jump_to_intake_for_agent("agent-claude", NavTab::Models);
+        assert_eq!(model.active_tab, NavTab::Models);
+        assert!(!model.has_any_right_drawer_open());
+        assert_eq!(model.intake_origin_agent(), Some("claude"));
+        assert!(!model.take_focus_intake_for(NavTab::Capabilities));
+        assert!(model.take_focus_intake_for(NavTab::Models));
+        assert!(!model.take_focus_intake_for(NavTab::Models));
+
+        // 2. open_pending_sync_diff 从任意页签就地弹出（优先 intake_origin_agent，不强切页签）
+        let _ = model.toggle_tool_assignment("claude", Capability::Mcp, "fetch");
+        assert!(model.open_pending_sync_diff(None).is_some());
+        assert_eq!(model.active_tab, NavTab::Models);
+        assert_eq!(
+            model.sync_diff_modal.as_ref().map(|m| m.agent_id.as_str()),
+            Some("claude")
+        );
+        assert_eq!(model.take_intake_origin_agent().as_deref(), Some("claude"));
+        model.close_sync_diff_modal();
+
+        // 3. P0 #5：ProviderAuthorized 优先读取 auth_id / auth-id，回退 state / device_code
+        model.apply_update(Update::HubOutcome {
+            tag: "oauth:authorize:copilot".into(),
+            done: true,
+            result: Ok(crate::hub::Response::ProviderAuthorized(
+                serde_json::json!({
+                    "verification_uri": "https://github.com/login/device",
+                    "user_code": "AUTH-7777",
+                    "auth_id": "primary-auth-id-01",
+                    "state": "legacy-state",
+                    "device_code": "legacy-device"
+                }),
+            )),
+        });
+        assert_eq!(
+            model.oauth_flow().and_then(|f| f.state_token.as_deref()),
+            Some("primary-auth-id-01")
+        );
+
+        // 4. P0 #5：Live McpServerSaved 与 Response::Added 自动关闭对应抽屉并写入高亮 ID
+        model.intake_drawer = Some(IntakeDraftState::default());
+        model.apply_update(Update::HubOutcome {
+            tag: "mcp:save".into(),
+            done: true,
+            result: Ok(crate::hub::Response::McpServerSaved(
+                zenpie_api::McpServerInfo {
+                    plugin_id: "mcp-hub".into(),
+                    id: "notion-live".into(),
+                    label: "Notion".into(),
+                    url: "https://mcp.notion.com/mcp".into(),
+                    auth_pool: None,
+                    auth_headers: Vec::new(),
+                    source: None,
+                },
+            )),
+        });
+        assert!(model.intake_drawer().is_none());
+        assert_eq!(model.newly_added_highlight_id(), Some("notion-live"));
+
+        model.custom_provider_drawer = Some(CustomProviderDraft {
+            id: "acme-vllm".into(),
+            label: "Acme vLLM".into(),
+            protocol: "openai".into(),
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            initial_api_key: String::new(),
+            editing_id: None,
+            saving: true,
+            error: None,
+        });
+        model.apply_update(Update::HubOutcome {
+            tag: "provider_std:save:acme-vllm".into(),
+            done: true,
+            result: Ok(crate::hub::Response::Added("已保存".into())),
+        });
+        assert!(model.custom_provider_drawer().is_none());
+        assert_eq!(model.newly_added_highlight_id(), Some("acme-vllm"));
     }
 }

@@ -6312,7 +6312,8 @@ mod tests {
             assert!(view.read(cx).is_drawer_open(cx));
             let drawer = window.find("models-drawer-host");
             assert!(drawer.visible());
-            assert!(drawer.bounds().size.width > px(460.0));
+            assert!(drawer.bounds().size.width >= px(360.0));
+            assert!(drawer.bounds().size.width <= px(468.0));
             assert!(window.try_find("models-drawer-probe-wrap").is_some());
             assert!(
                 window
@@ -7331,8 +7332,8 @@ mod tests {
             window.render_frame(cx);
             let adv_drawer = window.find("models-advanced-drawer-host");
             assert!(adv_drawer.visible());
-            assert!(adv_drawer.bounds().size.width > px(460.0));
-            assert!(adv_drawer.bounds().size.width <= px(480.0));
+            assert!(adv_drawer.bounds().size.width >= px(360.0));
+            assert!(adv_drawer.bounds().size.width <= px(468.0));
         })
         .expect("run worst-case batch 3 drawers test");
     }

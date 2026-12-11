@@ -7034,7 +7034,7 @@ mod tests {
             window.render_frame(cx);
 
             let drawer_bounds = window.find("workbench-trace-drawer-panel").bounds();
-            assert!((f32::from(drawer_bounds.size.width) - 468.0).abs() < 1.5);
+            assert!((f32::from(drawer_bounds.size.width) - 422.4).abs() < 1.5);
             assert!(
                 window
                     .try_find("wb-trace-detail:req_demo_fallback_08")
@@ -7138,7 +7138,7 @@ mod tests {
             worst_store.update(cx, |s, cx| s.open_trace_drawer(first_req_id, cx));
             window.render_frame(cx);
             let drawer_bounds = window.find("workbench-trace-drawer-panel").bounds();
-            assert!((f32::from(drawer_bounds.size.width) - 468.0).abs() < 1.5);
+            assert!((f32::from(drawer_bounds.size.width) - 422.4).abs() < 1.5);
             assert!(drawer_bounds.right() <= px(960.5));
         })
         .expect("verify worst-case trace drawer bounds");

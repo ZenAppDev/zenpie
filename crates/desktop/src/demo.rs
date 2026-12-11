@@ -389,6 +389,22 @@ pub enum DemoMode {
     Normal,
     /// `break-ui` 极限压力数据（120+ 字符模型 ID、不可断行 URL、CJK/emoji、200+ 条目、极值数字与空字段）。
     WorstCase,
+    /// 零条目空状态数据集（验证空列表、空状态出路与 `0.0` TPS）。
+    Empty,
+    /// 单条目边界数据集（验证“1 项”单复数、单行列表与单节点天体仪）。
+    Single,
+}
+
+impl DemoMode {
+    /// 按开发期数据集切换顺序循环：`Normal -> WorstCase -> Empty -> Single -> Normal`。
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::WorstCase,
+            Self::WorstCase => Self::Empty,
+            Self::Empty => Self::Single,
+            Self::Single => Self::Normal,
+        }
+    }
 }
 
 /// 待落盘的分配变更方向。
@@ -598,13 +614,15 @@ impl DemoDataset {
         match mode {
             DemoMode::Normal => Self::normal(),
             DemoMode::WorstCase => Self::worst_case(),
+            DemoMode::Empty => Self::empty(),
+            DemoMode::Single => Self::single_item(),
         }
     }
 
     /// 构建零条目空状态数据集（用于验证空列表、空状态出路与 `0.0` TPS）。
     pub fn empty() -> Self {
         Self {
-            mode: DemoMode::WorstCase,
+            mode: DemoMode::Empty,
             now_ms: DEMO_REFERENCE_NOW_MS,
             gateway_status: GatewayStatus {
                 version: "0.4.5".into(),
@@ -757,7 +775,7 @@ impl DemoDataset {
         };
 
         Self {
-            mode: DemoMode::WorstCase,
+            mode: DemoMode::Single,
             now_ms,
             gateway_status: GatewayStatus {
                 version: "0.4.5".into(),
@@ -3579,7 +3597,7 @@ fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
     .ok()
     .map(Arc::new);
 
-    let local_plugins = LocalPluginsSnapshot {
+    let mut local_plugins = LocalPluginsSnapshot {
         installed: vec![
             InstalledPluginRow {
                 id: "provider-std".into(),
@@ -3691,7 +3709,7 @@ fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
         update_count: 1,
     };
 
-    let remote_catalog = RemoteCatalogSnapshot {
+    let mut remote_catalog = RemoteCatalogSnapshot {
         catalog: vec![
             CatalogPluginRow {
                 source_id: "official".into(),
@@ -3761,6 +3779,66 @@ fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
         stale: false,
         sources: Vec::new(),
     };
+
+    if worst_case {
+        local_plugins.installed.push(InstalledPluginRow {
+            id: "middleware-enterprise-audit-compliance-extremely-long-plugin-identifier-2026".into(),
+            name: "Enterprise Audit & Compliance Telemetry Guardrail 插件 · مراقب الامتثال السحابي 🔐".into(),
+            version: "2.14.9-rc.4+build.20261209".into(),
+            kind: "wasm".into(),
+            slots: vec!["middleware".into(), "observer".into()],
+            host: PluginHost::Gateway,
+            source: "corp-internal-mirror".into(),
+            enabled: true,
+            active: true,
+            state_label: "待权限确认".into(),
+            sha256: Some("中文摘要前缀9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b".into()),
+            update: None,
+            can_rollback: true,
+            pinned: true,
+            pending_reasons: vec![
+                "新增出站域名 audit-collector.ap-southeast-1.enterprise.internal.example.com 需要人工复核".into(),
+            ],
+            capabilities: serde_json::json!({
+                "http_allow_hosts": [
+                    "audit-collector.ap-southeast-1.enterprise.internal.example.com",
+                    "siem-ingest-primary.northwind-security-ops.internal"
+                ]
+            }),
+        });
+        remote_catalog.catalog.push(CatalogPluginRow {
+            source_id: "official".into(),
+            entry: RegistryEntryInfo {
+                id: "observer-clickhouse-hyper-scale-distributed-tracing-exporter".into(),
+                name: "ClickHouse 超大规模分布式追踪与多语种日志导出器 — مراقب القياسات السحابية 🚀".into(),
+                description: "将每条推理请求、工具调用、重试回退与跨区域联邦延迟以零拷贝批次推送至自托管 ClickHouse / OpenTelemetry 集群，并支持自定义字段脱敏与按租户限流告警。".into(),
+                license: Some("Apache-2.0 OR MIT".into()),
+                path: "plugins/observer-clickhouse-hyper-scale-distributed-tracing-exporter".into(),
+                version: "3.18.0-beta.2".into(),
+                tag: "observer-clickhouse-v3.18.0-beta.2".into(),
+                abi_version: "1.1".into(),
+                decl_version: Some("1.1".into()),
+                min_host_version: Some("0.4.0".into()),
+                kind: "wasm".into(),
+                targets: vec!["wasm32-unknown-unknown".into()],
+                slots: vec![RegistrySlot {
+                    slot: "observer".into(),
+                    cardinality: "multi".into(),
+                }],
+                download_url: "https://github.com/ZenAppDev/zenpie-plugins/releases/download/observer-clickhouse-v3.18.0-beta.2/observer-clickhouse-hyper-scale-distributed-tracing-exporter-wasm32.tar.gz".into(),
+                sha256: "e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8".into(),
+                published_at: "2026-12-09T14:22:00Z".into(),
+                summary: Some("极端长描述压测：支持百万级事件吞吐、断网本地环形缓冲与阿拉伯语/中日韩日志字段完整透传。".into()),
+                changelog_url: Some("https://github.com/ZenAppDev/zenpie-plugins/releases/tag/observer-clickhouse-v3.18.0-beta.2".into()),
+                deprecated: None,
+            },
+            host: PluginHost::Gateway,
+            installed: false,
+            new_in_registry: true,
+            incompatible: None,
+        });
+        remote_catalog.new_count += 1;
+    }
 
     let sample_approval = Some(ApprovalDialogModel::from_diff(
         PluginUpdateDiff {
@@ -3883,15 +3961,28 @@ fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
     if worst_case {
         peers.push(PeerInfo {
             id: "corp-intranet-gpu-01".into(),
-            name: "公司机房 GPU · Northwind Internal".into(),
+            name: "公司机房 GPU · Northwind Internal · خادم الرسوميات".into(),
             zone: NetworkZone::Intranet,
             env: Some("内网集群".into()),
-            inference_url: "https://gpu-01.northwind.internal:3625".into(),
+            inference_url: "https://gpu-cluster-east-01.production-ai-gateway.northwind-enterprise.internal.example.com:3625/v1/inference".into(),
             enabled: true,
             health: PeerHealth::Degraded,
             latency_ms: Some(980),
             model_count: 14,
             mcp_tool_count: 8,
+            ..PeerInfo::default()
+        });
+        peers.push(PeerInfo {
+            id: "ipv6-tokyo-lab".into(),
+            name: "东京 IPv6 实验节点 — 超长节点名称验证文本省略与悬停完整展示".into(),
+            zone: NetworkZone::External,
+            env: Some("ap-northeast-1".into()),
+            inference_url: "https://[2001:db8:85a3::8a2e:370:7334]:3625".into(),
+            enabled: true,
+            health: PeerHealth::Unreachable,
+            latency_ms: Some(100_000),
+            model_count: 42,
+            mcp_tool_count: 19,
             ..PeerInfo::default()
         });
     }
@@ -3932,7 +4023,7 @@ fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
         allowed_envs: vec!["公司".into()],
     }];
 
-    let log_files = vec![
+    let mut log_files = vec![
         LogFileInfo {
             name: "zenpied-runtime.2026-12-09.log".into(),
             path: "~/.zenpie/logs/zenpied-runtime.2026-12-09.log".into(),
@@ -3946,7 +4037,7 @@ fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
             modified_at: now_secs.saturating_sub(45),
         },
     ];
-    let logs = vec![
+    let mut logs = vec![
         LogEntry {
             ts: now_secs.saturating_sub(15),
             plugin: "router-core".into(),
@@ -3969,13 +4060,75 @@ fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraFixtures {
             message: "远程节点 hk-gpu 请求超时（502 Bad Gateway，5004ms）".into(),
         },
     ];
-    let storage = Some(StorageStats {
-        home_dir: "~/.zenpie".into(),
-        source_bytes: 3_480_000,
-        cache_bytes: 18_920_000,
-        logs_bytes: 2_140_000,
-        state_bytes: 420_000,
-    });
+    let storage = if worst_case {
+        log_files.push(LogFileInfo {
+            name: "zenpied-archive-2026-12-01-through-2026-12-08-compressed-diagnostic-bundle.log".into(),
+            path: "~/.zenpie/logs/archive/zenpied-archive-2026-12-01-through-2026-12-08-compressed-diagnostic-bundle.log".into(),
+            size_bytes: 1_820_000_000,
+            modified_at: now_secs.saturating_sub(3_600 * 6),
+        });
+        for i in 0..22u64 {
+            let (level, plugin, target, message) = match i % 4 {
+                0 => (
+                    "error",
+                    "provider-std",
+                    "zenpie_core::upstream::retry_pipeline",
+                    format!(
+                        "req_wc_{i:02}: upstream https://api.enterprise-gateway-east-01.internal.example.com/v1/chat/completions returned HTTP 503 Service Unavailable after 3 retries (circuit_breaker=half_open, pool=anthropic-enterprise-primary, elapsed={}ms)",
+                        1200 + i * 310
+                    ),
+                ),
+                1 => (
+                    "warn",
+                    "mcp-hub",
+                    "zenpie_mcp::streamable_http",
+                    format!(
+                        "req_wc_{i:02}: MCP server context7-enterprise-mirror slow response ({}ms), session re-negotiated with header X-Trace-Id=00-4bf92f3577b34da6a3ce929d0e0e4736-{i:016x}-01",
+                        4800 + i * 190
+                    ),
+                ),
+                2 => (
+                    "info",
+                    "federation",
+                    "zenpie_core::peer::ipv6",
+                    format!(
+                        "req_wc_{i:02}: forwarded model hk-gpu/deepseek-r1 via [2001:db8:85a3::8a2e:370:7334]:3625 — سجل التدقيق السحابي #{i:02} (200 OK, ttft={}ms)",
+                        92 + i * 7
+                    ),
+                ),
+                _ => (
+                    "debug",
+                    "protocol-core",
+                    "zenpie_protocol::translate::anthropic_to_openai",
+                    format!(
+                        "req_wc_{i:02}: translated tool_use block with 18 nested schema properties and 128000 context cap without lossy downgrade"
+                    ),
+                ),
+            };
+            logs.push(LogEntry {
+                ts: now_secs.saturating_sub(140 + i * 29),
+                plugin: plugin.into(),
+                level: level.into(),
+                target: target.into(),
+                message,
+            });
+        }
+        Some(StorageStats {
+            home_dir: "~/.zenpie".into(),
+            source_bytes: 1_240_000_000,
+            cache_bytes: 9_850_000_000,
+            logs_bytes: 1_780_000_000,
+            state_bytes: 340_000_000,
+        })
+    } else {
+        Some(StorageStats {
+            home_dir: "~/.zenpie".into(),
+            source_bytes: 3_480_000,
+            cache_bytes: 18_920_000,
+            logs_bytes: 2_140_000,
+            state_bytes: 420_000,
+        })
+    };
     let network_config = NetworkConfigDto::default();
 
     let sync_status = SyncStatus {
@@ -4358,5 +4511,42 @@ mod tests {
         let tps = compute_rolling_tps(&edge_ttft, now, DEFAULT_TPS_WINDOW_MS);
         assert!(tps.is_finite());
         assert!((tps - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn demo_mode_cycles_four_states_and_worst_case_populates_system_drawer() {
+        assert_eq!(DemoMode::Normal.next(), DemoMode::WorstCase);
+        assert_eq!(DemoMode::WorstCase.next(), DemoMode::Empty);
+        assert_eq!(DemoMode::Empty.next(), DemoMode::Single);
+        assert_eq!(DemoMode::Single.next(), DemoMode::Normal);
+
+        assert_eq!(DemoDataset::for_mode(DemoMode::Empty).mode, DemoMode::Empty);
+        assert_eq!(
+            DemoDataset::for_mode(DemoMode::Single).mode,
+            DemoMode::Single
+        );
+
+        let wc = DemoDataset::worst_case();
+        assert!(wc.logs.len() >= 20, "极端模式应含 20+ 条运行日志");
+        let storage = wc.storage.as_ref().expect("worst_case storage");
+        let total_bytes =
+            storage.source_bytes + storage.cache_bytes + storage.logs_bytes + storage.state_bytes;
+        assert!(
+            total_bytes >= 12 * 1024 * 1024 * 1024,
+            "极端模式存储统计应 >= 12 GB"
+        );
+        assert!(
+            wc.peers
+                .iter()
+                .any(|p| p.inference_url.contains("2001:db8")),
+            "极端模式应包含 IPv6 远程节点地址"
+        );
+        assert!(
+            wc.local_plugins
+                .installed
+                .iter()
+                .any(|p| p.name.contains("مراقب")),
+            "极端模式应包含 RTL 阿拉伯语插件样本"
+        );
     }
 }

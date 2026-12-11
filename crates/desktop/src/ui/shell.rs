@@ -46,9 +46,10 @@ use crate::theme::{ZpTextStyled as _, apply_theme, zp_fonts, zp_mode, zp_tokens}
 use crate::tokens::{ThemeMode, px_to_rems};
 use crate::ui::capabilities::CapabilitiesView;
 use crate::ui::components::{
-    CommandPaletteItem, KeySegmentState, POPOVER_SLIDE_OFFSET_PX, StatusTone, ZpButton,
-    concentric_inner_radius, crisp_exit_easing, opacity_leads_motion, use_smooth_hover_with_motion,
-    zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown, zp_tooltip_suppress,
+    CommandPaletteItem, KeySegmentState, OverflowTooltipText, POPOVER_SLIDE_OFFSET_PX, StatusTone,
+    ZpButton, concentric_inner_radius, crisp_exit_easing, opacity_leads_motion,
+    responsive_drawer_width, use_smooth_hover_with_motion, zp_tooltip_delay, zp_tooltip_mark_left,
+    zp_tooltip_mark_shown, zp_tooltip_suppress,
 };
 use crate::ui::models::ModelsView;
 use crate::ui::orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
@@ -552,6 +553,71 @@ fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
         .collect()
 }
 
+/// 判断 `⌘K` 命令面板内输入或粘贴的文本是否为可识别的供应商凭据、`.env` 片段、
+/// `mcpServers` JSON、`http(s)://` MCP 地址或 GitHub `owner/repo`，并返回对应的目标导入页签。
+pub(crate) fn classify_command_palette_paste(raw: &str) -> Option<NavTab> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 4 {
+        return None;
+    }
+
+    // 1. 先检查 `.env` 赋值（多行或单行 `KEY=VALUE`，含 API Key / Base URL）-> 模型页
+    let looks_like_env = trimmed.lines().any(|line| {
+        let l = line.trim();
+        let l = l.strip_prefix("export ").map_or(l, str::trim);
+        if let Some((lhs, rhs)) = l.split_once('=') {
+            let key = lhs.trim();
+            let val = rhs
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim_end_matches(';');
+            let valid_key = key.len() >= 3
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            let semantic_key = key.contains("KEY")
+                || key.contains("TOKEN")
+                || key.contains("SECRET")
+                || key.contains("BASE_URL")
+                || key.contains("API_URL")
+                || key.contains("ENDPOINT");
+            valid_key && semantic_key && !val.is_empty()
+        } else {
+            false
+        }
+    });
+    if looks_like_env {
+        return Some(NavTab::Models);
+    }
+
+    // 2. 裸 API Key / `Bearer sk-...` 凭据前缀 -> 模型页
+    let looks_like_api_key = trimmed.split_whitespace().any(|tok| {
+        let clean = tok
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim_end_matches('\\');
+        clean.len() >= 8
+            && (clean.starts_with("sk-")
+                || clean.starts_with("sk_")
+                || clean.starts_with("zm-")
+                || clean.starts_with("mm-")
+                || clean.starts_with("gsk_")
+                || clean.starts_with("xai-")
+                || clean.starts_with("AIza"))
+    });
+    if looks_like_api_key {
+        return Some(NavTab::Models);
+    }
+
+    // 3. `mcpServers` JSON、`http(s)://` MCP 地址、GitHub `owner/repo` -> 能力页
+    if crate::ui::state_capabilities::classify_intake_input(trimmed).is_ok() {
+        return Some(NavTab::Capabilities);
+    }
+
+    None
+}
+
 /// 精简模型标识用于天体仪调用日志目标列展示。
 fn compact_model_short_label(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -603,7 +669,7 @@ struct ShellCommandDef {
     id: &'static str,
     label: SharedString,
     category: &'static str,
-    keywords: &'static [&'static str],
+    keywords: Vec<SharedString>,
     icon: LucideIcon,
     shortcut: Option<&'static str>,
     action: Option<Box<dyn Action>>,
@@ -612,6 +678,14 @@ struct ShellCommandDef {
 struct ShellCommandGroup {
     heading: &'static str,
     items: Vec<ShellCommandDef>,
+}
+
+#[derive(Clone)]
+struct GatewayPopoverSnapshot {
+    health: GatewayHealth,
+    rate_limited_keys: usize,
+    gw_status: Option<zenpie_api::Status>,
+    key_counts: Option<(usize, usize)>,
 }
 
 /// ZenPie 桌面端主窗口壳视图。
@@ -626,9 +700,11 @@ pub struct AppShell {
     focus_handle: FocusHandle,
     palette_focus_handle: FocusHandle,
     command_state: Entity<CommandState>,
+    last_palette_query: SharedString,
     gateway_popover_open: bool,
     gateway_popover_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     gateway_popover_flipped_above: Rc<Cell<bool>>,
+    gateway_popover_last_snapshot: Option<GatewayPopoverSnapshot>,
     orrery_seeded: bool,
     orrery_dirty: bool,
     demo_route_seq: u64,
@@ -732,7 +808,8 @@ impl AppShell {
 
         let last_store_toast_id = store.read(cx).model().toast.as_ref().map_or(0, |t| t.id);
 
-        let subscriptions = Self::build_subscriptions(&store, &orrery, &workbench, cx);
+        let subscriptions =
+            Self::build_subscriptions(&store, &orrery, &workbench, &command_state, cx);
 
         let mut shell = Self {
             store,
@@ -745,9 +822,11 @@ impl AppShell {
             focus_handle,
             palette_focus_handle,
             command_state,
+            last_palette_query: SharedString::default(),
             gateway_popover_open: false,
             gateway_popover_last_bounds: Rc::new(Cell::new(None)),
             gateway_popover_flipped_above: Rc::new(Cell::new(false)),
+            gateway_popover_last_snapshot: None,
             orrery_seeded: false,
             orrery_dirty: false,
             demo_route_seq: DEMO_ROUTE_SEQ_START,
@@ -781,8 +860,16 @@ impl AppShell {
         store: &Entity<DesktopStore>,
         orrery: &Entity<OrreryHeroView>,
         workbench: &Entity<WorkbenchView>,
+        command_state: &Entity<CommandState>,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
+        let cmd_obs = cx.observe(command_state, |this, state, cx| {
+            let next_q = state.read(cx).query(cx);
+            if next_q != this.last_palette_query {
+                this.last_palette_query = next_q;
+                cx.notify();
+            }
+        });
         let store_obs = cx.observe(store, |this, _, cx| {
             this.sync_shell_overlay_and_toast_from_store(cx);
             if this.active_tab(cx) == NavTab::Workbench {
@@ -844,7 +931,7 @@ impl AppShell {
                 }
             }
         });
-        vec![store_obs, store_sub, orrery_sub, workbench_sub]
+        vec![cmd_obs, store_obs, store_sub, orrery_sub, workbench_sub]
     }
 
     /// 双向同步工作台侧栏或天体仪画布悬停的 Agent 游标 TPS 与 TTFT 预览。
@@ -881,7 +968,12 @@ impl AppShell {
     }
 
     /// 合并离线演示实时合成调用记录与追踪窗口记录，去重并限制至最近 3 条。
+    ///
+    /// 当本机 Agent 尚未探测（`!model.is_agents_probed()`）时严格抑制演示调用流，保持首屏安静。
     fn combined_recent_calls(&self, model: &DesktopModel) -> Vec<OrreryCallRecord> {
+        if self.options.effective_demo_mode().is_some() && !model.is_agents_probed() {
+            return Vec::new();
+        }
         let mut combined = Vec::with_capacity(MAX_ORRERY_RECENT_CALLS);
         for rec in &self.demo_call_records {
             if combined.len() >= MAX_ORRERY_RECENT_CALLS {
@@ -947,16 +1039,17 @@ impl AppShell {
             let agent_statuses = build_agent_statuses(model, &scene);
             let agent_metas = build_agent_metas(model);
             let (tps, ttft_ms) = selected_orrery_telemetry(model);
-            let initial_routes = if seed_initial_routes {
-                model
-                    .recent_orrery_routes()
-                    .into_iter()
-                    .rev()
-                    .take(1)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let initial_routes =
+                if seed_initial_routes && (!model.is_demo() || model.is_agents_probed()) {
+                    model
+                        .recent_orrery_routes()
+                        .into_iter()
+                        .rev()
+                        .take(1)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             (
                 scene,
                 tps,
@@ -989,7 +1082,8 @@ impl AppShell {
     /// 离线演示模式下判定低频演示路由定时器当前是否应暂停发射。
     fn is_demo_route_paused(&self, cx: &App) -> bool {
         let model = self.store.read(cx).model();
-        model.active_tab != NavTab::Workbench
+        !model.is_agents_probed()
+            || model.active_tab != NavTab::Workbench
             || self.effective_reduced_motion(cx)
             || self.orrery.read(cx).is_reduced_motion()
             || model.command_palette_open
@@ -1036,7 +1130,7 @@ impl AppShell {
         preferred_tool_id: Option<&str>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.is_demo_mode(cx) {
+        if !self.is_demo_mode(cx) || !self.store.read(cx).model().is_agents_probed() {
             return false;
         }
         let next_seq = self.demo_route_seq.saturating_add(1);
@@ -1339,15 +1433,12 @@ impl AppShell {
         next
     }
 
-    /// 仅在演示模式下切换 `DemoMode::Normal` ↔ `DemoMode::WorstCase`（供极端测试数据实时切换压测）。
+    /// 仅在演示模式下循环切换 `常规数据 → 极端数据 → 空态数据 → 单项数据`。
     pub fn toggle_demo_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(current_demo) = self.store.read(cx).mode().demo_mode() else {
             return;
         };
-        let next_demo = match current_demo {
-            DemoMode::Normal => DemoMode::WorstCase,
-            DemoMode::WorstCase => DemoMode::Normal,
-        };
+        let next_demo = current_demo.next();
         let current_tab = self.active_tab(cx);
 
         let new_store = cx.new(|cx| DesktopStore::new_demo(next_demo, current_tab, cx));
@@ -1358,7 +1449,13 @@ impl AppShell {
         let new_capabilities = cx.new(|cx| CapabilitiesView::new(new_store.clone(), window, cx));
         let new_system_drawer = cx.new(|cx| SystemDrawerView::new(new_store.clone(), cx));
 
-        let subscriptions = Self::build_subscriptions(&new_store, &self.orrery, &new_workbench, cx);
+        let subscriptions = Self::build_subscriptions(
+            &new_store,
+            &self.orrery,
+            &new_workbench,
+            &self.command_state,
+            cx,
+        );
 
         self.store = new_store;
         self.workbench = new_workbench;
@@ -1385,6 +1482,8 @@ impl AppShell {
         let msg = match next_demo {
             DemoMode::Normal => "已切换为常规演示数据",
             DemoMode::WorstCase => "已切换为极端测试数据",
+            DemoMode::Empty => "已切换为空态测试数据",
+            DemoMode::Single => "已切换为单项测试数据",
         };
         self.show_toast(msg, StatusTone::Neutral, cx);
     }
@@ -1491,6 +1590,12 @@ impl AppShell {
     }
 
     fn command_groups(&self, cx: &App) -> Vec<ShellCommandGroup> {
+        let kw = |items: &[&'static str]| -> Vec<SharedString> {
+            items.iter().copied().map(SharedString::from).collect()
+        };
+        let raw_query = self.command_state.read(cx).query(cx).trim().to_string();
+        let paste_target = classify_command_palette_paste(&raw_query);
+
         let mode = zp_mode(cx);
         let (toggle_theme_label, theme_icon) = match mode {
             ThemeMode::Light => ("切换到深色主题", LucideIcon::Moon),
@@ -1511,7 +1616,33 @@ impl AppShell {
             "预览配置同步 Diff".to_string()
         };
 
-        let mut groups = vec![
+        let mut groups = Vec::with_capacity(5);
+        if let Some(target_tab) = paste_target {
+            let icon = match target_tab {
+                NavTab::Models => LucideIcon::Cpu,
+                NavTab::Capabilities => LucideIcon::Wrench,
+                NavTab::Workbench => LucideIcon::Sparkles,
+            };
+            groups.push(ShellCommandGroup {
+                heading: "智能识别",
+                items: vec![ShellCommandDef {
+                    id: "paste-import-config",
+                    label: "识别并导入粘贴的配置…".into(),
+                    category: "智能识别",
+                    keywords: vec![
+                        SharedString::from(raw_query),
+                        SharedString::from("paste-import-config"),
+                        SharedString::from("识别"),
+                        SharedString::from("导入"),
+                    ],
+                    icon,
+                    shortcut: Some("↵"),
+                    action: None,
+                }],
+            });
+        }
+
+        groups.extend([
             ShellCommandGroup {
                 heading: "导航",
                 items: vec![
@@ -1519,7 +1650,7 @@ impl AppShell {
                         id: "nav-workbench",
                         label: "前往工作台".into(),
                         category: "导航",
-                        keywords: &["nav-workbench", "workbench", "工作台", "导航", "agent"],
+                        keywords: kw(&["nav-workbench", "workbench", "工作台", "导航", "agent"]),
                         icon: LucideIcon::Layers,
                         shortcut: Some("⌘1"),
                         action: Some(Box::new(SwitchWorkbench)),
@@ -1528,7 +1659,7 @@ impl AppShell {
                         id: "nav-models",
                         label: "前往模型".into(),
                         category: "导航",
-                        keywords: &["nav-models", "models", "模型", "密钥池", "导航"],
+                        keywords: kw(&["nav-models", "models", "模型", "密钥池", "导航"]),
                         icon: LucideIcon::Cpu,
                         shortcut: Some("⌘2"),
                         action: Some(Box::new(SwitchModels)),
@@ -1537,14 +1668,14 @@ impl AppShell {
                         id: "nav-capabilities",
                         label: "前往能力".into(),
                         category: "导航",
-                        keywords: &[
+                        keywords: kw(&[
                             "nav-capabilities",
                             "capabilities",
                             "能力",
                             "mcp",
                             "skills",
                             "导航",
-                        ],
+                        ]),
                         icon: LucideIcon::Wrench,
                         shortcut: Some("⌘3"),
                         action: Some(Box::new(SwitchCapabilities)),
@@ -1558,14 +1689,14 @@ impl AppShell {
                         id: "toggle-orrery-pose",
                         label: orrery_pose_label.into(),
                         category: "天体仪与视图",
-                        keywords: &[
+                        keywords: kw(&[
                             "toggle-orrery-pose",
                             "orrery",
                             "天体仪",
                             "收起",
                             "展开",
                             "视图",
-                        ],
+                        ]),
                         icon: orrery_icon,
                         shortcut: None,
                         action: None,
@@ -1574,7 +1705,7 @@ impl AppShell {
                         id: "preview-diff",
                         label: diff_label.into(),
                         category: "天体仪与视图",
-                        keywords: &["preview-diff", "diff", "同步", "预览", "写入"],
+                        keywords: kw(&["preview-diff", "diff", "同步", "预览", "写入"]),
                         icon: LucideIcon::FileText,
                         shortcut: None,
                         action: None,
@@ -1583,14 +1714,14 @@ impl AppShell {
                         id: "open-traces",
                         label: "请求记录".into(),
                         category: "天体仪与视图",
-                        keywords: &[
+                        keywords: kw(&[
                             "open-traces",
                             "trace",
                             "traces",
                             "请求记录",
                             "调用追踪",
                             "追踪",
-                        ],
+                        ]),
                         icon: LucideIcon::Terminal,
                         shortcut: None,
                         action: None,
@@ -1599,14 +1730,14 @@ impl AppShell {
                         id: "open-advanced-routing",
                         label: "高级路由".into(),
                         category: "天体仪与视图",
-                        keywords: &[
+                        keywords: kw(&[
                             "open-advanced-routing",
                             "routing",
                             "router",
                             "高级路由",
                             "路由",
                             "模型",
-                        ],
+                        ]),
                         icon: LucideIcon::Layers,
                         shortcut: None,
                         action: None,
@@ -1615,7 +1746,7 @@ impl AppShell {
                         id: "open-search-sources",
                         label: "配置搜索源".into(),
                         category: "天体仪与视图",
-                        keywords: &[
+                        keywords: kw(&[
                             "open-search-sources",
                             "search",
                             "websearch",
@@ -1623,7 +1754,7 @@ impl AppShell {
                             "联网搜索",
                             "搜索源",
                             "能力",
-                        ],
+                        ]),
                         icon: LucideIcon::Globe,
                         shortcut: None,
                         action: None,
@@ -1632,7 +1763,7 @@ impl AppShell {
                         id: "probe-local-agents",
                         label: "检测本机 Agent".into(),
                         category: "天体仪与视图",
-                        keywords: &[
+                        keywords: kw(&[
                             "probe-local-agents",
                             "probe",
                             "detect",
@@ -1640,7 +1771,7 @@ impl AppShell {
                             "检测本机 Agent",
                             "检测",
                             "探测",
-                        ],
+                        ]),
                         icon: LucideIcon::RefreshCw,
                         shortcut: None,
                         action: None,
@@ -1649,7 +1780,7 @@ impl AppShell {
                         id: "refresh-quotas",
                         label: "刷新供应商配额".into(),
                         category: "天体仪与视图",
-                        keywords: &["refresh-quotas", "quota", "配额", "刷新", "模型"],
+                        keywords: kw(&["refresh-quotas", "quota", "配额", "刷新", "模型"]),
                         icon: LucideIcon::RefreshCw,
                         shortcut: None,
                         action: None,
@@ -1658,7 +1789,7 @@ impl AppShell {
                         id: "toggle-theme",
                         label: toggle_theme_label.into(),
                         category: "天体仪与视图",
-                        keywords: &["toggle-theme", "theme", "主题", "浅色", "深色", "外观"],
+                        keywords: kw(&["toggle-theme", "theme", "主题", "浅色", "深色", "外观"]),
                         icon: theme_icon,
                         shortcut: None,
                         action: None,
@@ -1672,7 +1803,7 @@ impl AppShell {
                         id: "system-plugins",
                         label: "插件管理".into(),
                         category: "系统与诊断",
-                        keywords: &["system-plugins", "plugins", "插件", "系统"],
+                        keywords: kw(&["system-plugins", "plugins", "插件", "系统"]),
                         icon: LucideIcon::Plug,
                         shortcut: None,
                         action: None,
@@ -1681,7 +1812,14 @@ impl AppShell {
                         id: "system-network",
                         label: "网络代理".into(),
                         category: "系统与诊断",
-                        keywords: &["system-network", "network", "proxy", "网络", "代理", "系统"],
+                        keywords: kw(&[
+                            "system-network",
+                            "network",
+                            "proxy",
+                            "网络",
+                            "代理",
+                            "系统",
+                        ]),
                         icon: LucideIcon::Globe,
                         shortcut: None,
                         action: None,
@@ -1690,7 +1828,7 @@ impl AppShell {
                         id: "system-logs",
                         label: "运行日志".into(),
                         category: "系统与诊断",
-                        keywords: &["system-logs", "logs", "日志", "系统", "诊断"],
+                        keywords: kw(&["system-logs", "logs", "日志", "系统", "诊断"]),
                         icon: LucideIcon::Terminal,
                         shortcut: None,
                         action: None,
@@ -1699,7 +1837,7 @@ impl AppShell {
                         id: "system-sync",
                         label: "跨设备同步".into(),
                         category: "系统与诊断",
-                        keywords: &["system-sync", "sync", "git", "同步", "系统"],
+                        keywords: kw(&["system-sync", "sync", "git", "同步", "系统"]),
                         icon: LucideIcon::RefreshCw,
                         shortcut: None,
                         action: None,
@@ -1708,14 +1846,14 @@ impl AppShell {
                         id: "system-federation",
                         label: "远程节点".into(),
                         category: "系统与诊断",
-                        keywords: &[
+                        keywords: kw(&[
                             "system-federation",
                             "federation",
                             "peers",
                             "远程节点",
                             "节点",
                             "系统",
-                        ],
+                        ]),
                         icon: LucideIcon::Database,
                         shortcut: None,
                         action: None,
@@ -1724,14 +1862,14 @@ impl AppShell {
                         id: "system-updates",
                         label: "检查更新".into(),
                         category: "系统与诊断",
-                        keywords: &["system-updates", "updates", "ota", "更新", "系统"],
+                        keywords: kw(&["system-updates", "updates", "ota", "更新", "系统"]),
                         icon: LucideIcon::Settings,
                         shortcut: None,
                         action: None,
                     },
                 ],
             },
-        ];
+        ]);
 
         if let StoreMode::Demo(demo_mode) = store_mode {
             let demo_429_label = if demo_429_active {
@@ -1741,7 +1879,9 @@ impl AppShell {
             };
             let demo_mode_label = match demo_mode {
                 DemoMode::Normal => "切换为极端测试数据",
-                DemoMode::WorstCase => "切换为常规数据",
+                DemoMode::WorstCase => "切换为空态测试数据",
+                DemoMode::Empty => "切换为单项测试数据",
+                DemoMode::Single => "切换为常规数据",
             };
             groups.push(ShellCommandGroup {
                 heading: "演示控制",
@@ -1750,14 +1890,14 @@ impl AppShell {
                         id: "toggle-demo-429",
                         label: demo_429_label.into(),
                         category: "演示控制",
-                        keywords: &[
+                        keywords: kw(&[
                             "toggle-demo-429",
                             "429",
                             "限流",
                             "故障转移",
                             "failover",
                             "演示",
-                        ],
+                        ]),
                         icon: LucideIcon::CircleAlert,
                         shortcut: None,
                         action: None,
@@ -1766,14 +1906,16 @@ impl AppShell {
                         id: "toggle-demo-mode",
                         label: demo_mode_label.into(),
                         category: "演示控制",
-                        keywords: &[
+                        keywords: kw(&[
                             "toggle-demo-mode",
                             "demo",
                             "极端",
                             "常规",
+                            "空态",
+                            "单项",
                             "测试数据",
                             "演示",
-                        ],
+                        ]),
                         icon: LucideIcon::Sparkles,
                         shortcut: None,
                         action: None,
@@ -1816,8 +1958,22 @@ impl AppShell {
 
     /// 执行一条命令面板指令。
     pub fn run_command(&mut self, command_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_query = self.command_state.read(cx).query(cx).trim().to_string();
         self.close_palette(window, cx);
         match command_id {
+            "paste-import-config" => {
+                if let Some(target_tab) = classify_command_palette_paste(&raw_query) {
+                    self.store.update(cx, |s, cx| {
+                        s.queue_paste_payload(raw_query, target_tab, cx);
+                    });
+                    let msg = match target_tab {
+                        NavTab::Models => "已转入模型页识别配置",
+                        NavTab::Capabilities => "已转入能力页识别配置",
+                        NavTab::Workbench => "已转入工作台",
+                    };
+                    self.show_toast(msg, StatusTone::Neutral, cx);
+                }
+            }
             "nav-workbench" => self.set_active_tab(NavTab::Workbench, cx),
             "nav-models" => self.set_active_tab(NavTab::Models, cx),
             "nav-capabilities" => self.set_active_tab(NavTab::Capabilities, cx),
@@ -1862,29 +2018,34 @@ impl AppShell {
                 self.store.update(cx, |s, cx| s.refresh_provider_quotas(cx));
             }
             "system-plugins" => {
-                self.store
-                    .update(cx, |s, cx| s.open_system_drawer(SystemSection::Plugins, cx));
+                self.store.update(cx, |s, cx| {
+                    s.open_system_drawer_with_instant_swap(SystemSection::Plugins, true, cx);
+                });
             }
             "system-network" => {
-                self.store
-                    .update(cx, |s, cx| s.open_system_drawer(SystemSection::Network, cx));
+                self.store.update(cx, |s, cx| {
+                    s.open_system_drawer_with_instant_swap(SystemSection::Network, true, cx);
+                });
             }
             "system-logs" => {
-                self.store
-                    .update(cx, |s, cx| s.open_system_drawer(SystemSection::Logs, cx));
+                self.store.update(cx, |s, cx| {
+                    s.open_system_drawer_with_instant_swap(SystemSection::Logs, true, cx);
+                });
             }
             "system-sync" => {
-                self.store
-                    .update(cx, |s, cx| s.open_system_drawer(SystemSection::Sync, cx));
+                self.store.update(cx, |s, cx| {
+                    s.open_system_drawer_with_instant_swap(SystemSection::Sync, true, cx);
+                });
             }
             "system-federation" => {
                 self.store.update(cx, |s, cx| {
-                    s.open_system_drawer(SystemSection::Federation, cx);
+                    s.open_system_drawer_with_instant_swap(SystemSection::Federation, true, cx);
                 });
             }
             "system-updates" => {
-                self.store
-                    .update(cx, |s, cx| s.open_system_drawer(SystemSection::Updates, cx));
+                self.store.update(cx, |s, cx| {
+                    s.open_system_drawer_with_instant_swap(SystemSection::Updates, true, cx);
+                });
             }
             "toggle-theme" => {
                 let _ = self.toggle_theme(cx);
@@ -1939,7 +2100,9 @@ impl AppShell {
 
         let demo_toggle_meta = match store_mode {
             StoreMode::Demo(DemoMode::Normal) => Some(("常规数据", "切换为极端测试数据")),
-            StoreMode::Demo(DemoMode::WorstCase) => Some(("极端数据", "切换至常规数据")),
+            StoreMode::Demo(DemoMode::WorstCase) => Some(("极端数据", "切换为空态测试数据")),
+            StoreMode::Demo(DemoMode::Empty) => Some(("空态数据", "切换为单项测试数据")),
+            StoreMode::Demo(DemoMode::Single) => Some(("单项数据", "切换为常规演示数据")),
             StoreMode::Live => None,
         };
 
@@ -1968,14 +2131,11 @@ impl AppShell {
         };
 
         // 顶栏网关状态紧凑 Popover（gpui_kit::base::Popover + Presence，280px 宽，自动视口钳制/翻转与焦点恢复）
-        let gw_popover_snapshot = {
-            let model = self.store.read(cx).model();
-            (
-                gateway_health,
-                rate_limited_keys,
-                model.gateway_status().cloned(),
-                aggregate_key_counts(model),
-            )
+        let gw_popover_snapshot = GatewayPopoverSnapshot {
+            health: gateway_health,
+            rate_limited_keys,
+            gw_status: self.store.read(cx).model().gateway_status().cloned(),
+            key_counts: aggregate_key_counts(self.store.read(cx).model()),
         };
         let gw_last_bounds = self.gateway_popover_last_bounds.clone();
         let gw_flipped_cell = self.gateway_popover_flipped_above.clone();
@@ -1988,6 +2148,12 @@ impl AppShell {
             window,
             cx,
         );
+        let gw_trigger_focus = window
+            .use_keyed_state("topbar-gateway-status-focus", cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
         let viewport = window.viewport_size();
         let topbar_h = tokens.height.topbar.to_pixels(window.rem_size());
         let safe_bounds = Bounds::new(
@@ -2016,6 +2182,7 @@ impl AppShell {
                 let tip = gw_tip.clone();
                 let gw_tip_delay = zp_tooltip_delay(cx);
                 let gw_hover_cb = gw_hover.on_hover();
+                let focus_stroke_width = tokens.layout.focus_stroke_width;
                 let trigger_bg = if is_open {
                     c.hover
                 } else {
@@ -2029,6 +2196,15 @@ impl AppShell {
                 h_flex()
                     .id("topbar-gateway-status")
                     .test_support()
+                    .track_focus(&gw_trigger_focus)
+                    .focus_visible(move |s| {
+                        s.shadow(vec![
+                            BoxShadow::new(px(0.0), px(0.0), c.ink)
+                                .blur_radius(px(0.0))
+                                .spread_radius(focus_stroke_width)
+                                .inset(),
+                        ])
+                    })
                     .w(px_to_rems(82.0))
                     .h(tokens.height.small_control)
                     .px(tokens.spacing.sm)
@@ -2071,13 +2247,10 @@ impl AppShell {
             })
             .content(move |_pop_state, _window, pop_cx| {
                 render_gateway_popover_content(
-                    gw_popover_snapshot.0,
-                    gw_popover_snapshot.1,
-                    gw_popover_snapshot.2.as_ref(),
-                    gw_popover_snapshot.3,
+                    &gw_popover_snapshot,
                     gw_progress,
                     gw_flipped_for_content,
-                    &weak_for_gw_popover,
+                    Some(&weak_for_gw_popover),
                     pop_cx,
                 )
             });
@@ -2206,11 +2379,35 @@ impl AppShell {
                                     Some(StatusTone::Neutral) | None => None,
                                 };
                                 let badge_tip = badge_tips[ix].clone();
+                                let has_badge_tip = badge_tip.is_some();
+                                let badge_tip_delay = zp_tooltip_delay(cx);
                                 let item_bounds = nav_bounds_rc.clone();
+                                let tab_focus = window
+                                    .use_keyed_state(
+                                        SharedString::from(format!(
+                                            "topbar-tab-{}-focus",
+                                            tab.id()
+                                        )),
+                                        cx,
+                                        |_, cx| cx.focus_handle().tab_stop(true),
+                                    )
+                                    .read(cx)
+                                    .clone();
+                                let tab_hover_cb = tab_hover.on_hover();
+                                let focus_stroke_width = tokens.layout.focus_stroke_width;
 
                                 div()
                                     .id(tab_id)
                                     .test_support()
+                                    .track_focus(&tab_focus)
+                                    .focus_visible(move |s| {
+                                        s.shadow(vec![
+                                            BoxShadow::new(px(0.0), px(0.0), c.ink)
+                                                .blur_radius(px(0.0))
+                                                .spread_radius(focus_stroke_width)
+                                                .inset(),
+                                        ])
+                                    })
                                     .relative()
                                     .h_full()
                                     .px(tokens.spacing.lg)
@@ -2219,18 +2416,27 @@ impl AppShell {
                                     .whitespace_nowrap()
                                     .text_color(text_color)
                                     .zp_text(tokens.typography.name, &fonts)
-                                    .on_hover(tab_hover.on_hover())
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    .on_hover(move |hovered, window, cx| {
+                                        tab_hover_cb(hovered, window, cx);
+                                        if has_badge_tip && !*hovered {
+                                            zp_tooltip_mark_left(cx);
+                                        }
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                         window.prevent_default();
+                                        zp_tooltip_suppress(cx);
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.tab_switch_from_keyboard = false;
                                         this.set_active_tab(tab, cx);
                                     }))
                                     .when_some(badge_tip, |this, tip| {
-                                        this.tooltip(move |window, cx| {
-                                            Tooltip::new(tip.clone()).build(window, cx)
-                                        })
+                                        this.tooltip_show_delay(badge_tip_delay).tooltip(
+                                            move |window, cx| {
+                                                zp_tooltip_mark_shown(cx);
+                                                Tooltip::new(tip.clone()).build(window, cx)
+                                            },
+                                        )
                                     })
                                     .child(
                                         div()
@@ -2384,7 +2590,7 @@ impl AppShell {
                 let mut kit_item = CommandItem::new()
                     .label(item.label)
                     .icon(Icon::new(item.icon))
-                    .keywords(item.keywords.iter().copied());
+                    .keywords(item.keywords);
                 if let Some(action) = item.action {
                     kit_item = kit_item.action(action);
                 }
@@ -2395,9 +2601,17 @@ impl AppShell {
         }
 
         let confirm_ids = Rc::new(confirm_ids);
+        let weak_query = cx.weak_entity();
         let weak_confirm = cx.weak_entity();
         let weak_cancel = cx.weak_entity();
         let kit_cmd = kit_cmd
+            .on_query(move |query, _window, cx| {
+                let next_q = SharedString::from(query.to_string());
+                let _ = weak_query.update(cx, |this, cx| {
+                    this.last_palette_query = next_q;
+                    cx.notify();
+                });
+            })
             .on_confirm(move |path: IndexPath, window, cx| {
                 if let Some(&cmd_id) = confirm_ids.get(path.section).and_then(|g| g.get(path.row)) {
                     let _ = weak_confirm.update(cx, |this, cx| {
@@ -2495,24 +2709,27 @@ impl AppShell {
 }
 
 /// 顶栏网关状态紧凑浮层内容（280px 宽，正文与底栏统一 12px 水平内边距对齐，透明领先位移展开 + 同心内圆角）。
-#[allow(
-    clippy::too_many_arguments,
-    reason = "集中渲染 280px 网关状态 Popover（含方向性展开与同心内圆角）"
-)]
 fn render_gateway_popover_content(
-    health: GatewayHealth,
-    rate_limited_keys: usize,
-    gw_status: Option<&zenpie_api::Status>,
-    key_counts: Option<(usize, usize)>,
+    snapshot: &GatewayPopoverSnapshot,
     progress: f32,
     flipped_above: bool,
-    weak_shell: &gpui_kit::WeakEntity<AppShell>,
+    weak_shell: Option<&gpui_kit::WeakEntity<AppShell>>,
     cx: &mut App,
 ) -> AnyElement {
+    let health = snapshot.health;
+    let rate_limited_keys = snapshot.rate_limited_keys;
+    let gw_status = snapshot.gw_status.as_ref();
+    let key_counts = snapshot.key_counts;
+    let interactive = weak_shell.is_some();
+
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let opacity = opacity_leads_motion(progress);
+    let opacity = if interactive {
+        opacity_leads_motion(progress)
+    } else {
+        progress
+    };
     let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
     let slide_px = if flipped_above {
         POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
@@ -2539,12 +2756,91 @@ fn render_gateway_popover_content(
     };
     let uptime_label = gw_status.map(|gw| format_uptime(gw.uptime_secs));
 
-    let weak_fed = weak_shell.clone();
-    let weak_logs = weak_shell.clone();
+    let id_prefix = if interactive {
+        "shell-gateway-popover"
+    } else {
+        "shell-gateway-popover-exiting"
+    };
 
-    v_flex()
-        .id("shell-gateway-popover")
-        .test_support()
+    let footer = if let Some(weak_shell) = weak_shell {
+        let weak_fed = weak_shell.clone();
+        let weak_logs = weak_shell.clone();
+        h_flex()
+            .px(tokens.spacing.md)
+            .py(tokens.spacing.xs)
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.xs)
+            .child(
+                div()
+                    .id("gateway-popover-federation-slot")
+                    .test_support()
+                    .child(
+                        ZpButton::new("gateway-popover-federation")
+                            .ghost()
+                            .small()
+                            .radius(inner_btn_radius)
+                            .label("远程节点")
+                            .on_click(move |_, _, cx| {
+                                let _ = weak_fed.update(cx, |this, cx| {
+                                    this.gateway_popover_open = false;
+                                    this.store.update(cx, |s, cx| {
+                                        s.open_system_drawer(SystemSection::Federation, cx);
+                                    });
+                                });
+                            }),
+                    ),
+            )
+            .child(
+                div().id("gateway-popover-logs-slot").test_support().child(
+                    ZpButton::new("gateway-popover-logs")
+                        .ghost()
+                        .small()
+                        .radius(inner_btn_radius)
+                        .label("运行日志")
+                        .on_click(move |_, _, cx| {
+                            let _ = weak_logs.update(cx, |this, cx| {
+                                this.gateway_popover_open = false;
+                                this.store.update(cx, |s, cx| {
+                                    s.open_system_drawer(SystemSection::Logs, cx);
+                                });
+                            });
+                        }),
+                ),
+            )
+            .into_any_element()
+    } else {
+        h_flex()
+            .px(tokens.spacing.md)
+            .py(tokens.spacing.xs)
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.xs)
+            .child(
+                div()
+                    .h(tokens.height.small_control)
+                    .px(tokens.spacing.sm)
+                    .flex()
+                    .items_center()
+                    .text_color(c.ink_2)
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child("远程节点"),
+            )
+            .child(
+                div()
+                    .h(tokens.height.small_control)
+                    .px(tokens.spacing.sm)
+                    .flex()
+                    .items_center()
+                    .text_color(c.ink_2)
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child("运行日志"),
+            )
+            .into_any_element()
+    };
+
+    let root = v_flex()
+        .id(id_prefix)
         .relative()
         .top(px(slide_px))
         .opacity(opacity)
@@ -2562,14 +2858,17 @@ fn render_gateway_popover_content(
                 .border_color(c.line)
                 .items_center()
                 .justify_between()
+                .gap(tokens.spacing.sm)
                 .child(
                     h_flex()
+                        .flex_shrink_0()
                         .items_center()
                         .gap(tokens.spacing.xs)
                         .child(
                             div()
                                 .size(tokens.layout.status_dot_size)
                                 .rounded(tokens.radius.full)
+                                .flex_shrink_0()
                                 .bg(dot_color),
                         )
                         .child(
@@ -2581,12 +2880,15 @@ fn render_gateway_popover_content(
                         ),
                 )
                 .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.mono, &fonts)
-                        .zp_tabular_nums()
-                        .child(version_label),
+                    OverflowTooltipText::new(
+                        SharedString::from(format!("{id_prefix}-version")),
+                        version_label,
+                    )
+                    .role(tokens.typography.mono)
+                    .color(c.ink_3)
+                    .tabular_nums(true)
+                    .tooltip_enabled(interactive)
+                    .max_w(px_to_rems(132.0)),
                 ),
         )
         // 关键事实行（12px 水平内边距）
@@ -2601,24 +2903,29 @@ fn render_gateway_popover_content(
                     h_flex()
                         .justify_between()
                         .items_center()
+                        .gap(tokens.spacing.sm)
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child("网关地址"),
                         )
                         .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(if gw_status.is_some() {
-                                    c.ink_2
-                                } else {
-                                    c.err_fg
-                                })
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .zp_tabular_nums()
-                                .child(endpoint_label),
+                            OverflowTooltipText::new(
+                                SharedString::from(format!("{id_prefix}-endpoint")),
+                                endpoint_label,
+                            )
+                            .role(tokens.typography.mono)
+                            .color(if gw_status.is_some() {
+                                c.ink_2
+                            } else {
+                                c.err_fg
+                            })
+                            .tabular_nums(true)
+                            .tooltip_enabled(interactive)
+                            .max_w(px_to_rems(188.0)),
                         ),
                 )
                 .child(
@@ -2691,81 +2998,35 @@ fn render_gateway_popover_content(
                 }),
         )
         // 底部快捷跳转（与正文严格对齐 12px 水平内边距，按钮采用同心 4px 内圆角）
-        .child(
-            h_flex()
-                .px(tokens.spacing.md)
-                .py(tokens.spacing.xs)
-                .items_center()
-                .justify_between()
-                .gap(tokens.spacing.xs)
-                .child(
-                    div()
-                        .id("gateway-popover-federation-slot")
-                        .test_support()
-                        .child(
-                            ZpButton::new("gateway-popover-federation")
-                                .ghost()
-                                .small()
-                                .radius(inner_btn_radius)
-                                .label("远程节点")
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak_fed.update(cx, |this, cx| {
-                                        this.gateway_popover_open = false;
-                                        this.store.update(cx, |s, cx| {
-                                            s.open_system_drawer(SystemSection::Federation, cx);
-                                        });
-                                    });
-                                }),
-                        ),
-                )
-                .child(
-                    div().id("gateway-popover-logs-slot").test_support().child(
-                        ZpButton::new("gateway-popover-logs")
-                            .ghost()
-                            .small()
-                            .radius(inner_btn_radius)
-                            .label("运行日志")
-                            .on_click(move |_, _, cx| {
-                                let _ = weak_logs.update(cx, |this, cx| {
-                                    this.gateway_popover_open = false;
-                                    this.store.update(cx, |s, cx| {
-                                        s.open_system_drawer(SystemSection::Logs, cx);
-                                    });
-                                });
-                            }),
-                    ),
-                ),
-        )
-        .into_any_element()
+        .child(footer);
+
+    if interactive {
+        root.test_support().into_any_element()
+    } else {
+        root.into_any_element()
+    }
 }
 
-/// 网关状态浮层关闭时的 110ms 非交互退场残影（零 hitbox、零焦点占位、零测试干扰）。
+/// 网关状态浮层关闭时的 110ms 非交互退场残影（保留关闭前真实内容快照，消除空白方框闪烁，零 hitbox/焦点占位）。
 fn render_gateway_popover_exit_ghost(
     bounds: Bounds<Pixels>,
+    snapshot: &GatewayPopoverSnapshot,
     progress: f32,
     flipped_above: bool,
-    cx: &App,
+    cx: &mut App,
 ) -> AnyElement {
-    let tokens = zp_tokens(cx);
-    let c = tokens.colors;
-    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), progress.powi(3));
-    let slide_px = if flipped_above {
-        POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
-    } else {
-        -POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
-    };
-
     deferred(
         div()
             .absolute()
             .left(bounds.origin.x)
-            .top(bounds.origin.y + px(slide_px))
-            .w(bounds.size.width)
-            .h(bounds.size.height)
-            .bg(c.slab)
-            .rounded(tokens.radius.lg)
-            .opacity(progress)
-            .shadow(shadows),
+            .top(bounds.origin.y)
+            .child(render_gateway_popover_content(
+                snapshot,
+                progress,
+                flipped_above,
+                None,
+                cx,
+            )),
     )
     .with_priority(POPUP_PRIORITY)
     .into_any_element()
@@ -2781,21 +3042,42 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
-        let fonts = zp_fonts(cx);
         let m = tokens.motion;
         let reduced_motion = self.effective_reduced_motion(cx);
 
-        let (active_tab, system_drawer_open, sync_modal_open, palette_open) = {
+        let (active_tab, system_drawer_open, has_right_drawer_open, sync_modal_open, palette_open) = {
             let model = self.store.read(cx).model();
             (
                 model.active_tab,
                 model.system_drawer.is_some(),
+                model.has_any_right_drawer_open(),
                 model.sync_diff_modal.is_some(),
                 model.command_palette_open,
             )
         };
+        let right_overlay_open = has_right_drawer_open || sync_modal_open;
+        let toast_right_inset = if right_overlay_open {
+            responsive_drawer_width(window, cx)
+        } else {
+            px(0.0)
+        };
+        let toast_bottom = if right_overlay_open {
+            px_to_rems(72.0)
+        } else {
+            tokens.spacing.xl
+        };
 
         let gateway_popover_open = self.gateway_popover_open && !palette_open && !sync_modal_open;
+        if gateway_popover_open {
+            let model = self.store.read(cx).model();
+            let (gw_health, limited_cnt) = compute_gateway_health(model);
+            self.gateway_popover_last_snapshot = Some(GatewayPopoverSnapshot {
+                health: gw_health,
+                rate_limited_keys: limited_cnt,
+                gw_status: model.gateway_status().cloned(),
+                key_counts: aggregate_key_counts(model),
+            });
+        }
         let gw_presence_dur = if reduced_motion {
             Duration::ZERO
         } else if gateway_popover_open {
@@ -2813,12 +3095,21 @@ impl Render for AppShell {
             .sample(window, cx);
         let gw_progress = gw_presence.progress.clamp(0.0, 1.0);
         let gw_flipped = self.gateway_popover_flipped_above.get();
+        if !gw_presence.should_render() {
+            self.gateway_popover_last_snapshot = None;
+        }
         let gw_exit_ghost = (!gateway_popover_open && gw_presence.should_render())
-            .then(|| self.gateway_popover_last_bounds.get())
+            .then(|| {
+                let bounds = self.gateway_popover_last_bounds.get()?;
+                let snap = self.gateway_popover_last_snapshot.clone()?;
+                Some((bounds, snap))
+            })
             .flatten()
-            .map(|bounds| render_gateway_popover_exit_ghost(bounds, gw_progress, gw_flipped, cx));
+            .map(|(bounds, snap)| {
+                render_gateway_popover_exit_ghost(bounds, &snap, gw_progress, gw_flipped, cx)
+            });
 
-        // Toast 由 gpui_kit::base::Presence 原生驱动进出场（220ms ease-out 进 / 140ms ease-in 出，可中途打断）
+        // Toast 由 gpui_kit::base::Presence 原生驱动进出场（220ms ease-out 进 / 140ms ease-out 出，可中途打断）
         let active_toast = self.active_toast(cx);
         if let Some(ref current) = active_toast {
             self.last_toast_snapshot = Some(current.clone());
@@ -2954,7 +3245,7 @@ impl Render for AppShell {
             .when(palette_open, |this| {
                 this.child(self.render_command_palette(cx))
             })
-            // 6. 全局底部居中 28px Toast（最高 Z 层级；Presence 220ms 进 / 140ms 出 + 24px 底部安全边距）
+            // 6. 全局底部居中 28px Toast（最高 Z 层级；右侧存在抽屉或 SyncDiffModal 时水平居中于左侧无遮挡区并抬高至 72px）
             .when_some(rendered_toast, |this, (msg, tone)| {
                 let dot_color = match tone {
                     StatusTone::Neutral => None,
@@ -2968,8 +3259,8 @@ impl Render for AppShell {
                         .test_support()
                         .absolute()
                         .left_0()
-                        .right_0()
-                        .bottom(tokens.spacing.xl)
+                        .right(toast_right_inset)
+                        .bottom(toast_bottom)
                         .flex()
                         .justify_center()
                         .child(
@@ -2978,13 +3269,11 @@ impl Render for AppShell {
                                 .relative()
                                 .top(px(14.0 * (1.0 - toast_progress)))
                                 .opacity(toast_opacity)
+                                .max_w(px_to_rems(460.0))
                                 .h(tokens.height.control)
                                 .px(tokens.spacing.md)
                                 .rounded(tokens.radius.md)
                                 .bg(c.ink)
-                                .text_color(c.ink_inv)
-                                .zp_text(tokens.typography.control, &fonts)
-                                .whitespace_nowrap()
                                 .shadow(toast_shadows)
                                 .items_center()
                                 .gap(tokens.spacing.sm)
@@ -2999,10 +3288,15 @@ impl Render for AppShell {
                                         div()
                                             .size(tokens.layout.status_dot_size)
                                             .rounded(tokens.radius.full)
+                                            .flex_shrink_0()
                                             .bg(dc),
                                     )
                                 })
-                                .child(msg),
+                                .child(
+                                    OverflowTooltipText::new("shell-toast-msg", msg)
+                                        .role(tokens.typography.control)
+                                        .color(c.ink_inv),
+                                ),
                         ),
                 )
             })
@@ -3412,11 +3706,16 @@ mod tests {
         })
         .expect("tool toggle and sync diff flow");
 
-        // 步骤 4：⌘K → SystemDrawer → 严格 Topmost-First Escape 逐层关闭链路
+        // 步骤 4：单抽屉互斥 + ⌘K → SystemDrawer → 严格 Topmost-First Escape 逐层关闭链路
         cx.update_window(handle, |_, window, cx| {
             let store = shell.read(cx).store().clone();
             store.update(cx, |s, cx| {
                 s.open_pool_in_models(&first_pool_id, cx);
+                assert_eq!(
+                    s.model().models_drawer_pool.as_deref(),
+                    Some(first_pool_id.as_str())
+                );
+                // 单抽屉互斥：打开系统抽屉自动关闭模型页抽屉
                 s.open_system_drawer(SystemSection::Plugins, cx);
                 s.plan_agent_sync("claude", cx);
             });
@@ -3429,10 +3728,7 @@ mod tests {
                 store.read(cx).model().system_drawer,
                 Some(SystemSection::Plugins)
             );
-            assert_eq!(
-                store.read(cx).model().models_drawer_pool.as_deref(),
-                Some(first_pool_id.as_str())
-            );
+            assert!(store.read(cx).model().models_drawer_pool.is_none());
             assert!(window.try_find("shell-system-drawer-overlay").is_some());
 
             // Esc 1：关闭 CommandPalette
@@ -3441,22 +3737,22 @@ mod tests {
             assert!(!store.read(cx).model().command_palette_open);
             assert!(store.read(cx).model().sync_diff_modal.is_some());
             assert!(store.read(cx).model().system_drawer.is_some());
-            assert!(store.read(cx).model().models_drawer_pool.is_some());
 
             // Esc 2：关闭 SyncDiffModal
             assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
             window.render_frame(cx);
             assert!(store.read(cx).model().sync_diff_modal.is_none());
             assert!(store.read(cx).model().system_drawer.is_some());
-            assert!(store.read(cx).model().models_drawer_pool.is_some());
 
             // Esc 3：关闭 SystemDrawer
             assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
             window.render_frame(cx);
             assert!(store.read(cx).model().system_drawer.is_none());
-            assert!(store.read(cx).model().models_drawer_pool.is_some());
 
-            // Esc 4：关闭 Models 详情抽屉
+            // 单独验证 Models 详情抽屉的 Esc 关闭
+            store.update(cx, |s, cx| s.open_pool_in_models(&first_pool_id, cx));
+            window.render_frame(cx);
+            assert!(store.read(cx).model().models_drawer_pool.is_some());
             assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
             window.render_frame(cx);
             assert!(store.read(cx).model().models_drawer_pool.is_none());
@@ -4304,7 +4600,93 @@ mod tests {
             shell.update(cx, |s, cx| s.run_command("probe-local-agents", window, cx));
             assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);
             assert!(store.read(cx).model().is_agents_probed());
+
+            // ⌘K 打开系统分区应标记 system_drawer_instant_swap = true（0ms 直切）
+            shell.update(cx, |s, cx| s.run_command("system-logs", window, cx));
+            assert_eq!(
+                store.read(cx).model().system_drawer,
+                Some(SystemSection::Logs)
+            );
+            assert!(store.read(cx).model().system_drawer_instant_swap());
+
+            // ⌘K 粘贴任意 API Key / MCP URL：打开面板 -> 输入/粘贴 -> 渲染帧自动刷新 KitCommand 列表并置顶“识别并导入粘贴的配置…”
+            shell.update(cx, |s, cx| s.toggle_palette(window, cx));
+            window.render_frame(cx);
+            assert!(shell.read(cx).is_palette_open(cx));
+            shell.update(cx, |s, cx| {
+                s.command_state.update(cx, |st, cx| {
+                    st.set_query("sk-ant-api03-pasteanywhere9999", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            // 校验已渲染的 CommandState 顶部命中项即为动态注入的“智能识别”组（section 0, row 0）
+            assert_eq!(
+                shell.read(cx).command_state().read(cx).selected_index(),
+                Some(IndexPath::new(0).section(0))
+            );
+            let paste_items = shell.read(cx).filtered_commands(cx);
+            assert_eq!(
+                paste_items.first().map(|i| i.title.as_ref()),
+                Some("识别并导入粘贴的配置…")
+            );
+            shell.update(cx, |s, cx| {
+                s.run_command("paste-import-config", window, cx);
+            });
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
+            assert_eq!(
+                store.read(cx).model().queued_paste_payload(),
+                Some("sk-ant-api03-pasteanywhere9999")
+            );
+
+            // 开发期数据集切换 4 态循环：Normal -> WorstCase -> Empty -> Single -> Normal
+            shell.update(cx, |s, cx| s.toggle_demo_mode(window, cx));
+            assert_eq!(
+                shell.read(cx).store().read(cx).mode(),
+                StoreMode::Demo(DemoMode::WorstCase)
+            );
+            shell.update(cx, |s, cx| s.toggle_demo_mode(window, cx));
+            assert_eq!(
+                shell.read(cx).store().read(cx).mode(),
+                StoreMode::Demo(DemoMode::Empty)
+            );
+            shell.update(cx, |s, cx| s.toggle_demo_mode(window, cx));
+            assert_eq!(
+                shell.read(cx).store().read(cx).mode(),
+                StoreMode::Demo(DemoMode::Single)
+            );
+            shell.update(cx, |s, cx| s.toggle_demo_mode(window, cx));
+            assert_eq!(
+                shell.read(cx).store().read(cx).mode(),
+                StoreMode::Demo(DemoMode::Normal)
+            );
         })
         .expect("verify command palette items and actions");
+    }
+
+    #[test]
+    fn command_palette_paste_classifier_routes_models_and_capabilities() {
+        assert_eq!(
+            classify_command_palette_paste("sk-ant-api03-secretvalue1234"),
+            Some(NavTab::Models)
+        );
+        assert_eq!(
+            classify_command_palette_paste("OPENAI_API_KEY=sk-test-00000000"),
+            Some(NavTab::Models)
+        );
+        assert_eq!(
+            classify_command_palette_paste(
+                r#"{"mcpServers":{"context7":{"url":"https://mcp.context7.com/mcp"}}}"#
+            ),
+            Some(NavTab::Capabilities)
+        );
+        assert_eq!(
+            classify_command_palette_paste("https://mcp.notion.com/mcp"),
+            Some(NavTab::Capabilities)
+        );
+        assert_eq!(
+            classify_command_palette_paste("ZenAppDev/zenpie-skills"),
+            Some(NavTab::Capabilities)
+        );
+        assert_eq!(classify_command_palette_paste("工作台"), None);
     }
 }

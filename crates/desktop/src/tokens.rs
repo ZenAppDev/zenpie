@@ -692,7 +692,7 @@ pub struct MotionTokens {
     pub press_scale: f32,
     /// 勾选框按下缩放比例：0.84。
     pub checkbox_press_scale: f32,
-    /// 浮层初始缩放比例：0.96（禁止从 0 开始）。
+    /// 预留浮层初始缩放标量：0.96（`DESIGN.md` 标量基准；GPUI 当前以方向性位移与透明度领先动效呈现）。
     pub popover_start_scale: f32,
     /// 游标刻度尺二阶阻尼振子自然角频率 ω（rad/s）。
     pub vernier_omega: f32,

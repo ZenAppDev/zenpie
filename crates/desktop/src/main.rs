@@ -31,6 +31,8 @@ extern crate vc_ltl as _;
 use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use desktop::demo::DemoMode;
@@ -56,6 +58,7 @@ const USAGE: &str = "\
   --page <workbench|models|capabilities>  初始打开页签
   --orrery <expanded|operational>         天体仪 Hero 初始镜头姿态（344px 展开 / 86px 操作）
   --size <WxH>                            初始窗口尺寸（如 1400x880）
+  --minimized                             启动时驻留系统托盘，不立即弹出主窗口（若无可用托盘则正常打开）
   --exit-after-ms <MS>                    渲染指定毫秒后自动干净退出
   -V, --version                           打印版本号
   -h, --help                              打印帮助信息";
@@ -76,7 +79,42 @@ actions!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayAction {
     ShowMainWindow,
+    HideMainWindow,
+    ToggleMainWindow,
     Quit,
+}
+
+static MAIN_WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
+static WINDOW_HOOK_TX: OnceLock<Mutex<Option<UnboundedSender<TrayAction>>>> = OnceLock::new();
+
+fn dispatch_window_hook(cmd: desktop::win_install::WindowCommand) -> bool {
+    let action = match cmd {
+        desktop::win_install::WindowCommand::Focus | desktop::win_install::WindowCommand::Show => {
+            TrayAction::ShowMainWindow
+        }
+        desktop::win_install::WindowCommand::Hide => TrayAction::HideMainWindow,
+        desktop::win_install::WindowCommand::ToggleVisible => TrayAction::ToggleMainWindow,
+    };
+    WINDOW_HOOK_TX
+        .get()
+        .and_then(|lock| lock.lock().ok())
+        .and_then(|guard| guard.as_ref().map(|tx| tx.send(action).is_ok()))
+        .unwrap_or(false)
+}
+
+fn is_window_hook_visible() -> bool {
+    MAIN_WINDOW_VISIBLE.load(Ordering::SeqCst)
+}
+
+fn install_window_hooks(tx: UnboundedSender<TrayAction>) {
+    let slot = WINDOW_HOOK_TX.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(tx);
+    }
+    desktop::win_install::register_window_hooks(desktop::win_install::WindowHooks {
+        dispatch: dispatch_window_hook,
+        is_visible: is_window_hook_visible,
+    });
 }
 
 /// 窗口关闭时的生命周期去向。
@@ -295,6 +333,129 @@ mod win_icon {
         if state.big != 0 || state.small != 0 {
             unsafe { EnumWindows(enum_cb, (&raw const state) as isize) };
         }
+    }
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows 快捷方式与已知目录需调用纯 Rust COM（IShellLinkW/IPersistFile）与 SHGetKnownFolderPath，零 powershell 弹窗且零 C 依赖"
+)]
+mod win_shell {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    use desktop::win_install::{InstallBackends, ShortcutSpec};
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize, IPersistFile,
+    };
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        ShellLink,
+    };
+    use windows::core::{GUID, HSTRING, Interface};
+
+    struct ComGuard {
+        should_uninit: bool,
+    }
+
+    impl ComGuard {
+        fn init() -> Result<Self, String> {
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if hr.is_ok() {
+                Ok(Self {
+                    should_uninit: true,
+                })
+            } else if hr == RPC_E_CHANGED_MODE {
+                Ok(Self {
+                    should_uninit: false,
+                })
+            } else {
+                Err(format!("CoInitializeEx failed: {hr:?}"))
+            }
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    fn create_shortcut(spec: &ShortcutSpec) -> Result<(), String> {
+        if let Some(parent) = spec.link_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        let _com = ComGuard::init()?;
+        let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(ShellLink) failed: {e}"))?;
+
+        let target = HSTRING::from(spec.target_path.as_os_str());
+        let working_dir = HSTRING::from(spec.working_dir.as_os_str());
+        let icon_path = HSTRING::from(spec.icon_path.as_os_str());
+        let link_path = HSTRING::from(spec.link_path.as_os_str());
+
+        unsafe {
+            link.SetPath(&target)
+                .map_err(|e| format!("IShellLinkW::SetPath failed: {e}"))?;
+            link.SetWorkingDirectory(&working_dir)
+                .map_err(|e| format!("IShellLinkW::SetWorkingDirectory failed: {e}"))?;
+            link.SetIconLocation(&icon_path, spec.icon_index)
+                .map_err(|e| format!("IShellLinkW::SetIconLocation failed: {e}"))?;
+            if !spec.description.is_empty() {
+                let desc = HSTRING::from(spec.description.as_str());
+                link.SetDescription(&desc)
+                    .map_err(|e| format!("IShellLinkW::SetDescription failed: {e}"))?;
+            }
+            if !spec.arguments.is_empty() {
+                let args = HSTRING::from(spec.arguments.as_str());
+                link.SetArguments(&args)
+                    .map_err(|e| format!("IShellLinkW::SetArguments failed: {e}"))?;
+            }
+        }
+
+        let persist: IPersistFile = link
+            .cast()
+            .map_err(|e| format!("QueryInterface(IPersistFile) failed: {e}"))?;
+        unsafe { persist.Save(&link_path, true) }
+            .map_err(|e| format!("IPersistFile::Save failed: {e}"))?;
+        Ok(())
+    }
+
+    fn known_folder(id: &GUID) -> Option<PathBuf> {
+        let pwstr = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+        let wide = unsafe { pwstr.as_wide() };
+        let path = if wide.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(OsString::from_wide(wide)))
+        };
+        unsafe { CoTaskMemFree(Some(pwstr.0 as *const _)) };
+        path
+    }
+
+    fn known_desktop_dir() -> Option<PathBuf> {
+        known_folder(&FOLDERID_Desktop)
+    }
+
+    fn known_programs_dir() -> Option<PathBuf> {
+        known_folder(&FOLDERID_Programs)
+    }
+
+    pub(super) fn register_backends() {
+        desktop::win_install::register_install_backends(InstallBackends {
+            write_shortcut: create_shortcut,
+            desktop_dir: known_desktop_dir,
+            programs_dir: known_programs_dir,
+        });
     }
 }
 
@@ -1171,6 +1332,7 @@ struct Args {
     demo: bool,
     gallery: bool,
     worst_case: bool,
+    minimized: bool,
     page: Option<NavTab>,
     orrery: Option<CameraPose>,
 }
@@ -1194,6 +1356,7 @@ where
         demo: false,
         gallery: false,
         worst_case: false,
+        minimized: false,
         page: None,
         orrery: None,
     };
@@ -1218,6 +1381,7 @@ where
             "--demo" => args.demo = true,
             "--gallery" => args.gallery = true,
             "--worst-case" => args.worst_case = true,
+            "--minimized" => args.minimized = true,
             "--page" => {
                 let raw_page = value()?;
                 args.page = Some(NavTab::from_cli_str(&raw_page).ok_or_else(|| {
@@ -1445,7 +1609,35 @@ fn install_native_menus(cx: &mut App) {
     ]);
 }
 
+/// 关闭主窗口进入托盘驻留前，捕获当前窗口几何并同步写回 `desktop.json` 与内存快照，
+/// 确保从托盘重开或下次冷启动时恢复精确尺寸与屏幕位置。
+fn capture_and_persist_window_prefs(window: &Window, state: &Rc<RefCell<RuntimeState>>) {
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+    };
+    let win_prefs = desktop::prefs::WindowPrefs {
+        x: Some(f32::from(bounds.origin.x)),
+        y: Some(f32::from(bounds.origin.y)),
+        width: f32::from(bounds.size.width).max(size::MIN_WINDOW.0),
+        height: f32::from(bounds.size.height).max(size::MIN_WINDOW.1),
+        maximized,
+    };
+    let skip_disk = {
+        let mut st = state.borrow_mut();
+        st.window_prefs = win_prefs.clone();
+        st.explicit_size = false;
+        st.is_demo_launch || st.policy.is_gallery
+    };
+    if !skip_disk && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
+        let (mut prefs, _) = desktop::prefs::DesktopPrefs::load(&dirs.config);
+        prefs.window = win_prefs;
+        let _ = prefs.save(&dirs.config);
+    }
+}
+
 fn request_full_quit(state: &Rc<RefCell<RuntimeState>>, cx: &mut App) {
+    MAIN_WINDOW_VISIBLE.store(false, Ordering::SeqCst);
     {
         let mut st = state.borrow_mut();
         st.explicit_quit = true;
@@ -1526,18 +1718,21 @@ fn show_or_reopen_workbench(
 
         let store_for_close = store.clone();
         let state_for_close = Rc::clone(&state_for_build);
-        window.on_window_should_close(cx, move |_window, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             let (explicit_quit, outcome) = {
                 let st = state_for_close.borrow();
                 (st.explicit_quit, st.policy.on_window_close())
             };
             if explicit_quit {
+                MAIN_WINDOW_VISIBLE.store(false, Ordering::SeqCst);
                 return true;
             }
             match outcome {
                 WindowCloseOutcome::CloseToTray => {
+                    capture_and_persist_window_prefs(window, &state_for_close);
                     let tab = store_for_close.read(cx).model().active_tab;
                     store_for_close.update(cx, |s, _| s.close_for_tray());
+                    MAIN_WINDOW_VISIBLE.store(false, Ordering::SeqCst);
                     let mut st = state_for_close.borrow_mut();
                     st.last_tab = tab;
                     st.active_window = None;
@@ -1546,6 +1741,7 @@ fn show_or_reopen_workbench(
                     true
                 }
                 WindowCloseOutcome::FullQuit => {
+                    capture_and_persist_window_prefs(window, &state_for_close);
                     request_full_quit(&state_for_close, cx);
                     true
                 }
@@ -1553,6 +1749,7 @@ fn show_or_reopen_workbench(
         });
 
         let shell = cx.new(|cx| AppShell::with_store(store.clone(), shell_options, window, cx));
+        MAIN_WINDOW_VISIBLE.store(true, Ordering::SeqCst);
         let mut st = state_for_build.borrow_mut();
         st.active_window = Some(window.window_handle());
         st.active_shell = Some(shell.clone());
@@ -1590,8 +1787,13 @@ fn close_active_window_for_policy(state: &Rc<RefCell<RuntimeState>>, cx: &mut Ap
                 state.borrow_mut().last_tab = tab;
                 store.update(cx, |s, _| s.close_for_tray());
             }
+            MAIN_WINDOW_VISIBLE.store(false, Ordering::SeqCst);
             if let Some(handle) = win {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                let state_for_save = Rc::clone(state);
+                let _ = handle.update(cx, |_, window, _| {
+                    capture_and_persist_window_prefs(window, &state_for_save);
+                    window.remove_window();
+                });
             }
         }
         WindowCloseOutcome::FullQuit => {
@@ -1656,7 +1858,12 @@ fn main() -> ExitCode {
         .try_init();
 
     let is_demo_launch = args.demo || args.worst_case;
+    desktop::win_install::set_started_minimized(args.minimized);
+    #[cfg(windows)]
+    win_shell::register_backends();
+
     let (tray_tx, mut tray_rx) = tokio::sync::mpsc::unbounded_channel::<TrayAction>();
+    install_window_hooks(tray_tx.clone());
 
     // Phase 0：先秒读 config/desktop.json 恢复上次主题、窗口尺寸与页面（11 规范 §3.1 / §4.1）
     let saved_prefs = if !is_demo_launch
@@ -1837,13 +2044,21 @@ fn main() -> ExitCode {
         })
         .detach();
 
-        // 消费托盘图标、Dock on_reopen 与单实例 IPC 唤醒动作（纯事件驱动，零轮询开销）
+        // 消费托盘图标、Dock on_reopen、WindowHooks 与单实例 IPC 唤醒动作（纯事件驱动，零轮询开销）
         let st_tray_loop = Rc::clone(&runtime_state);
         cx.spawn(async move |cx| {
             while let Some(action) = tray_rx.recv().await {
                 let st_inner = Rc::clone(&st_tray_loop);
                 cx.update(|cx| match action {
                     TrayAction::ShowMainWindow => show_or_reopen_workbench(&st_inner, None, cx),
+                    TrayAction::HideMainWindow => close_active_window_for_policy(&st_inner, cx),
+                    TrayAction::ToggleMainWindow => {
+                        if MAIN_WINDOW_VISIBLE.load(Ordering::SeqCst) {
+                            close_active_window_for_policy(&st_inner, cx);
+                        } else {
+                            show_or_reopen_workbench(&st_inner, None, cx);
+                        }
+                    }
                     TrayAction::Quit => request_full_quit(&st_inner, cx),
                 });
             }
@@ -1864,6 +2079,28 @@ fn main() -> ExitCode {
                 cx.new(|cx| GalleryView::new(window, cx))
             })
             .detach_and_log_err(cx);
+        } else if args.minimized && policy.tray_available && args.exit_after.is_none() {
+            // `--minimized` 且托盘可用：静默驻留系统托盘，不弹出初始窗口；实时模式下在后台拉起 zenpied
+            if !is_demo_launch && let Ok(exe) = std::env::current_exe() {
+                let daemon_path =
+                    exe.with_file_name(format!("zenpied{}", std::env::consts::EXE_SUFFIX));
+                cx.background_executor()
+                    .spawn(async move {
+                        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        else {
+                            return;
+                        };
+                        rt.block_on(async move {
+                            let _ = desktop::daemonctl::DaemonCtl::start(
+                                &desktop::daemonctl::DaemonOptions::new(daemon_path),
+                            )
+                            .await;
+                        });
+                    })
+                    .detach();
+            }
         } else {
             show_or_reopen_workbench(&runtime_state, Some(initial_tab), cx);
         }
@@ -1904,6 +2141,7 @@ mod tests {
             "--demo",
             "--gallery",
             "--worst-case",
+            "--minimized",
             "--page",
             "models",
             "--orrery",
@@ -1925,6 +2163,7 @@ mod tests {
                 demo: true,
                 gallery: true,
                 worst_case: true,
+                minimized: true,
                 page: Some(NavTab::Models),
                 orrery: Some(CameraPose::Operational),
             })
@@ -1938,6 +2177,7 @@ mod tests {
                 demo: false,
                 gallery: false,
                 worst_case: false,
+                minimized: false,
                 page: None,
                 orrery: Some(CameraPose::Expanded),
             }))
