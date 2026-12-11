@@ -432,9 +432,3 @@ pub(super) fn init_window_control(starts_minimized: bool) -> UnboundedReceiver<W
     });
     rx
 }
-
-/// Update the initial visibility state when macOS detects a Login Item launch.
-#[cfg(target_os = "macos")]
-pub(super) fn mark_started_minimized() {
-    NON_WIN_VISIBLE.store(false, Ordering::SeqCst);
-}
