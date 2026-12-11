@@ -116,6 +116,7 @@ struct DesktopApp {
     dirs: Option<zenpie_x::dirs::Dirs>,
     demo: bool,
     explicit_size: bool,
+    explicit_theme: bool,
     initial_window: WindowPrefs,
     initial_theme: ThemeMode,
     initial_page: PageId,
@@ -150,6 +151,14 @@ impl DesktopApp {
             .or_else(|| self.resume_page.take())
             .unwrap_or_else(|| self.initial_page.clone());
         let mut view = ShellView::new(page, theme, self.initial_drawer);
+        if !self.demo && !self.explicit_theme {
+            view = view.with_preview_appearance(
+                prefs.theme_preset,
+                prefs.appearance_mode,
+                prefs.accent,
+                prefs.reduce_motion,
+            );
+        }
         if let Some(ver) = self.applied_notice.take() {
             view.set_ota_hint(Some(format!("已更新到 v{ver}")));
         }
@@ -659,6 +668,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         dirs: resolved_dirs,
         demo: args.demo,
         explicit_size,
+        explicit_theme: args.theme.is_some(),
         initial_window,
         initial_theme,
         initial_page,
