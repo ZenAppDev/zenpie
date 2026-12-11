@@ -61,8 +61,6 @@ pub const MENU_ID_QUIT_UI: &str = "zenpie.tray.quit_ui";
 /// Quick menu item ID: stop local `zenpie` and quit desktop UI completely.
 pub const MENU_ID_QUIT_ALL: &str = "zenpie.tray.quit_all";
 
-const MILLIS_PER_DAY: u64 = 86_400_000;
-
 // ---------------------------------------------------------------- Close-to-tray decision
 
 /// Outcome of intercepting main-window close (`window.on_window_should_close`).
@@ -792,7 +790,8 @@ pub fn format_uptime_cn(secs: u64) -> String {
 
 /// Aggregate today's request count, total tokens, and average inference latency from traces.
 pub fn aggregate_today_usage(traces: &[RequestTrace], now_unix_ms: u64) -> (u64, u64, Option<u64>) {
-    let day_start_ms = now_unix_ms - (now_unix_ms % MILLIS_PER_DAY);
+    let day_start_ms =
+        zenpie_x::local_time::local_day_start_unix_secs(now_unix_ms / 1_000).saturating_mul(1_000);
     let mut requests = 0u64;
     let mut tokens = 0u64;
     let mut inference_count = 0u64;

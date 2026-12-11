@@ -2,13 +2,14 @@
 
 use serde_json::{Value, json};
 use zenpie_api::{
-    AddPeerRequest, ApplyUpdateResult, CacheMode, ClearCacheResult, DiscoverResponse,
-    ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus, PluginCatalogResponse,
-    PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus, ProtocolConfig,
-    ProtocolStatus, RollbackResult, RouterStatus, SourceInfo, SourcesList, StorageStats,
-    SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
-    SyncResolveRequest, SyncStatus, UpdatePeerRequest, ZoneProfile, paths,
+    AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, CacheMode,
+    ClearCacheResult, DiscoverResponse, InstallRemoteSkillRequest, ObserverFlushResult, PeerInfo,
+    PipelineConfig, PipelineStatus, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse,
+    PluginUpdateDiff, PluginUpdateStatus, ProtocolConfig, ProtocolStatus, RemoteSkillsResponse,
+    RollbackResult, RouterStatus, SourceInfo, SourcesList, StorageStats, SyncConfigDto,
+    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
+    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
+    SyncStatus, UpdatePeerRequest, UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
 };
 
 use crate::{AdminClient, ClientError, encode_query};
@@ -346,5 +347,65 @@ impl AdminClient {
             },
         )
         .await
+    }
+
+    /// 读取远程实例受管全局指令规则（`<config>/AGENTS.md`）。
+    pub async fn agent_rules(&self) -> Result<AgentRulesDto, ClientError> {
+        self.get(paths::AGENT_RULES).await
+    }
+
+    /// 更新远程实例受管全局指令规则（`<config>/AGENTS.md`）。
+    pub async fn put_agent_rules(&self, content: &str) -> Result<AgentRulesDto, ClientError> {
+        self.put(
+            paths::AGENT_RULES,
+            &AgentRulesDto {
+                exists: true,
+                content: content.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// 读取远程实例 Agent 同步策略集合（`<config>/agent-sync-policies.json`）。
+    pub async fn agent_policies(&self) -> Result<AgentPoliciesDto, ClientError> {
+        self.get(paths::AGENT_POLICIES).await
+    }
+
+    /// 更新远程实例 Agent 同步策略集合（`<config>/agent-sync-policies.json`）。
+    pub async fn put_agent_policies(
+        &self,
+        policies: &AgentPoliciesDto,
+    ) -> Result<AgentPoliciesDto, ClientError> {
+        self.put(paths::AGENT_POLICIES, policies).await
+    }
+
+    /// 列出远程实例受管技能库与分配列表。
+    pub async fn remote_skills(&self) -> Result<RemoteSkillsResponse, ClientError> {
+        self.get(paths::SKILLS).await
+    }
+
+    /// 更新远程实例技能分配矩阵。
+    pub async fn put_remote_skill_assignments(
+        &self,
+        assignments: Vec<zenpie_api::Assignment>,
+    ) -> Result<RemoteSkillsResponse, ClientError> {
+        self.put(
+            paths::SKILLS_ASSIGNMENTS,
+            &UpdateRemoteSkillAssignmentsRequest { assignments },
+        )
+        .await
+    }
+
+    /// 推送并安装技能文件包到远程实例 `<data>/skills/local/<id>/`。
+    pub async fn install_remote_skill(
+        &self,
+        req: &InstallRemoteSkillRequest,
+    ) -> Result<RemoteSkillsResponse, ClientError> {
+        self.post(paths::SKILLS_INSTALL, req).await
+    }
+
+    /// 删除远程实例指定技能。
+    pub async fn delete_remote_skill(&self, id: &str) -> Result<RemoteSkillsResponse, ClientError> {
+        self.delete(&paths::skill(id)).await
     }
 }

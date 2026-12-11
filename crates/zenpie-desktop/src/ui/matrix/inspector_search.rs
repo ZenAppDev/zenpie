@@ -413,6 +413,7 @@ impl MatrixWorkbenchView {
                         base_url: default_search_base_url(kind).to_string(),
                         pool: Some(kind.to_string()),
                         enabled: true,
+                        mix: None,
                     });
                     let pid_q = props.plugin_id.clone();
                     quick = quick.child(

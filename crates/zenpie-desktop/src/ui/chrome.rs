@@ -292,25 +292,7 @@ impl ShellView {
                             .child("ZenPie"),
                     ),
             )
-            .child(workspace_pill)
-            .when_some(
-                self.live.as_ref().and_then(|live| live.message.clone()),
-                |bar, message| {
-                    let msg_color = if live_status == Status::Error {
-                        p.error
-                    } else {
-                        p.text_secondary
-                    };
-                    bar.child(
-                        div().flex_1().min_w_0().pl(px(4.)).overflow_hidden().child(
-                            text(type_scale::SUB, msg_color, message)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis(),
-                        ),
-                    )
-                },
-            );
+            .child(workspace_pill);
 
         let search_bg = if p.is_translucent() {
             c(p.canvas).opacity(if p.is_dark() { 0.56 } else { 0.72 })

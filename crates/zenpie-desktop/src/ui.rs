@@ -58,6 +58,8 @@ use state::LiveMatrix;
 
 /// Duration after which a one-time post-update TopBar notice (`已更新到 vX.Y.Z`) auto-dismisses.
 pub use state::APPLIED_NOTICE_AUTO_DISMISS;
+/// Duration after which floating Shell toast notifications auto-dismiss.
+pub use state::TOAST_AUTO_DISMISS;
 pub use theme_sync::{apply_theme, apply_theme_spec, window_background_appearance};
 
 const BRAND_ICON_LIGHT_PNG: &[u8] =
@@ -106,6 +108,9 @@ pub struct ShellView {
     ota_hint: Option<String>,
     ota_hint_dismiss_task: Option<Task<()>>,
     ota_hint_dismiss_pending: bool,
+    toast_seq: u64,
+    toast_dismiss_task: Option<Task<()>>,
+    toast_last_text: Option<String>,
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
@@ -216,6 +221,9 @@ impl ShellView {
             ota_hint: None,
             ota_hint_dismiss_task: None,
             ota_hint_dismiss_pending: false,
+            toast_seq: 0,
+            toast_dismiss_task: None,
+            toast_last_text: None,
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
@@ -284,6 +292,42 @@ impl ShellView {
                 }
             });
         }));
+    }
+
+    pub(super) fn ensure_toast_dismiss_timer(&mut self, cx: &mut Context<Self>) {
+        let current_msg = self
+            .live
+            .as_ref()
+            .and_then(|live| live.message.as_ref())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if current_msg == self.toast_last_text {
+            return;
+        }
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        match current_msg {
+            None => {
+                self.toast_last_text = None;
+                self.toast_dismiss_task = None;
+            }
+            Some(msg) => {
+                self.toast_last_text = Some(msg);
+                self.toast_dismiss_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TOAST_AUTO_DISMISS).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.toast_seq == seq {
+                            if let Some(live) = &mut this.live {
+                                live.message = None;
+                            }
+                            this.toast_last_text = None;
+                            this.toast_dismiss_task = None;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        }
     }
 
     /// Current privacy mask flag (used by pages to mask account emails / identifiers).
@@ -417,6 +461,7 @@ impl Render for ShellView {
         if self.ota_hint_dismiss_pending {
             self.ensure_ota_dismiss_timer(cx);
         }
+        self.ensure_toast_dismiss_timer(cx);
         let p = *self.palette();
         let width = f32::from(window.viewport_size().width);
         let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(width);
@@ -488,6 +533,7 @@ impl Render for ShellView {
         let appearance_popover = self.appearance_popover_overlay(window, cx);
         let command_palette = self.command_palette_overlay(window, cx);
         let remote_pairing_sheet = self.remote_pairing_sheet_overlay(window, cx);
+        let toast_bubble = self.toast_bubble_overlay(cx);
 
         root = root
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -608,7 +654,8 @@ impl Render for ShellView {
             .when_some(workspace_popover, |d, el| d.child(el))
             .when_some(appearance_popover, |d, el| d.child(el))
             .when_some(command_palette, |d, el| d.child(el))
-            .when_some(remote_pairing_sheet, |d, el| d.child(el));
+            .when_some(remote_pairing_sheet, |d, el| d.child(el))
+            .when_some(toast_bubble, |d, el| d.child(el));
 
         if let Some(fh) = &self.focus_handle {
             root = root.track_focus(fh);

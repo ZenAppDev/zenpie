@@ -26,7 +26,7 @@ ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发�
 | 密钥类型 | 权限范围 | 存放位置 | 安全边界 |
 | --- | --- | --- | --- |
 | **远程服务器 AI 调用密钥** | 仅可访问对端 `:3625`（`/v1/*`、`/mcp` 与只读 `/v1/federation/catalog`），可绑定模型与工具白名单 | 本机 `data/gateway.json`（`enc:v1:` 加密） | 无法访问对端 `:3626` 管理接口，无法读取对端配置或上游密钥 |
-| **远程服务器管理密钥（`X-Zenpie-Admin-Key`）** | 桌面端直连对端 `:3626`（`/api/v1/*` 与 `/api/v1/events` SSE） | **仅存于本地桌面端**：优先操作系统钥匙串（Keychain / Credential Manager / 纯 Rust `zbus` Secret Service），不可用时回退 `desktop-nodes.json` `0600`（[ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)） | **任何 `zenpie serve` 网关绝不保存其他服务器的管理密钥**；单台服务器失守不波及其他服务器管理权 |
+| **远程服务器管理密钥（`X-Zenpie-Admin-Key`）** | 桌面端直连对端 `:3626`（`/api/v1/*` 与 `/api/v1/events` SSE） | **仅存于本地桌面端**：优先操作系统钥匙串，不可用时回退 `desktop-nodes.json` `0600`（[ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)），并同步以本机 `MasterKey`（`enc:v1:`）加密备份至 `data/desktop-nodes.keys.json` 以支持跨设备 E2EE 同步与密钥恢复 | **任何 `zenpie serve` 网关绝不保存其他服务器的管理密钥**；单台服务器失守不波及其他服务器管理权 |
 
 ### 2.2 纯 Rust TLS、独立代理与按工具权限收窄
 
@@ -70,13 +70,13 @@ ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发�
 
 ### 5.1 顶栏工作区切换与一键配对（对齐 [02-layout.md §2.1](02-layout.md)）
 
-- **常驻顶栏 `本机 ▾ / 🌐 远程服务器 ▾`**：点击展开服务器列表（展示在线状态、延迟与 `可管理` / `仅调用` 标记）及 `+ 连接远程服务器…` 入口；粘贴 `zenpie://connect?...`（在配对面板或 `Ctrl/Cmd + K` 命令面板）自动拆出管理地址、管理密钥与可选 AI 调用密钥，实时探测 `/api/v1/status` 后将管理密钥存入系统钥匙串。
-- **远程工作区直管**：切入可管理的远程服务器后，整个工作台的管理客户端与 SSE 事件流直接指向该服务器（顶栏下方常驻单行提示与 `切回本机` 按钮），零黑盒管理其供应商密钥、可用模型、备用路线、插件安装更新、MCP 服务与日志；执行权限确认、更新或删密钥时，确认框顶部显式标明目标服务器名称、地址与 `instance_id`。
-- **本机专属页引导与只读降级**：在远程服务器工作区打开 `AI 工具` 或本机 `技能库` 时，清晰提示这两项仅作用于本地电脑，并提供一键「将本机 AI 工具接入此远程服务器」；仅提供 AI 调用密钥而无管理密钥的服务器自动展示为只读模式。
+- **常驻顶栏 `本机 ▾ / 🌐 远程服务器 ▾` 与配对自动推导**：点击展开服务器列表及 `+ 连接远程服务器…` 入口；[`crates/zenpie-desktop/src/federation/uri.rs`](../../crates/zenpie-desktop/src/federation/uri.rs) 支持从日志框或剪贴板自动提取 `zenpie://connect?...`（或 `zenpie://pair?...`）配对串，也支持手输 `http(s)://host[:port]` 或裸 IP / Tailscale / 局域网主机名，自动推导 `:3626` 管理端口、`:3625` 推理端口（HTTPS 反代保留无端口 URL）与 `NetworkZone`。勾选「允许本机直接转发」且配对串未附带 `api_key` 时，桌面端经已验证的管理接口自动在对端签发本机专用转发密钥 `desktop-local-forwarding`（[`crates/zenpie-desktop/src/session/remote.rs`](../../crates/zenpie-desktop/src/session/remote.rs)）。
+- **远程工作区直管（供应商 / 模型 / 技能 / Agent 规则与策略）**：切入可管理远程服务器后，桌面端工作台管理客户端与 SSE 流直接指向对端，支持透明管理对端的 **模型供应商与密钥池**、**模型开关与策略**（`model_visibility`、`model_policy`）、**路由与转发**、**插件与 MCP 服务**，以及通过 [`crates/zenpie-gateway/src/gateway/remote_agent.rs`](../../crates/zenpie-gateway/src/gateway/remote_agent.rs) 直管远程受管技能（`/api/v1/skills*`）、全局 `AGENTS.md` 规则（`/api/v1/agent-rules`）与 Agent 同步策略（`/api/v1/agent-policies`）；切回本机或高风险确认弹窗显式标明目标服务器名称、地址与 `instance_id`。
+- **本机原生文件硬锁与只读降级**：管理远程服务器期间，严格锁定本机电脑 `~/.claude` / `~/.codex` 等 AI 工具原生配置文件写入（仅编辑远程受管规则与策略），并清晰区分本机专属落盘操作；仅配置调用密钥而无管理密钥的服务器自动降级为只读模式。
 
 ### 5.2 管理接口与模块职责
 
-管理接口（`:3626`，定义见 [`crates/zenpie-api/src/lib.rs`](../../crates/zenpie-api/src/lib.rs)）提供 `GET/POST /api/v1/peers`、`PUT/DELETE /api/v1/peers/{id}`、`POST /api/v1/peers/{id}/probe`、`/api/v1/zone-profiles*`、`GET /api/v1/requests` 及 SSE `peer.state_changed` / `peer.catalog_changed`：
+管理接口（`:3626`，定义见 [`crates/zenpie-api/src/lib.rs`](../../crates/zenpie-api/src/lib.rs)）提供 `GET/POST /api/v1/peers`、`PUT/DELETE /api/v1/peers/{id}`、`POST /api/v1/peers/{id}/probe`、`/api/v1/zone-profiles*`、`/api/v1/skills*`、`GET/PUT /api/v1/agent-rules`、`GET/PUT /api/v1/agent-policies`、`GET /api/v1/requests` 及 SSE `peer.state_changed` / `peer.catalog_changed`：
 
 | 模块 | 职责边界 |
 | --- | --- |

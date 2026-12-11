@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenpie_decl::LoadMode;
 
-use super::app_grid::{AGENT_COL_W, DisplayGridRow, RIGHT_ACTIONS_W};
+use super::app_grid::{AGENT_COL_W, DisplayGridRow, GRID_ROW_CARD_PX, RIGHT_ACTIONS_W};
 use super::{AgentColumnSpec, MatrixWorkbenchView, load_mode_short_label};
 use crate::matrix::{
     MatrixRow, PEER_PREFIX, is_agent_enabled_on_assignment, toggle_agent_on_assignment,
@@ -38,6 +38,10 @@ impl MatrixWorkbenchView {
 
         let left_info = div()
             .id(SharedString::from(format!("matrix-row-info-{}", dr.row_id)))
+            .debug_selector({
+                let rid = dr.row_id.clone();
+                move || format!("matrix-left-{rid}")
+            })
             .flex_1()
             .min_w(px(220.))
             .cursor_pointer()
@@ -250,6 +254,10 @@ impl MatrixWorkbenchView {
         let is_dynamic = dr.load_mode == LoadMode::Dynamic;
 
         let right_controls = div()
+            .debug_selector({
+                let rid = dr.row_id.clone();
+                move || format!("matrix-right-{rid}")
+            })
             .w(px(RIGHT_ACTIONS_W))
             .flex_none()
             .flex()
@@ -334,7 +342,7 @@ impl MatrixWorkbenchView {
                 move || format!("matrix-row-{rid}")
             })
             .w_full()
-            .px(px(14.))
+            .px(px(GRID_ROW_CARD_PX))
             .py(px(10.))
             .rounded(px(size::CARD_RADIUS))
             .bg(if is_inspected {

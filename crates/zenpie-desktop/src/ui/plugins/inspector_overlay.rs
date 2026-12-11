@@ -119,6 +119,10 @@ impl ShellView {
                 .as_ref()
                 .and_then(|snap| snap.diagnostic(&plugin_id))
                 .cloned();
+            let test_redact_result = live
+                .plugin_action_results
+                .get(&(plugin_id.clone(), "test_redact".to_string()))
+                .cloned();
             let shell_weak = shell_entity.downgrade();
 
             let inspector = {
@@ -155,6 +159,7 @@ impl ShellView {
                     ui_error,
                     keypools,
                     diagnostic,
+                    test_redact_result,
                 });
                 if changed {
                     cx.notify();

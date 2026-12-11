@@ -1,11 +1,13 @@
 //! 会话命令分发器（上半部）：远程工作区切换/配对、Hub 请求、能力分配与插件生命周期管理。
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::RefreshProviderModelsRequest;
+use zenpie_api::{InstallRemoteSkillRequest, RefreshProviderModelsRequest};
+use zenpie_decl::{LoadMode, Targets};
 
 use super::commands_ops::dispatch_ops_command;
 use super::plugin_sync::{push_plugins_local, spawn_catalog_sync, spawn_safe_plugin_updates};
@@ -158,31 +160,59 @@ pub(super) async fn dispatch_command(
             }
         }
         Command::Hub { request, reply } => {
-            let is_skills_req = matches!(
-                *request,
-                crate::hub::Request::SkillsSearch { .. }
-                    | crate::hub::Request::SkillsDiscover { .. }
-                    | crate::hub::Request::SkillsReview { .. }
-                    | crate::hub::Request::SkillsConfirm { .. }
-            );
-            if is_skills_req && !rt.active_workspace.is_local() {
-                let _ = reply.send((
-                    true,
-                    Err("技能库属于本机电脑配置，请先切回「本机」工作区".into()),
-                ));
-                return CommandFlow::Continue;
-            }
             let is_mut = crate::hub::is_mutating(&request);
             let cred_mut = crate::hub::mutates_credentials(&request);
             let refresh_target = crate::hub::model_refresh_target(&request);
             if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
-                if let Some(message) = crate::hub::run(*request, &rt.admin, &rt.host, reply).await {
-                    if let Ok(update) =
-                        snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
+                if rt.active_workspace.is_local() {
+                    if let Some(message) =
+                        crate::hub::run(*request, &rt.admin, &rt.host, reply).await
                     {
-                        let _ = tx.send(update);
+                        if let Ok(update) =
+                            snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
+                        {
+                            let _ = tx.send(update);
+                        }
+                        let _ = tx.send(Update::Notice(message));
                     }
-                    let _ = tx.send(Update::Notice(message));
+                } else if let crate::hub::Request::SkillsConfirm { review, agents, .. } = *request {
+                    let files: BTreeMap<String, String> = review
+                        .paths()
+                        .filter_map(|p| {
+                            review.file(p).map(|body| (p.to_string(), body.to_string()))
+                        })
+                        .collect();
+                    let targets = if agents.is_empty() {
+                        Targets::Global
+                    } else {
+                        Targets::Specific { agents }
+                    };
+                    let install_req = InstallRemoteSkillRequest {
+                        id: review.name().to_string(),
+                        name: Some(review.name().to_string()),
+                        summary: None,
+                        files,
+                        targets,
+                        load_mode: LoadMode::Static,
+                    };
+                    match rt.admin.install_remote_skill(&install_req).await {
+                        Ok(_) => {
+                            let msg = format!("{} 已加入远程服务器技能库", install_req.id);
+                            let _ =
+                                reply.send((true, Ok(crate::hub::Response::Added(msg.clone()))));
+                            if let Ok(update) =
+                                snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
+                            {
+                                let _ = tx.send(update);
+                            }
+                            let _ = tx.send(Update::Notice(msg));
+                        }
+                        Err(e) => {
+                            let err_msg = e.to_string();
+                            let _ = reply.send((true, Err(err_msg.clone())));
+                            let _ = tx.send(Update::Error(err_msg));
+                        }
+                    }
                 }
             } else {
                 let admin = rt.admin.clone();
@@ -258,6 +288,17 @@ pub(super) async fn dispatch_command(
                 }
             }
         }
+        Command::DeleteRemoteSkill { id } => match rt.admin.delete_remote_skill(&id).await {
+            Ok(_) => {
+                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                    let _ = tx.send(update);
+                }
+                let _ = tx.send(Update::Notice(format!("已从远程服务器删除技能 {id}")));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("删除远程技能 {id} 失败：{e}")));
+            }
+        },
         Command::RefreshProviderQuotas => {
             if !rt.quota_in_flight.swap(true, Ordering::AcqRel) {
                 let _ = tx.send(Update::ProviderQuotasLoading(true));
@@ -664,6 +705,11 @@ pub(super) async fn dispatch_command(
                             describe,
                             status_view,
                             error,
+                        });
+                        let _ = p_tx.send(Update::PluginActionResult {
+                            plugin_id: plugin_id.clone(),
+                            action_id: action_id.clone(),
+                            result: res.clone(),
                         });
                         push_runtime_views(&p_admin, p_host.as_deref(), &p_data, &p_tx).await;
                         if res.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {

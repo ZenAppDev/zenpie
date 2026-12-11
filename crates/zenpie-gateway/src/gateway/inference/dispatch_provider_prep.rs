@@ -14,6 +14,7 @@ use super::reasoning::{
 };
 use super::route_resolve::{RouteCandidate, provider_hop};
 use super::{validate_gemini_model, web_search};
+use crate::gateway::Shared;
 use crate::gateway::protocol::{
     ProtocolLease, TranslationError, normalize_protocol, same_protocol,
 };
@@ -39,6 +40,43 @@ pub(super) struct PreparedProviderCall {
     pub(super) wire_body_for_retry: Option<Bytes>,
     pub(super) translated_ctx: Option<TranslatedReqCtx>,
     pub(super) emulated_round0: Option<(Value, String)>,
+}
+
+fn mcp_hub_has_search_backend(cfg: &zenpie_core::config::GatewayConfig) -> bool {
+    let settings = cfg.settings("mcp-hub", "default");
+    let has_source = settings
+        .pointer("/search/sources")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|item| match item {
+                Value::String(id) => !id.trim().is_empty(),
+                Value::Object(obj) => obj.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                _ => false,
+            })
+        });
+    let has_mcp_tool = settings
+        .pointer("/search/mcp_tool")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    has_source || has_mcp_tool
+}
+
+pub(super) fn can_emulate_web_search(
+    s: &Shared,
+    cfg_snapshot: &zenpie_core::config::GatewayConfig,
+    is_recursive_search: bool,
+) -> bool {
+    if is_recursive_search {
+        return false;
+    }
+    let Some(route) = s.bus.active(Slot::Mcp) else {
+        return false;
+    };
+    if route.plugin_id == "mcp-hub" {
+        mcp_hub_has_search_backend(cfg_snapshot)
+    } else {
+        true
+    }
 }
 
 pub(super) async fn prepare_provider_candidate(
@@ -212,7 +250,7 @@ pub(super) async fn prepare_provider_candidate(
     }
     let ws_action = inbound_web_search.as_ref().map(|inb_ws| {
         let policy_mode = cfg_snapshot.effective_web_search_mode(&eff_plugin, &candidate.provider);
-        let can_emulate = !is_recursive_search && s.bus.active(Slot::Mcp).is_some();
+        let can_emulate = can_emulate_web_search(s, cfg_snapshot, is_recursive_search);
         let action = web_search::resolve_web_search_action(
             policy_mode,
             &target_protocol,

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_agent::LocalHost;
+use zenpie_api::RemoteSkillsResponse;
 use zenpie_client::AdminClient;
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
@@ -372,6 +373,48 @@ pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
     out
 }
 
+/// 将远程网关返回的技能库摘要与分配列表合并为桌面端二维矩阵行。
+pub fn rows_from_remote_skills(plugin_id: &str, resp: &RemoteSkillsResponse) -> Vec<MatrixRow> {
+    resp.skills
+        .iter()
+        .map(|skill| {
+            let fallback_name = if skill.name.trim().is_empty() {
+                skill.id.as_str()
+            } else {
+                skill.name.as_str()
+            };
+            let assignment = match resp.assignments.iter().find(|a| a.id == skill.id) {
+                Some(a) if a.label.is_empty() => Assignment {
+                    label: fallback_name.to_string(),
+                    ..a.clone()
+                },
+                Some(a) => a.clone(),
+                None => default_assignment(&skill.id, fallback_name),
+            };
+            MatrixRow {
+                capability: Capability::Skills,
+                plugin_id: plugin_id.to_string(),
+                assignment,
+            }
+        })
+        .collect()
+}
+
+/// 将批量变更合并进远程技能分配列表，保留既有未修改条目顺序。
+pub fn merge_remote_skill_assignments(
+    current: &[Assignment],
+    updates: &[Assignment],
+) -> Vec<Assignment> {
+    let mut next = current.to_vec();
+    for item in updates {
+        match next.iter_mut().find(|a| a.id == item.id) {
+            Some(existing) => *existing = item.clone(),
+            None => next.push(item.clone()),
+        }
+    }
+    next
+}
+
 /// 矩阵控制器：管理接口（服务侧）+ 内嵌 `zenpie-agent`（本机侧）。
 #[derive(Debug, Clone)]
 pub struct Matrix {
@@ -448,11 +491,17 @@ impl Matrix {
     /// 全部能力的当前矩阵（尚未启用核心组件的能力跳过）。
     pub async fn rows(&self) -> Result<Vec<MatrixRow>, MatrixError> {
         let mut out = Vec::new();
-        for c in [Capability::Mcp, Capability::Skills] {
-            if let Some(plugin) = self.hub(c).await? {
-                let settings = self.settings(c, &plugin).await?;
-                out.extend(self.rows_for(c, &plugin, &settings).await);
+        if let Some(plugin) = self.hub(Capability::Mcp).await? {
+            let settings = self.settings(Capability::Mcp, &plugin).await?;
+            out.extend(self.rows_for(Capability::Mcp, &plugin, &settings).await);
+        }
+        if self.agent.is_some() {
+            if let Some(plugin) = self.hub(Capability::Skills).await? {
+                let settings = self.settings(Capability::Skills, &plugin).await?;
+                out.extend(self.rows_for(Capability::Skills, &plugin, &settings).await);
             }
+        } else if let Ok(remote) = self.admin.remote_skills().await {
+            out.extend(rows_from_remote_skills("skills-hub", &remote));
         }
         Ok(out)
     }
@@ -468,6 +517,25 @@ impl Matrix {
         c: Capability,
         assignments: &[Assignment],
     ) -> Result<Value, MatrixError> {
+        if c == Capability::Skills && self.agent.is_none() {
+            let current = self
+                .admin
+                .remote_skills()
+                .await
+                .map_err(|e| MatrixError::Api(e.to_string()))?;
+            for assignment in assignments {
+                if !current.skills.iter().any(|s| s.id == assignment.id) {
+                    return Err(MatrixError::UnknownEntry(assignment.id.clone()));
+                }
+            }
+            let merged = merge_remote_skill_assignments(&current.assignments, assignments);
+            let saved = self
+                .admin
+                .put_remote_skill_assignments(merged)
+                .await
+                .map_err(|e| MatrixError::Api(e.to_string()))?;
+            return Ok(json!({ "assignments": saved.assignments }));
+        }
         let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
         let current = self.settings(c, &plugin).await?;
         let known = self.rows_for(c, &plugin, &current).await;
@@ -626,5 +694,52 @@ mod tests {
             &disabled_batch[0].assignment,
             "claude"
         ));
+    }
+
+    #[test]
+    fn remote_skills_rows_and_assignments_merge_cleanly() {
+        let resp = RemoteSkillsResponse {
+            skills: vec![
+                zenpie_api::RemoteSkillSummary {
+                    id: "alpha".into(),
+                    name: "Alpha Skill".into(),
+                    ..Default::default()
+                },
+                zenpie_api::RemoteSkillSummary {
+                    id: "beta".into(),
+                    name: "".into(),
+                    ..Default::default()
+                },
+            ],
+            assignments: vec![Assignment {
+                id: "alpha".into(),
+                label: "".into(),
+                enabled: false,
+                targets: Targets::Specific {
+                    agents: vec!["claude".into()],
+                },
+                load_mode: LoadMode::Dynamic,
+            }],
+        };
+        let rows = rows_from_remote_skills("skills-hub", &resp);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].assignment.label, "Alpha Skill");
+        assert!(!rows[0].assignment.enabled);
+        assert_eq!(rows[0].assignment.load_mode, LoadMode::Dynamic);
+        assert_eq!(rows[1].assignment.label, "beta");
+        assert!(rows[1].assignment.enabled);
+
+        let merged = merge_remote_skill_assignments(
+            &resp.assignments,
+            &[Assignment {
+                id: "beta".into(),
+                label: "Beta".into(),
+                enabled: true,
+                targets: Targets::Global,
+                load_mode: LoadMode::Static,
+            }],
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[1].id, "beta");
     }
 }

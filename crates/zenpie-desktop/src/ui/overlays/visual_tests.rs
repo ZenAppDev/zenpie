@@ -7,11 +7,12 @@ use gpui_kit::*;
 use zenpie_api::NetworkZone;
 use zenpie_decl::LoadMode;
 
+use crate::pages::Status;
 use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::{AccentPreset, ThemeMode, ThemePreset, size};
 use crate::ui::state::{self, LiveMatrix};
-use crate::ui::{APPLIED_NOTICE_AUTO_DISMISS, ShellView};
+use crate::ui::{APPLIED_NOTICE_AUTO_DISMISS, ShellView, TOAST_AUTO_DISMISS};
 
 fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
@@ -514,6 +515,81 @@ fn visual_workspace_switcher_remote_banner_and_pairing_sheet_mask_secrets() {
                 cx.notify();
             });
             draw(cx);
+        },
+        None,
+    );
+}
+
+#[core::prelude::v1::test]
+fn visual_floating_toast_bubble_renders_and_auto_dismisses_after_3s() {
+    gpui_kit::run_test(
+        1,
+        &[],
+        0,
+        &mut |dispatcher, _seed| {
+            let exec = Arc::new(dispatcher.clone());
+            let mut cx = TestAppContext::build(dispatcher.clone(), None);
+            let cx = &mut cx;
+            cx.update(gpui_kit::component::init);
+
+            let (mut live, _rx) = LiveMatrix::new_for_test();
+            live.status = Status::Ok;
+            live.message = Some("分配已保存".into());
+
+            let (view, cx) = cx.add_window_view(|_, _| {
+                let mut shell = ShellView::new(PageId::Overview, ThemeMode::Light, false);
+                shell.reduce_motion = true;
+                shell.live = Some(live);
+                shell
+            });
+            let cx: &mut VisualTestContext = cx;
+            draw(cx);
+
+            let bubble = cx
+                .debug_bounds("shell-toast-bubble")
+                .expect("floating toast bubble must render when live.message is Some");
+            assert!(
+                bubble.origin.y >= px(size::TOPBAR_H),
+                "toast bubble ({bubble:?}) must sit below the {}px top bar",
+                size::TOPBAR_H
+            );
+
+            // Still visible before 3s elapses
+            cx.background_executor
+                .advance_clock(TOAST_AUTO_DISMISS - Duration::from_secs(1));
+            draw(cx);
+            assert!(cx.debug_bounds("shell-toast-bubble").is_some());
+
+            // Auto-dismisses after 3s
+            cx.background_executor.advance_clock(Duration::from_secs(2));
+            draw(cx);
+            assert!(cx.debug_bounds("shell-toast-bubble").is_none());
+            assert_eq!(
+                view.read_with(cx, |s, _| s.live.as_ref().and_then(|l| l.message.clone())),
+                None
+            );
+
+            // Re-trigger and dismiss manually via close button
+            view.update(cx, |s, cx| {
+                if let Some(live) = &mut s.live {
+                    live.status = Status::Error;
+                    live.message = Some("发生测试错误".into());
+                }
+                cx.notify();
+            });
+            draw(cx);
+            let close_btn = cx
+                .debug_bounds("shell-toast-close")
+                .expect("toast close button bounds");
+            cx.simulate_click(close_btn.center(), gpui_kit::Modifiers::none());
+            draw(cx);
+            assert!(cx.debug_bounds("shell-toast-bubble").is_none());
+            assert_eq!(
+                view.read_with(cx, |s, _| s.live.as_ref().and_then(|l| l.message.clone())),
+                None
+            );
+
+            drop(exec);
         },
         None,
     );

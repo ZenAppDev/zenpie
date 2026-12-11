@@ -13,6 +13,7 @@ use super::inspector::{
     INSPECTOR_SECTION_ORDER, InspectorSection, PluginInspectorView, native_settings_page,
     plugin_inspector_root,
 };
+use super::redact_diff::{parse_redact_diff_model, render_redact_diff_section};
 use super::{friendly_plugin_status, plugin_inspector_scroll_id, plugins_scroll_column};
 use crate::plugins::{PluginHost, RemoveConfirmModel, format_capability_summary};
 use crate::session::Command;
@@ -637,6 +638,11 @@ impl Render for PluginInspectorView {
             .filter(|s| !s.fields.is_empty())
             .map(|s| self.render_schema_form_section(s, cx));
         let mut actions_block = self.render_actions_section(all_actions, cx);
+        let mut redact_diff_block = self
+            .test_redact_result
+            .as_ref()
+            .and_then(parse_redact_diff_model)
+            .map(|model| render_redact_diff_section(&p, &model, cx));
         let mut decl_nodes_block = self.render_decl_nodes_section(&decl_nodes, cx);
 
         let mut perm_box = tonal_section(&p)
@@ -681,6 +687,11 @@ impl Render for PluginInspectorView {
             };
             if let Some(el) = el {
                 body = body.child(el);
+            }
+            if section == InspectorSection::Actions
+                && let Some(diff_el) = redact_diff_block.take()
+            {
+                body = body.child(diff_el);
             }
         }
 

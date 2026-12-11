@@ -169,6 +169,7 @@ pub(super) struct AgentRowColumns {
     pub(super) model_w: f32,
     pub(super) effort_w: f32,
     pub(super) context_w: f32,
+    pub(super) actions_w: f32,
     pub(super) show_effort_col: bool,
     pub(super) row_gap: f32,
 }
@@ -178,10 +179,12 @@ impl AgentRowColumns {
     pub(super) const NORMAL_MODEL_W: f32 = 204.0;
     pub(super) const NORMAL_EFFORT_W: f32 = 154.0;
     pub(super) const NORMAL_CONTEXT_W: f32 = 114.0;
+    pub(super) const NORMAL_ACTIONS_W: f32 = 126.0;
     pub(super) const COMPACT_NAME_W: f32 = 100.0;
     pub(super) const COMPACT_MODEL_W: f32 = 154.0;
     pub(super) const COMPACT_EFFORT_W: f32 = 140.0;
     pub(super) const COMPACT_CONTEXT_W: f32 = 104.0;
+    pub(super) const COMPACT_ACTIONS_W: f32 = 122.0;
 
     pub(super) fn compute(drawer_open: bool, any_row_has_effort: bool) -> Self {
         if drawer_open {
@@ -194,6 +197,7 @@ impl AgentRowColumns {
                     0.0
                 },
                 context_w: Self::COMPACT_CONTEXT_W,
+                actions_w: Self::COMPACT_ACTIONS_W,
                 show_effort_col: any_row_has_effort,
                 row_gap: 8.0,
             }
@@ -207,6 +211,7 @@ impl AgentRowColumns {
                     0.0
                 },
                 context_w: Self::NORMAL_CONTEXT_W,
+                actions_w: Self::NORMAL_ACTIONS_W,
                 show_effort_col: any_row_has_effort,
                 row_gap: 8.0,
             }
@@ -239,14 +244,18 @@ impl ShellView {
     pub(super) fn live_agents(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
 
+        let is_local = live.active_workspace.is_local();
         let header = page_header_bar(
             p,
             "AI 工具",
-            Some(
+            Some(if is_local {
                 "统一同步各编程工具的模型、思考强度、工具集与全局规则，写入前可预览变更并自动备份"
-                    .into(),
-            ),
-            Some(
+                    .into()
+            } else {
+                "正在编辑远程服务器的全局规则（AGENTS.md）与各工具同步策略；本机工具文件写入已锁定"
+                    .into()
+            }),
+            is_local.then(|| {
                 Button::new("agents-redetect")
                     .label("重新检测")
                     .icon(IconName::RefreshCw)
@@ -259,8 +268,8 @@ impl ShellView {
                         }
                         cx.notify();
                     }))
-                    .into_any_element(),
-            ),
+                    .into_any_element()
+            }),
         );
 
         let (gateway_default_model, _) = available_agent_models_with_keypools(
@@ -442,6 +451,7 @@ impl ShellView {
             let mut folded = tonal_section(p).flex_shrink_0().overflow_hidden().child(
                 div()
                     .id("agents-toggle-inactive")
+                    .debug_selector(|| "agents-toggle-inactive".to_string())
                     .h(px(46.))
                     .px(px(18.))
                     .cursor_pointer()
@@ -482,7 +492,8 @@ impl ShellView {
             );
 
             if show_inactive {
-                for row in inactive_rows {
+                let inactive_cols = AgentRowColumns::compute(drawer_open, false);
+                for (idx, row) in inactive_rows.into_iter().enumerate() {
                     let pid = row.plugin_id.clone();
                     let display = friendly_tool_name(&row.plugin_id, &row.name);
                     let status_badge = match (row.detected, row.active) {
@@ -514,6 +525,7 @@ impl ShellView {
                             p.text_tertiary(),
                             "安装该工具后点击「重新检测」",
                         )
+                        .whitespace_nowrap()
                         .into_any_element()
                     };
                     folded = folded.child(hairline_h(p)).child(
@@ -523,16 +535,34 @@ impl ShellView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(16.))
+                            .gap(px(inactive_cols.row_gap))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap(px(10.))
-                                    .child(dot(p, Status::Idle))
-                                    .child(text(type_scale::BODY, p.text_primary, display))
                                     .child(
                                         div()
+                                            .w(px(inactive_cols.name_w))
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(10.))
+                                            .child(dot(p, Status::Idle))
+                                            .child(
+                                                text(type_scale::BODY, p.text_primary, display)
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis(),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
                                             .px(px(8.))
                                             .py(px(2.))
                                             .rounded_full()
@@ -544,7 +574,16 @@ impl ShellView {
                                             )),
                                     ),
                             )
-                            .child(trailing),
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("agent-inactive-actions-{idx}"))
+                                    .w(px(210.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .child(trailing),
+                            ),
                     );
                 }
             }
@@ -598,8 +637,10 @@ impl ShellView {
                 format_bytes(rules.bytes as u64),
                 if sync_enabled {
                     "已开启多设备同步"
-                } else {
+                } else if live.active_workspace.is_local() {
                     "仅保存在本机"
+                } else {
+                    "保存在当前远程服务器"
                 }
             )
         } else if rules.exists {

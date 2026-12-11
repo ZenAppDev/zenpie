@@ -180,7 +180,7 @@ impl PersistentLogSink {
         };
         let _ = fs::create_dir_all(&self.logs_dir);
         let now = zenpie_x::now_unix_secs();
-        let date = utc_date_string(now);
+        let date = zenpie_x::local_time::local_ymd_string(now);
         let path = select_active_log_file(&self.logs_dir, &date, self.max_file_bytes);
         let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
             return;
@@ -290,22 +290,6 @@ fn redact_inline_url_credentials(text: &str) -> String {
         .join(" ")
 }
 
-/// 将 Unix 秒转为 UTC 日期 `YYYY-MM-DD`（Howard Hinnant 纯算术日历算法，零额外依赖）。
-pub(crate) fn utc_date_string(unix_secs: u64) -> String {
-    let days = (unix_secs / 86_400) as i64;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
 fn select_active_log_file(logs_dir: &Path, date: &str, max_bytes: u64) -> PathBuf {
     let base = logs_dir.join(format!("zenpie-{date}.jsonl"));
     if fs::metadata(&base).map_or(true, |m| m.len() < max_bytes) {
@@ -366,7 +350,7 @@ fn backfill_tail(logs_dir: &Path, limit: usize) -> VecDeque<LogEntry> {
 
 fn prune_logs(logs_dir: &Path, now_secs: u64, max_total_bytes: u64) {
     let cutoff = now_secs.saturating_sub(LOG_RETENTION_DAYS * 86_400);
-    let cutoff_date = utc_date_string(cutoff);
+    let cutoff_date = zenpie_x::local_time::local_ymd_string(cutoff);
     let mut files = list_log_files_sorted(logs_dir);
     files.retain(|path| {
         let name = path
@@ -403,9 +387,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn utc_date_formats_known_epochs() {
-        assert_eq!(utc_date_string(0), "1970-01-01");
-        assert_eq!(utc_date_string(1_700_000_000), "2023-11-14");
+    fn local_date_string_matches_local_day_start() {
+        let now = 1_700_000_000u64;
+        let date = zenpie_x::local_time::local_ymd_string(now);
+        assert_eq!(date.len(), 10);
+        let day_start = zenpie_x::local_time::local_day_start_unix_secs(now);
+        assert_eq!(zenpie_x::local_time::local_ymd_string(day_start), date);
     }
 
     #[test]

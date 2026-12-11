@@ -8,6 +8,7 @@
 
 mod daemon_sync {
     mod conflicts_agents;
+    mod restore_latest_wins;
 }
 
 use std::collections::BTreeMap;
@@ -18,7 +19,8 @@ use std::process::Command;
 use serde_json::{Value, json};
 use zenpie_api::{
     AddPoolKeyRequest, MiddlewareBinding, MiddlewareErrorPolicy, NetworkZone, ObserverBinding,
-    PipelineConfig, PipelineSurface, PluginState, SyncConfigDto, SyncResolutionChoice, ZoneProfile,
+    PipelineConfig, PipelineSurface, PluginState, SyncConfigDto, SyncConflictPolicy,
+    SyncResolutionChoice, ZoneProfile,
 };
 use zenpie_client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_ADMIN_KEY};
@@ -494,6 +496,7 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
             device_name: "b".into(),
             sync_secrets: true,
             sync_key_phrase: Some(wrong_phrase),
+            conflict_policy: SyncConflictPolicy::Manual,
             ..SyncConfigDto::default()
         })
         .await
@@ -519,6 +522,7 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
             device_name: "b".into(),
             sync_secrets: true,
             sync_key_phrase: Some(phrase),
+            conflict_policy: SyncConflictPolicy::Manual,
             ..SyncConfigDto::default()
         })
         .await

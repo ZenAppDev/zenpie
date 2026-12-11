@@ -253,7 +253,18 @@ fn admin_keys_go_to_secret_store_and_upsert_remove_work_cleanly() {
     assert_eq!(after_rm.len(), 1);
     assert_eq!(secrets.get("corp-gpu").expect("get"), None);
 
+    // 清空系统安全存储时自动从 desktop-nodes.keys.json 解密恢复并回填系统存储
     secrets.delete("home-nas").expect("delete");
+    let recovered = store.load().expect("load recovered");
+    assert_eq!(recovered[0].admin_key.as_deref(), Some("zp_adm_home"));
+    assert_eq!(
+        secrets.get("home-nas").expect("backfilled"),
+        Some("zp_adm_home".into())
+    );
+
+    // 若系统存储与加密备份均被删除，则返回 None
+    secrets.delete("home-nas").expect("delete again");
+    std::fs::remove_file(store.keys_path()).expect("remove keys backup");
     assert!(store.load().expect("load")[0].admin_key.is_none());
 }
 

@@ -1,6 +1,6 @@
 //! Structured JSONL, plain `tracing`, boot-prefix, and continuation log line parser.
 
-use super::{civil_from_unix_secs, parse_iso8601_unix_secs};
+use super::parse_iso8601_unix_secs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum ParsedLogLevel {
@@ -60,7 +60,7 @@ pub(in crate::ui) fn format_log_ts_hms(ts: u64) -> Option<String> {
     } else {
         ts
     };
-    let (_, _, _, h, m, s) = civil_from_unix_secs(secs);
+    let (_, _, _, h, m, s, _) = zenpie_x::local_time::civil_local_from_unix_secs(secs);
     Some(format!("{h:02}:{m:02}:{s:02}"))
 }
 

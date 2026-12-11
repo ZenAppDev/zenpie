@@ -17,14 +17,14 @@ ADR-0002 定案用 `wasmi` 执行 Core Wasm 插件，但 `wasmi` 2.0.5 没有 Co
 3. **导入的返回值经宿主收件箱交付**，插件用 `zenpie:abi@1.x#take` 取回；插件挂起期间宿主不执行任何插件代码。
 4. **提供 `zenpie:abi@1.x#return` 提前返回**（语义同 CM 的 `task.return`），流式改写可以先交出响应头再继续写管道。
 
-2026-12-07 在 Apple M4 Pro / rustc 1.100.1 / wasmi 2.0.5 上实测（`spikes/wasmi/`）：
+2026-12-07 在 Apple M4 Pro / rustc 1.100.1 / wasmi 2.0.5 上实测（探针已随落地清理）：
 
 - 空导出往返 1.08 µs；
 - resumable 挂起再恢复 < 1 µs；
 - 1.1 MB 模块在 `LazyTranslation` 模式下 `Module::new` 耗时 2.6 ms；
 - SSE 流式改写每个事件附加 15 µs，响应头 70 µs 交还宿主。
 
-详见 [wasmi spike 实测报告](../knowledge/wasmi-spike-results.md)。
+1 M fuel 分片 + 墙钟超时使旁路任务延迟与无负载基线一致，实例化 25 µs，256 KiB 栈下线性内存 384 KB/实例。
 
 ## 否决的方案
 

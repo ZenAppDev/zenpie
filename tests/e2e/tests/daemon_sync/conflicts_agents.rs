@@ -3,7 +3,7 @@
 use std::fs;
 
 use serde_json::{Value, json};
-use zenpie_api::{SyncConfigDto, SyncResolutionChoice};
+use zenpie_api::{SyncConfigDto, SyncConflictPolicy, SyncResolutionChoice};
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 
 use crate::{init_bare_repo, read_bare_tree};
@@ -29,6 +29,7 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
                 remote_url: remote_url.clone(),
                 branch: "main".into(),
                 device_name: name.into(),
+                conflict_policy: SyncConflictPolicy::Manual,
                 ..SyncConfigDto::default()
             })
             .await
@@ -381,6 +382,7 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
             branch: "main".into(),
             device_name: "dev-b".into(),
             sync_agents_md: true,
+            conflict_policy: SyncConflictPolicy::Manual,
             ..SyncConfigDto::default()
         })
         .await
@@ -534,6 +536,7 @@ async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
                 remote_url: remote_url.clone(),
                 branch: "main".into(),
                 device_name: name.into(),
+                conflict_policy: SyncConflictPolicy::Manual,
                 ..SyncConfigDto::default()
             })
             .await

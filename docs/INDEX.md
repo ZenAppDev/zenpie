@@ -102,6 +102,5 @@
 - [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md)
 - [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md)
 - [architecture/14-protocol-translation.md](architecture/14-protocol-translation.md)
-- [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md)
 
 <!-- docstrata:end -->

@@ -15,7 +15,7 @@ use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, empty_state_card, mono, page_header_bar, scaled_rem, text, weight,
+    TABULAR_NUMS, c, dot, empty_state_card, mono, page_header_bar, scaled_rem, text, weight,
 };
 use crate::ui::motion::state_layer_hover;
 use crate::ui::state::LiveMatrix;
@@ -413,18 +413,33 @@ impl ShellView {
             .gap(px(10.))
             .child(
                 div()
-                    .text_size(scaled_rem(12.))
-                    .font_weight(weight(500))
-                    .text_color(c(if selected {
-                        p.on_primary_container()
-                    } else {
-                        p.text_primary
-                    }))
-                    .whitespace_nowrap()
-                    .child(latency_tps),
+                    .debug_selector(move || format!("req-row-latency-{idx}"))
+                    .w(px(124.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .text_size(scaled_rem(12.))
+                            .font_weight(weight(500))
+                            .text_color(c(if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.text_primary
+                            }))
+                            .font_features(TABULAR_NUMS.clone())
+                            .whitespace_nowrap()
+                            .child(latency_tps),
+                    ),
             )
             .child(
                 div()
+                    .debug_selector(move || format!("req-row-status-{idx}"))
+                    .w(px(46.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .px(px(7.))
                     .py(px(1.))
                     .rounded_full()
@@ -434,14 +449,17 @@ impl ShellView {
                             .text_size(scaled_rem(12.))
                             .font_weight(weight(600))
                             .text_color(c(status_fg))
+                            .font_features(TABULAR_NUMS.clone())
                             .whitespace_nowrap()
                             .child(t.status.to_string()),
                     ),
             )
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(px(14.))
-                    .text_color(c(p.text_tertiary())),
+                div().w(px(14.)).flex_none().flex().justify_end().child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(14.))
+                        .text_color(c(p.text_tertiary())),
+                ),
             );
 
         let mut meta_parts: Vec<String> = Vec::new();

@@ -16,6 +16,7 @@ mod installed;
 mod marketplace;
 mod marketplace_model;
 mod modals;
+mod redact_diff;
 mod search;
 mod sources_sheet;
 mod test_driver;

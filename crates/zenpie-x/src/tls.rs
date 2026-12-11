@@ -57,6 +57,37 @@ pub fn add_pem_roots(
     Ok(added)
 }
 
+/// 将系统根证书追加到 `store`。
+///
+/// 容器环境中系统证书库可能为空或读失败，不致命（`webpki-roots` 兜底）。
+pub fn add_native_roots(store: &mut rustls::RootCertStore) {
+    let native = rustls_native_certs::load_native_certs();
+    for cert in native.certs {
+        let _ = store.add(cert);
+    }
+}
+
+/// 按选项组装根证书库。
+pub fn root_store(
+    include_webpki_roots: bool,
+    include_native_roots: bool,
+    extra_roots_pem: &[&[u8]],
+    require_non_empty_pem: bool,
+) -> Result<rustls::RootCertStore, TlsError> {
+    let mut store = if include_webpki_roots {
+        webpki_root_store()
+    } else {
+        rustls::RootCertStore::empty()
+    };
+    if include_native_roots {
+        add_native_roots(&mut store);
+    }
+    for pem in extra_roots_pem {
+        let _ = add_pem_roots(&mut store, pem, require_non_empty_pem)?;
+    }
+    Ok(store)
+}
+
 /// 使用给定根证书库和 `rustls-graviola` provider 构建 `rustls::ClientConfig`（启用 `h2` / `http/1.1` ALPN）。
 pub fn client_config_with_roots(
     roots: rustls::RootCertStore,
@@ -70,21 +101,34 @@ pub fn client_config_with_roots(
     Ok(tls)
 }
 
-/// 按选项组装根证书库并构建纯 Rust `rustls::ClientConfig`。
+/// 按完整选项（`webpki-roots` + 系统根证书 + 企业 PEM）构建纯 Rust `rustls::ClientConfig`。
+pub fn client_config_with_options(
+    include_webpki_roots: bool,
+    include_native_roots: bool,
+    extra_roots_pem: &[&[u8]],
+    require_non_empty_pem: bool,
+) -> Result<rustls::ClientConfig, TlsError> {
+    let roots = root_store(
+        include_webpki_roots,
+        include_native_roots,
+        extra_roots_pem,
+        require_non_empty_pem,
+    )?;
+    client_config_with_roots(roots)
+}
+
+/// 按选项组装根证书库并构建纯 Rust `rustls::ClientConfig`（不加载系统根证书）。
 pub fn client_config(
     include_webpki_roots: bool,
     extra_roots_pem: &[&[u8]],
     require_non_empty_pem: bool,
 ) -> Result<rustls::ClientConfig, TlsError> {
-    let mut roots = if include_webpki_roots {
-        webpki_root_store()
-    } else {
-        rustls::RootCertStore::empty()
-    };
-    for pem in extra_roots_pem {
-        let _ = add_pem_roots(&mut roots, pem, require_non_empty_pem)?;
-    }
-    client_config_with_roots(roots)
+    client_config_with_options(
+        include_webpki_roots,
+        false,
+        extra_roots_pem,
+        require_non_empty_pem,
+    )
 }
 
 #[cfg(test)]

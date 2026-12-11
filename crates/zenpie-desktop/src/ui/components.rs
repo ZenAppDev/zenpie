@@ -16,7 +16,7 @@ use crate::tokens::{Palette, size, type_scale};
 
 use super::state::DiffKind;
 
-static TABULAR_NUMS: LazyLock<FontFeatures> =
+pub(in crate::ui) static TABULAR_NUMS: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
 
 pub(super) fn c(v: u32) -> Hsla {

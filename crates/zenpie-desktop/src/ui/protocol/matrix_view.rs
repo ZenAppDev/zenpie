@@ -333,6 +333,7 @@ impl ShellView {
                 .gap(px(12.))
                 .child(
                     div()
+                        .debug_selector(move || format!("protocol-ep-left-{idx}"))
                         .w(px(164.))
                         .flex_none()
                         .flex()
@@ -367,18 +368,26 @@ impl ShellView {
                 );
             if let Some(url) = full_url {
                 row = row.child(
-                    Button::new(SharedString::from(format!("proto-copy-ep-{proto_id}")))
-                        .label("复制地址")
-                        .icon(IconName::Copy)
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                            if let Some(live) = &mut this.live {
-                                live.message = Some(copy_notice.clone());
-                            }
-                            cx.notify();
-                        })),
+                    div()
+                        .debug_selector(move || format!("protocol-ep-copy-{idx}"))
+                        .w(px(104.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            Button::new(SharedString::from(format!("proto-copy-ep-{proto_id}")))
+                                .label("复制地址")
+                                .icon(IconName::Copy)
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                    if let Some(live) = &mut this.live {
+                                        live.message = Some(copy_notice.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                 );
             }
             endpoint_rows = endpoint_rows.child(row);
@@ -570,31 +579,41 @@ impl ShellView {
             let copy_notice = format!("已复制 {} 接口地址", spec.label);
             let mut row = div()
                 .px(px(14.))
-                .py(px(9.))
+                .py(px(10.))
                 .when(idx > 0, |d| d.border_t_1().border_color(c(p.hairline)))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(12.))
+                .child(
+                    div()
+                        .debug_selector(move || format!("protocol-pass-left-{idx}"))
+                        .w(px(164.))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(2.))
+                        .child(
+                            text(type_scale::BODY, p.text_primary, spec.label)
+                                .font_weight(weight(600)),
+                        )
+                        .child(subtle_pill(p, "按原格式直转")),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(px(3.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .flex_wrap()
                                 .gap(px(6.))
-                                .child(
-                                    text(type_scale::BODY, p.text_primary, spec.label)
-                                        .font_weight(weight(600)),
-                                )
-                                .child(mono_chip(p, spec.method_path, cx))
-                                .child(subtle_pill(p, "按原格式直接转发")),
+                                .child(mono_chip(p, spec.method_path, cx)),
                         )
                         .child(text(
                             type_scale::SUB,
@@ -604,18 +623,26 @@ impl ShellView {
                 );
             if let Some(url) = full_url {
                 row = row.child(
-                    Button::new(SharedString::from(format!("proto-copy-pass-{proto_id}")))
-                        .label("复制")
-                        .icon(IconName::Copy)
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                            if let Some(live) = &mut this.live {
-                                live.message = Some(copy_notice.clone());
-                            }
-                            cx.notify();
-                        })),
+                    div()
+                        .debug_selector(move || format!("protocol-pass-copy-{idx}"))
+                        .w(px(104.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            Button::new(SharedString::from(format!("proto-copy-pass-{proto_id}")))
+                                .label("复制地址")
+                                .icon(IconName::Copy)
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                    if let Some(live) = &mut this.live {
+                                        live.message = Some(copy_notice.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                 );
             }
             passthrough_rows = passthrough_rows.child(row);

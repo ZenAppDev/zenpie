@@ -120,6 +120,7 @@ pub(super) struct LiveMatrix {
     pub(super) plugin_status_views: BTreeMap<String, StatusView>,
     pub(super) plugin_ui_loading: BTreeSet<String>,
     pub(super) plugin_ui_errors: BTreeMap<String, String>,
+    pub(super) plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
     pub(super) install_info: InstallInfo,
     pub(super) approval: Option<ApprovalDialogModel>,
     pub(super) pending_remove: Option<RemoveConfirmModel>,
@@ -168,6 +169,8 @@ const APPLIED_UPDATE_HINT_PREFIX: &str = "已更新到 v";
 
 /// Duration after which a one-time post-update TopBar notice (`已更新到 vX.Y.Z`) auto-dismisses.
 pub const APPLIED_NOTICE_AUTO_DISMISS: Duration = Duration::from_secs(8);
+/// Duration after which floating Shell toast notifications auto-dismiss.
+pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
 
 pub(super) fn is_applied_update_hint(hint: &str) -> bool {
     hint.starts_with(APPLIED_UPDATE_HINT_PREFIX)
@@ -370,6 +373,7 @@ impl ShellView {
             plugin_status_views: BTreeMap::new(),
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
+            plugin_action_results: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
             pending_remove: None,
@@ -414,6 +418,7 @@ impl ShellView {
                     live.selected_log_file = None;
                     live.log_tail_content.clear();
                     live.selected_trace_id = None;
+                    live.plugin_action_results.clear();
                     self.clear_plugin_inspector();
                 }
                 self.rebuild_nav();
@@ -524,6 +529,14 @@ impl ShellView {
                         live.plugin_ui_errors.remove(&plugin_id);
                     }
                 }
+            }
+            Update::PluginActionResult {
+                plugin_id,
+                action_id,
+                result,
+            } => {
+                live.plugin_action_results
+                    .insert((plugin_id, action_id), result);
             }
             Update::InstallInfo(info) => live.install_info = info,
             Update::Peers(peers) => live.peers = peers,
@@ -688,6 +701,7 @@ impl ShellView {
                 live.message = Some(message);
             }
         }
+        self.ensure_toast_dismiss_timer(cx);
     }
 
     pub fn current_page(&self) -> PageId {
@@ -709,6 +723,8 @@ impl ShellView {
         self.bounds_save_task = None;
         self.ota_hint_dismiss_task = None;
         self.ota_hint_dismiss_pending = false;
+        self.toast_dismiss_task = None;
+        self.toast_last_text = None;
         self.font_download_task = None;
         self.downloading_fonts.clear();
         self.remote_sheet_open = false;

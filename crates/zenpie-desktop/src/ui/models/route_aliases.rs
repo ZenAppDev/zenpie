@@ -15,6 +15,9 @@ use crate::ui::components::{c, info_pill, mono, section_heading, text, tonal_sec
 use crate::ui::key_sheet::sheet_error_box;
 use crate::ui::motion::state_layer_hover;
 
+const ALIAS_KEY_COL_W: f32 = 200.0;
+const ALIAS_ROW_ACTIONS_W: f32 = 132.0;
+
 impl RouteEditorView {
     pub(super) fn render_aliases_section(
         &self,
@@ -50,46 +53,65 @@ impl RouteEditorView {
                 div()
                     .flex()
                     .items_center()
-                    .flex_wrap()
                     .gap(px(8.))
-                    .child(div().w(px(200.)).child(Input::new(kin)))
-                    .child(text(type_scale::BODY, p.text_tertiary, "→"))
-                    .child(div().flex_1().min_w(px(220.)).child(Input::new(tin)))
-                    .when(is_editing_alias, |d| {
-                        d.child(
-                            Button::new("rt-alias-cancel")
-                                .label("取消")
-                                .ghost()
-                                .compact()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.editing_alias_original = None;
-                                    this.alias_error = None;
-                                    if let Some(k) = &this.alias_key_input {
-                                        k.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx)
-                                        });
-                                    }
-                                    if let Some(t) = &this.alias_target_input {
-                                        t.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx)
-                                        });
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .child(
-                        Button::new("rt-alias-save-btn")
-                            .label(if is_editing_alias {
-                                "保存别名"
-                            } else {
-                                "+ 添加别名"
+                        div()
+                            .debug_selector(|| "rt-alias-composer-key".to_string())
+                            .w(px(ALIAS_KEY_COL_W))
+                            .flex_none()
+                            .child(Input::new(kin)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "rt-alias-composer-arrow".to_string())
+                            .flex_none()
+                            .child(text(type_scale::BODY, p.text_tertiary, "→")),
+                    )
+                    .child(div().flex_1().min_w(px(180.)).child(Input::new(tin)))
+                    .child(
+                        div()
+                            .w(px(ALIAS_ROW_ACTIONS_W))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(4.))
+                            .when(is_editing_alias, |d| {
+                                d.child(
+                                    Button::new("rt-alias-cancel")
+                                        .label("取消")
+                                        .ghost()
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.editing_alias_original = None;
+                                            this.alias_error = None;
+                                            if let Some(k) = &this.alias_key_input {
+                                                k.update(cx, |s, cx| {
+                                                    s.set_value(String::new(), window, cx)
+                                                });
+                                            }
+                                            if let Some(t) = &this.alias_target_input {
+                                                t.update(cx, |s, cx| {
+                                                    s.set_value(String::new(), window, cx)
+                                                });
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
                             })
-                            .outline()
-                            .compact()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_alias(window, cx);
-                            })),
+                            .child(
+                                Button::new("rt-alias-save-btn")
+                                    .label(if is_editing_alias {
+                                        "保存别名"
+                                    } else {
+                                        "+ 添加别名"
+                                    })
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_alias(window, cx);
+                                    })),
+                            ),
                     ),
             );
         }
@@ -138,23 +160,51 @@ impl RouteEditorView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .flex_wrap()
                             .gap(px(8.))
                             .child(
-                                mono(p.text_primary, alias_k.clone(), cx).font_weight(weight(600)),
+                                div()
+                                    .debug_selector(move || format!("rt-alias-row-key-{a_idx}"))
+                                    .w(px(ALIAS_KEY_COL_W))
+                                    .flex_none()
+                                    .overflow_hidden()
+                                    .child(
+                                        mono(p.text_primary, alias_k.clone(), cx)
+                                            .font_weight(weight(600))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis(),
+                                    ),
                             )
-                            .child(text(type_scale::SUB, p.text_tertiary, "→"))
-                            .child(mono(p.accent_text, alias_v.clone(), cx)),
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("rt-alias-row-arrow-{a_idx}"))
+                                    .flex_none()
+                                    .child(text(type_scale::SUB, p.text_tertiary, "→")),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    mono(p.accent_text, alias_v.clone(), cx)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                ),
+                            ),
                     )
                     .child(
                         div()
+                            .debug_selector(move || format!("rt-alias-row-actions-{a_idx}"))
+                            .w(px(ALIAS_ROW_ACTIONS_W))
+                            .flex_none()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap(px(4.))
                             .child(
                                 Button::new(SharedString::from(format!("rt-alias-edit-{a_idx}")))
@@ -324,8 +374,10 @@ impl RouteEditorView {
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .flex()
                                 .items_center()
+                                .justify_end()
                                 .gap(px(4.))
                                 .when(!is_def, |d| {
                                     d.child(

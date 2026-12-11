@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zenpie_decl::LoadMode;
+use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use crate::{NetworkZone, default_true};
 
@@ -211,6 +211,18 @@ fn default_sync_proxy() -> String {
     "inherit".into()
 }
 
+/// 跨设备同步冲突自动裁决策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SyncConflictPolicy {
+    /// 按文件最近修改时间自动裁决：较新的一方胜出（默认）。
+    #[default]
+    LatestWins,
+    /// 暂停同步并由用户逐项手工裁决。
+    Manual,
+}
+
 /// 跨设备同步配置（`PUT /api/v1/sync/config`，对应 `config/sync.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfigDto {
@@ -238,9 +250,15 @@ pub struct SyncConfigDto {
     /// 是否同步受管 `AGENTS.md` 全局与模板指令规则（默认 `true`；不直接改写原生 Agent 文件）。
     #[serde(default = "default_true")]
     pub sync_agents_md: bool,
-    /// 后台定时只读 fetch 周期（分钟，默认 15；0 为关闭）。
+    /// 后台定时检查/同步周期（分钟，默认 15；0 为关闭）。
     #[serde(default = "default_sync_auto_fetch")]
     pub auto_fetch_interval_mins: u32,
+    /// 到达周期时是否自动执行双向同步（默认 `true`；关闭时仅只读检查）。
+    #[serde(default = "default_true")]
+    pub auto_sync: bool,
+    /// 冲突处理策略（默认 `LatestWins`）。
+    #[serde(default)]
+    pub conflict_policy: SyncConflictPolicy,
     /// 代理策略：`inherit` / `direct` / 显式代理 URL。
     #[serde(default = "default_sync_proxy")]
     pub proxy: String,
@@ -270,6 +288,8 @@ impl Default for SyncConfigDto {
             sync_desktop_prefs: true,
             sync_agents_md: true,
             auto_fetch_interval_mins: default_sync_auto_fetch(),
+            auto_sync: true,
+            conflict_policy: SyncConflictPolicy::LatestWins,
             proxy: default_sync_proxy(),
             sync_key_phrase: None,
             generate_sync_key: false,
@@ -461,4 +481,151 @@ pub struct SyncResolveRequest {
     pub path: String,
     /// 用户对该文件的显式选择（`keep_local` / `accept_remote`）。
     pub choice: SyncResolutionChoice,
+}
+
+// ------------------------------------------------------------------ 远程管理面 Agent 规则 / 策略 / 技能契约
+
+fn default_agent_mode() -> String {
+    "merge".into()
+}
+
+fn default_schema_v1() -> u32 {
+    1
+}
+
+/// `GET/PUT /api/v1/agent-rules`：远程实例 `<config>/AGENTS.md` 全局指令规则快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AgentRulesDto {
+    /// `<config>/AGENTS.md` 是否已存在。
+    #[serde(default)]
+    pub exists: bool,
+    /// 规范 LF 文本正文。
+    #[serde(default)]
+    pub content: String,
+}
+
+/// 单个 Agent 同步策略条目（与 `<config>/agent-sync-policies.json` 对齐）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSyncPolicyDto {
+    /// 接管模式：`private` | `merge` | `full_takeover`。
+    #[serde(default = "default_agent_mode")]
+    pub mode: String,
+    /// 是否同步模型与路由入口。
+    #[serde(default = "default_true")]
+    pub sync_models: bool,
+    /// 是否同步 MCP 聚合网关接入。
+    #[serde(default = "default_true")]
+    pub sync_mcp: bool,
+    /// 是否同步静态 Skills。
+    #[serde(default = "default_true")]
+    pub sync_skills: bool,
+    /// 是否同步全局 `AGENTS.md` 指令规则。
+    #[serde(default = "default_true")]
+    pub sync_rules: bool,
+    /// 独立指定的默认模型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    /// 独立指定的思考强度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
+impl Default for AgentSyncPolicyDto {
+    fn default() -> Self {
+        Self {
+            mode: default_agent_mode(),
+            sync_models: true,
+            sync_mcp: true,
+            sync_skills: true,
+            sync_rules: true,
+            default_model: None,
+            reasoning_effort: None,
+        }
+    }
+}
+
+/// `GET/PUT /api/v1/agent-policies`：远程实例 Agent 同步策略集合。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPoliciesDto {
+    /// 格式版本（固定 1）。
+    #[serde(default = "default_schema_v1")]
+    pub schema_version: u32,
+    /// `agent_plugin_id -> policy`。
+    #[serde(default)]
+    pub policies: BTreeMap<String, AgentSyncPolicyDto>,
+}
+
+impl Default for AgentPoliciesDto {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            policies: BTreeMap::new(),
+        }
+    }
+}
+
+/// 远程实例上已安装/托管的一条技能摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RemoteSkillSummary {
+    /// 技能唯一 ID。
+    pub id: String,
+    /// 展示名。
+    #[serde(default)]
+    pub name: String,
+    /// 一句话摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// 来源类型（`local` / `remote`）。
+    #[serde(default)]
+    pub origin: String,
+    /// 相对路径（如 `local/<id>`）。
+    #[serde(default)]
+    pub path: String,
+    /// 磁盘文件数。
+    #[serde(default)]
+    pub file_count: usize,
+    /// 磁盘总字节数。
+    #[serde(default)]
+    pub total_bytes: usize,
+}
+
+/// `GET /api/v1/skills` 等接口返回的远程技能库与分配列表。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RemoteSkillsResponse {
+    /// 技能摘要列表。
+    #[serde(default)]
+    pub skills: Vec<RemoteSkillSummary>,
+    /// 分配矩阵条目。
+    #[serde(default)]
+    pub assignments: Vec<Assignment>,
+}
+
+/// `PUT /api/v1/skills/assignments` 请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateRemoteSkillAssignmentsRequest {
+    /// 完整技能分配矩阵。
+    #[serde(default)]
+    pub assignments: Vec<Assignment>,
+}
+
+/// `POST /api/v1/skills/install` 请求：将技能文件包推送并安装到远程实例 `<data>/skills/local/<id>/`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InstallRemoteSkillRequest {
+    /// 技能 ID。
+    pub id: String,
+    /// 可选展示名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 可选摘要说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// 相对 POSIX 路径到文件正文的映射（必须含有效技能文件且受路径与体积限制）。
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+    /// 初始分发目标 Agent。
+    #[serde(default)]
+    pub targets: Targets,
+    /// 初始加载模式。
+    #[serde(default)]
+    pub load_mode: LoadMode,
 }

@@ -12,6 +12,7 @@ fn writes_rolling_log_lists_and_reads_tail() {
         .with(Targets::new().with_default(LevelFilter::INFO))
         .with(
             tracing_subscriber::fmt::layer()
+                .with_timer(LocalRfc3339Timer)
                 .with_writer(non_blocking)
                 .with_ansi(false)
                 .with_target(true),
@@ -54,9 +55,13 @@ fn daily_rotation_and_retention_keeps_seven_files_and_ignores_other_logs() {
     fs::write(logs_dir.join("zenpie-gui.1970-01-01.log"), b"gui\n").expect("gui log");
     fs::write(logs_dir.join("zenpie-1970-01-01.jsonl"), b"{}\n").expect("jsonl log");
 
-    let mut writer = RollingWriter::open(&logs_dir, "zenpie-gateway", 7, 0).expect("open");
-    for day in 0u64..10 {
-        writer.write_entry(day, format!("day-{day}\n").as_bytes());
+    let mut writer =
+        RollingWriter::open(&logs_dir, "zenpie-gateway", 7, "1970-01-01").expect("open");
+    for day in 1u64..=10 {
+        writer.write_entry(
+            &format!("1970-01-{day:02}"),
+            format!("day-{day}\n").as_bytes(),
+        );
     }
     writer.flush();
     drop(writer);
@@ -77,11 +82,21 @@ fn daily_rotation_and_retention_keeps_seven_files_and_ignores_other_logs() {
 }
 
 #[test]
-fn utc_date_and_target_filter_parsing_cover_edge_cases() {
-    assert_eq!(format_utc_date(0), "1970-01-01");
-    assert_eq!(format_utc_date(11_016), "2000-02-29");
-    assert_eq!(format_utc_date(19_782), "2024-02-29");
-    assert_eq!(format_utc_date(19_783), "2024-03-01");
+fn local_timer_and_target_filter_parsing_cover_edge_cases() {
+    let mut rendered = String::new();
+    LocalRfc3339Timer
+        .format_time(&mut Writer::new(&mut rendered))
+        .expect("format local rfc3339");
+    assert!(
+        rendered.contains('T') && rendered.len() >= 25,
+        "expected RFC3339 timestamp with offset, got: {rendered}"
+    );
+    let (y, m, d) = crate::local_time::civil_from_days(11_016);
+    assert_eq!((y, m, d), (2000, 2, 29));
+    let (y2, m2, d2) = crate::local_time::civil_from_days(19_782);
+    assert_eq!((y2, m2, d2), (2024, 2, 29));
+    let (y3, m3, d3) = crate::local_time::civil_from_days(19_783);
+    assert_eq!((y3, m3, d3), (2024, 3, 1));
 
     assert!(parse_log_targets("").is_none());
     assert!(parse_log_targets("   ").is_none());

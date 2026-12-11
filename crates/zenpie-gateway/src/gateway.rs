@@ -21,6 +21,7 @@ pub(crate) mod pipeline;
 pub(crate) mod protocol;
 pub(crate) mod protocol_codec;
 pub(crate) mod provider_models;
+pub(crate) mod remote_agent;
 pub(crate) mod routing;
 mod state;
 pub(crate) mod sync;

@@ -44,22 +44,22 @@ ZenPie 是多 AI 工具能力编排与配置工作台，不内置聊天界面。
 - **宿主分派**：`zenpie serve` 调用 `mcp-hub` 的 `call-tool` 时统一传入调用方工具标识 `ctx.agent`、`tool-id`（`"web_search"` 或 `"fetch"`）与 `args`。
 - **HTTP / stdio / 按需加载一致**：`zenpie mcp` stdio 桥接直接复用 `/mcp` 的调用密钥鉴权与按工具可见性过滤；设为按需加载（`dynamic`）时，AI 工具先经 `zenpie_find_tools` 检索，再经 `zenpie_call_tool` 展开定义并执行。
 
-### 2.3 推理面四层混合 WebSearch（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）
+### 2.3 推理面三模式路由与四层混合 WebSearch（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）
 
-当推理请求携带原生联网搜索声明（Anthropic `web_search_20250305` / `web_search_20260209`、OpenAI Responses `web_search` / `web_search_preview`、OpenAI Chat `web_search_options`、Gemini `googleSearch`）时：
+当推理请求携带原生联网搜索声明（Anthropic `web_search_*`、OpenAI Responses `web_search` / `web_search_preview`、OpenAI Chat `web_search_options` / `plugins: [{"id": "web"}]`、Gemini `googleSearch`）时，按全局或单供应商 `WebSearchMode`（`auto` 默认 / `native_only` / `emulate` / `off`）在三条路径之间裁决（[`crates/zenpie-gateway/src/gateway/inference/web_search.rs`](../../crates/zenpie-gateway/src/gateway/inference/web_search.rs)）：
 
-1. **供应商能力元数据（`provider.*`）**：各供应商在模型目录中声明 `web_search` 支持的协议、`with_function_tools` 约束（如 Gemini 同时携带普通函数工具时不支持原生搜索）与上游特性差异。
-2. **模式裁决（[`crates/zenpie-core/src/config.rs`](../../crates/zenpie-core/src/config.rs)、[`crates/zenpie-gateway/src/gateway/inference.rs`](../../crates/zenpie-gateway/src/gateway/inference.rs)）**：支持全局与单供应商 `WebSearchMode`（`auto` 默认 / `native_only` / `emulate` / `off`）。原生支持则直通或跨格式互转；原生不支持（或设为 `emulate`）且 `Slot::Mcp` 已激活则走插件模拟；均不可用或设为 `off` 时平滑剥离搜索工具声明避免上游返回 `400`。
-3. **跨格式互转与历史清洗（`protocol-bridge`）**：经 `CanonicalWebSearch` 互转四套协议的原生搜索声明、结果块与引用标注；模拟模式生成的 `srvtoolu_zp_` 合成工具块在后续多轮历史回放前自动剥离。
-4. **薄宿主有界模拟循环（[`crates/zenpie-gateway/src/gateway/inference.rs`](../../crates/zenpie-gateway/src/gateway/inference.rs)）**：最多执行 `min(max_uses, 6)` 轮（附 `X-Zenpie-Searching` 防递归头），并发委派 `Slot::Mcp::call-tool("web_search", ...)` 并将结果合成为入站协议原生搜索事件与引用，同时累加 Token 用量与 `web_search_requests` 计数。
+1. **模式 1 — 模型原生直通与厂商兼容适配**：[`crates/zenpie-gateway/src/gateway/provider_models/web_search.rs`](../../crates/zenpie-gateway/src/gateway/provider_models/web_search.rs) 在模型目录补全已知供应商（DeepSeek、OpenRouter、xAI、Volcengine/Ark、GLM/Zhipu、MiniMax、Anthropic、OpenAI、Gemini）的原生支持、`with_function_tools` 约束与 `quirks`；同协议原生直通时自动重写厂商差异（DeepSeek Flash 转 `deepseek_web_search` / `deepseek_read_url`、OpenRouter 转 `plugins: [{"id": "web"}]`、xAI/Ark 剥离不支持的 `include` 或扩展字段）。
+2. **模式 2 — `mcp-hub` 内置搜索源与多源混排**：原生不支持或设为 `emulate` 时，宿主经 `Slot::Mcp::call-tool("web_search", ...)` 委派并注入 `ctx.now_unix_secs`（供插件做缓存 TTL 判定而无需新增时钟导入）与 `ctx.from_inference: true`（[`crates/zenpie-gateway/src/gateway/inference/web_search/round.rs`](../../crates/zenpie-gateway/src/gateway/inference/web_search/round.rs)）；`settings.search.sources[]`（[`crates/zenpie-desktop/src/hub/search.rs`](../../crates/zenpie-desktop/src/hub/search.rs) `SearchSourceDraft`）支持 `enabled`、多密钥 `pool` 与 `mix` 混排开关，在 `mcp-hub` 内完成多源去重混排与冷却回退。
+3. **模式 3 — 第三方 MCP 工具委派（`search.mcp_tool`）**：`can_emulate_web_search`（[`crates/zenpie-gateway/src/gateway/inference/dispatch_provider_prep.rs`](../../crates/zenpie-gateway/src/gateway/inference/dispatch_provider_prep.rs)）同时识别 `mcp-hub` 的 `search.sources` 启用源与 `search.mcp_tool`（委派外部 MCP 工具如 `exa::search`）或自定义 `Slot::Mcp` 插件；`parse_mcp_search_hits` 统一解析结构化 `results`/`items` 与嵌套 Markdown/URL 文本结果。
+4. **跨格式互转、历史清洗与有界模拟循环**：经 `protocol-bridge` 互转四协议搜索声明与引用，在后续轮次剥离合成 `srvtoolu_zp_*` / `ws_zp_*` 工具块；模拟循环最多执行 `min(max_uses, 6)` 轮（附 `X-Zenpie-Searching` 防递归头），均不可用或设为 `off` 时平滑剥离搜索声明。
 
 ---
 
 ## 3. 界面归位、多密钥轮换与安全隔离
 
-- **桌面端交互归位（对齐 [02-layout.md](02-layout.md)）**：不设独立 `WebSearch` 侧栏项；`web_search` / `fetch` 在 `MCP 服务` 页的「已添加与分配」二维矩阵中按 AI 工具勾选开关与「常驻 / 按需」模式，点击行打开右侧 `480px` 详情面板即可配置搜索源优先级与已保存的多密钥轮换。
+- **桌面端交互归位（对齐 [02-layout.md](02-layout.md)）**：不设独立 `WebSearch` 侧栏项；`web_search` / `fetch` 在 `MCP 服务` 页二维矩阵中按 AI 工具勾选开关与「常驻 / 按需」模式，点击行在右侧面板配置搜索源、`mix` 混排与多密钥轮换。
 - **多密钥冷却与凭据零泄露**：搜索源直接复用宿主多密钥调度与 `enc:v1:` 加密存储（`429`/`5xx` 退避冷却、`401`/`403` 自动摘除）；密钥明文绝不进入工具返回值、日志或事件总线。
-- **服务端强隔离与出站防护**：未分配给当前 AI 工具的搜索能力在 `tools/list` 中不可见，越权调用返回与未知工具一致的错误；新增搜索源不会自动扩大既有受限工具白名单。出站请求强制校验 `http_allow_hosts` HTTPS 白名单、拦截局域网/回环/危险重定向，并对抓取体积、超时与并发施加硬上限。
+- **服务端强隔离与出站防护**：未分配给当前 AI 工具的搜索能力在 `tools/list` 中不可见，越权调用返回与未知工具一致的错误；出站请求强制校验 `http_allow_hosts` HTTPS 白名单、拦截局域网/回环/危险重定向，并对抓取体积、超时与并发施加硬上限。
 
 ---
 

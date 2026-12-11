@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use zenpie_x::SingleFlight;
+
 use crate::package;
-use crate::single_flight::SingleFlight;
 use crate::{HostPolicy, Manifest, Version};
 
 use super::catalog::{InstallState, UpdateStatus};

@@ -189,6 +189,18 @@ const KNOWN_CURATED_SKILLS: &[KnownCuratedSkillMeta] = &[
     },
 ];
 
+/// 导出内置官方精选技能列表（供技能发现黄页首屏零空白直接渲染，及空查询回退兜底）。
+pub fn default_curated_skill_hits() -> Vec<skills::SearchHit> {
+    KNOWN_CURATED_SKILLS
+        .iter()
+        .map(|k| skills::SearchHit {
+            name: k.skill_id.to_string(),
+            repository: k.repo.to_string(),
+            skill_id: k.skill_id.to_string(),
+        })
+        .collect()
+}
+
 /// 单条富化后的技能目录条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillCatalogEntry {

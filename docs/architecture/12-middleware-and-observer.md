@@ -50,7 +50,7 @@
 ## 3. 参考插件、管理接口与界面归位
 
 - **官方参考插件（`ZenAppDev/zenpie-plugins`，零内核特权）**：
-  - `middleware-redact`（推荐 `fail_closed`）：`on-request` 将敏感值替换为稳定占位符，将加密映射放入 `ctx.middleware_meta`，`on-response` 还原真实值使本地 AI 工具正常读写文件与执行命令；已发往上游的历史文本保持首次替换一致，避免破坏智能选路连续对话保持与上游提示词缓存（决策与宿主本机识别规划见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)）。
+  - `middleware-redact`（推荐 `fail_closed`）：`on-request` 将敏感值替换为稳定占位符，将加密映射放入 `ctx.middleware_meta`，`on-response` 还原真实值使本地 AI 工具正常读写文件与执行命令；已发往上游的历史文本保持首次替换一致，避免破坏智能选路连续对话保持与上游提示词缓存（决策与宿主本机识别规划见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)）；桌面端插件详情面板提供 `test_redact` 脱敏前后对比预览卡片（[`crates/zenpie-desktop/src/ui/plugins/redact_diff.rs`](../../crates/zenpie-desktop/src/ui/plugins/redact_diff.rs)），展示原文/脱敏/还原文本、占位符映射表与未还原校验状态。
   - `observer-ledger` / `observer-budget` / `observer-otel`：异步聚合按日用量账本、预算提醒或导出脱敏遥测。
 - **管理接口与桌面端归位（对齐 [02-layout.md](02-layout.md)）**：
   - 管理接口（`:3626`）提供 `GET/PUT /api/v1/pipeline`、`POST /api/v1/observers/{id}/flush` 及 SSE `pipeline.updated` / `observer.health_changed`（实现见 [`crates/zenpie-gateway/src/gateway/pipeline.rs`](../../crates/zenpie-gateway/src/gateway/pipeline.rs)）。

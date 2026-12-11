@@ -18,7 +18,7 @@ use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use crate::HostError;
 use crate::skills_discovery::frontmatter::parse_frontmatter_lenient;
-use crate::skills_discovery::{MAX_BYTES, portable_part};
+use crate::skills_discovery::{MAX_BYTES, MAX_FILES, portable_part};
 use crate::skills_library::{LOCAL_SKILLS_SUBDIR, valid_skill_id};
 use crate::sync::SKILL_MANIFEST;
 
@@ -273,39 +273,84 @@ fn is_link_entry(path: &Path, lmeta: &fs::Metadata) -> (bool, Option<String>) {
     (is_symlink, link_target)
 }
 
+fn count_regular_files_walk(
+    dir: &Path,
+    visited: &mut BTreeSet<PathBuf>,
+    count: &mut usize,
+    bytes: &mut u64,
+) {
+    if *count >= MAX_FILES || *bytes >= MAX_BYTES as u64 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == ".git" || name_str == SKILL_MANIFEST {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if visited.insert(canon.clone()) {
+                count_regular_files_walk(&path, visited, count, bytes);
+                visited.remove(&canon);
+            }
+        } else if meta.is_file() {
+            *count = count.saturating_add(1);
+            *bytes = bytes.saturating_add(meta.len());
+        }
+        if *count >= MAX_FILES || *bytes >= MAX_BYTES as u64 {
+            return;
+        }
+    }
+}
+
 fn count_regular_files_bounded(dir: &Path) -> (usize, u64) {
     let mut count = 0usize;
     let mut bytes = 0u64;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(cur) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&cur) else {
+    let mut visited = BTreeSet::new();
+    if let Ok(canon) = fs::canonicalize(dir) {
+        visited.insert(canon);
+    }
+    count_regular_files_walk(dir, &mut visited, &mut count, &mut bytes);
+    (count, bytes)
+}
+
+fn prune_stale_adopt_staging_dirs(local_root: &Path) {
+    let Ok(rd) = fs::read_dir(local_root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with(".adopt-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(lmeta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        for entry in rd.flatten() {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if name_str == ".git" || name_str == SKILL_MANIFEST {
-                continue;
-            }
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || fs::read_link(&path).is_ok() {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(path);
-            } else if meta.is_file() {
-                count = count.saturating_add(1);
-                bytes = bytes.saturating_add(meta.len());
-                if count >= 4096 {
-                    return (count, bytes);
-                }
-            }
+        if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
+            continue;
+        }
+        let is_empty = fs::read_dir(&path)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        let is_stale = lmeta
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() >= 600);
+        if is_empty || is_stale {
+            let _ = adopt::remove_dir_all_resilient(&path);
         }
     }
-    (count, bytes)
 }
 
 fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, HostError> {
@@ -345,6 +390,9 @@ pub fn scan_external_skills(
     let mut broken: Vec<ExternalSkill> = Vec::new();
 
     for root in &roots {
+        if root.is_local_pool {
+            prune_stale_adopt_staging_dirs(&root.dir);
+        }
         let Ok(rd) = fs::read_dir(&root.dir) else {
             continue;
         };
@@ -603,6 +651,88 @@ pub fn remove_broken_external_link_under(
     fs::remove_dir(path)
         .or_else(|_| fs::remove_file(path))
         .map_err(|e| err(format!("清理失效链接 {} 失败: {e}", path.display())))
+}
+
+fn is_valid_skill_dir(dir: &Path) -> bool {
+    let skill_md_path = dir.join("SKILL.md");
+    let Ok(meta) = fs::metadata(&skill_md_path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let Ok(bytes) = read_bounded_file(&skill_md_path, MAX_BYTES) else {
+        return false;
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return false;
+    };
+    if text.trim().is_empty() {
+        return false;
+    }
+    parse_frontmatter_lenient(&text).is_ok()
+}
+
+/// 安全清理 `<data>/skills/local` 下未登记且缺少有效 `SKILL.md` 的孤立无效目录。
+///
+/// 严禁删除受管技能、包含有效 `SKILL.md` 的目录，或 `<data>/skills/local` 以外的任何路径。
+pub fn remove_invalid_local_skill_under(
+    data_dir: &Path,
+    registered_ids: &BTreeSet<String>,
+    path: &Path,
+) -> Result<(), HostError> {
+    let local_root = ExternalSkillRoot {
+        source_label: "本机目录",
+        agent_id: None,
+        dir: data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR),
+        is_local_pool: true,
+    };
+    if !is_direct_child_of_any_root(path, &[local_root]) {
+        return Err(err(format!(
+            "路径 {} 不在本机技能目录下，拒绝删除",
+            path.display()
+        )));
+    }
+    let raw_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| err("无效技能目录名"))?;
+    if raw_name.is_empty() || raw_name.starts_with('.') {
+        return Err(err(format!(
+            "路径 {} 是隐藏或内部暂存目录，拒绝删除",
+            path.display()
+        )));
+    }
+    let id = normalize_skill_slug(raw_name).unwrap_or_else(|_| raw_name.to_string());
+    if registered_ids.contains(&raw_name.to_ascii_lowercase())
+        || registered_ids.contains(&id.to_ascii_lowercase())
+        || path.join(SKILL_MANIFEST).exists()
+    {
+        return Err(err(format!(
+            "目录 {} 属于已登记或受管技能，拒绝删除",
+            path.display()
+        )));
+    }
+    let lmeta = fs::symlink_metadata(path)
+        .map_err(|e| err(format!("无法访问路径 {}: {e}", path.display())))?;
+    let (is_symlink, _) = is_link_entry(path, &lmeta);
+    if !is_symlink && !lmeta.is_dir() {
+        return Err(err(format!("路径 {} 不是目录，拒绝删除", path.display())));
+    }
+    if is_valid_skill_dir(path) {
+        return Err(err(format!(
+            "目录 {} 包含有效 SKILL.md，不是无效目录，拒绝删除",
+            path.display()
+        )));
+    }
+    if is_symlink {
+        fs::remove_dir(path)
+            .or_else(|_| fs::remove_file(path))
+            .map_err(|e| err(format!("清理无效本地技能链接 {} 失败: {e}", path.display())))
+    } else {
+        adopt::remove_dir_all_resilient(path)
+            .map_err(|e| err(format!("删除无效本地技能目录 {} 失败: {e}", path.display())))
+    }
 }
 
 /// 更新 `agent-settings.json` 中 `skills` 与 `assignments` 数组，登记刚纳管的本地技能。

@@ -8,9 +8,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest};
 
 use super::network_zone_text;
-use crate::session::Command;
+use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
 use crate::ui::components::{
-    c, dot, mask_account, mono_chip, section_heading, text, tonal_section,
+    c, dot, mask_account, mono_chip, section_heading, subtle_pill, text, tonal_section,
 };
 use crate::ui::state::LiveMatrix;
 use crate::ui::*;
@@ -35,7 +35,6 @@ impl ShellView {
                 (iid, network_zone_text(o.status.zone).to_string())
             })
             .unwrap_or_else(|| ("—".into(), "本机".into()));
-        let tx_add = live.tx.clone();
         let header_right = div()
             .flex()
             .items_center()
@@ -46,13 +45,24 @@ impl ShellView {
                 cx,
             ))
             .child(
+                Button::new("settings-peer-paste-connect")
+                    .label("粘贴配对串连接")
+                    .icon(IconName::Copy)
+                    .primary()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let clip = cx.read_from_clipboard().and_then(|item| item.text());
+                        this.open_remote_pairing_sheet(clip, cx);
+                    })),
+            )
+            .child(
                 Button::new("settings-peer-add")
                     .label("连接远程服务器")
                     .icon(IconName::Plus)
                     .outline()
                     .compact()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        open_peer_sheet(window, cx, tx_add.clone(), None);
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_remote_pairing_sheet(None, cx);
                     })),
             )
             .into_any_element();
@@ -67,18 +77,177 @@ impl ShellView {
                 Some(header_right),
             ));
 
-        if live.peers.is_empty() {
+        if live.workspace_servers.is_empty() && live.peers.is_empty() {
             card = card.child(text(
                 type_scale::SUB,
                 p.text_secondary,
                 "当前仅使用本机服务。连接部署在云服务器或局域网 Docker 上的 ZenPie 远程服务器后，可直接使用服务器上的模型与工具，也可粘贴服务器启动时输出的一键配对串快速连接。",
             ));
         } else {
+            for srv in &live.workspace_servers {
+                let matched_peer = live.peers.iter().find(|pr| pr.id == srv.id);
+                card = card.child(self.settings_workspace_server_row(
+                    srv,
+                    matched_peer,
+                    live.tx.clone(),
+                    cx,
+                ));
+            }
             for peer in &live.peers {
-                card = card.child(self.settings_peer_row(peer, live.tx.clone(), cx));
+                if !live.workspace_servers.iter().any(|s| s.id == peer.id) {
+                    card = card.child(self.settings_peer_row(peer, live.tx.clone(), cx));
+                }
             }
         }
         card.into_any_element()
+    }
+
+    #[inline(never)]
+    fn settings_workspace_server_row(
+        &self,
+        srv: &WorkspaceServerSummary,
+        matched_peer: Option<&PeerInfo>,
+        tx_edit: UnboundedSender<Command>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let hide = self.hide_accounts();
+        let st = match srv.online {
+            Some(true) => Status::Ok,
+            Some(false) => Status::Error,
+            None => Status::Idle,
+        };
+        let mut meta_parts = vec![mask_account(&srv.inference_url, hide)];
+        if let Some(peer) = matched_peer
+            && (peer.model_count > 0 || peer.mcp_tool_count > 0)
+        {
+            meta_parts.push(format!(
+                "{} 模型 · {} 工具",
+                peer.model_count, peer.mcp_tool_count
+            ));
+        }
+        if let Some(ms) = srv.latency_ms {
+            meta_parts.push(format!("{ms} ms"));
+        }
+        if let Some(ver) = &srv.version
+            && !ver.trim().is_empty()
+        {
+            meta_parts.push(format!("v{ver}"));
+        }
+        if let Some(err) = &srv.last_error
+            && !err.trim().is_empty()
+        {
+            meta_parts.push(err.clone());
+        }
+
+        let sid_switch = srv.id.clone();
+        let sid_test = srv.id.clone();
+        let sid_rm = srv.id.clone();
+        let manageable = srv.manageable;
+        let peer_edit = matched_peer.cloned();
+        let has_peer = matched_peer.is_some();
+
+        let mut actions = div().flex_none().flex().items_center().gap(px(6.));
+        if manageable {
+            actions = actions.child(
+                Button::new(SharedString::from(format!("set-switch-srv-{}", srv.id)))
+                    .label("切换并管理")
+                    .primary()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::SelectWorkspaceScope(
+                                WorkspaceTarget::Remote(sid_switch.clone()),
+                            ));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(pe) = peer_edit {
+            actions = actions.child(
+                Button::new(SharedString::from(format!("set-edit-srv-{}", srv.id)))
+                    .label("编辑")
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        open_peer_sheet(window, cx, tx_edit.clone(), Some(pe.clone()));
+                    })),
+            );
+        }
+        actions = actions
+            .child(
+                Button::new(SharedString::from(format!("set-test-srv-{}", srv.id)))
+                    .label("测试")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            if has_peer {
+                                let _ = live.tx.send(Command::ProbePeer {
+                                    id: sid_test.clone(),
+                                });
+                            } else {
+                                let _ = live.tx.send(Command::RefreshWorkspaceServers);
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("set-rm-srv-{}", srv.id)))
+                    .label("移除")
+                    .danger()
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live
+                                .tx
+                                .send(Command::RemoveRemoteServer { id: sid_rm.clone() });
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        div()
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .justify_between()
+            .items_center()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(dot(p, st))
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                format!("{}（{}）", srv.name, network_zone_text(srv.zone)),
+                            ))
+                            .child(mono_chip(p, srv.id.clone(), cx))
+                            .child(subtle_pill(p, if manageable { "可管理" } else { "仅调用" })),
+                    )
+                    .child(
+                        text(type_scale::SUB, p.text_secondary, meta_parts.join(" · "))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+            )
+            .child(actions)
+            .into_any_element()
     }
 
     #[inline(never)]

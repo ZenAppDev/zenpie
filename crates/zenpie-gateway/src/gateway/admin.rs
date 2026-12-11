@@ -167,6 +167,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/observers/{id}/flush", post(flush_observer))
         .merge(discovery::admin_routes())
         .merge(super::federation::admin_routes())
+        .merge(super::remote_agent::admin_routes())
         .merge(super::sync::admin_routes())
         .merge(super::mcp_registry::routes())
         .merge(super::mcp_servers::routes())

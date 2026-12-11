@@ -584,3 +584,93 @@ fn move_into_managed_cleans_dual_real_and_symlink_origins_and_never_deletes_mana
         .expect("apply managed skill to pi");
     assert!(pi_link.join(SKILL_MANIFEST).is_file());
 }
+
+#[test]
+fn scan_prunes_empty_adopt_staging_and_follows_nested_dir_links_with_cycle_guard() {
+    let (_tmp, home, _config, data, host) = make_sandbox();
+
+    // 1. 空 `.adopt-*` 暂存目录应在扫描时自动清理
+    let empty_staging = data.join("skills/local/.adopt-stale-123");
+    fs::create_dir_all(&empty_staging).expect("create empty adopt staging dir");
+    assert!(empty_staging.is_dir());
+
+    // 2. 技能内部包含指向外部脚本目录的符号链接/联接点 + 反向回环链接（防环守卫）
+    let shared_scripts = home.join("shared-scripts");
+    write_file(&shared_scripts.join("render.py"), b"print('ok')\n");
+    let skill_dir = home.join(".agents/skills/linked-inner");
+    create_skill(&skill_dir, "linked-inner", "Skill with inner dir link");
+    create_dir_link(&skill_dir.join("scripts"), &shared_scripts);
+    // 回环链接：scripts/loop -> skill_dir（不得死循环）
+    create_dir_link(&shared_scripts.join("loop-back"), &skill_dir);
+
+    let scanned = host.scan_external_skills().expect("scan");
+    assert!(
+        !empty_staging.exists(),
+        "empty .adopt-* staging must be pruned"
+    );
+
+    let item = scanned
+        .iter()
+        .find(|s| s.id == "linked-inner")
+        .expect("linked-inner discovered");
+    assert!(matches!(item.status, ExternalSkillStatus::Unmanaged));
+    assert_eq!(
+        item.file_count, 2,
+        "must count both SKILL.md and scripts/render.py"
+    );
+    assert!(item.total_bytes > 0);
+
+    let adopted = host
+        .adopt_external_skill(AdoptExternalSkillRequest {
+            source_path: skill_dir,
+            skill_id: None,
+            desired_id: None,
+            origins_to_migrate: vec![],
+            mode: AdoptMode::CopyOnly,
+            conflict_policy: AdoptConflictPolicy::Reject,
+            targets: Targets::Global,
+            load_mode: LoadMode::Dynamic,
+        })
+        .expect("adopt skill containing nested dir link");
+    assert_eq!(adopted.files_copied, 2);
+    assert!(data.join("skills/local/linked-inner/SKILL.md").is_file());
+    assert!(
+        data.join("skills/local/linked-inner/scripts/render.py")
+            .is_file()
+    );
+}
+
+#[test]
+fn remove_invalid_local_skill_only_deletes_unregistered_broken_dirs_under_local_pool() {
+    let (_tmp, home, _config, data, host) = make_sandbox();
+
+    // 1. 合法可删除：`<data>/skills/local/diagram-design` 缺 SKILL.md 且未登记
+    let broken_local = data.join("skills/local/diagram-design");
+    write_file(&broken_local.join("scripts/export.py"), b"pass\n");
+    assert!(broken_local.is_dir());
+
+    host.remove_invalid_local_skill(&broken_local)
+        .expect("remove invalid local dir");
+    assert!(!broken_local.exists());
+
+    // 2. 包含有效 SKILL.md 的本地目录 -> 必须拒绝
+    let valid_local = data.join("skills/local/valid-unregistered");
+    create_skill(&valid_local, "valid-unregistered", "Valid local skill");
+    assert!(host.remove_invalid_local_skill(&valid_local).is_err());
+    assert!(valid_local.join("SKILL.md").is_file());
+
+    // 3. 含 .zenpie-managed.json 的受管目录 -> 必须拒绝
+    let managed_local = data.join("skills/local/managed-broken");
+    write_file(
+        &managed_local.join(SKILL_MANIFEST),
+        br#"{"owner":"agent-pi","files":{}}"#,
+    );
+    assert!(host.remove_invalid_local_skill(&managed_local).is_err());
+    assert!(managed_local.is_dir());
+
+    // 4. `<data>/skills/local` 以外的无 SKILL.md 目录 -> 必须拒绝
+    let outside_broken = home.join(".agents/skills/broken-external");
+    write_file(&outside_broken.join("notes.txt"), b"orphan\n");
+    assert!(host.remove_invalid_local_skill(&outside_broken).is_err());
+    assert!(outside_broken.is_dir());
+}

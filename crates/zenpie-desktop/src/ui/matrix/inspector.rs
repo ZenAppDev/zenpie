@@ -713,29 +713,39 @@ impl MatrixWorkbenchView {
                                 cx.notify();
                             })),
                     )
-                    .child(
+                    .child({
+                        let is_local_workspace = props.workspace_is_local;
                         Button::new("insp-skill-del-ok")
                             .label("确认删除此技能")
                             .danger()
                             .compact()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Err(err) = delete_remote_skill_from_disk(&pid, &sid_confirm)
-                                {
-                                    this.status_hint = Some(err);
-                                    cx.notify();
-                                    return;
+                                if is_local_workspace {
+                                    if let Err(err) =
+                                        delete_remote_skill_from_disk(&pid, &sid_confirm)
+                                    {
+                                        this.status_hint = Some(err);
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.pending_delete_skill = None;
+                                    this.inspected_entry_id = None;
+                                    trigger_local_skills_refresh(
+                                        tx_plugin.clone(),
+                                        pid.clone(),
+                                        sid_confirm.clone(),
+                                        cx,
+                                    );
+                                } else {
+                                    let _ = tx_plugin.send(Command::DeleteRemoteSkill {
+                                        id: sid_confirm.clone(),
+                                    });
+                                    this.pending_delete_skill = None;
+                                    this.inspected_entry_id = None;
                                 }
-                                this.pending_delete_skill = None;
-                                this.inspected_entry_id = None;
-                                trigger_local_skills_refresh(
-                                    tx_plugin.clone(),
-                                    pid.clone(),
-                                    sid_confirm.clone(),
-                                    cx,
-                                );
                                 cx.notify();
-                            })),
-                    )
+                            }))
+                    })
             } else {
                 div().flex().justify_end().child(
                     Button::new("insp-skill-del-btn")

@@ -1,6 +1,6 @@
 use gpui_kit::component::IconName;
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{SyncConflictItem, SyncResolutionChoice, SyncStatus};
+use zenpie_api::{SyncConflictItem, SyncConflictPolicy, SyncResolutionChoice, SyncStatus};
 
 use super::sheets_sync::{open_sync_config_sheet, open_sync_snapshot_sheet};
 use super::{truncate_preview, truncating_mono_chip};
@@ -35,6 +35,8 @@ impl ShellView {
             card = card.child(self.settings_sync_delta_box(&sync, cx));
         }
         card = card.child(self.settings_sync_toggle_enable_row(&sync, cx));
+        card = card.child(self.settings_sync_toggle_auto_sync_row(&sync, cx));
+        card = card.child(self.settings_sync_conflict_policy_row(&sync, cx));
         card = card.child(self.settings_sync_toggle_agents_md_row(live, &sync, cx));
         card = card.child(self.settings_sync_toggle_prefs_row(&sync, cx));
         card = card.child(self.settings_sync_toggle_peers_row(&sync, cx));
@@ -132,8 +134,17 @@ impl ShellView {
         };
         let auto_fetch_desc = if sync.config.auto_fetch_interval_mins == 0 {
             "手动触发".to_string()
+        } else if sync.config.auto_sync {
+            format!(
+                "每 {} 分钟自动双向同步",
+                sync.config.auto_fetch_interval_mins
+            )
         } else {
-            format!("每 {} 分钟检查", sync.config.auto_fetch_interval_mins)
+            format!("每 {} 分钟只读检查", sync.config.auto_fetch_interval_mins)
+        };
+        let conflict_desc = match sync.config.conflict_policy {
+            SyncConflictPolicy::Manual => "手动裁决",
+            SyncConflictPolicy::LatestWins | _ => "较新优先",
         };
 
         div()
@@ -170,7 +181,9 @@ impl ShellView {
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        format!("{device_desc} · {proxy_desc} · {auto_fetch_desc}"),
+                        format!(
+                            "{device_desc} · {proxy_desc} · {auto_fetch_desc} · {conflict_desc}"
+                        ),
                     )),
             )
             .child(
@@ -280,6 +293,123 @@ impl ShellView {
                         }
                         cx.notify();
                     })),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn settings_sync_toggle_auto_sync_row(
+        &self,
+        sync: &SyncStatus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let cfg_for_toggle = sync.config.clone();
+        div()
+            .pt(px(10.))
+            .border_t_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .justify_between()
+            .items_center()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(text(type_scale::BODY, p.text_primary, "后台自动双向同步"))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "按周期自动拉取与推送无冲突配置；未解锁恢复口令时自动跳过密钥",
+                    )),
+            )
+            .child(
+                Switch::new("settings-sync-auto-sync")
+                    .checked(sync.config.auto_sync)
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let mut next = cfg_for_toggle.clone();
+                            next.auto_sync = *checked;
+                            let _ = live.tx.send(Command::SyncUpdateConfig(next));
+                        }
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn settings_sync_conflict_policy_row(
+        &self,
+        sync: &SyncStatus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let is_manual = matches!(sync.config.conflict_policy, SyncConflictPolicy::Manual);
+        let cfg_latest = sync.config.clone();
+        let cfg_manual = sync.config.clone();
+        div()
+            .pt(px(10.))
+            .border_t_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .justify_between()
+            .items_center()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(text(type_scale::BODY, p.text_primary, "冲突处理策略"))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "同一文件两边同时改写时自动保留较新版本，或暂停等待手工裁决",
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Button::new("settings-sync-policy-latest")
+                            .label("较新优先")
+                            .compact()
+                            .when(!is_manual, |b| b.primary())
+                            .when(is_manual, |b| b.outline())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let mut next = cfg_latest.clone();
+                                    next.conflict_policy = SyncConflictPolicy::LatestWins;
+                                    let _ = live.tx.send(Command::SyncUpdateConfig(next));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-sync-policy-manual")
+                            .label("手动裁决")
+                            .compact()
+                            .when(is_manual, |b| b.primary())
+                            .when(!is_manual, |b| b.outline())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let mut next = cfg_manual.clone();
+                                    next.conflict_policy = SyncConflictPolicy::Manual;
+                                    let _ = live.tx.send(Command::SyncUpdateConfig(next));
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -420,6 +550,11 @@ impl ShellView {
     ) -> AnyElement {
         let p = self.palette();
         let cfg_for_peers = sync.config.clone();
+        let peers_desc = if sync.config.sync_secrets {
+            "同步远程服务器地址、备注，并通过端到端加密一并同步管理密钥与调用密钥"
+        } else {
+            "当前仅同步服务器地址与备注；开启下方「端到端加密同步密钥」后将一并加密同步服务器密钥"
+        };
         div()
             .pt(px(10.))
             .border_t_1()
@@ -438,13 +573,9 @@ impl ShellView {
                     .child(text(
                         type_scale::BODY,
                         p.text_primary,
-                        "同步远程服务器地址列表（不含密钥）",
+                        "同步远程服务器列表与连接密钥",
                     ))
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "仅同步服务器地址与备注，每台电脑各自独立保存密钥",
-                    )),
+                    .child(text(type_scale::SUB, p.text_secondary, peers_desc)),
             )
             .child(
                 Switch::new("settings-sync-peers-template")

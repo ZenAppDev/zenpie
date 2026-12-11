@@ -287,6 +287,7 @@ fn render_matrix_cell_badge(p: &Palette, cell: MatrixCell) -> Div {
         MatrixCell::Unsupported => (p.text_tertiary, c(p.surface_container_high).opacity(0.55)),
     };
     div()
+        .min_w(px(88.))
         .px(px(8.))
         .py(px(3.))
         .rounded(px(size::COMPACT_CONTROL_RADIUS))
@@ -345,16 +346,23 @@ pub(super) fn render_inline_4x4_matrix(
         .child(div().w(px(136.)).flex_none().child(
             text(type_scale::SUB, p.text_secondary, "请求 \\ 供应商").font_weight(weight(600)),
         ));
-    for target in &matrix.protocols {
+    for (c_idx, target) in matrix.protocols.iter().enumerate() {
         let spec = protocol_spec(target);
         header_row = header_row.child(
-            div().flex_1().min_w_0().flex().justify_center().child(
-                text(type_scale::SUB, p.text_primary, spec.short_label)
-                    .font_weight(weight(600))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis(),
-            ),
+            div()
+                .debug_selector(move || format!("protocol-matrix-hdr-{c_idx}"))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    text(type_scale::SUB, p.text_primary, spec.short_label)
+                        .font_weight(weight(600))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
+                ),
         );
     }
 
@@ -379,12 +387,16 @@ pub(super) fn render_inline_4x4_matrix(
                         .text_ellipsis(),
                 ),
             );
-        for to in &matrix.protocols {
+        for (c_idx, to) in matrix.protocols.iter().enumerate() {
             let cell = matrix.cell(from, to);
             row = row.child(
                 div()
+                    .debug_selector(move || format!("protocol-matrix-cell-{r_idx}-{c_idx}"))
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(render_matrix_cell_badge(p, cell)),
             );
         }

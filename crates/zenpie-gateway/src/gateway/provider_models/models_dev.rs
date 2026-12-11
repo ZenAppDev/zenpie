@@ -8,14 +8,15 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zenpie_api::ProviderModelItem;
-use zenpie_x::now_unix_secs;
+use zenpie_x::{SingleFlight, now_unix_secs};
+
+pub(super) use super::web_search::enrich_item_web_search;
 
 use super::reasoning::{
     OfflineReasoningProfile, bare_model_id, capabilities_disables_reasoning,
     capabilities_has_reasoning, efforts_vec, is_openai_o_series, is_pure_passthrough_protocols,
     normalize_effort_list, offline_reasoning_profile, reconcile_model_protocols,
 };
-use super::store::SingleFlight;
 
 /// TTL for the host-side `models.dev` catalog cache (6 hours).
 const MODELS_DEV_TTL_SECS: u64 = 6 * 60 * 60;
@@ -612,7 +613,7 @@ impl ModelsDevCache {
         }
         let _ = self
             .flights
-            .run("models_dev", async {
+            .run_str("models_dev", async {
                 let resp = client
                     .get(MODELS_DEV_URL)
                     .timeout(MODELS_DEV_FETCH_TIMEOUT)

@@ -1,6 +1,6 @@
 //! 本机插件更新检查、索引/单仓库暂存预览、应用与自动回滚、卸载及版本锁定。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -96,7 +96,9 @@ impl LocalHost {
         let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let now = zenpie_x::now_unix_secs();
         let mut indexes = BTreeMap::new();
+        let mut enabled_sources = BTreeSet::new();
         for src in sources.sources.into_iter().filter(|s| s.enabled) {
+            enabled_sources.insert(src.id.clone());
             if let Some(cached) =
                 discovery::read_cached_index(&src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
             {
@@ -115,10 +117,11 @@ impl LocalHost {
             .collect();
         for m in manifests {
             let state = InstallState::load(&self.data_dir, &m.id);
-            out.push(discovery::check_update(
+            out.push(discovery::check_update_with_enabled_sources(
                 &m,
                 state.as_ref(),
                 &indexes,
+                &enabled_sources,
                 host_version(),
                 &self.host_policy,
             ));
@@ -207,7 +210,9 @@ impl LocalHost {
         let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let http = self.http_client();
         let mut indexes = BTreeMap::new();
+        let mut enabled_sources = BTreeSet::new();
         for src in sources.sources.into_iter().filter(|s| s.enabled) {
+            enabled_sources.insert(src.id.clone());
             if let Ok(fetched) = discovery::fetch_index(&http, &src, cache_dir).await {
                 indexes.insert(src.id.clone(), fetched.index);
             }
@@ -224,10 +229,11 @@ impl LocalHost {
             .collect();
         for m in manifests {
             let state = InstallState::load(&self.data_dir, &m.id);
-            out.push(discovery::check_update(
+            out.push(discovery::check_update_with_enabled_sources(
                 &m,
                 state.as_ref(),
                 &indexes,
+                &enabled_sources,
                 host_version(),
                 &self.host_policy,
             ));

@@ -187,8 +187,23 @@ pub mod paths {
     pub const SYNC_PUSH: &str = "/api/v1/sync/push";
     /// 逐项解决三方并发冲突（13 规范 §8.2）。
     pub const SYNC_RESOLVE: &str = "/api/v1/sync/resolve";
+    /// 远程管理面受管全局指令规则读写（`<config>/AGENTS.md`）。
+    pub const AGENT_RULES: &str = "/api/v1/agent-rules";
+    /// 远程管理面 Agent 同步策略表读写（`<config>/agent-sync-policies.json`）。
+    pub const AGENT_POLICIES: &str = "/api/v1/agent-policies";
+    /// 远程管理面受管技能列表。
+    pub const SKILLS: &str = "/api/v1/skills";
+    /// 远程管理面技能分配矩阵更新。
+    pub const SKILLS_ASSIGNMENTS: &str = "/api/v1/skills/assignments";
+    /// 远程管理面技能包安装落盘。
+    pub const SKILLS_INSTALL: &str = "/api/v1/skills/install";
     /// 独占路由插件的实时决策指标、熔断状态与会话亲和统计（只读）。
     pub const ROUTER_STATUS: &str = "/api/v1/router/status";
+
+    /// `/api/v1/skills/{id}`。
+    pub fn skill(id: &str) -> String {
+        format!("/api/v1/skills/{id}")
+    }
 
     /// `/api/v1/observers/{id}/flush`（12 规范 §5.2）。
     pub fn observer_flush(id: &str) -> String {

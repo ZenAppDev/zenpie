@@ -189,13 +189,10 @@ fn visual_matrix_top_switch_toggles_assigned_and_yellow_pages_on_mcp_and_skills(
 
             click_selector_x_ratio(cx, "matrix-top-switch-skills", 0.78);
             assert!(cx.debug_bounds("skills-yellow-pages-root").is_some());
-            for tp in ["all", "rust", "frontend", "review", "testing", "writing"] {
-                let sel = Box::leak(format!("skills-topic-{tp}").into_boxed_str());
-                assert!(
-                    cx.debug_bounds(sel).is_some(),
-                    "missing Skills topic chip `{sel}`"
-                );
-            }
+            assert!(
+                cx.debug_bounds("skills-directory-grid").is_some(),
+                "Skills Yellow Pages must immediately render default curated skill cards without blank screen"
+            );
             let skill_cmds = drain_commands(&mut rx);
             assert!(
                 skill_cmds.iter().any(|c| matches!(

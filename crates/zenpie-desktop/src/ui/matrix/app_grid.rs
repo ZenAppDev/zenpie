@@ -31,6 +31,10 @@ use crate::ui::motion::state_layer_hover;
 
 pub(super) const AGENT_COL_W: f32 = 82.0;
 pub(super) const RIGHT_ACTIONS_W: f32 = 178.0;
+pub(super) const GRID_PAGE_PX: f32 = 24.0;
+pub(super) const GRID_ROW_CARD_PX: f32 = 14.0;
+pub(super) const GRID_ROW_CARD_BORDER_PX: f32 = 1.0;
+pub(super) const GRID_HEADER_PX: f32 = GRID_PAGE_PX + GRID_ROW_CARD_PX + GRID_ROW_CARD_BORDER_PX;
 pub(super) const WEBSEARCH_GROUP_ROW_ID: &str = "__websearch_group__";
 
 #[derive(Clone)]
@@ -516,15 +520,20 @@ impl MatrixWorkbenchView {
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .when_some(self.status_hint.clone(), |d, hint| {
-                        d.child(text(type_scale::SUB, p.warn, hint))
-                    })
-                    .when_some(skills_bulk_bar, |d, bar| d.child(bar)),
+            .when(
+                self.status_hint.is_some() || skills_bulk_bar.is_some(),
+                |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .when_some(self.status_hint.clone(), |d, hint| {
+                                d.child(text(type_scale::SUB, p.warn, hint))
+                            })
+                            .when_some(skills_bulk_bar, |d, bar| d.child(bar)),
+                    )
+                },
             );
 
         let show_external_skills = cap == Capability::Skills
@@ -741,9 +750,10 @@ impl MatrixWorkbenchView {
         }
 
         let grid_header = div()
+            .debug_selector(|| "matrix-grid-header".to_string())
             .w_full()
             .flex_shrink_0()
-            .px(px(24.))
+            .px(px(GRID_HEADER_PX))
             .py(px(8.))
             .border_b_1()
             .border_color(c(p.hairline))
@@ -751,15 +761,21 @@ impl MatrixWorkbenchView {
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(div().flex_1().min_w(px(220.)).child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                if cap == Capability::Skills {
-                    "技能名称与来源路径"
-                } else {
-                    "服务名称与接口地址"
-                },
-            )))
+            .child(
+                div()
+                    .debug_selector(|| "matrix-hdr-left".to_string())
+                    .flex_1()
+                    .min_w(px(220.))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        if cap == Capability::Skills {
+                            "技能名称与来源路径"
+                        } else {
+                            "服务名称与接口地址"
+                        },
+                    )),
+            )
             .child(if props.agent_columns.is_empty() {
                 div()
                     .px(px(12.))
@@ -774,6 +790,7 @@ impl MatrixWorkbenchView {
             })
             .child(
                 div()
+                    .debug_selector(|| "matrix-hdr-actions".to_string())
                     .w(px(RIGHT_ACTIONS_W))
                     .flex_none()
                     .flex()
@@ -873,7 +890,7 @@ impl MatrixWorkbenchView {
         });
 
         let mut rows_list = scroll_column("matrix-2d-scroll")
-            .px(px(24.))
+            .px(px(GRID_PAGE_PX))
             .pt(px(10.))
             .gap(px(6.));
 
