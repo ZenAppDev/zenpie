@@ -6,7 +6,7 @@ use zenpie_api::NetworkZone;
 
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{OverflowTooltipText, SectionLabel};
+use crate::ui::components::OverflowTooltipText;
 use crate::ui::state::SystemSection;
 
 #[inline]
@@ -109,9 +109,4 @@ pub(super) fn kv_row(
                     .tabular_nums(mono),
             ),
         )
-}
-
-/// 设置行之间的分区标签。
-pub(super) fn group_label(text: impl Into<SharedString>, _cx: &App) -> impl IntoElement {
-    SectionLabel::new(text)
 }

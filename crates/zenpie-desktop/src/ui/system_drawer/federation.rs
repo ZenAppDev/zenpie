@@ -11,10 +11,11 @@ use gpui_kit::{
 use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest};
 
 use super::SystemDrawerView;
-use super::helpers::{group_label, network_zone_from_id, network_zone_id, rem_px};
+use super::helpers::{network_zone_from_id, network_zone_id, rem_px};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::ui::components::{
-    OverflowTooltipText, SegmentItem, SegmentedUnderline, SettingRow, StatusTone, ZpButton, ZpInput,
+    OverflowTooltipText, SectionLabel, SegmentItem, SegmentedUnderline, SettingRow, StatusTone,
+    ZpButton, ZpInput,
 };
 use crate::ui::state::DangerAction;
 
@@ -440,7 +441,7 @@ impl SystemDrawerView {
 
         let mut peers_group = v_flex()
             .w_full()
-            .child(group_label(format!("远程节点 {}", peers.len()), cx))
+            .child(SectionLabel::new(format!("远程节点 {}", peers.len())))
             .when_some(intake_bar, |this, el| this.child(el));
         if manual_open && let Some(form) = peer_form(None, cx) {
             peers_group = peers_group.child(form);

@@ -12,11 +12,11 @@ use gpui_kit::{
 use zenpie_api::{SyncConfigDto, SyncResolutionChoice};
 
 use super::SystemDrawerView;
-use super::helpers::{field_label, group_label, kv_row, section_heading};
+use super::helpers::{field_label, kv_row, section_heading};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    OverflowTooltipText, SettingRow, StatusTone, ZpButton, ZpCheckbox, ZpInput,
+    OverflowTooltipText, SectionLabel, SettingRow, StatusTone, ZpButton, ZpCheckbox, ZpInput,
     smart_truncate_path, truncate_sha_safe,
 };
 
@@ -225,7 +225,7 @@ impl SystemDrawerView {
                     .into_any_element(),
             );
         }
-        rows.push(group_label("同步内容", cx).into_any_element());
+        rows.push(SectionLabel::new("同步内容").into_any_element());
         rows.push(prefs_row);
         rows.push(agents_row);
         rows.push(secrets_row);

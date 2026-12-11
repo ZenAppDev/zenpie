@@ -12,10 +12,10 @@ use gpui_kit::{
 use zenpie_x::ota::UpdateState;
 
 use super::SystemDrawerView;
-use super::helpers::{group_label, rem_px};
+use super::helpers::rem_px;
 use crate::prefs::{UI_SCALE_DEFAULT_PERCENT, UI_SCALE_MAX_PERCENT, UI_SCALE_MIN_PERCENT};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
-use crate::ui::components::{SettingRow, StatusTone, ZpButton, format_storage_bytes};
+use crate::ui::components::{SectionLabel, SettingRow, StatusTone, ZpButton, format_storage_bytes};
 use crate::updater::UpdatePreferences;
 
 impl SystemDrawerView {
@@ -221,7 +221,7 @@ impl SystemDrawerView {
                 .id("system-updates-storage")
                 .test_support()
                 .w_full()
-                .child(group_label("存储", cx))
+                .child(SectionLabel::new("存储"))
                 .child(
                     SettingRow::new("system-storage-home", "数据目录")
                         .status(stats.home_dir, StatusTone::Neutral),
@@ -308,7 +308,7 @@ impl SystemDrawerView {
 
         let startup_group = v_flex()
             .w_full()
-            .child(group_label("启动与维护", cx))
+            .child(SectionLabel::new("启动与维护"))
             .child(
                 SettingRow::new("system-autostart-row", "开机自启").control(
                     Switch::new("system-autostart-toggle")
@@ -348,7 +348,7 @@ impl SystemDrawerView {
                     .id("system-windows-install")
                     .test_support()
                     .w_full()
-                    .child(group_label("Windows 安装", cx))
+                    .child(SectionLabel::new("Windows 安装"))
                     .child(
                         SettingRow::new("system-windows-bin-dir", "安装目录")
                             .status(info.bin_dir.display().to_string(), StatusTone::Neutral),
