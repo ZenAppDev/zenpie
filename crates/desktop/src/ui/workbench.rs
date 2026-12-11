@@ -2762,7 +2762,9 @@ impl WorkbenchView {
                     .when_some(header.config_path.clone(), |this, config_path| {
                         let copy_path = config_path.clone();
                         let display_path = smart_truncate_path(&config_path, 44);
-                        if is_narrow {
+                        let compact_config_path =
+                            is_narrow || window.viewport_size().width < px(1100.0);
+                        if compact_config_path {
                             let tip_text = format!("复制配置路径：{}", display_path);
                             this.child(
                                 div()
@@ -7948,10 +7950,65 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. 960x640 无抽屉时详情区宽 704px >= 560px：保持 2 列工具网格与内联配置路径
-            assert!(window.try_find("wb-agent-config-path-copy-slot").is_none());
-            assert!(window.try_find("wb-agent-config-path").is_some());
+            // 1. 960x640 无抽屉时：视口 < 1100px，配置路径收敛为复制图标按钮避免被压成 ".."，
+            // 同时详情区有效宽 >= 560px，工具网格保持 2 列
+            assert!(
+                window.try_find("wb-agent-config-path-copy-slot").is_some(),
+                "960x640 无抽屉时配置路径必须收敛为复制图标按钮，不得被右侧控件压成 .."
+            );
+            let selected_plugin_id = store
+                .read(cx)
+                .model()
+                .selected_agent()
+                .map(|a| a.plugin_id.clone())
+                .expect("selected agent plugin_id");
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "wb-agent-config-path-text:{selected_plugin_id}"
+                    )))
+                    .is_none(),
+                "960x640 无抽屉时不得渲染内联路径文本"
+            );
             assert!(window.try_find("wb-tools-add-capability-slot").is_some());
+            {
+                let agent_id = store
+                    .read(cx)
+                    .model()
+                    .selected_agent_id
+                    .clone()
+                    .expect("selected agent");
+                let first_two: Vec<(Capability, String)> = store
+                    .read(cx)
+                    .model()
+                    .matrix_rows()
+                    .iter()
+                    .take(2)
+                    .map(|r| (r.capability, r.assignment.id.clone()))
+                    .collect();
+                assert_eq!(first_two.len(), 2);
+                let b0 = window
+                    .find(SharedString::from(format!(
+                        "wb-tool-cell:{agent_id}:{}:{}",
+                        first_two[0].0.slot(),
+                        first_two[0].1
+                    )))
+                    .bounds();
+                let b1 = window
+                    .find(SharedString::from(format!(
+                        "wb-tool-cell:{agent_id}:{}:{}",
+                        first_two[1].0.slot(),
+                        first_two[1].1
+                    )))
+                    .bounds();
+                assert!(
+                    (f32::from(b0.origin.y) - f32::from(b1.origin.y)).abs() < 1.5
+                        && b1.origin.x > b0.origin.x,
+                    "960x640 无抽屉时工具网格仍应保持 2 列，实测 {:?} vs {:?}",
+                    b0.origin,
+                    b1.origin
+                );
+            }
 
             // 打开请求记录抽屉后，有效详情宽 960 - 256 - 422.4 = 281.6px < 560px：
             // 详情头配置路径收敛为复制图标按钮，工具网格降为 1 列
