@@ -24,7 +24,7 @@ use crate::plugins::{
     ApprovalDialogModel, InstalledPluginRow, PermissionDiffLine, PluginDrawerRequest, PluginHost,
 };
 use crate::session::{Command, IssuedKeyBanner, OtaSnapshot};
-use crate::ui::components::StatusTone;
+use crate::ui::components::{StatusTone, format_storage_bytes};
 use crate::ui::state::{DesktopModel, DesktopStore, StoreEvent};
 use crate::updater::UpdatePreferences;
 
@@ -172,8 +172,10 @@ impl DesktopModel {
         lines.push(format!("代理模式：{}", self.network_config.mode));
         if let Some(storage) = &self.storage {
             lines.push(format!(
-                "存储占用：数据 {}B / 缓存 {}B / 日志 {}B",
-                storage.source_bytes, storage.cache_bytes, storage.logs_bytes
+                "存储占用：数据 {} / 缓存 {} / 日志 {}",
+                format_storage_bytes(storage.source_bytes),
+                format_storage_bytes(storage.cache_bytes),
+                format_storage_bytes(storage.logs_bytes)
             ));
         }
         let (filtered, total) = self.filtered_log_lines();
@@ -207,7 +209,7 @@ impl DesktopModel {
                 surfaces: vec![PipelineSurface::Inference, PipelineSurface::Mcp],
                 on_error: MiddlewareErrorPolicy::FailOpen,
                 timeout_ms: 2_000,
-                requests_processed: if p.active { 148 } else { 0 },
+                requests_processed: 0,
                 short_circuited: 0,
                 error_count: 0,
                 last_error: None,
@@ -1784,16 +1786,6 @@ impl DesktopStore {
     }
 }
 
-fn format_storage_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes}B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1}KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::AppContext as _;
@@ -2322,5 +2314,19 @@ mod tests {
                 Some(UpdateState::Ready(_))
             ));
         });
+    }
+
+    #[test]
+    fn effective_pipeline_status_does_not_fabricate_request_counts() {
+        let model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        let pipe = model.effective_pipeline_status();
+        assert!(!pipe.middlewares.is_empty());
+        for mw in &pipe.middlewares {
+            assert_eq!(
+                mw.requests_processed, 0,
+                "未收到真实网关计数前不得伪造 requests_processed（插件 {}）",
+                mw.plugin_id
+            );
+        }
     }
 }
