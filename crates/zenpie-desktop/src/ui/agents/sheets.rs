@@ -202,13 +202,13 @@ pub(super) fn render_agent_model_sheet(
             &state.entries,
             choice,
         );
-        if next_mp != state.model_policy {
-            let _ = tx.send(Command::SaveModelPolicy(next_mp));
-        }
         let _ = tx.send(Command::SaveAgentSyncPolicy {
             plugin_id: state.plugin_id.clone(),
             policy: next_policy,
         });
+        if next_mp != state.model_policy {
+            let _ = tx.send(Command::SaveModelPolicy(next_mp));
+        }
     }
 
     if close_sheet {

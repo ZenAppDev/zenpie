@@ -24,7 +24,7 @@ use zenpie_api::{
     McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
     NetworkTestResultDto, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus,
     ProviderAuthorizeRequest, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
+    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolsResponse,
     RefreshProviderModelsRequest, RequestTrace, RouterConfigDto, Status, UpdateMcpServerRequest,
     UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
 };
@@ -594,6 +594,11 @@ impl AdminClient {
     /// 列出已接入的远程 MCP 服务及其脱敏鉴权头配置。
     pub async fn mcp_servers(&self) -> Result<Vec<McpServerInfo>, ClientError> {
         self.get(paths::MCP_SERVERS).await
+    }
+
+    /// 列出全部活跃 `Slot::Tools` 插件动态反射出的 MCP 工具元数据（`GET /api/v1/mcp/tools`）。
+    pub async fn mcp_tools(&self) -> Result<ReflectedToolsResponse, ClientError> {
+        self.get(paths::MCP_TOOLS).await
     }
 
     /// 手动添加远程 MCP 服务（凭据经宿主加密写入 KeyPool，主机自动加入授权白名单）。

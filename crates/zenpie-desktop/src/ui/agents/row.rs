@@ -718,11 +718,11 @@ impl ShellView {
             {
                 row.policy = next_agent_pol.clone();
             }
-            let _ = live.tx.send(Command::SaveModelPolicy(next_mp));
             let _ = live.tx.send(Command::SaveAgentSyncPolicy {
                 plugin_id: plugin_id.to_string(),
                 policy: next_agent_pol,
             });
+            let _ = live.tx.send(Command::SaveModelPolicy(next_mp));
         }
     }
 }

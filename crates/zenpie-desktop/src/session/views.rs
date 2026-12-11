@@ -658,6 +658,9 @@ pub(super) async fn push_runtime_views(
     if let Ok(servers) = admin.mcp_servers().await {
         let _ = tx.send(Update::McpServers(servers));
     }
+    if let Ok(reflected) = admin.mcp_tools().await {
+        let _ = tx.send(Update::ReflectedTools(reflected.tools));
+    }
     if let Some(active_mcp) = active_mcp_plugin_id(&plugins) {
         if let Ok(mcp_settings) = admin.settings(&active_mcp, "default").await {
             let _ = tx.send(Update::McpSettings(mcp_settings));

@@ -1,26 +1,13 @@
-//! 技能来源/路径缓存、内置联网搜索状态摘要与 AI 工具友好命名纯函数辅助。
+//! 技能来源/路径缓存与 AI 工具友好命名纯函数辅助。
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
-use zenpie_decl::{Assignment, LoadMode};
-
-use crate::hub::{
-    SearchSourceDraft, apply_search_sources_to_settings, search_sources_from_settings,
-};
-use crate::matrix::{Capability, MatrixRow};
-use crate::session::Command;
-use crate::ui::state::LiveMatrix;
+use zenpie_decl::LoadMode;
 
 const DEFAULT_SKILLS_HUB_ID: &str = "skills-hub";
-pub(super) const WEBSEARCH_PRIMARY_ID: &str = "web_search";
-pub(super) const WEBSEARCH_FETCH_ID: &str = "fetch";
-
-pub(super) fn is_builtin_search_id(id: &str) -> bool {
-    matches!(id, WEBSEARCH_PRIMARY_ID | WEBSEARCH_FETCH_ID)
-}
 
 pub(super) fn friendly_tool_label(raw: &str) -> String {
     let key = raw.trim().strip_prefix("agent-").unwrap_or(raw.trim());
@@ -296,31 +283,6 @@ pub(super) fn invalidate_skill_meta_cache() {
     cache.entries.clear();
 }
 
-pub(super) fn effective_search_sources_from_json(
-    mcp_settings: &serde_json::Value,
-) -> Vec<SearchSourceDraft> {
-    search_sources_from_settings(mcp_settings)
-}
-
-pub(super) fn send_save_search_sources(
-    live: &mut LiveMatrix,
-    plugin_id: &str,
-    sources: Vec<SearchSourceDraft>,
-) {
-    live.mcp_settings = apply_search_sources_to_settings(&live.mcp_settings, &sources);
-    let _ = live.tx.send(Command::SaveMcpSearchSources {
-        plugin_id: plugin_id.to_string(),
-        sources,
-    });
-}
-
-pub(super) fn load_mode_label(mode: LoadMode) -> &'static str {
-    match mode {
-        LoadMode::Dynamic => "按需加载",
-        _ => "常驻加载",
-    }
-}
-
 pub(super) fn load_mode_short_label(mode: LoadMode) -> &'static str {
     match mode {
         LoadMode::Dynamic => "按需",
@@ -328,128 +290,9 @@ pub(super) fn load_mode_short_label(mode: LoadMode) -> &'static str {
     }
 }
 
-pub(super) fn websearch_group_summary(
-    search: Option<&Assignment>,
-    fetch: Option<&Assignment>,
-    sources: &[SearchSourceDraft],
-) -> String {
-    let search_on = search.is_some_and(|a| a.enabled);
-    let fetch_on = fetch.is_some_and(|a| a.enabled);
-    if !search_on && !fetch_on {
-        return "已停用".into();
-    }
-    let tools = match (search_on, fetch_on) {
-        (true, true) => "搜索与抓取",
-        (true, false) => "仅联网搜索",
-        (false, true) => "仅网页抓取",
-        (false, false) => unreachable!(),
-    };
-    let active_sources: Vec<&SearchSourceDraft> = sources.iter().filter(|s| s.enabled).collect();
-    let source_part = match active_sources.as_slice() {
-        [] => "待配置引擎".to_string(),
-        [only] => only.id.clone(),
-        many => format!("{} 等 {} 个引擎", many[0].id, many.len()),
-    };
-    let mode_part = match (search, fetch) {
-        (Some(s), Some(f)) if s.load_mode != f.load_mode => "混合加载",
-        (Some(a), _) | (_, Some(a)) => load_mode_label(a.load_mode),
-        (None, None) => "常驻加载",
-    };
-    format!("{tools} · {source_part} · {mode_part}")
-}
-
-pub(super) fn visible_matrix_entry_count(
-    capability: Option<Capability>,
-    rows: &[&MatrixRow],
-) -> usize {
-    if capability != Some(Capability::Mcp) {
-        return rows.len();
-    }
-    let search_count = rows
-        .iter()
-        .filter(|r| is_builtin_search_id(&r.assignment.id))
-        .count();
-    if search_count > 1 {
-        rows.len() - (search_count - 1)
-    } else {
-        rows.len()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use zenpie_decl::Targets;
-
     use super::*;
-
-    fn sample_assignment(id: &str, enabled: bool, load_mode: LoadMode) -> Assignment {
-        Assignment {
-            id: id.into(),
-            label: id.into(),
-            enabled,
-            targets: Targets::Global,
-            load_mode,
-        }
-    }
-
-    #[test]
-    fn websearch_summary_reports_tools_engines_and_load_mode() {
-        let ws = sample_assignment("web_search", true, LoadMode::Static);
-        let ft = sample_assignment("fetch", true, LoadMode::Static);
-        let sources = vec![
-            SearchSourceDraft {
-                id: "anysearch".into(),
-                kind: "anysearch".into(),
-                base_url: "https://anysearch.example".into(),
-                pool: None,
-                enabled: true,
-                mix: None,
-            },
-            SearchSourceDraft {
-                id: "tavily".into(),
-                kind: "tavily".into(),
-                base_url: "https://api.tavily.com".into(),
-                pool: Some("tavily".into()),
-                enabled: true,
-                mix: None,
-            },
-        ];
-        assert_eq!(
-            websearch_group_summary(Some(&ws), Some(&ft), &sources),
-            "搜索与抓取 · anysearch 等 2 个引擎 · 常驻加载"
-        );
-        let ws_off = sample_assignment("web_search", false, LoadMode::Static);
-        let ft_off = sample_assignment("fetch", false, LoadMode::Static);
-        assert_eq!(
-            websearch_group_summary(Some(&ws_off), Some(&ft_off), &sources),
-            "已停用"
-        );
-    }
-
-    #[test]
-    fn visible_entry_count_collapses_websearch_and_fetch_into_one_group() {
-        let r1 = MatrixRow {
-            capability: Capability::Mcp,
-            plugin_id: "mcp-hub".into(),
-            assignment: sample_assignment("web_search", true, LoadMode::Static),
-        };
-        let r2 = MatrixRow {
-            capability: Capability::Mcp,
-            plugin_id: "mcp-hub".into(),
-            assignment: sample_assignment("fetch", true, LoadMode::Static),
-        };
-        let r3 = MatrixRow {
-            capability: Capability::Mcp,
-            plugin_id: "mcp-hub".into(),
-            assignment: sample_assignment("context7", true, LoadMode::Dynamic),
-        };
-        let refs = vec![&r1, &r2, &r3];
-        assert_eq!(visible_matrix_entry_count(Some(Capability::Mcp), &refs), 2);
-        assert_eq!(
-            visible_matrix_entry_count(Some(Capability::Skills), &refs),
-            3
-        );
-    }
 
     #[test]
     fn parse_skills_metadata_merges_settings_and_lockfile() {

@@ -320,6 +320,86 @@ impl Default for ProviderModelItem {
     }
 }
 
+impl ProviderModelItem {
+    /// 归一化后的输出模态列表（如 `["text"]`、`["image"]`、`["video"]`），来源包括：
+    /// `capabilities.output_modalities`、`capabilities.output` 与显式媒体 `supported_apis`/`protocols`。
+    pub fn output_modalities(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push = |raw: &str| {
+            let norm = raw.trim().to_ascii_lowercase();
+            if !norm.is_empty() && !out.contains(&norm) {
+                out.push(norm);
+            }
+        };
+        if let Some(caps) = &self.capabilities {
+            if let Some(arr) = caps.get("output_modalities").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push(s);
+                    }
+                }
+            }
+            match caps.get("output") {
+                Some(Value::Array(arr)) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            push(s);
+                        }
+                    }
+                }
+                Some(Value::Object(map)) => {
+                    for (k, v) in map {
+                        if v.as_bool() == Some(true) {
+                            push(k);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for api in self.supported_apis.iter().chain(self.protocols.iter()) {
+            match api.trim().to_ascii_lowercase().as_str() {
+                "images" | "image" | "images/generations" | "/v1/images/generations" => {
+                    push("image");
+                }
+                "videos" | "video" | "/v1/videos" => {
+                    push("video");
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// 模型是否声明支持指定输出模态（大小写不敏感，如 `"image"` / `"video"`）。
+    pub fn supports_output_modality(&self, modality: &str) -> bool {
+        let want = modality.trim().to_ascii_lowercase();
+        !want.is_empty() && self.output_modalities().iter().any(|m| m == &want)
+    }
+
+    /// 是否为非对话纯媒体模型（仅声明 `image`/`video` 输出且不含 `text`，或协议/接口全为 `images`/`videos`）。
+    ///
+    /// 这类模型应排除在自动对话路由生成之外，仅通过 `Slot::Tools`（如 `tools-media-gen`）反射的 MCP 工具调用。
+    pub fn is_media_only_model(&self) -> bool {
+        let mods = self.output_modalities();
+        let has_media = mods.iter().any(|m| m == "image" || m == "video");
+        let has_text = mods.iter().any(|m| m == "text");
+        if has_media && !has_text {
+            return true;
+        }
+        let is_media_tag = |s: &str| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "images" | "image" | "videos" | "video"
+            )
+        };
+        if !self.protocols.is_empty() && self.protocols.iter().all(|p| is_media_tag(p)) {
+            return true;
+        }
+        !self.supported_apis.is_empty() && self.supported_apis.iter().all(|a| is_media_tag(a))
+    }
+}
+
 /// 单个 `(plugin_id, provider_id)` 的模型目录缓存条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModelsEntry {

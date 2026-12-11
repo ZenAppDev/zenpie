@@ -29,6 +29,7 @@ impl LiveMatrix {
             provider_models_refreshing: false,
             models_tab: 0,
             mcp_servers: vec![],
+            reflected_tools: vec![],
             mcp_settings: serde_json::Value::Null,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,

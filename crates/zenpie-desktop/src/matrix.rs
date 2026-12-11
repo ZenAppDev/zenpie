@@ -3,7 +3,7 @@
 //! 每个条目包含三个控制维度：是否启用（`enabled`）× 分配给哪些 AI 工具（`targets`）× 常驻或按需加载（`load_mode`），
 //! 统一保存在核心组件模块设置里的 `assignments`（`zenpie_decl::Assignment`）。
 //!
-//! - MCP（含反射为 MCP 工具的 `web_search` / `fetch`，07-websearch.md）在本地服务或当前服务器运行：
+//! - MCP（含所有活跃 `Slot::Tools` 插件动态反射出的 `tool:<plugin_id>::<name>` 工具）在本地服务或当前服务器运行：
 //!   经管理接口写入插件设置后广播 `plugin.settings_changed`；
 //! - 远程服务器导出的 MCP 工具（08-multi-instance-federation.md §5.1）按服务器生成 `peer:<peer_id>` 行，
 //!   未分配时默认不加载（§7.3：新增远程服务器不会自动扩大任何 AI 工具的可见范围）；
@@ -20,7 +20,7 @@ use crate::client::AdminClient;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_agent::LocalHost;
-use zenpie_api::RemoteSkillsResponse;
+use zenpie_api::{ReflectedToolInfo, RemoteSkillsResponse};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
 /// 设置模块名。
@@ -29,7 +29,7 @@ pub const MODULE: &str = "default";
 /// 矩阵的一类能力。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
-    /// MCP 服务与内置联网搜索工具（`mcp` 核心组件槽位）。
+    /// MCP 服务与动态反射的 `Slot::Tools` 工具插件（`mcp` 核心组件槽位）。
     Mcp,
     /// 技能库（本机 `skills` 核心组件槽位）。
     Skills,
@@ -120,8 +120,8 @@ impl MatrixFilter {
 /// 远程服务器在 MCP 矩阵里的分配 ID 前缀（与 `Slot::Mcp` 插件约定一致）。
 pub const PEER_PREFIX: &str = "peer:";
 
-/// `Slot::Mcp` 反射的联网搜索 MCP 工具（07-websearch.md §2.1）：`(工具 id, 展示名)`。
-pub const SEARCH_TOOLS: [(&str, &str); 2] = [("web_search", "Web Search"), ("fetch", "Fetch")];
+/// `Slot::Tools` 工具插件在 MCP 矩阵里的分配 ID 前缀（`tool:<plugin_id>::<tool_name>`）。
+pub const TOOL_PREFIX: &str = "tool:";
 
 fn default_assignment(id: &str, label: &str) -> Assignment {
     Assignment {
@@ -134,9 +134,9 @@ fn default_assignment(id: &str, label: &str) -> Assignment {
 }
 
 /// 未分配时的默认值：外部 MCP 服务与技能为「全部 AI 工具、常驻加载」；
-/// 内置搜索工具（07-websearch.md §5）与远程服务器工具（08 规范 §7.3）默认关闭，需在矩阵中显式开启。
+/// 动态反射的 `Slot::Tools` 工具（`tool:*`）与远程服务器工具（`peer:*`，08 规范 §7.3）默认关闭，需在矩阵中显式开启。
 fn unassigned(id: &str, label: &str) -> Assignment {
-    if SEARCH_TOOLS.iter().any(|(t, _)| *t == id) || id.starts_with(PEER_PREFIX) {
+    if id.starts_with(TOOL_PREFIX) || id.starts_with(PEER_PREFIX) {
         Assignment {
             enabled: false,
             ..default_assignment(id, label)
@@ -287,9 +287,9 @@ pub fn apply_column_bulk_toggle(
     changed
 }
 
-/// 从插件设置里列出条目（纯函数）：MCP 取 `servers` 并附加内置搜索工具 `web_search` / `fetch`，技能库取 `skills`。
+/// 从插件设置里列出条目（纯函数）：MCP 取 `servers`，技能库取 `skills`。
 pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
-    rows_with_peers(capability, plugin_id, settings, &[])
+    rows_with_peers_and_tools(capability, plugin_id, settings, &[], &[])
 }
 
 /// 同 [`rows_of`]，MCP 再附加已关联远程服务器各一行（`peer:<peer_id>`，展示名 `远程服务器 · <名称>`）。
@@ -300,6 +300,20 @@ pub fn rows_with_peers(
     plugin_id: &str,
     settings: &Value,
     peers: &[(String, String)],
+) -> Vec<MatrixRow> {
+    rows_with_peers_and_tools(capability, plugin_id, settings, peers, &[])
+}
+
+/// 同 [`rows_with_peers`]，MCP 再按网关 `/api/v1/mcp/tools` 动态反射全部活跃 `Slot::Tools` 插件工具。
+///
+/// 每个反射工具生成 `tool:<plugin_id>::<name>` 行（未分配时默认关闭）；
+/// 已有分配记录但对应工具插件已停用/卸载的 `tool:*` 行也会保留并标记「插件未启用」，便于查看与清理。
+pub fn rows_with_peers_and_tools(
+    capability: Capability,
+    plugin_id: &str,
+    settings: &Value,
+    peers: &[(String, String)],
+    reflected_tools: &[ReflectedToolInfo],
 ) -> Vec<MatrixRow> {
     let (list, label_key) = match capability {
         Capability::Mcp => ("servers", "label"),
@@ -322,11 +336,41 @@ pub fn rows_with_peers(
         .collect();
     let assigned = assignments_of(settings);
     if capability == Capability::Mcp {
-        entries.extend(
-            SEARCH_TOOLS
-                .iter()
-                .map(|(id, label)| (id.to_string(), label.to_string())),
-        );
+        let mut tool_rows: Vec<(String, String)> = Vec::new();
+        for tool in reflected_tools {
+            let tid = tool.tool_id.trim();
+            if tid.is_empty() || tool_rows.iter().any(|(existing, _)| existing == tid) {
+                continue;
+            }
+            let display = tool
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some(tool.name.trim()).filter(|s| !s.is_empty()))
+                .unwrap_or(tid)
+                .to_string();
+            tool_rows.push((tid.to_string(), display));
+        }
+        for a in &assigned {
+            if let Some(rest) = a.id.strip_prefix(TOOL_PREFIX)
+                && !tool_rows.iter().any(|(tid, _)| tid == &a.id)
+            {
+                let base = if a.label.trim().is_empty() {
+                    rest.split("::").last().unwrap_or(rest)
+                } else {
+                    a.label.trim()
+                };
+                let label = if base.ends_with("（插件未启用）") {
+                    base.to_string()
+                } else {
+                    format!("{base}（插件未启用）")
+                };
+                tool_rows.push((a.id.clone(), label));
+            }
+        }
+        entries.extend(tool_rows);
+
         let mut peer_ids: Vec<(String, String)> = peers
             .iter()
             .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), format!("远程服务器 · {name}")))
@@ -481,9 +525,21 @@ impl Matrix {
             .collect()
     }
 
+    /// 网关当前活跃 `Slot::Tools` 插件动态反射出的工具列表（读取失败时视为空）。
+    async fn reflected_tools(&self) -> Vec<ReflectedToolInfo> {
+        self.admin
+            .mcp_tools()
+            .await
+            .map(|r| r.tools)
+            .unwrap_or_default()
+    }
+
     async fn rows_for(&self, c: Capability, plugin: &str, settings: &Value) -> Vec<MatrixRow> {
         match c {
-            Capability::Mcp => rows_with_peers(c, plugin, settings, &self.peers().await),
+            Capability::Mcp => {
+                let (peers, tools) = tokio::join!(self.peers(), self.reflected_tools());
+                rows_with_peers_and_tools(c, plugin, settings, &peers, &tools)
+            }
             Capability::Skills => rows_of(c, plugin, settings),
         }
     }
@@ -572,7 +628,7 @@ mod tests {
             "assignments": [{"id": "lab", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}]
         });
         let rows = rows_of(Capability::Mcp, "mcp-hub", &s);
-        assert_eq!(rows.len(), 4, "2 个上游服务 + 内置 web_search / fetch");
+        assert_eq!(rows.len(), 2, "无反射工具插件时不包含任何硬编码工具行");
         assert_eq!(rows[0].assignment, default_assignment("docs", "docs"));
         assert_eq!(rows[1].assignment.load_mode, LoadMode::Dynamic);
         assert_eq!(
@@ -587,17 +643,9 @@ mod tests {
         let after = rows_of(Capability::Mcp, "mcp-hub", &next);
         assert!(!after[0].assignment.enabled);
         assert_eq!(after[1].assignment.load_mode, LoadMode::Dynamic);
-        let search: Vec<Assignment> = rows_of(Capability::Mcp, "m", &json!({}))
-            .into_iter()
-            .map(|r| r.assignment)
-            .collect();
-        assert_eq!(
-            search.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-            ["web_search", "fetch"]
-        );
         assert!(
-            search.iter().all(|a| !a.enabled),
-            "搜索工具未分配时默认不可见（07-websearch.md §5）"
+            rows_of(Capability::Mcp, "m", &json!({})).is_empty(),
+            "零预置 MCP 服务与零硬编码工具"
         );
         let skills = rows_of(
             Capability::Skills,
@@ -605,6 +653,58 @@ mod tests {
             &json!({"skills": [{"id": "pdf", "name": "PDF"}]}),
         );
         assert_eq!(skills[0].assignment.label, "PDF");
+    }
+
+    #[test]
+    fn reflected_tools_render_dynamically_opt_in_and_keep_detached_assignments() {
+        let s = json!({
+            "assignments": [
+                {"id": "tool:tools-web-search::web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
+                {"id": "tool:tools-removed::legacy_tool", "enabled": true}
+            ]
+        });
+        let tools = vec![
+            ReflectedToolInfo {
+                tool_id: "tool:tools-web-search::web_search".into(),
+                plugin_id: "tools-web-search".into(),
+                plugin_name: "联网搜索".into(),
+                name: "web_search".into(),
+                title: Some("Web Search".into()),
+                description: "Search the web".into(),
+                category: Some("search".into()),
+                input_schema: None,
+                annotations: None,
+            },
+            ReflectedToolInfo {
+                tool_id: "tool:tools-media::generate_image".into(),
+                plugin_id: "tools-media".into(),
+                plugin_name: "图像与视频生成".into(),
+                name: "generate_image".into(),
+                title: Some("Generate Image".into()),
+                description: "Generate images via active provider plugins".into(),
+                category: Some("media".into()),
+                input_schema: None,
+                annotations: None,
+            },
+        ];
+        let rows = rows_with_peers_and_tools(Capability::Mcp, "mcp-hub", &s, &[], &tools);
+        let ids: Vec<&str> = rows.iter().map(|r| r.assignment.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "tool:tools-web-search::web_search",
+                "tool:tools-media::generate_image",
+                "tool:tools-removed::legacy_tool"
+            ]
+        );
+        assert!(rows[0].assignment.enabled, "已有分配的工具沿用启用状态");
+        assert!(!rows[1].assignment.enabled, "未分配的反射工具默认关闭");
+        assert_eq!(rows[1].assignment.label, "Generate Image");
+        assert!(rows[2].assignment.label.contains("插件未启用"));
+        assert!(
+            rows_with_peers_and_tools(Capability::Skills, "s", &s, &[], &tools).is_empty(),
+            "技能库矩阵不包含 Slot::Tools 反射工具"
+        );
     }
 
     #[test]
@@ -621,20 +721,11 @@ mod tests {
         ];
         let rows = rows_with_peers(Capability::Mcp, "mcp-hub", &s, &peers);
         let ids: Vec<&str> = rows.iter().map(|r| r.assignment.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "web_search",
-                "fetch",
-                "peer:corp-gpu",
-                "peer:cloud-hk",
-                "peer:old-node"
-            ]
-        );
-        assert_eq!(rows[2].assignment.label, "远程服务器 · 公司机房");
-        assert!(rows[2].assignment.enabled, "已分配的远程服务器沿用分配记录");
-        assert!(!rows[3].assignment.enabled, "未分配的远程服务器默认不可见");
-        assert!(rows[4].assignment.label.contains("已移除"));
+        assert_eq!(ids, ["peer:corp-gpu", "peer:cloud-hk", "peer:old-node"]);
+        assert_eq!(rows[0].assignment.label, "远程服务器 · 公司机房");
+        assert!(rows[0].assignment.enabled, "已分配的远程服务器沿用分配记录");
+        assert!(!rows[1].assignment.enabled, "未分配的远程服务器默认不可见");
+        assert!(rows[2].assignment.label.contains("已移除"));
         assert!(
             rows_with_peers(Capability::Skills, "s", &s, &peers).is_empty(),
             "技能库矩阵不含远程服务器"

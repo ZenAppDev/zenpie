@@ -116,8 +116,9 @@ pub(crate) fn normalize_provider_models(
             };
         }
         let limit = obj.get("limit").and_then(Value::as_object).and_then(|l| {
-            let context = l.get("context").and_then(Value::as_u64);
-            let output = l.get("output").and_then(Value::as_u64);
+            let context = l.get("context").and_then(Value::as_u64).filter(|&v| v > 0);
+            let raw_output = l.get("output").and_then(Value::as_u64).filter(|&v| v > 0);
+            let output = raw_output.map(|o| context.map_or(o, |c| o.min(c)));
             (context.is_some() || output.is_some())
                 .then_some(ProviderModelLimit { context, output })
         });
@@ -196,7 +197,10 @@ pub(crate) fn normalize_provider_models(
         let web_search = if is_pure_passthrough_protocols(&protocols) {
             None
         } else {
-            parse_model_web_search_capability(obj.get("web_search"))
+            parse_model_web_search_capability(
+                obj.get("web_search")
+                    .or_else(|| obj.get("capabilities").and_then(|c| c.get("web_search"))),
+            )
         };
         out.push(ProviderModelItem {
             id: id.to_string(),
@@ -337,7 +341,11 @@ pub(crate) fn merge_discovered_models_into_router_settings(
     let mut added = Vec::new();
     let mut new_routes = Vec::new();
     for m in models {
-        if !m.enabled || m.id.trim().is_empty() || !existing.insert(m.id.clone()) {
+        if !m.enabled
+            || m.id.trim().is_empty()
+            || m.is_media_only_model()
+            || !existing.insert(m.id.clone())
+        {
             continue;
         }
         let mut protocols = if !m.protocols.is_empty() {
@@ -712,14 +720,84 @@ pub(super) fn sync_routes_with_config_for_plugins(
     (added, pruned)
 }
 
+/// Remove stale `auto_discovered == true` route candidates for models that are now classified as
+/// media-only (`image` / `video` without `text` output), keeping user-created routes untouched.
+fn prune_media_only_auto_discovered_routes(
+    router_settings: &mut Value,
+    entries: &[ProviderModelsEntry],
+) -> usize {
+    let media_keys: BTreeSet<(&str, &str, &str)> = entries
+        .iter()
+        .flat_map(|e| {
+            e.models
+                .iter()
+                .filter(|m| m.is_media_only_model())
+                .map(move |m| (e.plugin_id.as_str(), e.provider_id.as_str(), m.id.as_str()))
+        })
+        .collect();
+    if media_keys.is_empty() {
+        return 0;
+    }
+    let Some(routes) = router_settings
+        .as_object_mut()
+        .and_then(|o| o.get_mut("routes"))
+        .and_then(Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    routes.retain_mut(|route| {
+        if !route
+            .get("auto_discovered")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        let route_name = route
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = cands.len();
+        cands.retain(|c| {
+            let plugin = c.get("plugin").and_then(Value::as_str).unwrap_or_default();
+            let provider = c
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let model = c
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&route_name);
+            !media_keys.contains(&(plugin, provider, model))
+        });
+        if cands.is_empty() {
+            removed += 1;
+            false
+        } else {
+            if cands.len() != before {
+                removed += 1;
+            }
+            true
+        }
+    });
+    removed
+}
+
 pub(super) fn sync_routes_with_config_detailed(
     cfg: &mut GatewayConfig,
     entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
 ) -> (Vec<String>, usize, usize) {
     let mut settings = router_settings_view(cfg);
-    let pruned =
+    let mut pruned =
         prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_plugins);
+    pruned += prune_media_only_auto_discovered_routes(&mut settings, entries);
     let mut healed = 0usize;
     let mut added = Vec::new();
     for entry in entries.iter().filter(|e| {

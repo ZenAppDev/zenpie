@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use cpui::Ui;
 use cpui_icons::IconName;
 
-use super::skill_meta::{friendly_tool_label, send_save_search_sources, short_tool_column_label};
-use super::{AgentColumnSpec, MatrixSideEffect, WorkbenchProps};
+use super::skill_meta::{friendly_tool_label, short_tool_column_label};
+use super::{AgentColumnSpec, INSPECTOR_SHEET_KEY, MatrixSideEffect, WorkbenchProps};
 use crate::agent_sync::AgentOwnershipMode;
 use crate::matrix::{Capability, MatrixRow, canonical_agent_id};
 use crate::session::{Command, LiveAgentRow};
@@ -250,7 +250,7 @@ impl ShellView {
             rows: effective_rows,
             agent_columns,
             mcp_servers: live.mcp_servers.clone(),
-            mcp_settings: live.mcp_settings.clone(),
+            reflected_tools: live.reflected_tools.clone(),
             mcp_test_results: live.mcp_test_results.clone(),
             keypools: live.keypools.clone(),
             peers: live.peers.clone(),
@@ -301,11 +301,6 @@ impl ShellView {
                     .workbench
                     .record_cell_dispatch(cell_key, &batch, send_ok);
             }
-            MatrixSideEffect::SaveSearchSources { plugin_id, sources } => {
-                if let Some(live) = &mut self.live {
-                    send_save_search_sources(live, &plugin_id, sources);
-                }
-            }
             MatrixSideEffect::OpenAddKey {
                 plugin,
                 pool,
@@ -325,19 +320,10 @@ impl ShellView {
                     .modal_sheets
                     .open_edit_mcp_server(ui, server);
             }
-            MatrixSideEffect::OpenSearchSource {
-                plugin_id,
-                existing,
-                edit_index,
-                preset_kind,
-            } => {
-                self.matrix_search.modal_sheets.open_search_source(
-                    ui,
-                    plugin_id,
-                    existing,
-                    edit_index,
-                    preset_kind,
-                );
+            MatrixSideEffect::OpenPluginConfig { plugin_id } => {
+                ui.close_dialog(INSPECTOR_SHEET_KEY);
+                self.open_plugins(PluginSection::Installed, PluginCategory::All);
+                self.open_plugin_inspector(plugin_id);
             }
         }
     }

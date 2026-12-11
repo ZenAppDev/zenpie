@@ -494,10 +494,51 @@ fn format_model_display_name(
     Some(format!("{base} ({label})"))
 }
 
+fn min_positive(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a.filter(|&v| v > 0), b.filter(|&v| v > 0)) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// Apply universal `min(cap, real_limit)` clamping to a model's context window and max output
+/// tokens for an optional `agent_id`.
+///
+/// Rules (all providers, all models):
+/// - `effective_context = min(native_context, policy_cap)`: never inflates a smaller model and
+///   never fabricates a context limit when `native_context` is `None`.
+/// - `effective_output = min(native_output, effective_context, policy_cap)`: never inflates a
+///   smaller real max-output limit and guarantees `max_output_tokens <= context_window` and
+///   `max_output_tokens <= policy_cap`.
+pub fn cap_model_limits(
+    model_policy: Option<&ModelPolicyDto>,
+    agent_id: Option<&str>,
+    native_ctx: Option<u64>,
+    native_out: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let policy_cap = model_policy.and_then(|p| p.effective_context_cap(agent_id));
+    let native_ctx = native_ctx.filter(|&v| v > 0);
+    let native_out = native_out.filter(|&v| v > 0);
+    let effective_ctx = match (native_ctx, policy_cap) {
+        (Some(n), Some(c)) => Some(n.min(c)),
+        (Some(n), None) => Some(n),
+        (None, _) => None,
+    };
+    let output_bound = min_positive(effective_ctx, policy_cap);
+    let effective_out = match (native_out, output_bound) {
+        (Some(out), Some(bound)) => Some(out.min(bound)),
+        (Some(out), None) => Some(out),
+        (None, _) => None,
+    };
+    (effective_ctx, effective_out)
+}
+
 /// 为有序 `models` 列表组装富元数据 `gateway.model_details`（供应商展示名、裁剪后上下文上限、输出上限、思考强度）。
 ///
-/// 优先使用运行中网关 `/v1/models` 返回的富条目，缺失时回退结合 `router_settings` 与 `provider_models`，
-/// 并统一应用 `ModelPolicyDto::cap_context(agent_id, native)`（绝不放大更小的模型）。
+/// 优先使用运行中网关 `/v1/models` 返回的富条目，结合 `router_settings` 与 `provider_models` 交叉校验，
+/// 并在全部路径上统一按 [`cap_model_limits`] 遵循“谁小为准”（绝不放大更小的真实模型上限，且保证输出上限不超过上下文或策略上限）。
 pub fn build_agent_model_details(
     models: &[String],
     live_items: &[InferenceModelItem],
@@ -583,12 +624,10 @@ pub fn build_agent_model_details(
         }
     }
 
-    let apply_cap = |native: Option<u64>| -> Option<u64> {
-        match model_policy {
-            Some(p) => p.cap_context(agent_id, native),
-            None => native,
-        }
-    };
+    let apply_limits =
+        |native_ctx: Option<u64>, native_out: Option<u64>| -> (Option<u64>, Option<u64>) {
+            cap_model_limits(model_policy, agent_id, native_ctx, native_out)
+        };
 
     let detail_from_catalog_item = |model_id: &str,
                                     prov_id: &str,
@@ -601,14 +640,18 @@ pub fn build_agent_model_details(
             lbl_raw.to_string()
         };
         let display_name = format_model_display_name(model_id, Some(prov_id), Some(&lbl));
+        let (max_tokens, max_output_tokens) = apply_limits(
+            item.limit.as_ref().and_then(|l| l.context),
+            item.limit.as_ref().and_then(|l| l.output),
+        );
         AgentModelDetail {
             id: model_id.to_string(),
             display_name,
             provider: Some(prov_id.to_string()),
             provider_label: Some(lbl),
-            max_tokens: apply_cap(item.limit.as_ref().and_then(|l| l.context)),
-            max_output_tokens: item.limit.as_ref().and_then(|l| l.output),
-            reasoning_efforts: item.reasoning_efforts.clone(),
+            max_tokens,
+            max_output_tokens,
+            reasoning_efforts: zenpie_api::normalize_effort_list(&item.reasoning_efforts),
             supports_images: capabilities_supports_images(&item.capabilities),
         }
     };
@@ -649,44 +692,58 @@ pub fn build_agent_model_details(
                 } else {
                     (None, None)
                 };
-                let native_ctx = live.limit.as_ref().and_then(|l| l.context);
-                let max_output = live.limit.as_ref().and_then(|l| l.output);
+                let mut native_ctx = live.limit.as_ref().and_then(|l| l.context);
+                let mut max_output = live.limit.as_ref().and_then(|l| l.output);
+                let mut catalog_items: Vec<&ProviderModelItem> = Vec::new();
+                for p in &live.providers {
+                    let up_id = id.strip_prefix(&format!("{}/", p.provider)).unwrap_or(id);
+                    if let Some((_, _, item)) = pm_by_provider_model
+                        .get(&(p.provider.as_str(), up_id))
+                        .or_else(|| pm_by_provider_model.get(&(p.provider.as_str(), id)))
+                    {
+                        catalog_items.push(*item);
+                    }
+                }
+                if catalog_items.is_empty() {
+                    if let Some((prefix, rest)) = id.split_once('/')
+                        && let Some((_, _, item)) = pm_by_provider_model.get(&(prefix, rest))
+                    {
+                        catalog_items.push(*item);
+                    } else if let Some(matches) = pm_by_bare.get(id) {
+                        for (_, _, item) in matches {
+                            catalog_items.push(*item);
+                        }
+                    }
+                }
+                if let Some(primary) = catalog_items.first() {
+                    native_ctx =
+                        min_positive(native_ctx, primary.limit.as_ref().and_then(|l| l.context));
+                    max_output =
+                        min_positive(max_output, primary.limit.as_ref().and_then(|l| l.output));
+                }
+                let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
+                let mut reasoning_efforts =
+                    zenpie_api::normalize_effort_list(&live.reasoning_efforts);
+                if reasoning_efforts.is_empty() {
+                    let mut fallback_efforts = Vec::new();
+                    for item in &catalog_items {
+                        fallback_efforts.extend(item.reasoning_efforts.iter().cloned());
+                    }
+                    reasoning_efforts = zenpie_api::normalize_effort_list(&fallback_efforts);
+                }
                 let display_name =
                     format_model_display_name(id, provider.as_deref(), provider_label.as_deref());
-                let supports_images =
-                    live.providers
-                        .iter()
-                        .find_map(|p| {
-                            let up_id = id.strip_prefix(&format!("{}/", p.provider)).unwrap_or(id);
-                            pm_by_provider_model
-                                .get(&(p.provider.as_str(), up_id))
-                                .or_else(|| pm_by_provider_model.get(&(p.provider.as_str(), id)))
-                                .and_then(|(_, _, item)| {
-                                    capabilities_supports_images(&item.capabilities)
-                                })
-                        })
-                        .or_else(|| {
-                            id.split_once('/').and_then(|(prefix, rest)| {
-                                pm_by_provider_model.get(&(prefix, rest)).and_then(
-                                    |(_, _, item)| capabilities_supports_images(&item.capabilities),
-                                )
-                            })
-                        })
-                        .or_else(|| {
-                            pm_by_bare.get(id).and_then(|matches| {
-                                matches.iter().find_map(|(_, _, item)| {
-                                    capabilities_supports_images(&item.capabilities)
-                                })
-                            })
-                        });
+                let supports_images = catalog_items
+                    .iter()
+                    .find_map(|item| capabilities_supports_images(&item.capabilities));
                 return AgentModelDetail {
                     id: id.to_string(),
                     display_name,
                     provider,
                     provider_label,
-                    max_tokens: apply_cap(native_ctx),
-                    max_output_tokens: max_output,
-                    reasoning_efforts: live.reasoning_efforts.clone(),
+                    max_tokens,
+                    max_output_tokens,
+                    reasoning_efforts,
                     supports_images,
                 };
             }
@@ -740,14 +797,15 @@ pub fn build_agent_model_details(
                 let combined_label = labels.join(" → ");
                 let display_name =
                     format_model_display_name(id, Some(&first_prov), Some(&combined_label));
+                let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
                 return AgentModelDetail {
                     id: id.to_string(),
                     display_name,
                     provider: Some(first_prov),
                     provider_label: Some(combined_label),
-                    max_tokens: apply_cap(native_ctx),
-                    max_output_tokens: max_output,
-                    reasoning_efforts: efforts,
+                    max_tokens,
+                    max_output_tokens,
+                    reasoning_efforts: zenpie_api::normalize_effort_list(&efforts),
                     supports_images,
                 };
             }

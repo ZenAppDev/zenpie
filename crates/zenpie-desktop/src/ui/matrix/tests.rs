@@ -5,13 +5,11 @@
 
 use cpui::{Context, Offscreen, Theme};
 use tokio::sync::mpsc::UnboundedReceiver;
-use zenpie_api::McpServerInfo;
+use zenpie_api::{McpServerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use super::MatrixPageTab;
-use super::app_grid::{
-    GRID_HEADER_PX, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX, WEBSEARCH_GROUP_ROW_ID,
-};
+use super::app_grid::{GRID_HEADER_PX, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX};
 use super::paste_import::PasteImportState;
 use crate::hub::Request;
 use crate::matrix::{Capability, MatrixRow, apply_column_bulk_toggle, toggle_agent_on_assignment};
@@ -49,13 +47,37 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
         auth_headers: vec![],
         source: Some(serde_json::json!({ "registry": "curated" })),
     }];
+    live.reflected_tools = vec![
+        ReflectedToolInfo {
+            tool_id: "tool:tools-web-search::web_search".into(),
+            plugin_id: "tools-web-search".into(),
+            plugin_name: "联网搜索".into(),
+            name: "web_search".into(),
+            title: Some("Web Search".into()),
+            description: "Search the web".into(),
+            category: Some("search".into()),
+            input_schema: None,
+            annotations: Some(serde_json::json!({"readOnlyHint": true})),
+        },
+        ReflectedToolInfo {
+            tool_id: "tool:tools-media::generate_image".into(),
+            plugin_id: "tools-media".into(),
+            plugin_name: "媒体生成".into(),
+            name: "generate_image".into(),
+            title: Some("Generate Image".into()),
+            description: "Generate images".into(),
+            category: Some("media".into()),
+            input_schema: None,
+            annotations: None,
+        },
+    ];
     live.rows = vec![
         MatrixRow {
             capability: Capability::Mcp,
             plugin_id: "mcp-hub".into(),
             assignment: Assignment {
-                id: "web_search".into(),
-                label: "联网搜索".into(),
+                id: "tool:tools-web-search::web_search".into(),
+                label: "Web Search".into(),
                 enabled: true,
                 targets: Targets::Global,
                 load_mode: LoadMode::Static,
@@ -65,8 +87,8 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
             capability: Capability::Mcp,
             plugin_id: "mcp-hub".into(),
             assignment: Assignment {
-                id: "fetch".into(),
-                label: "网页抓取".into(),
+                id: "tool:tools-media::generate_image".into(),
+                label: "Generate Image".into(),
                 enabled: true,
                 targets: Targets::Global,
                 load_mode: LoadMode::Static,
@@ -128,8 +150,15 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
         probes
             .row_ids_rendered
             .iter()
-            .any(|id| id == WEBSEARCH_GROUP_ROW_ID),
-        "web_search + fetch must collapse into __websearch_group__"
+            .any(|id| id == "tool:tools-web-search::web_search"),
+        "reflected web_search tool must render dynamically as its own 2D matrix row"
+    );
+    assert!(
+        probes
+            .row_ids_rendered
+            .iter()
+            .any(|id| id == "tool:tools-media::generate_image"),
+        "reflected generate_image tool must render dynamically as its own 2D matrix row"
     );
     assert!(probes.row_ids_rendered.iter().any(|id| id == "context7"));
     assert_eq!(

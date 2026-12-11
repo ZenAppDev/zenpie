@@ -7,7 +7,7 @@ mod app_grid;
 mod external_skills;
 mod grid_rows;
 mod inspector;
-mod inspector_search;
+mod inspector_cards;
 mod mcp_directory;
 mod mcp_guided_sheet;
 pub(super) mod paste_import;
@@ -26,12 +26,12 @@ use std::time::{Duration, Instant};
 use cpui::Ui;
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{McpServerInfo, McpServerTestResult, PeerInfo, PoolKeyStatus, PoolStatus};
+use zenpie_api::{
+    McpServerInfo, McpServerTestResult, PeerInfo, PoolKeyStatus, PoolStatus, ReflectedToolInfo,
+};
 
-use self::skill_meta::*;
 use super::components::{c, hairline_h, label, segmented_control};
 use super::hub_drawer::MatrixModalSheets;
-use crate::hub::SearchSourceDraft;
 use crate::matrix::{Capability, MatrixFilter, MatrixRow};
 use crate::pages::Status;
 use crate::session::{Command, WorkspaceTarget};
@@ -79,7 +79,7 @@ pub(super) struct WorkbenchProps {
     pub(super) rows: Vec<MatrixRow>,
     pub(super) agent_columns: Vec<AgentColumnSpec>,
     pub(super) mcp_servers: Vec<McpServerInfo>,
-    pub(super) mcp_settings: serde_json::Value,
+    pub(super) reflected_tools: Vec<ReflectedToolInfo>,
     pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
     pub(super) keypools: Vec<PoolStatus>,
     pub(super) peers: Vec<PeerInfo>,
@@ -109,10 +109,6 @@ pub(super) enum MatrixSideEffect {
         cell_key: Option<(String, String)>,
         batch: Vec<MatrixRow>,
     },
-    SaveSearchSources {
-        plugin_id: String,
-        sources: Vec<SearchSourceDraft>,
-    },
     OpenAddKey {
         plugin: String,
         pool: String,
@@ -124,11 +120,9 @@ pub(super) enum MatrixSideEffect {
         key: PoolKeyStatus,
     },
     OpenEditMcpServer(McpServerInfo),
-    OpenSearchSource {
+    /// 跳转到插件管理并直接打开指定 `Slot::Tools` 插件的通用 `ui-decl` 配置抽屉。
+    OpenPluginConfig {
         plugin_id: String,
-        existing: Vec<SearchSourceDraft>,
-        edit_index: Option<usize>,
-        preset_kind: Option<&'static str>,
     },
 }
 
@@ -364,8 +358,7 @@ impl MatrixWorkbenchState {
         let p = props.palette;
         let cap = props.capability;
         let active_tab = self.active_tab(cap);
-        let row_refs: Vec<&MatrixRow> = props.rows.iter().collect();
-        let entry_count = visible_matrix_entry_count(Some(cap), &row_refs);
+        let entry_count = props.rows.len();
         let mut effects = Vec::new();
         let mut open_paste_empty = false;
 

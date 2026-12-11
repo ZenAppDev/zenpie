@@ -415,7 +415,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         "provider-std",
         "openai",
         &k1.to_string(),
-        KeyOutcome::RateLimited(Some(Duration::from_secs(300))),
+        KeyOutcome::QuotaExhausted(Some(Duration::from_secs(300))),
     );
     pools_helper.report(
         "provider-std",

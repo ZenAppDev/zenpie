@@ -110,6 +110,8 @@ pub mod paths {
     pub const NETWORK_TEST: &str = "/api/v1/network/test";
     /// 已接入的远程 MCP 服务列表与手动新增入口。
     pub const MCP_SERVERS: &str = "/api/v1/mcp/servers";
+    /// 当前所有活跃 `Slot::Tools` 插件反射为 MCP 的工具列表（只读）。
+    pub const MCP_TOOLS: &str = "/api/v1/mcp/tools";
     /// Built-in MCP Hub configuration (retired; use standalone `Slot::Mcp` plugin settings).
     #[deprecated(note = "Built-in MCP Hub was retired; use standalone Slot::Mcp plugin settings.")]
     pub const MCP_CONFIG: &str = "/api/v1/mcp/config";

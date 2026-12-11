@@ -1,6 +1,6 @@
 //! `480px` 滑出式右侧详情抽屉主框架、分配范围、加载方式与技能审阅面板（`ui/matrix/inspector.rs`）。
 //!
-//! MCP 服务与内置联网搜索源池详情位于 `ui/matrix/inspector_search.rs`。
+//! 远程 MCP 服务与动态反射 `Slot::Tools` 插件详情位于 `ui/matrix/inspector_cards.rs`。
 
 use cpui::{Side, Ui};
 use cpui_icons::IconName;
@@ -8,14 +8,14 @@ use tokio::sync::oneshot;
 use zenpie_agent::skills_discovery as skills;
 use zenpie_decl::{LoadMode, Targets};
 
-use super::app_grid::WEBSEARCH_GROUP_ROW_ID;
 use super::skill_meta::{
     SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label,
-    invalidate_skill_meta_cache, is_builtin_search_id,
+    invalidate_skill_meta_cache,
 };
 use super::{INSPECTOR_SHEET_KEY, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
-    Capability, MatrixRow, PEER_PREFIX, is_agent_enabled_on_assignment, toggle_agent_on_assignment,
+    Capability, MatrixRow, PEER_PREFIX, TOOL_PREFIX, is_agent_enabled_on_assignment,
+    toggle_agent_on_assignment,
 };
 use crate::pages::Status;
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
@@ -192,43 +192,25 @@ impl MatrixWorkbenchState {
             .or_else(|| props.current_entry_id.clone())
             .unwrap_or_default();
 
-        let is_ws_group = props.capability == Capability::Mcp
-            && (target_id == WEBSEARCH_GROUP_ROW_ID || is_builtin_search_id(&target_id));
-
-        let target_rows: Vec<MatrixRow> = if is_ws_group {
-            props
-                .rows
-                .iter()
-                .filter(|r| is_builtin_search_id(&r.assignment.id))
-                .cloned()
-                .collect()
-        } else {
-            props
-                .rows
-                .iter()
-                .filter(|r| r.assignment.id == target_id)
-                .cloned()
-                .collect()
-        };
+        let target_rows: Vec<MatrixRow> = props
+            .rows
+            .iter()
+            .filter(|r| r.assignment.id == target_id)
+            .cloned()
+            .collect();
 
         let Some(primary_row) = target_rows.first().cloned() else {
             label(ui, type_scale::SUB, p.text_secondary, "该条目已被移除。");
             return false;
         };
 
-        let title = if is_ws_group {
-            "联网搜索与网页抓取".to_string()
-        } else if primary_row.assignment.label.trim().is_empty() {
+        let title = if primary_row.assignment.label.trim().is_empty() {
             primary_row.assignment.id.clone()
         } else {
             primary_row.assignment.label.clone()
         };
         let mut group_enabled = target_rows.iter().any(|r| r.assignment.enabled);
-        let id_chip_text = if is_ws_group {
-            "web_search · fetch".to_string()
-        } else {
-            primary_row.assignment.id.clone()
-        };
+        let id_chip_text = primary_row.assignment.id.clone();
         let mut close_requested = false;
 
         ui.column().fill().children(|ui| {
@@ -295,11 +277,22 @@ impl MatrixWorkbenchState {
 
             // Scrollable body
             scroll_column(ui).pt(14.0).gap(14.0).children(|ui| {
-                if is_ws_group {
-                    self.render_inspector_websearch_tools_card(ui, props, &target_rows, effects);
-                    self.render_inspector_search_sources_card(ui, props, effects);
-                } else if props.capability == Capability::Mcp {
-                    if let Some(peer_id) = primary_row.assignment.id.strip_prefix(PEER_PREFIX) {
+                if props.capability == Capability::Mcp {
+                    if primary_row.assignment.id.starts_with(TOOL_PREFIX) {
+                        let tool_info = props
+                            .reflected_tools
+                            .iter()
+                            .find(|t| t.tool_id == primary_row.assignment.id);
+                        self.render_inspector_reflected_tool_card(
+                            ui,
+                            props,
+                            &primary_row,
+                            tool_info,
+                            effects,
+                        );
+                    } else if let Some(peer_id) =
+                        primary_row.assignment.id.strip_prefix(PEER_PREFIX)
+                    {
                         render_inspector_peer_mcp_card(ui, props, peer_id);
                     } else if let Some(srv) = props
                         .mcp_servers

@@ -4,7 +4,6 @@
 //! service for encrypted storage without persisting plaintext in desktop preferences.
 
 mod provider_router;
-mod search;
 #[cfg(test)]
 mod tests;
 
@@ -24,13 +23,6 @@ pub(crate) use provider_router::{
     ProviderStdInstance, RouterCandidateDraft, RouterRouteDraft, apply_router_settings,
     provider_std_instances, remove_provider_std_instance, router_aliases_from_settings,
     router_routes_from_settings, upsert_provider_std_instance,
-};
-pub(crate) use search::{
-    SEARCH_KIND_SPECS, SearchSourceDraft, already_added_single_instance_names,
-    apply_search_sources_to_settings, custom_search_hosts, default_add_search_kind_index,
-    default_search_base_url, default_search_pool_for, is_search_kind_added,
-    next_unique_search_source_id, prepare_search_source_with_initial_key, search_kind_spec,
-    search_sources_from_settings, selectable_search_kinds, validate_and_build_search_source,
 };
 
 #[derive(Debug)]
@@ -75,13 +67,6 @@ pub(crate) enum Request {
         plugin: String,
         provider: String,
         req: ProviderFinishRequest,
-    },
-    /// Save `mcp-hub` web search sources (auto-granting custom host permissions and optional initial key).
-    SaveSearchSources {
-        plugin_id: String,
-        sources: Vec<SearchSourceDraft>,
-        /// Optional `(pool_name, key_label, secret)` to store right after saving search sources.
-        initial_api_key: Option<(String, String, String)>,
     },
     /// Add or update a custom OpenAI/Anthropic/Gemini-compatible endpoint (auto-granting allowed host).
     SaveProviderStdInstance {
@@ -143,7 +128,6 @@ pub(crate) fn is_mutating(request: &Request) -> bool {
             | Request::AddPoolKey { .. }
             | Request::UpdatePoolKey { .. }
             | Request::ProviderFinish { .. }
-            | Request::SaveSearchSources { .. }
             | Request::SaveProviderStdInstance { .. }
             | Request::DeleteProviderStdInstance { .. }
             | Request::SaveRouterSettings(_)
@@ -532,54 +516,6 @@ pub(crate) async fn run(
             .await
             .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
             .map_err(|e| e.to_string()),
-        Request::SaveSearchSources {
-            plugin_id,
-            sources,
-            initial_api_key,
-        } => {
-            let custom_hosts = custom_search_hosts(&sources);
-            match ensure_hosts_granted(admin, &plugin_id, &custom_hosts).await {
-                Ok(()) => {
-                    let current = admin
-                        .settings(&plugin_id, "default")
-                        .await
-                        .unwrap_or_else(|_| json!({}));
-                    let next = apply_search_sources_to_settings(&current, &sources);
-                    let save_res = admin.put_settings(&plugin_id, "default", &next).await;
-                    match save_res {
-                        Ok(_) => {
-                            if let Some((pool, label, secret)) = initial_api_key
-                                && !pool.trim().is_empty()
-                                && !secret.trim().is_empty()
-                            {
-                                let req = AddPoolKeyRequest {
-                                    label: if label.trim().is_empty() {
-                                        pool.trim().to_string()
-                                    } else {
-                                        label.trim().to_string()
-                                    },
-                                    secret: secret.trim().to_string(),
-                                    weight: 1,
-                                    priority: 0,
-                                };
-                                match admin.add_pool_key(&plugin_id, pool.trim(), &req).await {
-                                    Ok(_) => {
-                                        Ok(Response::Added("联网搜索源与 API 密钥已保存".into()))
-                                    }
-                                    Err(e) => Err(format!(
-                                        "搜索源已保存，但保存 API 密钥失败（可在卡片内重试）：{e}"
-                                    )),
-                                }
-                            } else {
-                                Ok(Response::Added("联网搜索源配置已保存".into()))
-                            }
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                Err(e) => Err(e),
-            }
-        }
         Request::SaveProviderStdInstance {
             plugin_id,
             id,

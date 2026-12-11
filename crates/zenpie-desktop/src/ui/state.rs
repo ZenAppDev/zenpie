@@ -27,8 +27,8 @@ use zenpie_api::{
     InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult,
     ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo, PipelineStatus,
     PluginUiDescribe, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, RouterConfigDto, StatusView, StorageStats,
-    SyncStatus, WebSearchPolicyDto, ZoneProfile,
+    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto, StatusView,
+    StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::UpdateState;
 
@@ -75,6 +75,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) provider_models_refreshing: bool,
     pub(in crate::ui) models_tab: usize,
     pub(in crate::ui) mcp_servers: Vec<McpServerInfo>,
+    pub(in crate::ui) reflected_tools: Vec<ReflectedToolInfo>,
     pub(in crate::ui) mcp_settings: serde_json::Value,
     pub(in crate::ui) mcp_test_results: BTreeMap<String, McpServerTestResult>,
     pub(in crate::ui) pending_delete_mcp: Option<String>,
@@ -294,6 +295,7 @@ impl ShellView {
             provider_models_refreshing: false,
             models_tab: usize::from(self.page == crate::shell::PageId::Routing),
             mcp_servers: vec![],
+            reflected_tools: vec![],
             mcp_settings: serde_json::Value::Null,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
@@ -453,6 +455,7 @@ impl ShellView {
     fn apply_session_update(&mut self, update: Update) {
         let Some(live) = &mut self.live else { return };
         let mut toast_event: Option<(String, bool)> = None;
+        let mut focus_installed_provider: Option<String> = None;
 
         match update {
             Update::WorkspaceState {
@@ -468,6 +471,7 @@ impl ShellView {
                     live.selected_log_file = None;
                     live.log_tail_content.clear();
                     live.selected_trace_id = None;
+                    live.reflected_tools.clear();
                     live.plugin_action_results.clear();
                     self.clear_plugin_inspector();
                 }
@@ -512,6 +516,7 @@ impl ShellView {
                 live.mcp_servers = servers;
                 live.pending_delete_mcp = None;
             }
+            Update::ReflectedTools(tools) => live.reflected_tools = tools,
             Update::McpSettings(settings) => live.mcp_settings = settings,
             Update::McpServerTested(res) => {
                 live.mcp_test_results.insert(res.id.clone(), res);
@@ -715,6 +720,9 @@ impl ShellView {
                     );
                 }
             }
+            Update::ProviderPluginInstalled { plugin_id } => {
+                focus_installed_provider = Some(plugin_id);
+            }
             Update::Notice(msg) => {
                 live.approval = None;
                 live.pending_remove = None;
@@ -731,6 +739,10 @@ impl ShellView {
 
         if let Some((msg, is_err)) = toast_event {
             self.push_toast(msg, is_err);
+        }
+        if let Some(plugin_id) = focus_installed_provider {
+            self.models_ui.focus_provider_for_key_setup(plugin_id);
+            self.navigate_to(crate::shell::PageId::Providers);
         }
     }
 

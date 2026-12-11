@@ -4,6 +4,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::RefreshProviderModelsRequest;
 use zenpie_x::ota::UpdateState;
 
+use super::agent_autosync::{
+    AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
+};
 use super::commands::CommandFlow;
 use super::commands_sync::dispatch_sync_and_io_command;
 use std::sync::Arc;
@@ -286,6 +289,9 @@ pub(super) async fn dispatch_ops_command(
                 if let Ok(quotas) = rt.admin.provider_quotas_configured().await {
                     let _ = tx.send(Update::ProviderQuotas(quotas));
                 }
+                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
+                }
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
@@ -300,6 +306,7 @@ pub(super) async fn dispatch_ops_command(
             let m_admin = rt.admin.clone();
             let m_host = rt.active_local_host_arc();
             let m_data = rt.data_dir.clone();
+            let m_autosync = rt.make_auto_resync_ctx(tx);
             let m_tx = tx.clone();
             tokio::spawn(async move {
                 let req = RefreshProviderModelsRequest {
@@ -320,6 +327,15 @@ pub(super) async fn dispatch_ops_command(
                         };
                         let _ = m_tx.send(Update::ProviderModels(resp));
                         push_runtime_views(&m_admin, m_host.as_deref(), &m_data, &m_tx).await;
+                        if let Some(ctx) = m_autosync {
+                            let _ = auto_resync_local_agents(
+                                &ctx,
+                                AutoResyncScope::models(),
+                                None,
+                                None,
+                            )
+                            .await;
+                        }
                         let _ = m_tx.send(Update::Notice(msg));
                     }
                     Err(e) => {
@@ -364,6 +380,9 @@ pub(super) async fn dispatch_ops_command(
                     let _ = tx.send(update);
                 }
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::mcp(), None);
+                }
                 let _ = tx.send(Update::Notice(format!(
                     "已删除 MCP 服务「{id}」并清理已保存的密钥"
                 )));
@@ -372,36 +391,13 @@ pub(super) async fn dispatch_ops_command(
                 let _ = tx.send(Update::Error(e.to_string()));
             }
         },
-        Command::SaveMcpSearchSources { plugin_id, sources } => {
-            let custom_hosts = crate::hub::custom_search_hosts(&sources);
-            match crate::hub::ensure_hosts_granted(&rt.admin, &plugin_id, &custom_hosts).await {
-                Ok(()) => {
-                    let current = rt
-                        .admin
-                        .settings(&plugin_id, "default")
-                        .await
-                        .unwrap_or_else(|_| serde_json::json!({}));
-                    let next = crate::hub::apply_search_sources_to_settings(&current, &sources);
-                    match rt.admin.put_settings(&plugin_id, "default", &next).await {
-                        Ok(_) => {
-                            push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
-                                .await;
-                            let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Update::Error(e.to_string()));
-                        }
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e));
-                }
-            }
-        }
         Command::SaveRouterSettings(next) => {
             match rt.admin.put_settings("router-core", "default", &next).await {
                 Ok(_) => {
                     push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
+                    }
                     let _ = tx.send(Update::Notice("模型路线与默认模型已保存".into()));
                 }
                 Err(e) => {
@@ -462,6 +458,9 @@ pub(super) async fn dispatch_ops_command(
                         if let Ok(st) = rt.admin.sync_status().await {
                             let _ = tx.send(Update::Sync(st));
                         }
+                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::rules(), None);
+                        }
                         let _ = tx.send(Update::Notice("全局指令规则（AGENTS.md）已保存".into()));
                     }
                     Err(e) => {
@@ -490,6 +489,15 @@ pub(super) async fn dispatch_ops_command(
                 match crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy)
                 {
                     Ok(_) => {
+                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                            let _ = auto_resync_local_agents(
+                                &ctx,
+                                AutoResyncScope::all(),
+                                Some(&plugin_id),
+                                None,
+                            )
+                            .await;
+                        }
                         let _ = tx.send(Update::Agents(live_agent_rows(
                             &rt.host,
                             &rt.config_dir,

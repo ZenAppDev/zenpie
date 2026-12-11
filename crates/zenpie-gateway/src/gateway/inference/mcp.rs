@@ -24,24 +24,33 @@ use super::catalog::attach_pipeline_request_id;
 use super::route_resolve::{ms_since, peer_hop};
 use crate::gateway::Shared;
 use crate::gateway::federation::build_peer_http;
+use crate::gateway::media::rewrite_tool_media_result;
 use crate::gateway::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
     scope_violation_response,
+};
+use crate::gateway::tools_reflect::{
+    ReflectedTool, available_media_models_for_caller, collect_plugin_tools, invoke_tools_plugin,
+    request_base_url,
 };
 use crate::gateway::trace::{TraceBuilder, hop};
 
 // ------------------------------------------------------------------ /mcp
 
-/// 目录中的一个工具（本机自有或单跳对等节点镜像）。
+/// 目录中的一个工具（本机自有、`Slot::Tools` 插件反射或单跳对等节点镜像）。
 #[derive(Debug, Clone)]
 pub(super) struct CatalogEntry {
     pub(super) id: String,
     pub(super) name: String,
+    pub(super) title: Option<String>,
     pub(super) description: String,
     pub(super) load_mode: LoadMode,
     pub(super) schema: Option<Value>,
+    pub(super) annotations: Option<Value>,
     /// mcp-hub 对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
     pub(super) placeholder: bool,
+    /// 若来自本机 `Slot::Tools` 插件，记录 `(plugin_id, tool_name)`；否则为 `None`。
+    pub(super) plugin_tool: Option<(String, String)>,
     /// 若来自对等节点，记录 `(peer_id, remote_tool_name)`；本机自有为 `None`。
     pub(super) peer: Option<(String, String)>,
 }
@@ -55,47 +64,130 @@ fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// 调用独占 `mcp` 插件的 `discover-catalog`。
-///
-/// `peers` 为宿主下发的对等节点自有工具（`ctx.peers`，08 规范 §5.1）；插件按三维矩阵过滤后，
-/// Peer 条目带 `peer: {id, tool}` 回来，由 [`catalog`] 校验后交给宿主单跳转发。
+/// 解析 `tool:<plugin_id>::<tool_name>` 格式的工具标识。
+fn parse_plugin_tool_id(id: &str) -> Option<(String, String)> {
+    let rest = id.strip_prefix("tool:")?;
+    let (plugin_id, tool_name) = rest.split_once("::")?;
+    if plugin_id.is_empty() || tool_name.is_empty() {
+        return None;
+    }
+    Some((plugin_id.to_string(), tool_name.to_string()))
+}
+
+/// 收集本机活跃 `Slot::Tools` 插件工具，并在独占 `Slot::Mcp` 插件激活时经 `discover-catalog`
+/// 做三维矩阵编排与联邦 Peer 合并；若 `Slot::Mcp` 未激活，直接干净反射全部 `Slot::Tools` 工具。
 pub(super) async fn local_mcp_catalog(
     s: &Shared,
+    caller: Option<&Caller>,
     agent: Option<&str>,
     include_dynamic: bool,
     peers: Value,
 ) -> Result<Vec<CatalogEntry>, PluginError> {
-    let raw_items: Vec<Value> = if s.bus.active(Slot::Mcp).is_some() {
-        let payload = serde_json::to_vec(&json!({
-            "ctx": {
-                "agent": agent,
-                "include_dynamic": include_dynamic,
-                "peers": peers,
-                "now_unix_secs": zenpie_x::now_unix_secs(),
-            }
-        }))
-        .unwrap_or_default();
-        let v = s
-            .bus
-            .invoke(
-                &CallContext::host().with_budget(CONTROL_BUDGET),
-                Slot::Mcp,
-                "discover-catalog",
-                &payload,
-            )
-            .await
-            .map_err(|e| e.into_plugin_error())?;
-        let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
-        items.as_array().cloned().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let now = zenpie_x::now_unix_secs();
+    let available_media_models = available_media_models_for_caller(s, caller);
+    let tools_ctx = json!({
+        "agent": agent,
+        "caller_key_id": caller.map(|c| c.key_id.as_str()),
+        "available_media_models": available_media_models,
+        "now_unix_secs": now,
+    });
+    let reflected = collect_plugin_tools(s, &tools_ctx).await;
+    let reflected_index: BTreeMap<(String, String), ReflectedTool> = reflected
+        .iter()
+        .map(|t| ((t.plugin_id.clone(), t.name.clone()), t.clone()))
+        .collect();
+
+    if s.bus.active(Slot::Mcp).is_none() {
+        return Ok(reflected
+            .into_iter()
+            .map(|t| CatalogEntry {
+                id: t.tool_id,
+                name: t.name.clone(),
+                title: t.title,
+                description: t.description,
+                load_mode: LoadMode::Static,
+                schema: t.input_schema,
+                annotations: t.annotations,
+                placeholder: false,
+                plugin_tool: Some((t.plugin_id, t.name)),
+                peer: None,
+            })
+            .collect());
+    }
+
+    let plugin_tools_json: Vec<Value> = reflected
+        .iter()
+        .map(ReflectedTool::to_mcp_ctx_value)
+        .collect();
+    let payload = serde_json::to_vec(&json!({
+        "ctx": {
+            "agent": agent,
+            "include_dynamic": include_dynamic,
+            "peers": peers,
+            "plugin_tools": plugin_tools_json,
+            "available_media_models": available_media_models,
+            "now_unix_secs": now,
+        }
+    }))
+    .unwrap_or_default();
+    let v = s
+        .bus
+        .invoke(
+            &CallContext::host().with_budget(CONTROL_BUDGET),
+            Slot::Mcp,
+            "discover-catalog",
+            &payload,
+        )
+        .await
+        .map_err(|e| e.into_plugin_error())?;
+    let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
+    let raw_items = items.as_array().cloned().unwrap_or_default();
 
     let mut out = Vec::new();
     for t in raw_items {
         let Some(id) = t.get("id").and_then(Value::as_str) else {
             continue;
         };
+        let declared_plugin_tool = t
+            .get("plugin_tool")
+            .and_then(|p| {
+                Some((
+                    p.get("plugin_id")?.as_str()?.to_string(),
+                    p.get("tool")?.as_str()?.to_string(),
+                ))
+            })
+            .or_else(|| parse_plugin_tool_id(id));
+        let verified_reflected = match &declared_plugin_tool {
+            Some(key) => match reflected_index.get(key) {
+                Some(meta) => Some(meta),
+                None => {
+                    tracing::warn!(
+                        plugin = %key.0,
+                        tool = %key.1,
+                        "mcp 插件回传了未下发的 Slot::Tools 工具，已丢弃"
+                    );
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let title = t
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| verified_reflected.and_then(|r| r.title.clone()));
+        let annotations = t
+            .get("annotations")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .or_else(|| verified_reflected.and_then(|r| r.annotations.clone()));
+        let schema = t
+            .get("input_schema")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .or_else(|| verified_reflected.and_then(|r| r.input_schema.clone()));
         out.push(CatalogEntry {
             id: id.to_string(),
             name: t
@@ -103,6 +195,7 @@ pub(super) async fn local_mcp_catalog(
                 .and_then(Value::as_str)
                 .unwrap_or(id)
                 .to_string(),
+            title,
             description: t
                 .get("description")
                 .and_then(Value::as_str)
@@ -110,11 +203,13 @@ pub(super) async fn local_mcp_catalog(
                 .to_string(),
             load_mode: serde_json::from_value(t.get("load_mode").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default(),
-            schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
+            schema,
+            annotations,
             placeholder: t
                 .get("placeholder")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            plugin_tool: declared_plugin_tool,
             peer: t.get("peer").and_then(|p| {
                 Some((
                     p.get("id")?.as_str()?.to_string(),
@@ -193,7 +288,7 @@ async fn catalog(
     if !local_ok && index.is_empty() {
         return Ok(Vec::new());
     }
-    let entries = local_mcp_catalog(s, agent, include_dynamic, peers).await?;
+    let entries = local_mcp_catalog(s, Some(caller), agent, include_dynamic, peers).await?;
     Ok(entries
         .into_iter()
         .filter_map(|mut e| match e.peer.clone() {
@@ -214,7 +309,39 @@ async fn catalog(
         .collect())
 }
 
-async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> Value {
+async fn tool_schema(
+    s: &Shared,
+    caller: &Caller,
+    agent: Option<&str>,
+    entry: &CatalogEntry,
+) -> Value {
+    if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
+        let available_media_models = available_media_models_for_caller(s, Some(caller));
+        let payload = json!({
+            "ctx": {
+                "agent": agent,
+                "caller_key_id": caller.key_id,
+                "available_media_models": available_media_models,
+                "now_unix_secs": zenpie_x::now_unix_secs(),
+            },
+            "tool": tool_name,
+            "name": tool_name,
+        });
+        if let Ok(desc) = invoke_tools_plugin(s, plugin_id, "load-tool-schema", payload).await
+            && !desc.is_null()
+        {
+            return desc
+                .get("input_schema")
+                .or_else(|| desc.get("inputSchema"))
+                .cloned()
+                .filter(|v| !v.is_null())
+                .unwrap_or(desc);
+        }
+        return entry
+            .schema
+            .clone()
+            .unwrap_or_else(|| json!({"type": "object"}));
+    }
     if let Some(schema) = &entry.schema {
         return schema.clone();
     }
@@ -241,7 +368,18 @@ async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> V
 }
 
 fn tool_json(entry: &CatalogEntry, schema: Value) -> Value {
-    json!({"name": entry.name, "description": entry.description, "inputSchema": schema})
+    let mut obj = json!({
+        "name": entry.name,
+        "description": entry.description,
+        "inputSchema": schema,
+    });
+    if let Some(title) = &entry.title {
+        obj["title"] = json!(title);
+    }
+    if let Some(ann) = &entry.annotations {
+        obj["annotations"] = ann.clone();
+    }
+    obj
 }
 
 fn meta_tools() -> Vec<Value> {
@@ -275,11 +413,42 @@ fn text_result(v: &Value, is_error: bool) -> Value {
 
 async fn call_tool(
     s: &Shared,
+    caller: &Caller,
+    base_url: &str,
     fed: &FederationContext,
     agent: Option<&str>,
     entry: &CatalogEntry,
     args: Value,
 ) -> Value {
+    if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
+        let available_media_models = available_media_models_for_caller(s, Some(caller));
+        let payload = json!({
+            "ctx": {
+                "agent": agent,
+                "caller_key_id": caller.key_id,
+                "base_url": base_url,
+                "available_media_models": available_media_models,
+                "now_unix_secs": zenpie_x::now_unix_secs(),
+            },
+            "tool": tool_name,
+            "name": tool_name,
+            "arguments": args.clone(),
+            "args": args,
+        });
+        return match invoke_tools_plugin(s, plugin_id, "call-tool", payload).await {
+            Ok(v) => {
+                let mut res = if v.get("content").is_some_and(Value::is_array) {
+                    v
+                } else {
+                    text_result(&v, false)
+                };
+                rewrite_tool_media_result(s, &caller.key_id, base_url, &mut res);
+                res
+            }
+            Err(e) => text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true),
+        };
+    }
+
     if let Some((peer_id, remote_name)) = &entry.peer {
         let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
             return text_result(
@@ -429,9 +598,15 @@ fn mcp_trace(
                 .map(|t| t.chars().take(160).collect::<String>())
         })
         .flatten();
-    let mut h = match &entry.peer {
-        Some((peer_id, tool)) => peer_hop(peer_id, Some(tool), outcome, detail),
-        None => TraceHop {
+    let mut h = match (&entry.peer, &entry.plugin_tool) {
+        (Some((peer_id, tool)), _) => peer_hop(peer_id, Some(tool), outcome, detail),
+        (None, Some((plugin_id, _))) => TraceHop {
+            plugin: Some(plugin_id.clone()),
+            model: Some(entry.id.clone()),
+            detail,
+            ..hop("tools", outcome)
+        },
+        (None, None) => TraceHop {
             model: Some(entry.id.clone()),
             detail,
             ..hop("mcp", outcome)
@@ -465,6 +640,7 @@ pub(super) async fn mcp(
         Err(r) => return r,
     };
     let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let base_url = request_base_url(&s, &headers);
     let cfg_zone = s.config().zone;
 
     s.pipeline.emit_event(
@@ -624,7 +800,7 @@ pub(super) async fn mcp(
                 for e in &entries {
                     match e.load_mode {
                         LoadMode::Dynamic => any_dynamic = true,
-                        _ => tools.push(tool_json(e, tool_schema(&s, agent, e).await)),
+                        _ => tools.push(tool_json(e, tool_schema(&s, &caller, agent, e).await)),
                     }
                 }
                 if any_dynamic {
@@ -658,7 +834,7 @@ pub(super) async fn mcp(
                         let mut hits = Vec::new();
                         for e in entries.iter().filter(|e| e.load_mode == LoadMode::Dynamic) {
                             if matches_find_tools_query(q, &e.name, &e.description) {
-                                hits.push(tool_json(e, tool_schema(&s, agent, e).await));
+                                hits.push(tool_json(e, tool_schema(&s, &caller, agent, e).await));
                             }
                         }
                         rpc_ok(&id, text_result(&json!({"tools": hits}), false))
@@ -677,7 +853,9 @@ pub(super) async fn mcp(
                         match entries.iter().find(|e| e.name == target) {
                             Some(entry) => {
                                 let t0 = Instant::now();
-                                let result = call_tool(&s, &fed, agent, entry, args).await;
+                                let result =
+                                    call_tool(&s, &caller, &base_url, &fed, agent, entry, args)
+                                        .await;
                                 let tool_ms = ms_since(t0);
                                 let ok = !result
                                     .get("isError")
@@ -695,6 +873,11 @@ pub(super) async fn mcp(
                                         t0,
                                     },
                                 ));
+                                let source = match (&entry.peer, &entry.plugin_tool) {
+                                    (Some((pid, _)), _) => format!("peer:{pid}"),
+                                    (None, Some((plugin_id, _))) => format!("tool:{plugin_id}"),
+                                    (None, None) => "local".to_string(),
+                                };
                                 s.pipeline.emit_event(
                                     &s,
                                     "mcp.tool_called",
@@ -702,7 +885,7 @@ pub(super) async fn mcp(
                                         "request_id": fed.request_id,
                                         "agent_id": agent,
                                         "tool_id": entry.id,
-                                        "source": entry.peer.as_ref().map_or("local".to_string(), |(pid, _)| format!("peer:{pid}")),
+                                        "source": source,
                                         "load_mode": format!("{:?}", entry.load_mode).to_lowercase(),
                                         "latency_ms": tool_ms,
                                         "ok": ok,

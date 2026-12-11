@@ -178,6 +178,14 @@ pub enum BusError {
     /// 目标独占槽位当前没有启用的插件。
     #[error("槽位 `{}` 当前没有启用的插件", .0.as_str())]
     NoActivePlugin(Slot),
+    /// 目标多例槽位下指定插件当前未启用。
+    #[error("槽位 `{}` 下插件 `{plugin_id}` 当前未启用", .slot.as_str())]
+    PluginNotActive {
+        /// 目标多例槽位。
+        slot: Slot,
+        /// 目标插件 id。
+        plugin_id: String,
+    },
     /// 调用链出现环路（§2.2 第 3 条）。
     #[error("检测到总线调用环路：{}", .path.join(" -> "))]
     CycleDetected {
@@ -214,9 +222,9 @@ impl BusError {
             BusError::UnknownSlot(_)
             | BusError::CycleDetected { .. }
             | BusError::MaxHopsExceeded { .. } => ErrorCode::InvalidInput,
-            BusError::MultiSlotNotRoutable(_) | BusError::NoActivePlugin(_) => {
-                ErrorCode::Unsupported
-            }
+            BusError::MultiSlotNotRoutable(_)
+            | BusError::NoActivePlugin(_)
+            | BusError::PluginNotActive { .. } => ErrorCode::Unsupported,
             BusError::Timeout => ErrorCode::Timeout,
             BusError::InstantiateFailed { .. } => ErrorCode::Internal,
             BusError::Plugin(e) => e.code,

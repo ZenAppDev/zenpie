@@ -492,6 +492,43 @@ pub struct McpServerTestResult {
     pub message: Option<String>,
 }
 
+/// 活跃 `Slot::Tools` 插件反射为标准 MCP 工具的描述条目（`GET /api/v1/mcp/tools`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReflectedToolInfo {
+    /// 所属 `Slot::Tools` 插件 id（如 `"tools-web-search"`、`"tools-media-gen"`）。
+    pub plugin_id: String,
+    /// 所属插件展示名称。
+    #[serde(default)]
+    pub plugin_name: String,
+    /// 规范化目录与三维矩阵分配 id（`"tool:<plugin_id>::<name>"`）。
+    pub tool_id: String,
+    /// 工具原生名称（如 `"web_search"`、`"generate_image"`）。
+    pub name: String,
+    /// 可选展示标题。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 工具说明。
+    #[serde(default)]
+    pub description: String,
+    /// 可选分类标签（如 `"search"` / `"media"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// 可选 MCP 工具注解（如 `readOnlyHint`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Value>,
+    /// 可选 JSON Schema。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<Value>,
+}
+
+/// `GET /api/v1/mcp/tools` 响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReflectedToolsResponse {
+    /// 当前所有活跃 `Slot::Tools` 插件反射出的工具列表。
+    #[serde(default)]
+    pub tools: Vec<ReflectedToolInfo>,
+}
+
 /// KeyPool 里一把 Key 的实时状态（02-layout.md §4.1 `KeyPoolEditor`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PoolKeyStatus {

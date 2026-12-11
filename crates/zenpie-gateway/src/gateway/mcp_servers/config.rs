@@ -125,6 +125,28 @@ pub(super) fn server_record_to_info(
     }))
 }
 
+fn collect_generic_pool_refs(val: &Value, pools: &mut BTreeSet<String>) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if (k == "pool" || k == "auth_pool")
+                    && let Some(p) = v.as_str().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    pools.insert(p.to_string());
+                } else {
+                    collect_generic_pool_refs(v, pools);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_generic_pool_refs(item, pools);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn referenced_pools_in_settings(
     settings: &Value,
     skip_server_id: Option<&str>,
@@ -141,25 +163,10 @@ fn referenced_pools_in_settings(
             }
         }
     }
-    if let Some(sources) = settings
-        .get("search")
-        .and_then(|s| s.get("sources"))
-        .and_then(Value::as_array)
-    {
-        for src in sources {
-            let pool = src
-                .get("pool")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .or_else(|| {
-                    src.get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|p| !p.is_empty())
-                });
-            if let Some(p) = pool {
-                pools.insert(p.to_string());
+    if let Some(map) = settings.as_object() {
+        for (k, v) in map {
+            if k != "servers" {
+                collect_generic_pool_refs(v, &mut pools);
             }
         }
     }

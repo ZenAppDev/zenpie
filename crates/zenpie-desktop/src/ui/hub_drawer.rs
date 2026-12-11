@@ -1,7 +1,7 @@
-//! 矩阵工作台异步 Hub 通道桥接、外部链接安全打开，以及 MCP/搜索源/密钥池本地编辑弹窗。
+//! 矩阵工作台异步 Hub 通道桥接、外部链接安全打开，以及 MCP 服务/密钥池本地编辑弹窗。
 //!
 //! 保留 `ui.rs` 既有模块声明，并为 `ui/matrix/**` 提供零冲突的 CPUI 即时模式弹窗（添加/修改密钥、
-//! 编辑远程 MCP 服务器、添加/编辑内置联网搜索引擎），避免跨片修改 `ui/key_sheet.rs`。
+//! 编辑远程 MCP 服务器），避免跨片修改 `ui/key_sheet.rs`。
 
 use std::sync::mpsc;
 
@@ -12,24 +12,15 @@ use zenpie_api::{
     UpdatePoolKeyRequest,
 };
 
-use crate::hub::{
-    Request, Response, SEARCH_KIND_SPECS, SearchSourceDraft, already_added_single_instance_names,
-    default_add_search_kind_index, default_search_base_url, default_search_pool_for,
-    is_search_kind_added, next_unique_search_source_id, prepare_search_source_with_initial_key,
-    search_kind_spec, selectable_search_kinds, validate_and_build_search_source,
-};
+use crate::hub::{Request, Response};
 use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, label, pointer_on_hover, state_layer_hover, tonal_section,
-    weight,
-};
+use crate::tokens::{Palette, type_scale};
+use crate::ui::components::{bounded_scroll_box, c, hairline_h, label, tonal_section};
 
 pub(in crate::ui) use super::state::format_synced_ago;
 
 const KEY_MODAL_SHEET_KEY: &str = "matrix-hub-key-sheet";
 const MCP_EDIT_SHEET_KEY: &str = "matrix-hub-mcp-edit-sheet";
-const SEARCH_SOURCE_SHEET_KEY: &str = "matrix-hub-search-source-sheet";
 
 /// 单条 `Command::Hub` 流式响应事件：`(done, response_or_error)`。
 pub(in crate::ui) type HubStreamEvent = (bool, Result<Response, String>);
@@ -109,7 +100,6 @@ pub(in crate::ui) fn open_external_url(url: &str) {
 pub(in crate::ui) struct MatrixModalSheets {
     key_sheet: Option<KeySheetState>,
     mcp_edit_sheet: Option<McpEditSheetState>,
-    search_source_sheet: Option<SearchSourceSheetState>,
 }
 
 enum KeySheetMode {
@@ -143,21 +133,6 @@ struct McpEditSheetState {
     url_val: String,
     headers: Vec<McpHeaderDraft>,
     confirm_delete: bool,
-    busy: bool,
-    error: Option<String>,
-    stream: Option<HubStream>,
-}
-
-struct SearchSourceSheetState {
-    plugin_id: String,
-    existing: Vec<SearchSourceDraft>,
-    edit_index: Option<usize>,
-    kind_idx: usize,
-    id_val: String,
-    base_url_val: String,
-    pool_val: String,
-    api_key_val: String,
-    enabled: bool,
     busy: bool,
     error: Option<String>,
     stream: Option<HubStream>,
@@ -234,54 +209,6 @@ impl MatrixModalSheets {
         ui.open_dialog(MCP_EDIT_SHEET_KEY);
     }
 
-    pub(in crate::ui) fn open_search_source(
-        &mut self,
-        ui: &mut Ui<'_>,
-        plugin_id: String,
-        existing: Vec<SearchSourceDraft>,
-        edit_index: Option<usize>,
-        preset_kind: Option<&str>,
-    ) {
-        let (kind_idx, id_val, base_url_val, pool_val, enabled) =
-            if let Some(idx) = edit_index.filter(|&i| i < existing.len()) {
-                let src = &existing[idx];
-                let k_idx = SEARCH_KIND_SPECS
-                    .iter()
-                    .position(|s| s.kind.eq_ignore_ascii_case(&src.kind))
-                    .unwrap_or(0);
-                (
-                    k_idx,
-                    src.id.clone(),
-                    src.base_url.clone(),
-                    src.pool.clone().unwrap_or_default(),
-                    src.enabled,
-                )
-            } else {
-                let k_idx = default_add_search_kind_index(&existing, preset_kind);
-                let kind = SEARCH_KIND_SPECS.get(k_idx).map_or("tavily", |s| s.kind);
-                let id = next_unique_search_source_id(&existing, kind);
-                let url = default_search_base_url(kind).to_string();
-                let pool = default_search_pool_for(kind, &id);
-                (k_idx, id, url, pool, true)
-            };
-
-        self.search_source_sheet = Some(SearchSourceSheetState {
-            plugin_id,
-            existing,
-            edit_index,
-            kind_idx,
-            id_val,
-            base_url_val,
-            pool_val,
-            api_key_val: String::new(),
-            enabled,
-            busy: false,
-            error: None,
-            stream: None,
-        });
-        ui.open_dialog(SEARCH_SOURCE_SHEET_KEY);
-    }
-
     /// 渲染所有激活的矩阵次级编辑抽屉并轮询其异步 `HubStream` 响应。
     pub(in crate::ui) fn render(
         &mut self,
@@ -294,9 +221,6 @@ impl MatrixModalSheets {
             toast = Some(msg);
         }
         if let Some(msg) = self.render_mcp_edit_sheet(ui, p, tx) {
-            toast = Some(msg);
-        }
-        if let Some(msg) = self.render_search_source_sheet(ui, p, tx) {
             toast = Some(msg);
         }
         toast
@@ -744,280 +668,6 @@ impl MatrixModalSheets {
                         plugin_id: Some(state.server.plugin_id.clone()),
                         auth_headers: Some(auth_headers),
                     },
-                },
-            ) {
-                Ok(stream) => {
-                    state.busy = true;
-                    state.stream = Some(stream);
-                }
-                Err(err) => state.error = Some(err),
-            }
-        }
-        None
-    }
-
-    fn render_search_source_sheet(
-        &mut self,
-        ui: &mut Ui<'_>,
-        p: &Palette,
-        tx: &UnboundedSender<Command>,
-    ) -> Option<String> {
-        if ui.dialog_dismissed(SEARCH_SOURCE_SHEET_KEY) {
-            self.search_source_sheet = None;
-            return None;
-        }
-        let state = self.search_source_sheet.as_mut()?;
-
-        let mut finished_toast: Option<String> = None;
-        let mut close_now = false;
-        if let Some(stream) = &state.stream {
-            let (events, disconnected) = stream.drain();
-            let mut done_seen = false;
-            for (done, res) in events {
-                if done {
-                    done_seen = true;
-                    state.busy = false;
-                }
-                match res {
-                    Ok(Response::Added(msg)) => {
-                        finished_toast = Some(msg);
-                        close_now = true;
-                    }
-                    Ok(_) => {}
-                    Err(err) => state.error = Some(err),
-                }
-            }
-            if done_seen || disconnected {
-                state.stream = None;
-                if disconnected && !done_seen && state.busy {
-                    state.busy = false;
-                    state.error = Some("本地服务连接已断开，请稍后重试".into());
-                }
-            }
-        }
-        if close_now {
-            ui.close_dialog(SEARCH_SOURCE_SHEET_KEY);
-            self.search_source_sheet = None;
-            return finished_toast;
-        }
-
-        let is_edit = state.edit_index.is_some();
-        let active_spec = SEARCH_KIND_SPECS
-            .get(state.kind_idx)
-            .copied()
-            .unwrap_or(SEARCH_KIND_SPECS[0]);
-        let selectable = selectable_search_kinds(&state.existing, state.edit_index);
-        let added_cloud_names =
-            already_added_single_instance_names(&state.existing, state.edit_index);
-        let title = if is_edit {
-            "编辑搜索引擎".to_string()
-        } else {
-            "添加搜索引擎".to_string()
-        };
-
-        let mut cancel = false;
-        let mut save = false;
-
-        ui.sheet(SEARCH_SOURCE_SHEET_KEY)
-            .title(&title)
-            .side(Side::Right)
-            .size(500.0)
-            .children(|ui| {
-                bounded_scroll_box(ui, 620.0).gap(12.0).children(|ui| {
-                    if let Some(err) = &state.error {
-                        ui.row()
-                            .w_fill()
-                            .p(10.0)
-                            .rounded(8.0)
-                            .bg(c(p.error_soft))
-                            .children(|ui| {
-                                label(ui, type_scale::SUB, p.error, err);
-                            });
-                    }
-
-                    label(ui, type_scale::SUB, p.text_secondary, "搜索引擎类型");
-                    ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
-                        for &spec_idx in &selectable {
-                            let spec = SEARCH_KIND_SPECS[spec_idx];
-                            let active = spec.kind == active_spec.kind;
-                            let disabled = !is_edit
-                                && spec.kind != "searxng"
-                                && is_search_kind_added(&state.existing, spec.kind, None);
-                            let hover = state_layer_hover(p, active);
-                            let (_, resp) = ui
-                                .row()
-                                .h(28.0)
-                                .px(11.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(c(if active {
-                                    p.primary_container
-                                } else {
-                                    p.surface_container_high
-                                }))
-                                .when(!disabled, |r| r.hover(|s| s.bg(hover)))
-                                .when(disabled, |r| r.opacity(0.45))
-                                .items_center()
-                                .children_with_response(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        if active {
-                                            p.on_primary_container
-                                        } else {
-                                            p.text_primary
-                                        },
-                                        spec.display_name,
-                                    )
-                                    .font_weight(weight(if active { 600 } else { 500 }));
-                                });
-                            if !disabled {
-                                pointer_on_hover(ui, &resp);
-                            }
-                            if !disabled && resp.clicked() && !active {
-                                state.kind_idx = spec_idx;
-                                if !is_edit {
-                                    let next_id =
-                                        next_unique_search_source_id(&state.existing, spec.kind);
-                                    state.id_val = next_id.clone();
-                                    state.base_url_val =
-                                        default_search_base_url(spec.kind).to_string();
-                                    state.pool_val = default_search_pool_for(spec.kind, &next_id);
-                                }
-                            }
-                        }
-                    });
-
-                    if !is_edit && !added_cloud_names.is_empty() {
-                        tonal_section(ui, p).p(10.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                format!(
-                                    "已添加的内置引擎：{}（如需修改请在列表中点击「编辑」）",
-                                    added_cloud_names.join("、")
-                                ),
-                            );
-                        });
-                    }
-
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "搜索源标识（唯一名称，不可与已有源重复）",
-                    );
-                    ui.text_input(&mut state.id_val)
-                        .placeholder(active_spec.kind);
-
-                    let url_hint = if active_spec.kind == "searxng" {
-                        "接口地址（必填，填写自建实例地址，如 https://searx.example.com）"
-                    } else {
-                        "接口地址（默认使用官方地址，也可改为自建代理）"
-                    };
-                    label(ui, type_scale::SUB, p.text_secondary, url_hint);
-                    ui.text_input(&mut state.base_url_val)
-                        .placeholder(default_search_base_url(active_spec.kind));
-
-                    let pool_hint = match active_spec.kind {
-                        "searxng" => "关联密钥标识（选填，留空表示免密钥访问）",
-                        "anysearch" => "关联密钥标识（可留空免密钥使用，填标识可添加密钥提升额度）",
-                        _ => "关联密钥标识（用于绑定该引擎的 API 密钥，留空默认同标识）",
-                    };
-                    label(ui, type_scale::SUB, p.text_secondary, pool_hint);
-                    ui.text_input(&mut state.pool_val);
-
-                    if !is_edit && active_spec.kind != "searxng" {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "API 密钥（选填，留空可保存后在卡片内随时添加或管理多把密钥）",
-                        );
-                        ui.text_input(&mut state.api_key_val)
-                            .password()
-                            .revealable()
-                            .placeholder("粘贴 API Key（本地加密存储）");
-                    }
-
-                    ui.switch(&mut state.enabled, "启用此搜索源");
-
-                    if let Some(spec) = search_kind_spec(active_spec.kind)
-                        && spec.supports_extract
-                    {
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_tertiary,
-                            "该引擎同时支持网页正文抓取（fetch）",
-                        );
-                    }
-
-                    ui.row()
-                        .w_fill()
-                        .pt(6.0)
-                        .justify_end()
-                        .gap(8.0)
-                        .children(|ui| {
-                            if ui.button("取消").ghost().disabled(state.busy).clicked() {
-                                cancel = true;
-                            }
-                            if ui
-                                .button(if state.busy {
-                                    "保存中…"
-                                } else {
-                                    "保存搜索源"
-                                })
-                                .primary()
-                                .disabled(state.busy)
-                                .clicked()
-                            {
-                                save = true;
-                            }
-                        });
-                });
-            });
-
-        if cancel {
-            ui.close_dialog(SEARCH_SOURCE_SHEET_KEY);
-            self.search_source_sheet = None;
-            return None;
-        }
-        if save {
-            let built = match validate_and_build_search_source(
-                &state.existing,
-                state.edit_index,
-                active_spec.kind,
-                &state.id_val,
-                &state.base_url_val,
-                &state.pool_val,
-                state.enabled,
-            ) {
-                Ok(draft) => draft,
-                Err(err) => {
-                    state.error = Some(err);
-                    return None;
-                }
-            };
-            let initial_key_opt =
-                (!is_edit && active_spec.kind != "searxng").then_some(state.api_key_val.as_str());
-            let (final_draft, initial_api_key) =
-                prepare_search_source_with_initial_key(built, is_edit, initial_key_opt);
-
-            let mut next_sources = state.existing.clone();
-            if let Some(idx) = state.edit_index.filter(|&i| i < next_sources.len()) {
-                next_sources[idx] = final_draft;
-            } else {
-                next_sources.push(final_draft);
-            }
-            state.error = None;
-            match HubStream::send(
-                tx,
-                ui.waker(),
-                Request::SaveSearchSources {
-                    plugin_id: state.plugin_id.clone(),
-                    sources: next_sources,
-                    initial_api_key,
                 },
             ) {
                 Ok(stream) => {

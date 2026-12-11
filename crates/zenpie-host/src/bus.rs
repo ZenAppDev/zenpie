@@ -11,9 +11,9 @@
 //! 独占槽位的切换用 `ArcSwap` 原子替换路由指针：新请求立刻落到新代，旧代以 [`Retired`] 交还
 //! 调用方排空。懒加载插件首次命中时 single-flight 实例化。
 //!
-//! **范围**：目前只能路由到独占槽位。多例槽位（`provider` / `agent` / …）需要在调用时指定实体 id，
-//! 而 WIT 的 `bus-invoke` 只有 `slot` 参数，寻址方式属于 ABI 改动，待 Spec 共识后再加；
-//! 在那之前多例槽位返回 [`BusError::MultiSlotNotRoutable`]。
+//! **多例寻址**：除独占槽位外，总线支持以 `<slot>:<plugin_id>` 形态（如 `provider:provider-std`）
+//! 寻址已激活的多例槽位插件，同样严格受调用方 `[capabilities].use_slots` 槽位级白名单、防环、
+//! 跳数上限与截止时间透传约束；未带 `:<plugin_id>` 的裸多例槽位名仍返回 [`BusError::MultiSlotNotRoutable`]。
 
 mod context;
 mod entity;
@@ -50,6 +50,7 @@ pub struct ActiveRoute {
 /// 能力槽位总线。
 pub struct SlotBus {
     routes: BTreeMap<Slot, ArcSwapOption<Route>>,
+    multi_routes: RwLock<BTreeMap<(Slot, String), Arc<Route>>>,
     grants: RwLock<BTreeMap<String, BTreeSet<Slot>>>,
     entities: EntityRegistry,
     max_hops: usize,
@@ -91,6 +92,7 @@ impl SlotBus {
             .collect();
         Self {
             routes,
+            multi_routes: RwLock::new(BTreeMap::new()),
             grants: RwLock::new(BTreeMap::new()),
             entities: EntityRegistry::default(),
             max_hops,
@@ -139,6 +141,51 @@ impl SlotBus {
         Ok(self.route_cell(slot)?.swap(None).map(Retired::new))
     }
 
+    /// 把多例槽位下的指定插件登记到总线（支持 `<slot>:<plugin_id>` 寻址），返回被换下的旧代（如有）。
+    pub fn activate_multi(
+        &self,
+        slot: Slot,
+        plugin_id: &str,
+        handler: Arc<dyn SlotHandler>,
+    ) -> Result<Option<Retired>, BusError> {
+        self.install_multi(slot, plugin_id, |generation| {
+            Route::ready(slot, plugin_id, generation, handler)
+        })
+    }
+
+    /// 把多例槽位下的懒加载插件登记到总线：首次经 `<slot>:<plugin_id>` 命中时才调用 `factory` 实例化。
+    pub fn activate_multi_lazy(
+        &self,
+        slot: Slot,
+        plugin_id: &str,
+        factory: HandlerFactory,
+    ) -> Result<Option<Retired>, BusError> {
+        self.install_multi(slot, plugin_id, |generation| {
+            Route::lazy(slot, plugin_id, generation, factory)
+        })
+    }
+
+    /// 停用多例槽位下的指定插件路由，返回被换下的旧代（如有）。
+    pub fn deactivate_multi(
+        &self,
+        slot: Slot,
+        plugin_id: &str,
+    ) -> Result<Option<Retired>, BusError> {
+        if slot.cardinality() != Cardinality::Multi {
+            return Err(BusError::Plugin(PluginError::invalid_input(format!(
+                "槽位 `{}` 不是多例槽位",
+                slot.as_str()
+            ))));
+        }
+        let mut multi = self
+            .multi_routes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(multi
+            .remove(&(slot, plugin_id.to_string()))
+            .map(Retired::new))
+    }
+
     /// 某个独占槽位当前生效的路由。
     pub fn active(&self, slot: Slot) -> Option<ActiveRoute> {
         let cell = self.routes.get(&slot)?;
@@ -148,6 +195,19 @@ impl SlotBus {
             generation: route.generation,
             instantiated: route.is_instantiated(),
         })
+    }
+
+    /// 某个多例槽位当前已登记到总线的全部 `plugin_id` 列表（按字典序）。
+    pub fn active_multi(&self, slot: Slot) -> Vec<String> {
+        let multi = self
+            .multi_routes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        multi
+            .keys()
+            .filter(|(s, _)| *s == slot)
+            .map(|(_, id)| id.clone())
+            .collect()
     }
 
     /// 多例槽位的实体 id 归属表。
@@ -183,6 +243,8 @@ impl SlotBus {
     }
 
     /// `bus-invoke` 的宿主侧入口：槽位以字符串传入（来自插件）。
+    ///
+    /// 支持独占槽位名（如 `"mcp"`）以及多例槽位定向寻址 `<slot>:<plugin_id>`（如 `"provider:provider-std"`）。
     pub async fn invoke_raw(
         &self,
         ctx: &CallContext,
@@ -190,8 +252,52 @@ impl SlotBus {
         method: &str,
         payload: &[u8],
     ) -> Result<Vec<u8>, BusError> {
+        if let Some((slot_name, plugin_id)) = slot.split_once(':') {
+            let parsed =
+                Slot::parse(slot_name).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
+            let target_id = plugin_id.trim();
+            if target_id.is_empty() || parsed.cardinality() != Cardinality::Multi {
+                return Err(BusError::UnknownSlot(slot.to_string()));
+            }
+            return self
+                .invoke_multi(ctx, parsed, target_id, method, payload)
+                .await;
+        }
         let slot = Slot::parse(slot).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
         self.invoke(ctx, slot, method, payload).await
+    }
+
+    /// 调用多例槽位下指定 `plugin_id` 的插件（同样受 `[capabilities].use_slots` 授权、防环、跳数与超时约束）。
+    pub async fn invoke_multi(
+        &self,
+        ctx: &CallContext,
+        slot: Slot,
+        plugin_id: &str,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, BusError> {
+        self.check_grant(ctx, slot)?;
+        if slot.cardinality() != Cardinality::Multi {
+            return Err(BusError::UnknownSlot(format!(
+                "{}:{plugin_id}",
+                slot.as_str()
+            )));
+        }
+        let (route, _guard) = {
+            let multi = self
+                .multi_routes
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(route) = multi.get(&(slot, plugin_id.to_string())).cloned() else {
+                return Err(BusError::PluginNotActive {
+                    slot,
+                    plugin_id: plugin_id.to_string(),
+                });
+            };
+            let guard = route.enter();
+            (route, guard)
+        };
+        self.dispatch_route(ctx, route, method, payload).await
     }
 
     /// 调用独占槽位当前生效的插件。
@@ -218,6 +324,16 @@ impl SlotBus {
             // 保证旧代一旦被判定排空，就不会再有新请求落上去。
         };
 
+        self.dispatch_route(ctx, route, method, payload).await
+    }
+
+    async fn dispatch_route(
+        &self,
+        ctx: &CallContext,
+        route: Arc<Route>,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, BusError> {
         if ctx.chain().iter().any(|id| *id == route.plugin_id) {
             let mut path = ctx.chain().to_vec();
             path.push(route.plugin_id.clone());
@@ -239,6 +355,28 @@ impl SlotBus {
                 .await
                 .unwrap_or(Err(BusError::Timeout)),
         }
+    }
+
+    fn install_multi(
+        &self,
+        slot: Slot,
+        plugin_id: &str,
+        build: impl FnOnce(u64) -> Route,
+    ) -> Result<Option<Retired>, BusError> {
+        if slot.cardinality() != Cardinality::Multi {
+            return Err(BusError::Plugin(PluginError::invalid_input(format!(
+                "槽位 `{}` 不是多例槽位",
+                slot.as_str()
+            ))));
+        }
+        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut multi = self
+            .multi_routes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(multi
+            .insert((slot, plugin_id.to_string()), Arc::new(build(generation)))
+            .map(Retired::new))
     }
 
     fn install(

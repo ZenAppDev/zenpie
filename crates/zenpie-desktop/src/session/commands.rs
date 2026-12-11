@@ -6,9 +6,15 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{InstallRemoteSkillRequest, RefreshProviderModelsRequest};
+use zenpie_api::{
+    InstallRemoteSkillRequest, ProviderModelFetchStatus, ProviderModelsResponse,
+    RefreshProviderModelsRequest, UpdateProviderModelsSelectionRequest,
+};
 use zenpie_decl::{LoadMode, Targets};
 
+use super::agent_autosync::{
+    AutoResyncContext, AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
+};
 use super::commands_ops::dispatch_ops_command;
 use super::plugin_sync::{push_plugins_local, spawn_catalog_sync, spawn_safe_plugin_updates};
 use super::remote::{
@@ -20,12 +26,141 @@ use super::views::{
 use super::worker::WorkspaceRuntime;
 use super::{Command, Update, WorkspaceTarget};
 use crate::federation::DesktopNodeStore;
-use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, dialog_allows_safe_auto_update};
+use crate::plugins::{
+    LocalPluginsSnapshot, PluginDrawerRequest, PluginDrawerResponse, dialog_allows_safe_auto_update,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CommandFlow {
     Continue,
     Break,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProviderInstallAction {
+    NotProvider,
+    AlreadyEnabled,
+    NeedsEnable,
+}
+
+/// 纯函数：判断刚安装的插件是否为 `provider` 槽位插件以及是否需要自动启用。
+pub(super) fn classify_installed_provider(
+    local: &LocalPluginsSnapshot,
+    plugin_id: &str,
+) -> ProviderInstallAction {
+    let Some(row) = local.installed.iter().find(|r| r.id == plugin_id) else {
+        return ProviderInstallAction::NotProvider;
+    };
+    if !row.slots.iter().any(|s| s == "provider") {
+        return ProviderInstallAction::NotProvider;
+    }
+    if row.active && row.enabled {
+        ProviderInstallAction::AlreadyEnabled
+    } else {
+        ProviderInstallAction::NeedsEnable
+    }
+}
+
+/// 解析 `Command::Hub` 请求成功后应自动刷新的模型目录目标（补充覆盖自定义 `provider-std` 实例）。
+pub(super) fn hub_model_refresh_target(
+    request: &crate::hub::Request,
+) -> Option<(Option<String>, Option<String>)> {
+    if let Some(target) = crate::hub::model_refresh_target(request) {
+        return Some(target);
+    }
+    if let crate::hub::Request::SaveProviderStdInstance { plugin_id, id, .. } = request {
+        return Some((Some(plugin_id.clone()), Some(id.clone())));
+    }
+    None
+}
+
+/// 返回可能首次配置好一个供应商的 Hub 请求目标 `(plugin_id, optional_pool_or_provider_id)`。
+pub(super) fn hub_new_provider_target(
+    request: &crate::hub::Request,
+) -> Option<(String, Option<String>)> {
+    use crate::hub::Request;
+    match request {
+        Request::AddPoolKey { plugin, pool, .. } => Some((plugin.clone(), Some(pool.clone()))),
+        Request::ProviderFinish {
+            plugin, provider, ..
+        } => Some((plugin.clone(), Some(provider.clone()))),
+        Request::SaveProviderStdInstance { plugin_id, id, .. } => {
+            Some((plugin_id.clone(), Some(id.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// 找出新配置供应商中已拉到模型但当前启用数为 0 的条目（例如历史残留空 allowlist），以便默认自动打开模型。
+pub(super) fn providers_needing_default_models_enabled(
+    resp: &ProviderModelsResponse,
+    target_plugin: &str,
+    target_pool_or_provider: Option<&str>,
+) -> Vec<(String, String)> {
+    resp.providers
+        .iter()
+        .filter(|entry| {
+            entry.plugin_id == target_plugin
+                && target_pool_or_provider.is_none_or(|t| entry.provider_id == t || entry.pool == t)
+                && entry.status == ProviderModelFetchStatus::Ok
+                && !entry.models.is_empty()
+                && entry.enabled_count == 0
+        })
+        .map(|entry| (entry.plugin_id.clone(), entry.provider_id.clone()))
+        .collect()
+}
+
+struct PostProviderRefreshSpec {
+    admin: crate::client::AdminClient,
+    active_host: Option<Arc<zenpie_agent::LocalHost>>,
+    data_dir: std::path::PathBuf,
+    tx: UnboundedSender<Update>,
+    plugin_id: Option<String>,
+    provider_id: Option<String>,
+    ensure_default_enabled: Option<(String, Option<String>)>,
+    autosync_ctx: Option<AutoResyncContext>,
+}
+
+fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
+    tokio::spawn(async move {
+        let req = RefreshProviderModelsRequest {
+            plugin_id: spec.plugin_id,
+            provider_id: spec.provider_id,
+            sync_routes: true,
+        };
+        if let Ok(mut resp) = spec.admin.refresh_provider_models(&req).await {
+            if let Some((target_plugin, target_pool)) = spec.ensure_default_enabled {
+                let to_enable = providers_needing_default_models_enabled(
+                    &resp,
+                    &target_plugin,
+                    target_pool.as_deref(),
+                );
+                for (plugin_id, provider_id) in to_enable {
+                    let sel_req = UpdateProviderModelsSelectionRequest {
+                        plugin_id,
+                        provider_id,
+                        mode: "all".into(),
+                        enabled: Vec::new(),
+                        disabled: Vec::new(),
+                    };
+                    if let Ok(updated) = spec.admin.put_provider_models_selection(&sel_req).await {
+                        resp = updated;
+                    }
+                }
+            }
+            let _ = spec.tx.send(Update::ProviderModels(resp));
+            push_runtime_views(
+                &spec.admin,
+                spec.active_host.as_deref(),
+                &spec.data_dir,
+                &spec.tx,
+            )
+            .await;
+        }
+        if let Some(ctx) = spec.autosync_ctx {
+            let _ = auto_resync_local_agents(&ctx, AutoResyncScope::models(), None, None).await;
+        }
+    });
 }
 
 async fn refresh_after_plugin_mutation(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
@@ -41,6 +176,9 @@ async fn refresh_after_plugin_mutation(rt: &WorkspaceRuntime, tx: &UnboundedSend
         let _ = tx.send(s);
     }
     push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
+    }
 }
 
 pub(super) async fn dispatch_command(
@@ -162,7 +300,13 @@ pub(super) async fn dispatch_command(
         Command::Hub { request, reply } => {
             let is_mut = crate::hub::is_mutating(&request);
             let cred_mut = crate::hub::mutates_credentials(&request);
-            let refresh_target = crate::hub::model_refresh_target(&request);
+            let refresh_target = hub_model_refresh_target(&request);
+            let new_provider_target = hub_new_provider_target(&request);
+            let resync_scope = AutoResyncScope::for_hub_request(&request);
+            let is_save_std = matches!(
+                *request,
+                crate::hub::Request::SaveProviderStdInstance { .. }
+            );
             if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
                 if rt.active_workspace.is_local() {
                     if let Some(message) =
@@ -172,6 +316,9 @@ pub(super) async fn dispatch_command(
                             snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
                         {
                             let _ = tx.send(update);
+                        }
+                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::skills(), None);
                         }
                         let _ = tx.send(Update::Notice(message));
                     }
@@ -220,8 +367,31 @@ pub(super) async fn dispatch_command(
                 let active_host = rt.active_local_host_arc();
                 let data_dir = rt.data_dir.clone();
                 let matrix = rt.matrix.clone();
+                let autosync_ctx = rt.make_auto_resync_ctx(tx);
                 let tx = tx.clone();
                 tokio::spawn(async move {
+                    let was_unconfigured = if let Some((ref plugin, ref pool_or_prov)) =
+                        new_provider_target
+                    {
+                        if is_save_std {
+                            admin.provider_models().await.ok().is_none_or(|pm| {
+                                !pm.providers.iter().any(|e| {
+                                    e.plugin_id == *plugin
+                                        && pool_or_prov.as_deref() == Some(e.provider_id.as_str())
+                                })
+                            })
+                        } else {
+                            admin.keypools().await.ok().is_none_or(|pools| {
+                                !pools.iter().any(|kp| {
+                                    kp.plugin == *plugin
+                                        && pool_or_prov.as_deref().is_none_or(|p| kp.pool == p)
+                                        && !kp.keys.is_empty()
+                                })
+                            })
+                        }
+                    } else {
+                        false
+                    };
                     if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
                         if is_mut {
                             if let Ok(update) =
@@ -236,27 +406,22 @@ pub(super) async fn dispatch_command(
                                 let _ = tx.send(Update::ProviderQuotas(quotas));
                             }
                             if let Some((plugin_id, provider_id)) = refresh_target {
-                                let m_admin = admin.clone();
-                                let m_host = active_host.clone();
-                                let m_data = data_dir.clone();
-                                let m_tx = tx.clone();
-                                tokio::spawn(async move {
-                                    let req = RefreshProviderModelsRequest {
-                                        plugin_id,
-                                        provider_id,
-                                        sync_routes: true,
-                                    };
-                                    if let Ok(resp) = m_admin.refresh_provider_models(&req).await {
-                                        let _ = m_tx.send(Update::ProviderModels(resp));
-                                        push_runtime_views(
-                                            &m_admin,
-                                            m_host.as_deref(),
-                                            &m_data,
-                                            &m_tx,
-                                        )
-                                        .await;
-                                    }
+                                spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+                                    admin: admin.clone(),
+                                    active_host: active_host.clone(),
+                                    data_dir: data_dir.clone(),
+                                    tx: tx.clone(),
+                                    plugin_id,
+                                    provider_id,
+                                    ensure_default_enabled: was_unconfigured
+                                        .then_some(new_provider_target)
+                                        .flatten(),
+                                    autosync_ctx,
                                 });
+                            } else if let Some(scope) = resync_scope
+                                && let Some(ctx) = autosync_ctx
+                            {
+                                spawn_auto_resync_local_agents(ctx, scope, None);
                             }
                         }
                         let _ = tx.send(Update::Notice(message));
@@ -268,6 +433,9 @@ pub(super) async fn dispatch_command(
             match rt.matrix.set(row.capability, row.assignment.clone()).await {
                 Ok(_) => {
                     let _ = tx.send(Update::Saved(row));
+                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
+                    }
                 }
                 Err(e) => {
                     let _ = tx.send(Update::Error(e.to_string()));
@@ -281,6 +449,9 @@ pub(super) async fn dispatch_command(
                 match rt.matrix.set_batch(cap, &assignments).await {
                     Ok(_) => {
                         let _ = tx.send(Update::SavedBatch(rows));
+                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(Update::Error(e.to_string()));
@@ -391,8 +562,58 @@ pub(super) async fn dispatch_command(
             .await
         {
             Ok(res) => {
+                let is_first_install = dialog.from_version.is_none();
+                let mut installed_provider = false;
+                let mut enable_err: Option<String> = None;
+                if res.applied
+                    && is_first_install
+                    && let Ok(local) = rt.plugins.local_snapshot().await
+                {
+                    match classify_installed_provider(&local, &dialog.plugin_id) {
+                        ProviderInstallAction::NeedsEnable => {
+                            installed_provider = true;
+                            if let Err(err) = rt
+                                .plugins
+                                .set_enabled(&dialog.plugin_id, dialog.host, true)
+                                .await
+                            {
+                                enable_err = Some(err.to_string());
+                            }
+                        }
+                        ProviderInstallAction::AlreadyEnabled => {
+                            installed_provider = true;
+                        }
+                        ProviderInstallAction::NotProvider => {}
+                    }
+                }
+                refresh_after_plugin_mutation(rt, tx).await;
+                if installed_provider && enable_err.is_none() {
+                    let _ = tx.send(Update::ProviderPluginInstalled {
+                        plugin_id: dialog.plugin_id.clone(),
+                    });
+                    spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+                        admin: rt.admin.clone(),
+                        active_host: rt.active_local_host_arc(),
+                        data_dir: rt.data_dir.clone(),
+                        tx: tx.clone(),
+                        plugin_id: Some(dialog.plugin_id.clone()),
+                        provider_id: None,
+                        ensure_default_enabled: Some((dialog.plugin_id.clone(), None)),
+                        autosync_ctx: rt.make_auto_resync_ctx(tx),
+                    });
+                }
                 let msg = if res.applied {
-                    if dialog.from_version.is_none() {
+                    if let Some(err) = enable_err {
+                        format!(
+                            "{} 已安装 v{}，但自动启用失败：{err}",
+                            dialog.plugin_id, dialog.to_version
+                        )
+                    } else if installed_provider {
+                        format!(
+                            "{} 已安装并启用，请填写 API 密钥或完成账号登录",
+                            dialog.plugin_id
+                        )
+                    } else if is_first_install {
                         format!("{} 已安装 v{}", dialog.plugin_id, dialog.to_version)
                     } else {
                         format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
@@ -405,7 +626,6 @@ pub(super) async fn dispatch_command(
                     )
                 };
                 let _ = tx.send(Update::Notice(msg));
-                refresh_after_plugin_mutation(rt, tx).await;
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
@@ -438,6 +658,22 @@ pub(super) async fn dispatch_command(
                 let verb = if enabled { "已启用" } else { "已停用" };
                 let _ = tx.send(Update::Notice(format!("{verb}插件 {id}")));
                 refresh_after_plugin_mutation(rt, tx).await;
+                if enabled
+                    && let Ok(local) = rt.plugins.local_snapshot().await
+                    && classify_installed_provider(&local, &id)
+                        != ProviderInstallAction::NotProvider
+                {
+                    spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+                        admin: rt.admin.clone(),
+                        active_host: rt.active_local_host_arc(),
+                        data_dir: rt.data_dir.clone(),
+                        tx: tx.clone(),
+                        plugin_id: Some(id.clone()),
+                        provider_id: None,
+                        ensure_default_enabled: Some((id, None)),
+                        autosync_ctx: rt.make_auto_resync_ctx(tx),
+                    });
+                }
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));

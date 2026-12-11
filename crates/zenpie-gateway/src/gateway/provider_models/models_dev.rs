@@ -1,5 +1,7 @@
 //! 宿主侧 `models.dev` 推理能力目录缓存与多供应商模型档位富化。
 
+mod keys;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -7,15 +9,16 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use zenpie_api::ProviderModelItem;
+use zenpie_api::{ProviderModelItem, ProviderModelLimit};
 use zenpie_x::{SingleFlight, now_unix_secs};
 
-pub(super) use super::web_search::enrich_item_web_search;
-
+use self::keys::{
+    build_vendor_catalog_keys, infer_maker_from_bare, maker_catalog_keys, normalize_maker_catalog,
+};
 use super::reasoning::{
     OfflineReasoningProfile, bare_model_id, capabilities_disables_reasoning,
-    capabilities_has_reasoning, efforts_vec, is_openai_o_series, is_pure_passthrough_protocols,
-    normalize_effort_list, offline_reasoning_profile, reconcile_model_protocols,
+    capabilities_has_reasoning, efforts_vec, is_pure_passthrough_protocols, normalize_effort_list,
+    offline_reasoning_profile, reconcile_model_protocols,
 };
 
 /// TTL for the host-side `models.dev` catalog cache (6 hours).
@@ -24,7 +27,7 @@ const MODELS_DEV_TTL_SECS: u64 = 6 * 60 * 60;
 const MODELS_DEV_FORCE_MIN_INTERVAL_SECS: u64 = 5 * 60;
 const MODELS_DEV_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_DEV_URL: &str = "https://models.dev/api.json";
-const MODELS_DEV_CACHE_SCHEMA_VERSION: u32 = 1;
+const MODELS_DEV_CACHE_SCHEMA_VERSION: u32 = 2;
 const MODELS_DEV_CACHE_FILENAME: &str = "models-dev-efforts.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,9 +84,17 @@ struct ModelsDevCacheFile {
     fetched_at: u64,
     #[serde(default)]
     providers: BTreeMap<String, BTreeMap<String, ModelsDevReasoning>>,
+    #[serde(default)]
+    limits: BTreeMap<String, BTreeMap<String, ProviderModelLimit>>,
 }
 
-/// Host-side compact cache of `https://models.dev/api.json` reasoning metadata.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ParsedModelsDevCatalog {
+    pub(super) providers: BTreeMap<String, BTreeMap<String, ModelsDevReasoning>>,
+    pub(super) limits: BTreeMap<String, BTreeMap<String, ProviderModelLimit>>,
+}
+
+/// Host-side compact cache of `https://models.dev/api.json` reasoning & token limit metadata.
 ///
 /// Enriches every provider (`zenmux`, `provider-std`, `copilot`, `glm`, `minimax`, `opendesign`,
 /// custom relays) without inflating Wasm plugins or adding new sandbox network permissions.
@@ -94,10 +105,19 @@ pub(super) struct ModelsDevCache {
     flights: SingleFlight<()>,
 }
 
-pub(super) fn parse_models_dev_catalog(
-    raw: &Value,
-) -> BTreeMap<String, BTreeMap<String, ModelsDevReasoning>> {
-    let mut out = BTreeMap::new();
+fn parse_models_dev_limit(model_val: &Value) -> Option<ProviderModelLimit> {
+    let lim = model_val.get("limit")?.as_object()?;
+    let context = lim
+        .get("context")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0);
+    let raw_out = lim.get("output").and_then(Value::as_u64).filter(|&v| v > 0);
+    let output = raw_out.map(|o| context.map_or(o, |c| o.min(c)));
+    (context.is_some() || output.is_some()).then_some(ProviderModelLimit { context, output })
+}
+
+pub(super) fn parse_models_dev_catalog(raw: &Value) -> ParsedModelsDevCatalog {
+    let mut out = ParsedModelsDevCatalog::default();
     let Some(root) = raw.as_object() else {
         return out;
     };
@@ -106,7 +126,24 @@ pub(super) fn parse_models_dev_catalog(
             continue;
         };
         let mut prov_models = BTreeMap::new();
+        let mut prov_limits = BTreeMap::new();
         for (model_key, model_val) in models_obj {
+            let key_lower = model_key.trim().to_ascii_lowercase();
+            let id_lower = model_val
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            if let Some(lim) = parse_models_dev_limit(model_val) {
+                if !key_lower.is_empty() {
+                    prov_limits.insert(key_lower.clone(), lim.clone());
+                }
+                if let Some(ref id_l) = id_lower
+                    && id_l != &key_lower
+                {
+                    prov_limits.insert(id_l.clone(), lim);
+                }
+            }
             let Some(reasoning) = model_val.get("reasoning").and_then(Value::as_bool) else {
                 continue;
             };
@@ -150,223 +187,24 @@ pub(super) fn parse_models_dev_catalog(
                     ModelsDevReasoning::Levelless
                 }
             };
-            let key_lower = model_key.trim().to_ascii_lowercase();
             if !key_lower.is_empty() {
                 prov_models.insert(key_lower.clone(), entry.clone());
             }
-            if let Some(id_str) = model_val.get("id").and_then(Value::as_str) {
-                let id_lower = id_str.trim().to_ascii_lowercase();
-                if !id_lower.is_empty() && id_lower != key_lower {
-                    prov_models.insert(id_lower, entry);
-                }
+            if let Some(id_l) = id_lower
+                && id_l != key_lower
+            {
+                prov_models.insert(id_l, entry);
             }
         }
+        let prov_norm = prov_key.trim().to_ascii_lowercase();
         if !prov_models.is_empty() {
-            out.insert(prov_key.trim().to_ascii_lowercase(), prov_models);
+            out.providers.insert(prov_norm.clone(), prov_models);
+        }
+        if !prov_limits.is_empty() {
+            out.limits.insert(prov_norm, prov_limits);
         }
     }
     out
-}
-
-fn normalize_maker_catalog(vendor: &str) -> Option<&'static str> {
-    let v = vendor.trim().to_ascii_lowercase();
-    if v.is_empty() {
-        return None;
-    }
-    if matches!(v.as_str(), "anthropic" | "claude") || v.starts_with("anthropic") {
-        return Some("anthropic");
-    }
-    if v == "openai" || v.starts_with("openai-") {
-        return Some("openai");
-    }
-    if matches!(
-        v.as_str(),
-        "google" | "gemini" | "google-ai-studio" | "google-vertex" | "vertex"
-    ) || v.starts_with("google-")
-        || v.starts_with("gemini-")
-    {
-        return Some("google");
-    }
-    if v == "deepseek" || v.starts_with("deepseek-") {
-        return Some("deepseek");
-    }
-    if matches!(
-        v.as_str(),
-        "z-ai" | "zai" | "zhipu" | "zhipuai" | "glm" | "bigmodel"
-    ) || v.starts_with("glm-")
-        || v.starts_with("zhipu")
-    {
-        return Some("zhipuai");
-    }
-    if v == "minimax" || v.starts_with("minimax-") {
-        return Some("minimax");
-    }
-    if matches!(v.as_str(), "moonshot" | "moonshotai" | "kimi") || v.starts_with("moonshot") {
-        return Some("moonshotai");
-    }
-    if matches!(v.as_str(), "qwen" | "alibaba" | "alibaba-cn" | "dashscope")
-        || v.starts_with("alibaba")
-        || v.starts_with("qwen")
-    {
-        return Some("alibaba");
-    }
-    if matches!(v.as_str(), "x-ai" | "xai" | "grok") {
-        return Some("xai");
-    }
-    if matches!(v.as_str(), "xiaomi" | "mimo") {
-        return Some("xiaomi");
-    }
-    if matches!(v.as_str(), "bytedance" | "volcengine" | "ark" | "doubao")
-        || v.starts_with("volcengine")
-    {
-        return Some("volcengine");
-    }
-    if matches!(v.as_str(), "stepfun" | "step") {
-        return Some("stepfun");
-    }
-    if matches!(v.as_str(), "meta" | "meta-models" | "meta-contributor") || v.starts_with("meta-") {
-        return Some("meta");
-    }
-    if v == "upstage" || v.starts_with("upstage-") {
-        return Some("upstage");
-    }
-    if v == "mistral" || v == "mistralai" || v.starts_with("mistral-") {
-        return Some("mistral");
-    }
-    if v == "cohere" || v.starts_with("cohere-") {
-        return Some("cohere");
-    }
-    if v == "perplexity" || v.starts_with("perplexity-") {
-        return Some("perplexity");
-    }
-    if matches!(v.as_str(), "nova" | "amazon" | "amazon-bedrock") || v.starts_with("nova-") {
-        return Some("nova");
-    }
-    if v == "inception" || v.starts_with("inception-") {
-        return Some("inception");
-    }
-    None
-}
-
-fn infer_maker_from_bare(bare: &str) -> Option<&'static str> {
-    if bare.contains("claude") || bare.starts_with("fable-") || bare.starts_with("mythos-") {
-        return Some("anthropic");
-    }
-    if bare.starts_with("gpt-") || bare.starts_with("codex-") || is_openai_o_series(bare) {
-        return Some("openai");
-    }
-    if bare.starts_with("gemini-") {
-        return Some("google");
-    }
-    if bare.starts_with("deepseek-") {
-        return Some("deepseek");
-    }
-    if bare.starts_with("glm-") {
-        return Some("zhipuai");
-    }
-    if bare.starts_with("minimax-") {
-        return Some("minimax");
-    }
-    if bare.starts_with("kimi-") {
-        return Some("moonshotai");
-    }
-    if bare.starts_with("qwen") || bare.starts_with("qwq") || bare.starts_with("qvq") {
-        return Some("alibaba");
-    }
-    if bare.starts_with("grok-") {
-        return Some("xai");
-    }
-    if bare.starts_with("mimo-") {
-        return Some("xiaomi");
-    }
-    if bare.starts_with("doubao-") {
-        return Some("volcengine");
-    }
-    if bare.starts_with("step-") {
-        return Some("stepfun");
-    }
-    if bare.starts_with("muse-") {
-        return Some("meta");
-    }
-    if bare.starts_with("solar-") {
-        return Some("upstage");
-    }
-    if bare.starts_with("codestral-")
-        || bare.starts_with("ministral-")
-        || bare.starts_with("magistral-")
-        || bare.starts_with("mistral-")
-        || bare.starts_with("pixtral-")
-        || bare.starts_with("devstral-")
-    {
-        return Some("mistral");
-    }
-    if bare.starts_with("command-") {
-        return Some("cohere");
-    }
-    if bare.starts_with("sonar-") {
-        return Some("perplexity");
-    }
-    if bare.starts_with("nova-") {
-        return Some("nova");
-    }
-    if bare.starts_with("mercury-") {
-        return Some("inception");
-    }
-    None
-}
-
-fn maker_catalog_keys(maker: &str) -> &'static [&'static str] {
-    match maker {
-        "anthropic" => &["anthropic"],
-        "openai" => &["openai"],
-        "google" => &["google", "google-vertex"],
-        "deepseek" => &["deepseek"],
-        "zhipuai" => &["zhipuai", "zai", "zhipuai-coding-plan"],
-        "minimax" => &["minimax", "minimax-cn"],
-        "moonshotai" => &["moonshotai", "moonshotai-cn"],
-        "alibaba" => &["alibaba", "alibaba-cn"],
-        "xai" => &["xai"],
-        "xiaomi" => &["xiaomi"],
-        "volcengine" => &["volcengine", "bytedance"],
-        "stepfun" => &["stepfun"],
-        "meta" => &["meta", "meta-models", "meta-contributor"],
-        "upstage" => &["upstage"],
-        "mistral" => &["mistral"],
-        "cohere" => &["cohere"],
-        "perplexity" => &["perplexity"],
-        "nova" => &["nova", "amazon-bedrock"],
-        "inception" => &["inception"],
-        _ => &[],
-    }
-}
-
-/// Build ordered vendor catalog keys combining canonical maker aliases and dynamic explicit
-/// vendor prefixes so any un-hardcoded `<vendor>/<model>` in `models.dev` matches automatically.
-fn build_vendor_catalog_keys(
-    explicit_vendor: Option<&str>,
-    makers: &[&'static str],
-) -> Vec<String> {
-    let mut keys = Vec::new();
-    let push_uniq = |list: &mut Vec<String>, val: &str| {
-        if !val.is_empty() && !list.iter().any(|existing| existing == val) {
-            list.push(val.to_string());
-        }
-    };
-    for maker in makers {
-        for &k in maker_catalog_keys(maker) {
-            push_uniq(&mut keys, k);
-        }
-    }
-    if let Some(ev) = explicit_vendor {
-        let ev_lower = ev.trim().to_ascii_lowercase();
-        push_uniq(&mut keys, &ev_lower);
-        for suffix in ["-models", "-contributor", "-ai", "-labs"] {
-            if let Some(head) = ev_lower.strip_suffix(suffix) {
-                push_uniq(&mut keys, head);
-            }
-        }
-    }
-    keys
 }
 
 /// Normalize any `provider_id` into ordered `models.dev` catalog keys, stripping trailing
@@ -553,6 +391,14 @@ fn versionless_kin_and_version(bare: &str) -> Option<(String, Vec<u32>)> {
     Some((kin_parts.join("-"), version))
 }
 
+struct ResolvedLookupKeys {
+    full_lower: String,
+    bare: String,
+    cands: Vec<String>,
+    explicit_vendor: Option<String>,
+    vendor_keys: Vec<String>,
+}
+
 impl ModelsDevCache {
     pub(super) fn open(cache_dir: &Path) -> Self {
         let cache_path = cache_dir.join(MODELS_DEV_CACHE_FILENAME);
@@ -585,18 +431,15 @@ impl ModelsDevCache {
         }
     }
 
-    pub(super) fn save_catalog(
-        &self,
-        providers: BTreeMap<String, BTreeMap<String, ModelsDevReasoning>>,
-        now: u64,
-    ) {
-        if providers.is_empty() {
+    pub(super) fn save_catalog(&self, parsed: ParsedModelsDevCatalog, now: u64) {
+        if parsed.providers.is_empty() && parsed.limits.is_empty() {
             return;
         }
         let file = ModelsDevCacheFile {
             schema_version: MODELS_DEV_CACHE_SCHEMA_VERSION,
             fetched_at: now,
-            providers,
+            providers: parsed.providers,
+            limits: parsed.limits,
         };
         {
             let mut guard = self.lock_data();
@@ -626,7 +469,7 @@ impl ModelsDevCache {
                 let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
                 let raw: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                 let parsed = parse_models_dev_catalog(&raw);
-                if parsed.is_empty() {
+                if parsed.providers.is_empty() && parsed.limits.is_empty() {
                     return Err("models.dev catalog empty".to_string());
                 }
                 self.save_catalog(parsed, now_unix_secs());
@@ -638,19 +481,13 @@ impl ModelsDevCache {
             });
     }
 
-    fn lookup(&self, provider_id: &str, model_id: &str) -> Option<ModelsDevMatch> {
-        let guard = self.lock_data();
-        if guard.providers.is_empty() {
-            return None;
-        }
+    fn resolve_keys(provider_id: &str, model_id: &str) -> Option<ResolvedLookupKeys> {
         let full_lower = model_id.trim().to_ascii_lowercase();
         let bare = bare_model_id(model_id);
         if bare.is_empty() {
             return None;
         }
         let cands = bare_lookup_candidates(&bare);
-
-        // Extract optional explicit vendor segment before the final `/` (e.g. `openrouter/anthropic/claude-opus-4.7` -> `anthropic`).
         let mut raw_clean = full_lower.as_str();
         if raw_clean.starts_with('[')
             && let Some(end) = raw_clean.find(']')
@@ -661,16 +498,11 @@ impl ModelsDevCache {
             }
         }
         let segments: Vec<&str> = raw_clean.split('/').filter(|s| !s.is_empty()).collect();
-        let explicit_vendor = if segments.len() >= 2 {
-            Some(segments[segments.len() - 2])
-        } else {
-            None
-        };
-
-        // Ordered canonical makers to inspect first (explicit vendor -> inferred from bare model ID -> provider_id maker).
+        let explicit_vendor =
+            (segments.len() >= 2).then(|| segments[segments.len() - 2].to_string());
         let mut makers: Vec<&'static str> = Vec::new();
         for m in [
-            explicit_vendor.and_then(normalize_maker_catalog),
+            explicit_vendor.as_deref().and_then(normalize_maker_catalog),
             infer_maker_from_bare(&bare),
             normalize_maker_catalog(provider_id),
         ]
@@ -681,8 +513,96 @@ impl ModelsDevCache {
                 makers.push(m);
             }
         }
+        let vendor_keys = build_vendor_catalog_keys(explicit_vendor.as_deref(), &makers);
+        Some(ResolvedLookupKeys {
+            full_lower,
+            bare,
+            cands,
+            explicit_vendor,
+            vendor_keys,
+        })
+    }
 
-        let vendor_keys = build_vendor_catalog_keys(explicit_vendor, &makers);
+    pub(super) fn lookup_limit(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<ProviderModelLimit> {
+        let guard = self.lock_data();
+        if guard.limits.is_empty() {
+            return None;
+        }
+        let ResolvedLookupKeys {
+            full_lower,
+            bare: _,
+            cands,
+            explicit_vendor,
+            vendor_keys,
+        } = Self::resolve_keys(provider_id, model_id)?;
+        let ev = explicit_vendor.as_deref();
+        for cat_key in &vendor_keys {
+            if let Some(models) = guard.limits.get(cat_key) {
+                for cand in &cands {
+                    if let Some(found) = models.get(cand) {
+                        return Some(found.clone());
+                    }
+                    if let Some(v) = ev
+                        && let Some(found) = models.get(&format!("{v}/{cand}"))
+                    {
+                        return Some(found.clone());
+                    }
+                }
+            }
+        }
+        for prov_key in normalize_provider_catalog_key(provider_id) {
+            if let Some(models) = guard.limits.get(&prov_key) {
+                if let Some(found) = models.get(&full_lower) {
+                    return Some(found.clone());
+                }
+                if let Some(v) = ev {
+                    for cand in &cands {
+                        if let Some(found) = models.get(&format!("{v}/{cand}")) {
+                            return Some(found.clone());
+                        }
+                    }
+                }
+                for cand in &cands {
+                    if let Some(found) = models.get(cand) {
+                        return Some(found.clone());
+                    }
+                }
+            }
+        }
+        let mut fallback: Option<&ProviderModelLimit> = None;
+        for (prov_key, models) in &guard.limits {
+            let is_maker = !AGGREGATOR_CATALOGS.contains(&prov_key.as_str());
+            for cand in &cands {
+                if let Some(found) = models.get(cand) {
+                    if is_maker {
+                        return Some(found.clone());
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(found);
+                    }
+                }
+            }
+        }
+        fallback.cloned()
+    }
+
+    fn lookup(&self, provider_id: &str, model_id: &str) -> Option<ModelsDevMatch> {
+        let guard = self.lock_data();
+        if guard.providers.is_empty() {
+            return None;
+        }
+        let ResolvedLookupKeys {
+            full_lower,
+            bare,
+            cands,
+            explicit_vendor: explicit_vendor_owned,
+            vendor_keys,
+        } = Self::resolve_keys(provider_id, model_id)?;
+        let explicit_vendor = explicit_vendor_owned.as_deref();
 
         // Priority 1: Maker / dynamic explicit-vendor catalog(s) — always wins over lagging
         // aggregator catalogs like `zenmux` or `openrouter`.
@@ -878,7 +798,6 @@ pub(super) fn enrich_item_reasoning(
         plugin_id,
         "provider-zenmux"
             | "provider-openrouter"
-            | "provider-opendesign"
             | "provider-std"
             | "provider-copilot"
             | "provider-minimax"
@@ -886,8 +805,6 @@ pub(super) fn enrich_item_reasoning(
         || provider_lower.starts_with("zenmux-")
         || provider_lower == "openrouter"
         || provider_lower.starts_with("openrouter-")
-        || provider_lower == "opendesign"
-        || provider_lower.starts_with("opendesign-")
         || provider_lower == "copilot"
         || provider_lower == "github-copilot";
     let existing = normalize_effort_list(&item.reasoning_efforts);
@@ -984,5 +901,45 @@ pub(super) fn enrich_item_reasoning(
 
     if item.reasoning_efforts.is_empty() {
         item.default_reasoning_effort = None;
+    }
+}
+
+/// Fill missing `limit.context`/`limit.output` from `models.dev` and universally enforce
+/// `output <= context` ("谁小为准", never inflating a smaller provider-reported limit).
+pub(super) fn enrich_item_limit(
+    item: &mut ProviderModelItem,
+    provider_id: &str,
+    models_dev: Option<&ModelsDevCache>,
+) {
+    let mut ctx = item
+        .limit
+        .as_ref()
+        .and_then(|l| l.context)
+        .filter(|&v| v > 0);
+    let mut out = item
+        .limit
+        .as_ref()
+        .and_then(|l| l.output)
+        .filter(|&v| v > 0);
+    if (ctx.is_none() || out.is_none())
+        && let Some(md_lim) = models_dev.and_then(|c| c.lookup_limit(provider_id, &item.id))
+    {
+        if ctx.is_none() {
+            ctx = md_lim.context.filter(|&v| v > 0);
+        }
+        if out.is_none() {
+            out = md_lim.output.filter(|&v| v > 0);
+        }
+    }
+    if let (Some(c), Some(o)) = (ctx, out)
+        && o > c
+    {
+        out = Some(c);
+    }
+    if ctx.is_some() || out.is_some() {
+        item.limit = Some(ProviderModelLimit {
+            context: ctx,
+            output: out,
+        });
     }
 }

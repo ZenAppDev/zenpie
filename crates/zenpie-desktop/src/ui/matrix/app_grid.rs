@@ -6,17 +6,14 @@
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::McpServerInfo;
+use zenpie_api::{McpServerInfo, ReflectedToolInfo};
 use zenpie_decl::LoadMode;
 
-use super::skill_meta::{
-    WEBSEARCH_FETCH_ID, WEBSEARCH_PRIMARY_ID, cached_skill_meta,
-    effective_search_sources_from_json, is_builtin_search_id, websearch_group_summary,
-};
+use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::paste::{RecognizedPaste, recognize_paste_input};
 use crate::matrix::{
-    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle,
+    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, TOOL_PREFIX, apply_column_bulk_toggle,
     assignment_is_unassigned, is_agent_enabled_on_assignment,
 };
 use crate::pages::Status;
@@ -34,7 +31,6 @@ pub(super) const GRID_ROW_CARD_PX: f32 = 14.0;
 pub(super) const GRID_ROW_CARD_BORDER_PX: f32 = 1.0;
 /// 2D 矩阵表头水平缩进必须严格等于 `外层边距 + 行卡片内边距 + 1px 边框`（`24 + 14 + 1 = 39px`）。
 pub(super) const GRID_HEADER_PX: f32 = GRID_PAGE_PX + GRID_ROW_CARD_PX + GRID_ROW_CARD_BORDER_PX;
-pub(super) const WEBSEARCH_GROUP_ROW_ID: &str = "__websearch_group__";
 
 #[derive(Clone)]
 pub(super) struct DisplayGridRow {
@@ -42,7 +38,7 @@ pub(super) struct DisplayGridRow {
     pub(super) underlying_rows: Vec<MatrixRow>,
     pub(super) icon: IconName,
     pub(super) title: String,
-    pub(super) source_chip: &'static str,
+    pub(super) source_chip: String,
     pub(super) source_is_accent: bool,
     pub(super) summary_line: String,
     pub(super) health_status: Status,
@@ -79,83 +75,39 @@ fn mcp_server_chip(server: Option<&McpServerInfo>) -> (&'static str, bool) {
     }
 }
 
+fn reflected_tool_visuals(tool: Option<&ReflectedToolInfo>) -> (IconName, String, bool) {
+    let Some(t) = tool else {
+        return (IconName::Wrench, "工具插件".to_string(), false);
+    };
+    let cat = t
+        .category
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match cat.as_str() {
+        "search" => (IconName::Globe, "联网搜索".to_string(), true),
+        "media" => (IconName::Wrench, "媒体生成".to_string(), true),
+        _ => {
+            let chip = if !t.plugin_name.trim().is_empty() {
+                t.plugin_name.trim().to_string()
+            } else {
+                "工具插件".to_string()
+            };
+            (IconName::Wrench, chip, true)
+        }
+    }
+}
+
 pub(super) fn compute_display_rows(
     props: &WorkbenchProps,
     failed_row_ids: &[String],
 ) -> Vec<DisplayGridRow> {
     let col_ids: Vec<String> = props.agent_columns.iter().map(|c| c.id.clone()).collect();
-    let search_sources = if props.capability == Capability::Mcp {
-        effective_search_sources_from_json(&props.mcp_settings)
-    } else {
-        Vec::new()
-    };
-
-    let saved_ws = props
-        .rows
-        .iter()
-        .find(|r| r.assignment.id == WEBSEARCH_PRIMARY_ID);
-    let saved_fetch = props
-        .rows
-        .iter()
-        .find(|r| r.assignment.id == WEBSEARCH_FETCH_ID);
-
     let mut out = Vec::new();
-    let mut emitted_ws = false;
 
     for row in &props.rows {
         let id = row.assignment.id.as_str();
-        if props.capability == Capability::Mcp && is_builtin_search_id(id) {
-            if emitted_ws {
-                continue;
-            }
-            emitted_ws = true;
-            let underlying: Vec<MatrixRow> = [saved_ws, saved_fetch]
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect();
-            let primary = saved_ws.or(saved_fetch).unwrap_or(row);
-            let group_enabled = underlying.iter().any(|r| r.assignment.enabled);
-            let active_engine_cnt = search_sources.iter().filter(|s| s.enabled).count();
-            let has_cell_err = failed_row_ids
-                .iter()
-                .any(|fid| fid == WEBSEARCH_GROUP_ROW_ID || is_builtin_search_id(fid));
-            let (health_status, health_label, is_unhealthy) = if has_cell_err {
-                (Status::Error, "同步失败".to_string(), true)
-            } else if !group_enabled {
-                (Status::Idle, "已停用".to_string(), false)
-            } else if active_engine_cnt == 0 {
-                (Status::Warn, "待配引擎".to_string(), true)
-            } else {
-                (Status::Ok, "正常".to_string(), false)
-            };
-            let is_unassigned = !group_enabled
-                || underlying
-                    .iter()
-                    .all(|r| assignment_is_unassigned(&r.assignment, &col_ids));
-            let summary_line = websearch_group_summary(
-                saved_ws.map(|r| &r.assignment),
-                saved_fetch.map(|r| &r.assignment),
-                &search_sources,
-            );
-            out.push(DisplayGridRow {
-                row_id: WEBSEARCH_GROUP_ROW_ID.to_string(),
-                underlying_rows: underlying,
-                icon: IconName::Globe,
-                title: "联网搜索与网页抓取".to_string(),
-                source_chip: "联网搜索",
-                source_is_accent: true,
-                summary_line,
-                health_status,
-                health_label,
-                is_unhealthy,
-                is_unassigned,
-                enabled: group_enabled,
-                load_mode: primary.assignment.load_mode,
-            });
-            continue;
-        }
-
         let title = if row.assignment.label.trim().is_empty() {
             row.assignment.id.clone()
         } else {
@@ -166,7 +118,43 @@ pub(super) fn compute_display_rows(
 
         match props.capability {
             Capability::Mcp => {
-                if let Some(peer_id) = id.strip_prefix(PEER_PREFIX) {
+                if let Some(rest) = id.strip_prefix(TOOL_PREFIX) {
+                    let tool_info = props.reflected_tools.iter().find(|t| t.tool_id == id);
+                    let (icon, source_chip, source_is_accent) = reflected_tool_visuals(tool_info);
+                    let (health_status, health_label, is_unhealthy) = if has_cell_err {
+                        (Status::Error, "同步失败".into(), true)
+                    } else if tool_info.is_none() {
+                        (Status::Warn, "插件未启用".into(), true)
+                    } else if !row.assignment.enabled {
+                        (Status::Idle, "已停用".into(), false)
+                    } else {
+                        (Status::Ok, "正常".into(), false)
+                    };
+                    let summary_line = match tool_info {
+                        Some(t) if !t.description.trim().is_empty() => {
+                            format!("{} · {}", t.plugin_name, t.description.trim())
+                        }
+                        Some(t) => format!("{} · {}", t.plugin_name, t.name),
+                        None => format!(
+                            "所属工具插件未启用（{rest}），可在右侧详情中停用或前往插件管理启用"
+                        ),
+                    };
+                    out.push(DisplayGridRow {
+                        row_id: row.assignment.id.clone(),
+                        underlying_rows: vec![row.clone()],
+                        icon,
+                        title,
+                        source_chip,
+                        source_is_accent,
+                        summary_line,
+                        health_status,
+                        health_label,
+                        is_unhealthy,
+                        is_unassigned,
+                        enabled: row.assignment.enabled,
+                        load_mode: row.assignment.load_mode,
+                    });
+                } else if let Some(peer_id) = id.strip_prefix(PEER_PREFIX) {
                     let detached = title.contains("（已移除）");
                     let peer_info = props.peers.iter().find(|p| p.id == peer_id);
                     let (health_status, health_label, is_unhealthy) = if has_cell_err {
@@ -188,7 +176,7 @@ pub(super) fn compute_display_rows(
                         underlying_rows: vec![row.clone()],
                         icon: IconName::Globe,
                         title,
-                        source_chip: "远程服务器",
+                        source_chip: "远程服务器".to_string(),
                         source_is_accent: false,
                         summary_line,
                         health_status,
@@ -232,7 +220,7 @@ pub(super) fn compute_display_rows(
                         underlying_rows: vec![row.clone()],
                         icon: IconName::Server,
                         title,
-                        source_chip,
+                        source_chip: source_chip.to_string(),
                         source_is_accent,
                         summary_line,
                         health_status,
@@ -246,7 +234,7 @@ pub(super) fn compute_display_rows(
             }
             Capability::Skills => {
                 let meta = cached_skill_meta(&props.plugin_id, id);
-                let source_chip = meta.source_chip_label();
+                let source_chip = meta.source_chip_label().to_string();
                 let source_is_accent = meta.is_remote();
                 let mut parts = vec![meta.display_path.clone()];
                 if let Some(short_sha) = meta.commit_short() {
@@ -315,7 +303,7 @@ impl MatrixWorkbenchState {
             .filter(|r| {
                 matches_terms(
                     &current_query,
-                    &[&r.row_id, &r.title, r.source_chip, &r.summary_line],
+                    &[&r.row_id, &r.title, &r.source_chip, &r.summary_line],
                 )
             })
             .cloned()
@@ -559,7 +547,7 @@ impl MatrixWorkbenchState {
                         if cap == Capability::Skills {
                             "前往「发现黄页」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
                         } else {
-                            "前往「发现黄页」一键接入 GitHub、Context7、Supabase、Figma 等官方远程 MCP 服务，或直接粘贴 mcpServers JSON 配置。"
+                            "默认不预装任何 MCP 服务。可在「发现黄页」按需添加远程 MCP 服务、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {

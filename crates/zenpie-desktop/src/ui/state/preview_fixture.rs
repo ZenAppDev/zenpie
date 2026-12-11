@@ -14,8 +14,8 @@ use serde_json::json;
 use tokio::sync::mpsc::unbounded_channel;
 use zenpie_api::{
     KeySummary, McpServerInfo, ModelPolicyDto, NetworkConfigDto, NetworkZone, PeerInfo,
-    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncStatus, WebSearchMode,
-    WebSearchPolicyDto, ZoneProfile,
+    ReflectedToolInfo, Status as GatewayStatus, StorageStats, SyncConfigDto, SyncStatus,
+    WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_decl::{Assignment, LoadMode, Targets};
 use zenpie_x::ota::UpdateState;
@@ -113,23 +113,23 @@ fn preview_agents() -> (Vec<String>, Vec<LiveAgentRow>) {
     (sv(&["claude", "codex", "opencode", "zed"]), rows)
 }
 
-fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>) {
+fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedToolInfo>) {
     let specs = [
         MatrixSeed {
             capability: Capability::Mcp,
             plugin_id: "mcp-hub",
-            id: "web_search",
-            label: "联网搜索",
+            id: "tool:tools-web-search::web_search",
+            label: "Web Search",
             enabled: true,
             agents: None,
         },
         MatrixSeed {
             capability: Capability::Mcp,
             plugin_id: "mcp-hub",
-            id: "fetch",
-            label: "网页抓取",
+            id: "tool:tools-media::generate_image",
+            label: "Generate Image",
             enabled: true,
-            agents: None,
+            agents: Some(&["claude", "opencode"]),
         },
         MatrixSeed {
             capability: Capability::Mcp,
@@ -209,7 +209,31 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>) {
             source: Some(json!({ "kind": "manual" })),
         },
     ];
-    (rows, servers)
+    let reflected_tools = vec![
+        ReflectedToolInfo {
+            tool_id: s("tool:tools-web-search::web_search"),
+            plugin_id: s("tools-web-search"),
+            plugin_name: s("联网搜索"),
+            name: s("web_search"),
+            title: Some(s("Web Search")),
+            description: s("通过已配置的搜索源插件执行联网检索"),
+            category: Some(s("search")),
+            input_schema: None,
+            annotations: Some(json!({ "readOnlyHint": true, "openWorldHint": true })),
+        },
+        ReflectedToolInfo {
+            tool_id: s("tool:tools-media::generate_image"),
+            plugin_id: s("tools-media"),
+            plugin_name: s("媒体生成"),
+            name: s("generate_image"),
+            title: Some(s("Generate Image")),
+            description: s("经由已启用的图像生成模型供应商插件生成图片"),
+            category: Some(s("media")),
+            input_schema: None,
+            annotations: Some(json!({ "openWorldHint": true })),
+        },
+    ];
+    (rows, servers, reflected_tools)
 }
 
 impl ShellView {
@@ -219,7 +243,7 @@ impl ShellView {
     pub fn with_preview_live(mut self) -> Self {
         let (tx, _rx) = unbounded_channel();
         let (agents, agent_rows) = preview_agents();
-        let (rows, mcp_servers) = preview_matrix_rows();
+        let (rows, mcp_servers, reflected_tools) = preview_matrix_rows();
         let prov = preview_providers();
         let (router_config, protocol, pipeline) = preview_router_and_protocol();
         let tel = preview_telemetry();
@@ -337,9 +361,8 @@ impl ShellView {
             provider_models_refreshing: false,
             models_tab: usize::from(self.page == PageId::Routing),
             mcp_servers,
-            mcp_settings: json!({
-                "search_sources": [{ "id": "tavily", "kind": "tavily", "enabled": true }]
-            }),
+            reflected_tools,
+            mcp_settings: json!({}),
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
             router_settings: serde_json::Value::Null,

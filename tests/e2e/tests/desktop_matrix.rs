@@ -136,7 +136,7 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     let root = tempfile::tempdir().expect("root");
     let sandbox_home = tempfile::tempdir().expect("home");
     let home = root.path();
-    for rel in ["core/mcp-hub", "core/skills-hub"] {
+    for rel in ["core/mcp-hub", "tools/web-search", "core/skills-hub"] {
         install_official(home, rel);
     }
 
@@ -146,6 +146,7 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     assert!(home.join("data").join(ADMIN_KEY_FILE).is_file());
     let admin = ctl.admin().clone();
     activate(&admin, "mcp-hub").await;
+    activate(&admin, "tools-web-search").await;
     let _: Value = admin
         .put(
             "/api/v1/plugins/mcp-hub/granted-hosts",
@@ -153,6 +154,13 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         )
         .await
         .expect("grant");
+    let _: Value = admin
+        .put(
+            "/api/v1/plugins/tools-web-search/granted-hosts",
+            &json!({"hosts": ["127.0.0.1"]}),
+        )
+        .await
+        .expect("grant tools-web-search");
     let base = up.base_url();
     admin
         .put_settings(
@@ -162,16 +170,24 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
                 "servers": [
                     {"id": "docs", "url": format!("{base}/docs")},
                     {"id": "lab", "label": "Lab", "url": format!("{base}/lab")}
-                ],
-                // 联网搜索是 mcp-hub 的内置 MCP 工具，搜索源与上游服务同在一份设置里
-                "search": {"sources": [
-                    {"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")},
-                    {"id": "tavily", "kind": "tavily", "base_url": format!("{base}/tv")}
-                ]}
+                ]
             }),
         )
         .await
         .expect("mcp settings");
+    admin
+        .put_settings(
+            "tools-web-search",
+            "default",
+            &json!({
+                "sources": [
+                    {"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")},
+                    {"id": "tavily", "kind": "tavily", "base_url": format!("{base}/tv")}
+                ]
+            }),
+        )
+        .await
+        .expect("tools-web-search settings");
 
     // ---- 内嵌 zenpie-agent：与网关共用插件目录，各管各的槽位
     let agent = Arc::new(
@@ -220,17 +236,20 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         [
             (Capability::Mcp, "docs".to_string()),
             (Capability::Mcp, "lab".to_string()),
-            (Capability::Mcp, "web_search".to_string()),
-            (Capability::Mcp, "fetch".to_string()),
+            (
+                Capability::Mcp,
+                "tool:tools-web-search::web_search".to_string()
+            ),
+            (Capability::Mcp, "tool:tools-web-search::fetch".to_string()),
             (Capability::Skills, "pdf".to_string()),
             (Capability::Skills, "web".to_string()),
         ]
     );
     for r in &rows {
-        let search = matches!(r.assignment.id.as_str(), "web_search" | "fetch");
+        let reflected = r.assignment.id.starts_with("tool:");
         assert_eq!(
-            r.assignment.enabled, !search,
-            "未配置时上游服务与 Skills 为「全局默认、静态常驻」，搜索工具默认不可见：{r:?}"
+            r.assignment.enabled, !reflected,
+            "未配置时上游服务与 Skills 为「全局默认、静态常驻」，反射工具默认不可见：{r:?}"
         );
         assert_eq!(r.assignment.targets, Targets::Global);
     }
@@ -446,10 +465,12 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     let root = tempfile::tempdir().expect("root");
     let home = root.path();
     install_official(home, "core/mcp-hub");
+    install_official(home, "tools/web-search");
 
     let ctl = DaemonCtl::start(&options(home)).await.expect("start");
     let admin = ctl.admin().clone();
     activate(&admin, "mcp-hub").await;
+    activate(&admin, "tools-web-search").await;
 
     let base = up.base_url();
     // 1. 手动新增带自定义头 CONTEXT7_API_KEY 的远程 MCP 服务
@@ -498,19 +519,21 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     assert_eq!(updated.label, "Context7 Pro");
     assert!(updated.auth_headers[0].keys[0].masked.ends_with("8888"));
 
-    // 3. 配置搜索源并将 web_search & fetch 设为动态渐进（LoadMode::Dynamic）
-    let mut settings = admin
-        .settings("mcp-hub", "default")
-        .await
-        .expect("settings");
-    settings["search"] = json!({"sources": [{"id": "anysearch", "kind": "anysearch"}]});
+    // 3. 在 tools-web-search 配置搜索源并将反射的 web_search & fetch 设为动态渐进（LoadMode::Dynamic）
     admin
-        .put_settings("mcp-hub", "default", &settings)
+        .put_settings(
+            "tools-web-search",
+            "default",
+            &json!({"sources": [{"id": "anysearch", "kind": "anysearch"}]}),
+        )
         .await
         .expect("save search source");
     let matrix = Matrix::new(admin.clone(), None);
     let rows = matrix.rows().await.expect("rows");
-    for tool_id in ["web_search", "fetch"] {
+    for tool_id in [
+        "tool:tools-web-search::web_search",
+        "tool:tools-web-search::fetch",
+    ] {
         let mut a = rows
             .iter()
             .find(|r| r.assignment.id == tool_id)

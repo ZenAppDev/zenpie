@@ -1,5 +1,5 @@
-//! Shared CPUI right-edge modal sheets for single-key add/edit, remote MCP server editing,
-//! and WebSearch source editing (`ui/matrix*`, `ui/plugins*`, `ui/usage*`).
+//! Shared CPUI right-edge modal sheets for single-key add/edit and remote MCP server editing
+//! (`ui/matrix*`, `ui/plugins*`, `ui/usage*`).
 
 use cpui::Ui;
 use tokio::sync::mpsc::UnboundedSender;
@@ -9,9 +9,7 @@ use zenpie_api::{
 };
 
 use super::{PendingHubCall, field_label, sheet_error_box, sheet_info_bar, sheet_ok_box};
-use crate::hub::{
-    Request, Response, SearchSourceDraft, default_search_base_url, search_sources_from_settings,
-};
+use crate::hub::{Request, Response};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
@@ -19,7 +17,6 @@ use crate::ui::components::{c, label, scroll_column, weight};
 
 const SINGLE_KEY_SHEET_KEY: &str = "zenpie-single-key-sheet";
 const MCP_EDIT_SHEET_KEY: &str = "zenpie-mcp-edit-sheet";
-const SEARCH_SOURCE_SHEET_KEY: &str = "zenpie-search-source-sheet";
 
 #[derive(Debug)]
 enum KeySheetMode {
@@ -118,26 +115,11 @@ struct McpServerEditSheetState {
     confirm_delete: bool,
 }
 
-#[derive(Debug)]
-struct SearchSourceSheetState {
-    meta: SheetMeta,
-    plugin_id: String,
-    existing: Vec<SearchSourceDraft>,
-    edit_index: Option<usize>,
-    kind_idx: usize,
-    id: String,
-    base_url: String,
-    pool: String,
-    api_key: String,
-    enabled: bool,
-}
-
-/// Window-scoped holder for shared single-key, MCP server, and WebSearch source CPUI sheets.
+/// Window-scoped holder for shared single-key and MCP server CPUI sheets.
 #[derive(Debug, Default)]
 pub(in crate::ui) struct KeySheetHost {
     single_key: Option<SingleKeySheetState>,
     mcp_edit: Option<McpServerEditSheetState>,
-    search_source: Option<SearchSourceSheetState>,
 }
 
 impl KeySheetHost {
@@ -191,55 +173,6 @@ impl KeySheetHost {
             confirm_delete: false,
         });
     }
-
-    pub(in crate::ui) fn open_search_source(
-        &mut self,
-        plugin_id: String,
-        existing: Vec<SearchSourceDraft>,
-        edit_index: Option<usize>,
-        preset_kind: Option<&str>,
-    ) {
-        let specs = &crate::hub::SEARCH_KIND_SPECS;
-        let cur = edit_index.and_then(|i| existing.get(i)).cloned();
-        let kind_idx = cur
-            .as_ref()
-            .and_then(|c| {
-                specs
-                    .iter()
-                    .position(|s| s.kind.eq_ignore_ascii_case(&c.kind))
-            })
-            .unwrap_or_else(|| crate::hub::default_add_search_kind_index(&existing, preset_kind));
-        let kind = specs[kind_idx].kind;
-        let id = cur.as_ref().map_or_else(
-            || crate::hub::next_unique_search_source_id(&existing, kind),
-            |c| c.id.clone(),
-        );
-        let base_url = cur.as_ref().map_or_else(
-            || default_search_base_url(kind).to_string(),
-            |c| c.base_url.clone(),
-        );
-        let pool = cur.as_ref().map_or_else(
-            || crate::hub::default_search_pool_for(kind, &id),
-            |c| c.pool.clone().unwrap_or_default(),
-        );
-        let title = if edit_index.is_some() {
-            format!("编辑搜索源 · {id}")
-        } else {
-            "添加联网搜索源".into()
-        };
-        self.search_source = Some(SearchSourceSheetState {
-            meta: SheetMeta::new(title),
-            plugin_id,
-            existing,
-            edit_index,
-            kind_idx,
-            id,
-            base_url,
-            pool,
-            api_key: String::new(),
-            enabled: cur.as_ref().is_none_or(|c| c.enabled),
-        });
-    }
 }
 
 impl ShellView {
@@ -258,24 +191,7 @@ impl ShellView {
         self.models_ui.key_sheets.open_mcp_edit(server);
     }
 
-    /// Open WebSearch source editor sheet on the active workspace.
-    pub fn open_web_search_source_editor(
-        &mut self,
-        plugin_id: String,
-        edit_index: Option<usize>,
-        preset_kind: Option<&str>,
-    ) {
-        let existing = self
-            .live
-            .as_ref()
-            .map(|l| search_sources_from_settings(&l.mcp_settings))
-            .unwrap_or_default();
-        self.models_ui
-            .key_sheets
-            .open_search_source(plugin_id, existing, edit_index, preset_kind);
-    }
-
-    /// Render any active single-key, MCP server, or WebSearch source sheet overlay.
+    /// Render any active single-key or MCP server sheet overlay.
     pub fn render_key_sheets_overlay(&mut self, ui: &mut Ui<'_>) {
         let p = *self.palette();
         let tx = self.live.as_ref().map(|l| l.tx.clone());
@@ -295,13 +211,6 @@ impl ShellView {
             MCP_EDIT_SHEET_KEY,
             &mut toast,
             |u, s| render_mcp_edit_sheet(u, &p, tx_ref, s),
-        );
-        drive_sheet(
-            ui,
-            &mut ks.search_source,
-            SEARCH_SOURCE_SHEET_KEY,
-            &mut toast,
-            |u, s| render_search_source_sheet(u, &p, tx_ref, s),
         );
         if let Some((msg, is_err)) = toast {
             self.push_toast(msg, is_err);
@@ -688,209 +597,5 @@ fn render_mcp_edit_sheet(
     }
 
     let dismissed = cancel_clicked || ui.dialog_dismissed(MCP_EDIT_SHEET_KEY);
-    (dismissed, None)
-}
-
-fn render_search_source_sheet(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    tx: Option<&UnboundedSender<Command>>,
-    st: &mut SearchSourceSheetState,
-) -> (bool, Option<(String, bool)>) {
-    if let Some(toast) = st.meta.poll_simple(ui, "搜索源已保存") {
-        return (true, Some(toast));
-    }
-    st.meta.open_once(ui, SEARCH_SOURCE_SHEET_KEY);
-
-    let specs = &crate::hub::SEARCH_KIND_SPECS;
-    let is_edit = st.edit_index.is_some();
-    let active_spec = specs[st.kind_idx];
-    let selectable = crate::hub::selectable_search_kinds(&st.existing, st.edit_index);
-    let added_cloud_names =
-        crate::hub::already_added_single_instance_names(&st.existing, st.edit_index);
-    let has_existing_searxng =
-        crate::hub::is_search_kind_added(&st.existing, "searxng", st.edit_index);
-    let busy = st.meta.pending.is_some();
-    let title = st.meta.title.clone();
-    let mut picked_kind: Option<usize> = None;
-    let (mut save_clicked, mut cancel_clicked) = (false, false);
-
-    let already_added_note = (!is_edit && !added_cloud_names.is_empty()).then(|| {
-        format!(
-            "已添加的内置引擎：{}（如需修改请在列表中点击「编辑」）",
-            added_cloud_names.join("、")
-        )
-    });
-    let url_hint = if active_spec.kind == "searxng" {
-        "必填，填写自建实例地址（如 https://searx.example.com）"
-    } else {
-        "默认使用官方地址，也可改为自建代理"
-    };
-    let pool_hint = match active_spec.kind {
-        "searxng" => "选填，留空表示免密钥访问",
-        "anysearch" => "可留空免密钥使用，填密钥标识可在卡片内添加密钥提升额度",
-        _ => "用于绑定该引擎的 API 密钥标识（留空默认同标识）",
-    };
-    let show_api_key_field = !is_edit && active_spec.kind != "searxng";
-
-    ui.sheet(SEARCH_SOURCE_SHEET_KEY)
-        .title(title)
-        .size(500.0)
-        .children(|ui| {
-            scroll_column(ui).gap(12.0).children(|ui| {
-                if let Some(err) = &st.meta.error {
-                    sheet_error_box(ui, p, err);
-                }
-
-                field_label(ui, p, "搜索引擎类型", None);
-                ui.flow().w_fill().gap(6.0).children(|ui| {
-                    for (i, spec) in specs.iter().enumerate() {
-                        let is_selectable = selectable.contains(&i);
-                        if !is_edit && !is_selectable {
-                            continue;
-                        }
-                        let chip_label: String = if !is_selectable {
-                            format!("{}（已添加）", spec.display_name)
-                        } else if spec.kind == "searxng" && !is_edit && has_existing_searxng {
-                            "SearXNG（新增自建实例）".to_string()
-                        } else {
-                            spec.option_label.to_string()
-                        };
-                        let btn = ui
-                            .button(&chip_label)
-                            .small()
-                            .disabled(!is_selectable || busy);
-                        let resp = if i == st.kind_idx {
-                            btn.primary()
-                        } else {
-                            btn.outline()
-                        };
-                        if resp.clicked() {
-                            picked_kind = Some(i);
-                        }
-                    }
-                });
-
-                if let Some(note) = &already_added_note {
-                    sheet_info_bar(ui, p, note);
-                }
-
-                labeled_input(
-                    ui,
-                    p,
-                    "搜索源标识",
-                    Some("唯一名称，不可与已有源重复"),
-                    &mut st.id,
-                    "搜索源唯一名称，如 tavily / searxng-2",
-                );
-                labeled_input(
-                    ui,
-                    p,
-                    "接口地址",
-                    Some(url_hint),
-                    &mut st.base_url,
-                    "https://api.tavily.com 或自建 SearXNG 地址",
-                );
-                labeled_input(
-                    ui,
-                    p,
-                    "关联密钥标识",
-                    Some(pool_hint),
-                    &mut st.pool,
-                    "留空表示免密钥访问（仅 AnySearch / SearXNG 支持）",
-                );
-
-                if show_api_key_field {
-                    field_label(
-                        ui,
-                        p,
-                        "API 密钥",
-                        Some("选填，留空可保存后在卡片内随时添加或管理多把密钥"),
-                    );
-                    ui.text_input(&mut st.api_key)
-                        .password()
-                        .revealable()
-                        .placeholder("选填：立即绑定一把 API 密钥（留空可保存后在卡片内填写）")
-                        .w_fill();
-                }
-
-                ui.switch(&mut st.enabled, "启用此搜索源");
-                let (c, s) = sheet_footer_end(ui, busy, "保存搜索源");
-                cancel_clicked |= c;
-                save_clicked |= s;
-            });
-        });
-
-    if let Some(i) = picked_kind {
-        let prev_kind = specs[st.kind_idx].kind;
-        let next_spec = specs[i];
-        st.kind_idx = i;
-        st.meta.error = None;
-        if st.edit_index.is_none() {
-            let next_id = crate::hub::next_unique_search_source_id(&st.existing, next_spec.kind);
-            st.pool = crate::hub::default_search_pool_for(next_spec.kind, &next_id);
-            st.id = next_id;
-            st.base_url = next_spec.default_base_url.to_string();
-        } else {
-            let prev_default_url = default_search_base_url(prev_kind);
-            let cur_url = st.base_url.trim();
-            if cur_url.is_empty() || (!prev_default_url.is_empty() && cur_url == prev_default_url) {
-                st.base_url = next_spec.default_base_url.to_string();
-            }
-            let (cur_pool, cur_id) = (st.pool.trim(), st.id.trim());
-            if (cur_pool.is_empty() && !next_spec.allows_anonymous)
-                || cur_pool.eq_ignore_ascii_case(prev_kind)
-            {
-                let seed = if cur_id.is_empty() {
-                    next_spec.kind
-                } else {
-                    cur_id
-                };
-                st.pool = crate::hub::default_search_pool_for(next_spec.kind, seed);
-            }
-        }
-    }
-
-    if save_clicked {
-        let spec = specs[st.kind_idx];
-        match crate::hub::validate_and_build_search_source(
-            &st.existing,
-            st.edit_index,
-            spec.kind,
-            &st.id,
-            &st.base_url,
-            &st.pool,
-            st.enabled,
-        ) {
-            Err(msg) => st.meta.error = Some(msg),
-            Ok(draft) => {
-                let raw_secret = (st.edit_index.is_none()).then_some(st.api_key.as_str());
-                let (draft, initial_api_key) = crate::hub::prepare_search_source_with_initial_key(
-                    draft,
-                    st.edit_index.is_none(),
-                    raw_secret,
-                );
-                let mut next = st.existing.clone();
-                if let Some(idx) = st.edit_index {
-                    if idx < next.len() {
-                        next[idx] = draft;
-                    }
-                } else {
-                    next.push(draft);
-                }
-                let _ = st.meta.dispatch(
-                    tx,
-                    Request::SaveSearchSources {
-                        plugin_id: st.plugin_id.clone(),
-                        sources: next,
-                        initial_api_key,
-                    },
-                    "本地服务未连接，无法保存搜索源",
-                );
-            }
-        }
-    }
-
-    let dismissed = cancel_clicked || ui.dialog_dismissed(SEARCH_SOURCE_SHEET_KEY);
     (dismissed, None)
 }

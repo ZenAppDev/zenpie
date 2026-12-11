@@ -140,7 +140,11 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     up.once(
         "POST",
         "/primary/v1/embeddings",
-        Reply::json(429, &json!({"error": {"message": "rate limit"}})).header("retry-after", "60"),
+        Reply::json(
+            429,
+            &json!({"error": {"code": "insufficient_quota", "message": "quota exceeded"}}),
+        )
+        .header("retry-after", "60"),
     );
     up.once(
         "POST",
@@ -218,12 +222,14 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
         Some("Bearer sk-back-key-1")
     );
 
-    // ------------------------------------------------------------------ 3. Rerank 主候选 502 -> 自动切换 Cohere 备选候选 + meta.tokens.input_tokens 遥测
-    up.once(
-        "POST",
-        "/primary/v1/rerank",
-        Reply::json(502, &json!({"error": "upstream bad gateway"})),
-    );
+    // ------------------------------------------------------------------ 3. Rerank 主候选持续 502（覆盖 2 次瞬态重试，且不拉黑健康 Key）-> 自动切换 Cohere 备选候选 + meta.tokens.input_tokens 遥测
+    for _ in 0..3 {
+        up.once(
+            "POST",
+            "/primary/v1/rerank",
+            Reply::json(502, &json!({"error": "upstream bad gateway"})),
+        );
+    }
     up.once(
         "POST",
         "/cohere/v1/rerank",
@@ -256,7 +262,16 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     let b3 = resp_json(r3).await;
     assert_eq!(b3["results"][0]["relevance_score"], json!(0.972));
 
-    // ------------------------------------------------------------------ 4. SystemOne：此时 primary 两把 Key 分别处于 429 与 502 冷却期，自动故障切换至 backup 并回填遥测
+    // ------------------------------------------------------------------ 4. SystemOne：主池 Key 2 也确认额度耗尽 429 后，自动故障切换至 backup 并回填遥测
+    up.once(
+        "POST",
+        "/primary/v1/systemone",
+        Reply::json(
+            429,
+            &json!({"error": {"code": "insufficient_quota", "message": "quota exceeded"}}),
+        )
+        .header("retry-after", "60"),
+    );
     up.once(
         "POST",
         "/backup/v1/systemone",
@@ -295,22 +310,24 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     let raw_last_err = Bytes::from_static(
         br#"{"code":"rerank_cluster_overloaded","detail":"all gpu workers busy","retry_ms":1500}"#,
     );
-    up.once(
-        "POST",
-        "/primary/v1/rerank",
-        Reply::json(502, &json!({"stage": "primary_502"})),
-    );
-    up.once(
-        "POST",
-        "/cohere/v1/rerank",
-        Reply {
-            status: 503,
-            headers: vec![("content-type".into(), "application/json".into())],
-            chunks: vec![raw_last_err.clone()],
-            delay: Duration::ZERO,
-            head_delay: Duration::ZERO,
-        },
-    );
+    for _ in 0..3 {
+        up.once(
+            "POST",
+            "/primary/v1/rerank",
+            Reply::json(502, &json!({"stage": "primary_502"})),
+        );
+        up.once(
+            "POST",
+            "/cohere/v1/rerank",
+            Reply {
+                status: 503,
+                headers: vec![("content-type".into(), "application/json".into())],
+                chunks: vec![raw_last_err.clone()],
+                delay: Duration::ZERO,
+                head_delay: Duration::ZERO,
+            },
+        );
+    }
     let r_all_fail = post_bearer_json(
         &format!("{inf}/v1/rerank"),
         &key,

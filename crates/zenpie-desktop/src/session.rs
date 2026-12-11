@@ -1,5 +1,8 @@
 //! 窗口与本机/远程服务器宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
 
+mod agent_autosync;
+#[cfg(test)]
+mod autosync_tests;
 mod commands;
 mod commands_ops;
 mod commands_sync;
@@ -20,9 +23,9 @@ use zenpie_api::{
     McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo,
     PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
     ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse,
-    RouterConfigDto, Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto,
-    SyncResolutionChoice, SyncStatus, UpdatePeerRequest, UpdateProviderModelsSelectionRequest,
-    WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    ReflectedToolInfo, RouterConfigDto, Status as GatewayStatus, StatusView, StorageStats,
+    SyncConfigDto, SyncResolutionChoice, SyncStatus, UpdatePeerRequest,
+    UpdateProviderModelsSelectionRequest, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
@@ -338,10 +341,6 @@ pub(crate) enum Command {
     DeleteMcpServer {
         id: String,
     },
-    SaveMcpSearchSources {
-        plugin_id: String,
-        sources: Vec<crate::hub::SearchSourceDraft>,
-    },
     SaveRouterSettings(serde_json::Value),
     SavePipeline(PipelineConfig),
     SaveProtocol(ProtocolConfig),
@@ -446,6 +445,7 @@ pub(crate) enum Update {
     ProviderModels(ProviderModelsResponse),
     ProviderModelsRefreshing(bool),
     McpServers(Vec<McpServerInfo>),
+    ReflectedTools(Vec<ReflectedToolInfo>),
     McpSettings(serde_json::Value),
     McpServerTested(McpServerTestResult),
     RouterSettings(serde_json::Value),
@@ -517,6 +517,9 @@ pub(crate) enum Update {
     ExternalSkillsLoading(bool),
     ZedCredentials(ZedCredentialUpdate),
     SseConnected(bool),
+    ProviderPluginInstalled {
+        plugin_id: String,
+    },
     Notice(String),
     Error(String),
 }

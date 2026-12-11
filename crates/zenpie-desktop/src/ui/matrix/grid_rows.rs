@@ -83,9 +83,9 @@ impl MatrixWorkbenchState {
                                     .font_weight(weight(600))
                                     .truncate();
                                 if dr.source_is_accent {
-                                    info_pill(ui, p, dr.source_chip);
+                                    info_pill(ui, p, &dr.source_chip);
                                 } else {
-                                    subtle_pill(ui, p, dr.source_chip);
+                                    subtle_pill(ui, p, &dr.source_chip);
                                 }
                                 status_pill(ui, p, dr.health_status, &dr.health_label);
                             });

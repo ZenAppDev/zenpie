@@ -167,7 +167,7 @@ pub(super) fn build_model_picker_entries_with_keypools(
                 native_context: native_ctx,
                 effective_context,
                 context_capped,
-                reasoning_efforts: item.reasoning_efforts.clone(),
+                reasoning_efforts: zenpie_api::normalize_effort_list(&item.reasoning_efforts),
             });
             continue;
         }
@@ -308,7 +308,7 @@ pub(super) fn build_model_picker_entries_with_keypools(
             native_context: native_ctx,
             effective_context,
             context_capped,
-            reasoning_efforts: efforts,
+            reasoning_efforts: zenpie_api::normalize_effort_list(&efforts),
         });
     }
 
@@ -352,7 +352,7 @@ pub(super) fn build_model_picker_entries_with_keypools(
                     native_context: native_ctx,
                     effective_context,
                     context_capped,
-                    reasoning_efforts: m.reasoning_efforts.clone(),
+                    reasoning_efforts: zenpie_api::normalize_effort_list(&m.reasoning_efforts),
                 });
             }
         }

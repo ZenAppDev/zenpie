@@ -31,13 +31,13 @@ use cpui_icons::IconName;
 use zenpie_api::{PeerHealth, PeerInfo};
 
 use self::catalog::{
-    ProviderBrandGroup, ProviderGroupContext, build_provider_groups, custom_instances_plugin_id,
-    effective_provider_capabilities, is_model_provider_plugin, live_installed_plugins,
-    resolve_selected_group_key,
+    ProviderBrandGroup, ProviderGroupContext, auth_supports_api_key, build_provider_groups,
+    custom_instances_plugin_id, effective_provider_capabilities, is_model_provider_plugin,
+    live_installed_plugins, login_methods, resolve_selected_group_key,
 };
 use self::custom_std::{CustomStdOutcome, ProviderStdOverlayState};
 use self::keys_tab::{KeysTabAction, ProviderKeysTabState, build_keys_tab_snapshot};
-use self::login_sheet::ProviderLoginOverlayState;
+use self::login_sheet::{LoginTargetSpec, ProviderLoginOverlayState};
 use self::models_tab::{ModelsTabAction, ProviderModelsTabState, build_models_tab_snapshot};
 use self::plugin_tab::{PluginTabAction, ProviderPluginTabState, build_plugin_tab_snapshot};
 use self::policy_tab::ModelPolicyPanelState;
@@ -87,6 +87,9 @@ pub(super) struct ModelsWindowState {
     pub(super) provider_tab: ProviderDetailTab,
     pub(super) selected_plan_by_group: BTreeMap<String, String>,
     pub(super) pending_delete_std_instance: Option<String>,
+    /// One-shot target (`plugin_id` or `group.key`) whose inline API key add form (or OAuth login)
+    /// should open automatically as soon as the newly installed/enabled provider appears in `groups`.
+    pub(super) pending_open_key_input: Option<String>,
     keys_tab: ProviderKeysTabState,
     models_tab: ProviderModelsTabState,
     plugin_tab: ProviderPluginTabState,
@@ -95,6 +98,60 @@ pub(super) struct ModelsWindowState {
     policy_panel: ModelPolicyPanelState,
     route_editor: RouteEditorState,
     pub(in crate::ui) key_sheets: KeySheetHost,
+}
+
+impl ModelsWindowState {
+    /// Focus a newly installed or newly enabled provider plugin on `PageId::Providers` -> `密钥与接入`
+    /// and arm one-shot automatic opening of its API key input form (or OAuth login dialog).
+    pub(in crate::ui) fn focus_provider_for_key_setup(&mut self, plugin_id: String) {
+        self.provider_search_query.clear();
+        self.location_filter = 0;
+        self.selected_group = Some(plugin_id.clone());
+        self.provider_tab = ProviderDetailTab::Keys;
+        self.pending_open_key_input = Some(plugin_id);
+    }
+
+    /// Consume `pending_open_key_input` once the target provider group is mounted and open its
+    /// inline API key add form (when API key auth is supported and no key is configured yet) or
+    /// OAuth login dialog (for OAuth-only providers).
+    fn maybe_consume_pending_key_input(
+        &mut self,
+        group: &ProviderBrandGroup,
+        snap: &keys_tab::KeysTabSnapshot,
+    ) -> bool {
+        let matches = self
+            .pending_open_key_input
+            .as_deref()
+            .is_some_and(|want| want == group.plugin_id || want == group.key);
+        if !matches {
+            return false;
+        }
+        self.pending_open_key_input = None;
+        self.keys_tab.sync_target(snap);
+        let primary_empty = snap
+            .primary_pool
+            .as_ref()
+            .is_none_or(|kp| kp.keys.is_empty());
+        if !primary_empty {
+            return false;
+        }
+        if auth_supports_api_key(&snap.active_auth) {
+            self.keys_tab
+                .open_add_form(snap.active_provider_id.clone(), Vec::new());
+            return true;
+        }
+        let oauth_methods = login_methods(&snap.active_auth);
+        if !oauth_methods.is_empty() {
+            self.login_overlay.open(LoginTargetSpec {
+                plugin_id: snap.plugin_id.clone(),
+                provider_id: snap.active_provider_id.clone(),
+                provider_name: snap.active_name.clone(),
+                methods: oauth_methods,
+            });
+            return true;
+        }
+        false
+    }
 }
 
 impl ShellView {
@@ -232,6 +289,10 @@ impl ShellView {
             }
         });
 
+        if let (Some(group), Some((Some(snap), _, _))) = (&selected_group, &tab_snapshots) {
+            self.models_ui.maybe_consume_pending_key_input(group, snap);
+        }
+
         ui.row().fill().bg(c(p.canvas)).overflow_hidden().children(|ui| {
             // Left 260px master rail
             rail_action = render_provider_left_rail(
@@ -356,6 +417,9 @@ impl ShellView {
                                     2 => ProviderDetailTab::PluginConfig,
                                     _ => ProviderDetailTab::Keys,
                                 };
+                                if self.models_ui.provider_tab != ProviderDetailTab::Keys {
+                                    self.models_ui.pending_open_key_input = None;
+                                }
                             }
                         });
                     hairline_h(ui, &p);
@@ -436,12 +500,16 @@ impl ShellView {
         // Dispatch collected UI actions
         if let Some(act) = rail_action {
             match act {
-                RailAction::SelectKey(k) => self.models_ui.selected_group = Some(k),
+                RailAction::SelectKey(k) => {
+                    self.models_ui.pending_open_key_input = None;
+                    self.models_ui.selected_group = Some(k);
+                }
                 RailAction::ConfirmPlugin {
                     id,
                     host,
                     expected_sha256,
                 } => {
+                    self.models_ui.focus_provider_for_key_setup(id.clone());
                     let _ = tx.send(Command::ConfirmPlugin {
                         id,
                         host,
@@ -449,6 +517,7 @@ impl ShellView {
                     });
                 }
                 RailAction::EnablePlugin { id, host } => {
+                    self.models_ui.focus_provider_for_key_setup(id.clone());
                     let _ = tx.send(Command::SetPluginEnabled {
                         id,
                         host,
@@ -691,5 +760,98 @@ mod tests {
         assert_eq!(eff.routes.len(), 1);
         let roundtrip = router_config_to_legacy_settings(&legacy, &eff);
         assert_eq!(roundtrip["default_route"], "coding");
+    }
+
+    #[core::prelude::v1::test]
+    fn provider_install_focus_opens_inline_add_key_form_and_survives_sync_target() {
+        use zenpie_api::{PoolKeyStatus, PoolStatus};
+
+        use super::keys_tab::{InlineKeyForm, KeysTabSnapshot};
+        use super::{ModelsWindowState, ProviderDetailTab};
+
+        let caps = vec![ProviderCapabilityInfo {
+            plugin_id: "provider-mimo".into(),
+            plugin_name: "Xiaomi MiMo".into(),
+            provider_id: "mimo".into(),
+            name: "Xiaomi MiMo".into(),
+            auth: vec!["api_key".into()],
+            ..ProviderCapabilityInfo::default()
+        }];
+        let groups = build_provider_groups(&ProviderGroupContext {
+            caps: &caps,
+            keypools: &[],
+            provider_models: &[],
+            plugin_ui_cache: &Default::default(),
+            provider_quotas: None,
+            provider_std_settings: &json!({}),
+            search_query: "",
+        });
+        let group = &groups[0];
+
+        let mut state = ModelsWindowState {
+            provider_search_query: "stale-filter".into(),
+            location_filter: 2,
+            provider_tab: ProviderDetailTab::Models,
+            ..Default::default()
+        };
+
+        state.focus_provider_for_key_setup("provider-mimo".into());
+        assert_eq!(state.selected_group.as_deref(), Some("provider-mimo"));
+        assert_eq!(state.provider_tab, ProviderDetailTab::Keys);
+        assert!(state.provider_search_query.is_empty());
+        assert_eq!(state.location_filter, 0);
+
+        let empty_snap = KeysTabSnapshot {
+            group_key: group.key.clone(),
+            plugin_id: group.plugin_id.clone(),
+            active_provider_id: "mimo".into(),
+            variants: Vec::new(),
+            active_name: "Xiaomi MiMo".into(),
+            active_protocols: vec!["openai".into()],
+            active_auth: vec!["api_key".into()],
+            default_base_url: None,
+            primary_pool: None,
+            extra_specs: Vec::new(),
+            extra_pools: Vec::new(),
+            refreshing: false,
+            model_status: None,
+            model_count: 0,
+            model_error: None,
+            hide_accounts: false,
+        };
+        assert!(state.maybe_consume_pending_key_input(group, &empty_snap));
+        assert!(state.pending_open_key_input.is_none());
+        assert!(matches!(
+            state.keys_tab.active_form,
+            Some(InlineKeyForm::Add { ref pool, .. }) if pool == "mimo"
+        ));
+
+        // Subsequent `sync_target` inside `keys_tab.render` on the same frame MUST NOT clear the opened form.
+        state.keys_tab.sync_target(&empty_snap);
+        assert!(matches!(
+            state.keys_tab.active_form,
+            Some(InlineKeyForm::Add { ref pool, .. }) if pool == "mimo"
+        ));
+
+        // Already-keyed provider does NOT auto-open the add form.
+        let mut keyed_state = ModelsWindowState::default();
+        keyed_state.focus_provider_for_key_setup("provider-mimo".into());
+        let mut keyed_snap = empty_snap;
+        keyed_snap.primary_pool = Some(PoolStatus {
+            plugin: "provider-mimo".into(),
+            pool: "mimo".into(),
+            strategy: "round_robin".into(),
+            keys: vec![PoolKeyStatus {
+                id: 1,
+                label: "default".into(),
+                masked: "sk-***".into(),
+                health: "healthy".into(),
+                cooldown_secs: None,
+                weight: 1,
+                priority: 0,
+            }],
+        });
+        assert!(!keyed_state.maybe_consume_pending_key_input(group, &keyed_snap));
+        assert!(keyed_state.keys_tab.active_form.is_none());
     }
 }

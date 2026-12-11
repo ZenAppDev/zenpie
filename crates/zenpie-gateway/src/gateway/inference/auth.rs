@@ -16,10 +16,10 @@ use crate::gateway::pipeline::PipelineResponse;
 
 /// 已鉴权的调用方。
 #[derive(Debug, Clone)]
-pub(super) struct Caller {
-    pub(super) key_id: String,
-    pub(super) agent: Option<String>,
-    pub(super) models: Vec<String>,
+pub(crate) struct Caller {
+    pub(crate) key_id: String,
+    pub(crate) agent: Option<String>,
+    pub(crate) models: Vec<String>,
     pub(super) allowed_zones: Vec<String>,
     pub(super) allowed_envs: Vec<String>,
     /// API Key 绑定的安全域 Profile（08 规范 §4.4）；与 Key 自身白名单取交集。
@@ -57,7 +57,7 @@ fn zone_env_allowed(
 }
 
 impl Caller {
-    pub(super) fn allows_zone_env(&self, zone: NetworkZone, env: Option<&str>) -> bool {
+    pub(crate) fn allows_zone_env(&self, zone: NetworkZone, env: Option<&str>) -> bool {
         if !zone_env_allowed(&self.allowed_zones, &self.allowed_envs, zone, env) {
             return false;
         }

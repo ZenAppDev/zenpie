@@ -12,7 +12,7 @@ use zenpie_api::{
 use zenpie_core::config::GatewayConfig;
 use zenpie_x::{SingleFlight, now_unix_secs};
 
-use super::models_dev::{ModelsDevCache, enrich_item_reasoning, enrich_item_web_search};
+use super::models_dev::{ModelsDevCache, enrich_item_limit, enrich_item_reasoning};
 use super::routes_sync::{
     apply_visibility_and_configured_state, diff_model_ids, effective_entry_pool, has_configured_key,
 };
@@ -141,12 +141,7 @@ impl ProviderModelsStore {
                         &entry_protocols,
                         Some(&self.models_dev),
                     );
-                    enrich_item_web_search(
-                        m,
-                        &entry_plugin_id,
-                        &entry_provider_id,
-                        &entry_protocols,
-                    );
+                    enrich_item_limit(m, &entry_provider_id, Some(&self.models_dev));
                 }
                 e.enabled_count = e.models.iter().filter(|m| m.enabled).count();
                 e
@@ -210,12 +205,7 @@ impl ProviderModelsStore {
             &entry.protocols,
             Some(&self.models_dev),
         );
-        enrich_item_web_search(
-            &mut item,
-            &entry.plugin_id,
-            &entry.provider_id,
-            &entry.protocols,
-        );
+        enrich_item_limit(&mut item, &entry.provider_id, Some(&self.models_dev));
         let label = if entry.label.trim().is_empty() {
             entry.provider_id.clone()
         } else {
@@ -269,12 +259,7 @@ impl ProviderModelsStore {
                     &entry.protocols,
                     Some(&self.models_dev),
                 );
-                enrich_item_web_search(
-                    &mut m,
-                    &entry.plugin_id,
-                    &entry.provider_id,
-                    &entry.protocols,
-                );
+                enrich_item_limit(&mut m, &entry.provider_id, Some(&self.models_dev));
                 return Some((entry.clone(), m));
             }
         }
@@ -295,12 +280,7 @@ impl ProviderModelsStore {
                 &entry.protocols,
                 Some(&self.models_dev),
             );
-            enrich_item_web_search(
-                &mut m,
-                &entry.plugin_id,
-                &entry.provider_id,
-                &entry.protocols,
-            );
+            enrich_item_limit(&mut m, &entry.provider_id, Some(&self.models_dev));
             return Some((entry.clone(), m));
         }
         None

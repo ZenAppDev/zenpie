@@ -1,0 +1,361 @@
+//! `Slot::Tools` plugin reflection: concurrent `discover-tools`, caller-scoped media model lists,
+//! and the admin endpoint `GET /api/v1/mcp/tools`.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use zenpie_api::{
+    NetworkZone, PluginState, ProviderModelFetchStatus, ReflectedToolInfo, ReflectedToolsResponse,
+    paths,
+};
+use zenpie_host::Slot;
+use zenpie_host::bus::CallContext;
+use zenpie_host::wasm::unwrap_result;
+
+use super::Shared;
+use super::inference::{CONTROL_BUDGET, Caller};
+use super::provider_models::{active_provider_plugins, effective_entry_pool};
+
+/// A tool reflected from an active `Slot::Tools` plugin.
+#[derive(Debug, Clone)]
+pub(crate) struct ReflectedTool {
+    pub(crate) plugin_id: String,
+    pub(crate) tool_id: String,
+    pub(crate) name: String,
+    pub(crate) title: Option<String>,
+    pub(crate) description: String,
+    pub(crate) input_schema: Option<Value>,
+    pub(crate) annotations: Option<Value>,
+    pub(crate) category: Option<String>,
+}
+
+impl ReflectedTool {
+    /// Format for `ctx.plugin_tools` passed into `Slot::Mcp::discover-catalog`.
+    pub(crate) fn to_mcp_ctx_value(&self) -> Value {
+        let mut obj = json!({
+            "plugin_id": self.plugin_id,
+            "tool_id": self.tool_id,
+            "name": self.name,
+            "description": self.description,
+        });
+        if let Some(title) = &self.title {
+            obj["title"] = json!(title);
+        }
+        if let Some(schema) = &self.input_schema {
+            obj["input_schema"] = schema.clone();
+        }
+        if let Some(ann) = &self.annotations {
+            obj["annotations"] = ann.clone();
+        }
+        if let Some(cat) = &self.category {
+            obj["category"] = json!(cat);
+        }
+        obj
+    }
+
+    pub(crate) fn to_api_info(&self, plugin_name: String) -> ReflectedToolInfo {
+        ReflectedToolInfo {
+            plugin_id: self.plugin_id.clone(),
+            plugin_name,
+            tool_id: self.tool_id.clone(),
+            name: self.name.clone(),
+            title: self.title.clone(),
+            description: self.description.clone(),
+            input_schema: self.input_schema.clone(),
+            category: self.category.clone(),
+            annotations: self.annotations.clone(),
+        }
+    }
+}
+
+/// Sorted IDs of currently active plugins implementing `Slot::Tools`.
+pub(crate) fn active_tools_plugins(s: &Shared) -> Vec<String> {
+    let mut ids: Vec<String> = s
+        .plugin_infos()
+        .into_iter()
+        .filter(|info| {
+            matches!(info.state, PluginState::Active { .. })
+                && info.slots.iter().any(|sl| sl.slot == "tools")
+        })
+        .map(|info| info.id)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Build the caller-scoped list of enabled non-chat media (`image` / `video`) models across active
+/// configured `Slot::Provider` plugins for `ctx.available_media_models`.
+pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Caller>) -> Vec<Value> {
+    let cfg = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    if let Some(c) = caller
+        && !c.allows_zone_env(local_zone, cfg.env.as_deref())
+    {
+        return Vec::new();
+    }
+    let active_providers = active_provider_plugins(s);
+    let snap = s.provider_models.snapshot_for_active_plugins(
+        zenpie_x::now_unix_secs(),
+        &cfg,
+        &active_providers,
+    );
+    let mut out = Vec::new();
+    for entry in &snap.providers {
+        if entry.status != ProviderModelFetchStatus::Ok {
+            continue;
+        }
+        let pool = effective_entry_pool(entry);
+        for item in &entry.models {
+            if !item.enabled || item.id.trim().is_empty() || !item.is_media_only_model() {
+                continue;
+            }
+            let qualified = format!("{}/{}", entry.provider_id, item.id);
+            if let Some(c) = caller
+                && !c.models.is_empty()
+                && !c
+                    .models
+                    .iter()
+                    .any(|allowed| allowed == &qualified || allowed == &item.id)
+            {
+                continue;
+            }
+            let mods: Vec<String> = item
+                .output_modalities()
+                .into_iter()
+                .filter(|m| m == "image" || m == "video")
+                .collect();
+            if mods.is_empty() {
+                continue;
+            }
+            out.push(json!({
+                "id": qualified,
+                "provider_plugin_id": entry.plugin_id,
+                "provider_id": entry.provider_id,
+                "pool": pool,
+                "upstream_model": item.id,
+                "output_modalities": mods,
+            }));
+        }
+    }
+    out
+}
+
+fn parse_reflected_tools(plugin_id: &str, raw: &Value) -> Vec<ReflectedTool> {
+    let Some(arr) = raw
+        .as_array()
+        .or_else(|| raw.get("tools").and_then(Value::as_array))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(name) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let input_schema = item
+            .get("input_schema")
+            .or_else(|| item.get("inputSchema"))
+            .cloned()
+            .filter(|v| !v.is_null());
+        let annotations = item.get("annotations").cloned().filter(|v| !v.is_null());
+        let category = item
+            .get("category")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(ReflectedTool {
+            plugin_id: plugin_id.to_string(),
+            tool_id: format!("tool:{plugin_id}::{name}"),
+            name: name.to_string(),
+            title,
+            description,
+            input_schema,
+            annotations,
+            category,
+        });
+    }
+    out
+}
+
+/// Concurrently collect `discover-tools` descriptors from every active `Slot::Tools` plugin.
+pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<ReflectedTool> {
+    let mut plugin_ids = active_tools_plugins(s);
+    for id in s.bus.active_multi(Slot::Tools) {
+        if !plugin_ids.contains(&id) {
+            plugin_ids.push(id);
+        }
+    }
+    plugin_ids.sort();
+    if plugin_ids.is_empty() {
+        return Vec::new();
+    }
+    let payload = serde_json::to_vec(&json!({ "ctx": caller_ctx })).unwrap_or_default();
+    let futs = plugin_ids.into_iter().map(|plugin_id| {
+        let payload = payload.clone();
+        async move {
+            let call_ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+            // Prefer direct Wasm plugin call when loaded via Loader; fall back to SlotBus multi-route
+            // (enables unit/integration tests with mock SlotHandler registrations on Slot::Tools).
+            let raw_val = if let Ok(plugin) = s.loader.plugin(&plugin_id).await {
+                match plugin
+                    .call(&call_ctx, "tools", "discover-tools", payload)
+                    .await
+                {
+                    Ok(out) => match unwrap_result(out.value.unwrap_or(Value::Null)) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            tracing::warn!(plugin = %plugin_id, error = %e, "Slot::Tools discover-tools failed");
+                            return Vec::new();
+                        }
+                    },
+                    Err(e) => {
+                        tracing::warn!(plugin = %plugin_id, error = %e, "Slot::Tools discover-tools call failed");
+                        return Vec::new();
+                    }
+                }
+            } else {
+                match s
+                    .bus
+                    .invoke_multi(&call_ctx, Slot::Tools, &plugin_id, "discover-tools", &payload)
+                    .await
+                {
+                    Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                    Err(e) => {
+                        tracing::warn!(plugin = %plugin_id, error = %e, "Slot::Tools bus discover-tools failed");
+                        return Vec::new();
+                    }
+                }
+            };
+            parse_reflected_tools(&plugin_id, &raw_val)
+        }
+    });
+    futures_util::future::join_all(futs)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Find the first active `Slot::Tools` plugin exporting a tool named `tool_name` (e.g. `"web_search"`).
+pub(crate) async fn find_plugin_tool_by_name(
+    s: &Shared,
+    tool_name: &str,
+) -> Option<(String, String)> {
+    let tools = collect_plugin_tools(
+        s,
+        &json!({
+            "now_unix_secs": zenpie_x::now_unix_secs(),
+        }),
+    )
+    .await;
+    tools
+        .into_iter()
+        .find(|t| t.name == tool_name)
+        .map(|t| (t.plugin_id, t.name))
+}
+
+/// Invoke `tools#<method>` on a specific `Slot::Tools` plugin (via Loader when loaded, or SlotBus
+/// multi-route fallback for mock handlers).
+pub(crate) async fn invoke_tools_plugin(
+    s: &Shared,
+    plugin_id: &str,
+    method: &str,
+    payload: Value,
+) -> Result<Value, zenpie_host::bus::PluginError> {
+    let call_ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    if let Ok(plugin) = s.loader.plugin(plugin_id).await {
+        let out = plugin
+            .call(&call_ctx, "tools", method, bytes)
+            .await
+            .map_err(|e| e.into_plugin_error())?;
+        unwrap_result(out.value.unwrap_or(Value::Null))
+    } else {
+        let raw = s
+            .bus
+            .invoke_multi(&call_ctx, Slot::Tools, plugin_id, method, &bytes)
+            .await
+            .map_err(|e| e.into_plugin_error())?;
+        Ok(serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null))
+    }
+}
+
+/// Derive `{scheme}://{host}` for signed media / video URLs from request headers or inference addr.
+pub(crate) fn request_base_url(s: &Shared, headers: &HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|p| *p == "http" || *p == "https")
+        .unwrap_or("http");
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && !h.contains('/') && !h.contains(' '))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let addr = super::lock(&s.inference_addr).clone();
+            if addr.is_empty() {
+                format!("127.0.0.1:{}", zenpie_api::DEFAULT_INFERENCE_PORT)
+            } else {
+                addr
+            }
+        });
+    format!("{scheme}://{host}")
+}
+
+async fn list_reflected_tools(State(s): State<Arc<Shared>>) -> Json<ReflectedToolsResponse> {
+    let available_media_models = available_media_models_for_caller(&s, None);
+    let ctx = json!({
+        "available_media_models": available_media_models,
+        "now_unix_secs": zenpie_x::now_unix_secs(),
+    });
+    let names: std::collections::BTreeMap<String, String> = s
+        .plugin_infos()
+        .into_iter()
+        .map(|p| (p.id, p.name))
+        .collect();
+    let tools = collect_plugin_tools(&s, &ctx)
+        .await
+        .into_iter()
+        .map(|t| {
+            let pname = names
+                .get(&t.plugin_id)
+                .cloned()
+                .unwrap_or_else(|| t.plugin_id.clone());
+            t.to_api_info(pname)
+        })
+        .collect();
+    Json(ReflectedToolsResponse { tools })
+}
+
+/// Admin routes for `Slot::Tools` reflection (`GET /api/v1/mcp/tools`).
+pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
+    Router::new().route(paths::MCP_TOOLS, get(list_reflected_tools))
+}

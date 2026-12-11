@@ -104,14 +104,12 @@ pub(super) fn synthesize_detailed_models(
 
     let cap_limit = |lim: Option<&ProviderModelLimit>| -> Option<ProviderModelLimit> {
         let lim = lim?;
-        let context = model_policy.cap_context(None, lim.context);
-        if context.is_none() && lim.output.is_none() {
+        let (context, output) =
+            crate::agent_sync::cap_model_limits(Some(model_policy), None, lim.context, lim.output);
+        if context.is_none() && output.is_none() {
             None
         } else {
-            Some(ProviderModelLimit {
-                context,
-                output: lim.output,
-            })
+            Some(ProviderModelLimit { context, output })
         }
     };
 
@@ -333,11 +331,24 @@ pub(super) async fn fetch_detailed_models(q: DetailedModelsQuery<'_>) -> Vec<Inf
         .flatten();
 
         if let Some(secret) = cached_secret
-            && let Ok(items) = q
+            && let Ok(mut items) = q
                 .admin
                 .inference_models_detailed(q.inference_url, &secret)
                 .await
         {
+            for item in &mut items {
+                item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
+                if let Some(lim) = &mut item.limit {
+                    let (context, output) = crate::agent_sync::cap_model_limits(
+                        Some(q.model_policy),
+                        None,
+                        lim.context,
+                        lim.output,
+                    );
+                    lim.context = context;
+                    lim.output = output;
+                }
+            }
             return items;
         }
     }

@@ -71,6 +71,7 @@ impl ShellView {
             provider_models_refreshing: false,
             models_tab: 0,
             mcp_servers: Vec::new(),
+            reflected_tools: Vec::new(),
             mcp_settings: Value::Null,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
