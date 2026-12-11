@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-11
+
 ### Added
 
 - **纯 Rust CPUI 桌面端迁移**：彻底移除 `gpui-kit` 与 `tray-icon`，迁移至纯 Rust CPU 即时模式渲染框架 `cpui` / `cpui-desktop` / `cpui-icons`（`harfrust` + `skrifa` + `zeno` + `winit` + `softbuffer` + `accesskit`），1:1 复刻全部 16 个工作台页面、14 套主题（含 Win11 Mica/Acrylic 与 macOS Vibrancy 透底支持）、3 秒悬浮气泡提示、自绘托盘浮层/右键菜单及基于 `cpui::Offscreen` 的无头预览渲染，消除 GPU 上下文开销。
@@ -52,6 +54,7 @@
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/ZenAppDev/zenpie/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.1
