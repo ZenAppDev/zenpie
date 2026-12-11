@@ -837,7 +837,24 @@ fn wait_for_pid_exit(pid: u32) {
     }
 }
 
+#[cfg(unix)]
+fn is_unix_zombie_state(state: &str) -> bool {
+    matches!(
+        state.trim().as_bytes().first().copied(),
+        Some(b'Z' | b'z' | b'X' | b'x')
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_proc_stat_state(stat: &str) -> Option<&str> {
+    let rparen = stat.rfind(')')?;
+    stat.get(rparen + 1..)?.split_whitespace().next()
+}
+
 /// 探活指定 PID（纯安全实现，零 unsafe）。
+///
+/// 在 Unix 上显式排除尚未被父进程 `wait` 回收的僵尸进程（`Z` 状态），
+/// 避免同进程拉起的子进程已优雅退出却被 `kill -0` 误判为存活。
 pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -845,10 +862,36 @@ pub fn is_pid_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
+    #[cfg(target_os = "linux")]
+    {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                return parse_linux_proc_stat_state(&stat)
+                    .is_some_and(|state| !is_unix_zombie_state(state));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && Path::new("/proc/self").exists() => {
+                return false;
+            }
+            Err(_) => {}
+        }
+    }
     #[cfg(unix)]
     {
+        let pid_str = pid.to_string();
+        if let Ok(out) = Command::new("ps")
+            .args(["-o", "state=", "-p", &pid_str])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if !out.status.success() {
+                return false;
+            }
+            let state = String::from_utf8_lossy(&out.stdout);
+            return !state.trim().is_empty() && !is_unix_zombie_state(&state);
+        }
         Command::new("kill")
-            .args(["-0", &pid.to_string()])
+            .args(["-0", &pid_str])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

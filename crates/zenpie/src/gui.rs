@@ -129,6 +129,8 @@ struct DesktopApp {
     window_cmd_rx: UnboundedReceiver<WindowCommand>,
     exit_after_done: Arc<AtomicBool>,
     explicit_quit: Arc<AtomicBool>,
+    quit_in_progress: bool,
+    quit_ready: Arc<AtomicBool>,
     single_instance_release: SingleInstanceRelease,
     waker_slot: Arc<RwLock<Option<Waker>>>,
     waker_wired: bool,
@@ -238,6 +240,29 @@ impl DesktopApp {
     }
 
     fn quit_app(&mut self, stop_daemon: bool, app: &mut AppControl<'_>) {
+        if self.quit_in_progress {
+            return;
+        }
+        self.quit_in_progress = true;
+        self.explicit_quit.store(true, Ordering::SeqCst);
+        self.single_instance_release.release();
+
+        // 立刻关闭主窗口并释放 ShellView，确保主界面与悬浮窗在一帧内干净消失，
+        // 同时让 session 后台线程及时断开 SSE 并释放本地服务子进程句柄。
+        if let Some(mut shell) = self.shell.take() {
+            if !stop_daemon {
+                let _ = shell.prepare_hide_to_tray();
+            }
+            drop(shell);
+        }
+        if app.windows().contains(&Window::MAIN) {
+            app.close_window(Window::MAIN);
+        }
+        #[cfg(windows)]
+        win_window::clear_main_hwnd();
+        #[cfg(not(windows))]
+        win_window::set_non_win_visible(false);
+
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Some(tray) = self.tray.as_mut() {
             let scope = if stop_daemon {
@@ -245,17 +270,31 @@ impl DesktopApp {
             } else {
                 QuitScope::UiOnly
             };
-            tray.begin_quit(scope, app);
+            tray.begin_quit(scope, app, Arc::clone(&self.quit_ready));
             return;
         }
-        self.explicit_quit.store(true, Ordering::SeqCst);
-        self.single_instance_release.release();
+
         if stop_daemon
             && !self.daemon_preexisting
             && let Some(dirs) = self.dirs.as_ref()
         {
+            let runtime = dirs.runtime.clone();
+            let quit_ready = Arc::clone(&self.quit_ready);
+            let waker = app.waker();
+            if std::thread::Builder::new()
+                .name("zenpie-quit".into())
+                .spawn(move || {
+                    stop_owned_daemon_blocking(&runtime);
+                    quit_ready.store(true, Ordering::SeqCst);
+                    waker.wake();
+                })
+                .is_ok()
+            {
+                return;
+            }
             stop_owned_daemon_blocking(&dirs.runtime);
         }
+        self.quit_ready.store(true, Ordering::SeqCst);
         app.quit();
     }
 }
@@ -342,6 +381,14 @@ impl App for DesktopApp {
                     self.open_or_focus_main(None, app);
                 }
             }
+        }
+
+        if self.quit_ready.load(Ordering::SeqCst) {
+            app.quit();
+            return;
+        }
+        if self.quit_in_progress {
+            return;
         }
 
         if self.exit_after_done.load(Ordering::SeqCst) {
@@ -681,6 +728,8 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         window_cmd_rx,
         exit_after_done,
         explicit_quit,
+        quit_in_progress: false,
+        quit_ready: Arc::new(AtomicBool::new(false)),
         single_instance_release,
         waker_slot,
         waker_wired: false,
