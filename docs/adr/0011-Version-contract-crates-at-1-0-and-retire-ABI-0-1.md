@@ -19,7 +19,7 @@ ADR-0009 曾保留 `LEGACY_0_1`（`abi_version = "0.1"` / `zenpie:plugin@0.1.0`�
 ## 结论
 
 1. **退役预发布 `0.1`，仅保留 `1.0+` 按代演进**：删除 `zenpie_abi::core::LEGACY_0_1`，`zenpie-host` 与 `zenpie-preview` 明确拒绝 `0.x` 版本；保留 `AbiGeneration`、`GENERATIONS` 与 `wasmi::Linker::alias_module` 按代挂载机制（现已登记 `1.1` `CURRENT` 与 `1.0` `LEGACY_1_0`，见 [ADR-0010](0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)）。
-2. **契约 crate 独立 `1.x` 版本**：`zenpie-decl`（`1.0.0`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`（`1.1.0`）独立维护 `1.x` 版本号，不跟随宿主工作区版本（`0.0.1`+）；发版脚本（`releaselib.rewrite_cargo_toml` / `rewrite_cargo_lock`）只改写版本号等于旧工作区版本的内部 crate。
+2. **契约 crate 独立 `1.x` 版本**：`zenpie-decl`（`1.0.0`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`（`1.1.0`，含 `testing` 合规测试特性）独立维护 `1.x` 版本号，不跟随宿主工作区版本（`0.0.1`+）；发版脚本（`releaselib.rewrite_cargo_toml` / `rewrite_cargo_lock`）只改写版本号等于旧工作区版本的内部 crate。
 3. **结构体演进**：契约 crate 的公开结构体全部实现 `Default`，`1.x` 只追加带 `#[serde(default)]` 的字段，下游构造时写 `..Default::default()`，不给结构体加 `#[non_exhaustive]`。
 
 ## 否决的方案

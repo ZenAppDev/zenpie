@@ -213,7 +213,6 @@ impl ProtocolSnippetsView {
                     .rounded(size::COMPACT_TRACK_RADIUS)
                     .bg(c(p.surface_container_low))
                     .border(1.0, c(p.hairline))
-                    .overflow_hidden()
                     .children(|ui| {
                         mono_text(ui, p.text_primary, &snippet).selectable();
                     });
@@ -282,7 +281,7 @@ pub(super) fn render_inline_4x4_matrix(
             return;
         }
 
-        tonal_section(ui, p).overflow_hidden().children(|ui| {
+        tonal_section(ui, p).children(|ui| {
             // Header row
             ui.row()
                 .w_fill()

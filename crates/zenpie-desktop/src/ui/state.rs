@@ -3,6 +3,7 @@
 mod appearance;
 mod helpers;
 mod navigation;
+mod preview_fixture;
 #[cfg(test)]
 mod tests;
 

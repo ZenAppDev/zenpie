@@ -570,7 +570,6 @@ impl TrayPopoverView {
                 ui.column()
                     .w_fill()
                     .h_fill()
-                    .overflow_hidden()
                     .px(16.0)
                     .pb(10.0)
                     .children(|ui| match self.tab {

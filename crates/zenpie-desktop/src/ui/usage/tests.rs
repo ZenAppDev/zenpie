@@ -545,15 +545,17 @@ fn cpui_offscreen_usage_requests_drawer_and_logs_render_cleanly() {
         modified_at: now_secs,
     }];
 
-    for (page, mode) in [
-        (PageId::Usage, ThemeMode::Light),
-        (PageId::Requests, ThemeMode::Dark),
-        (PageId::Logs, ThemeMode::Light),
+    for (page, mode, with_drawer) in [
+        (PageId::Overview, ThemeMode::Light, false),
+        (PageId::Usage, ThemeMode::Light, false),
+        (PageId::Requests, ThemeMode::Light, false),
+        (PageId::Requests, ThemeMode::Dark, true),
+        (PageId::Logs, ThemeMode::Light, false),
     ] {
         let (mut live, _rx) = LiveMatrix::new_for_test();
         live.sse_connected = true;
         live.traces = sample_traces.clone();
-        live.selected_trace_id = Some("req_drawer_1".into());
+        live.selected_trace_id = with_drawer.then(|| "req_drawer_1".into());
         live.provider_quotas = Some(sample_quotas.clone());
         live.pipeline.observers = vec![ObserverRuntimeStatus {
             plugin_id: "observer-usage".into(),
@@ -570,11 +572,21 @@ fn cpui_offscreen_usage_requests_drawer_and_logs_render_cleanly() {
         live.log_files = sample_files.clone();
         live.selected_log_file = Some("zenpie-gateway.2026-12-10.log".into());
         live.log_tail_content = "2026-12-10T14:28:12Z INFO zenpie_gateway: ready\n".into();
+        live.peers = vec![zenpie_api::PeerInfo {
+            id: "peer-macbook".into(),
+            name: "MacBook Pro Studio".into(),
+            zone: zenpie_api::NetworkZone::Intranet,
+            health: zenpie_api::PeerHealth::Online,
+            latency_ms: Some(12),
+            model_count: 8,
+            mcp_tool_count: 4,
+            ..Default::default()
+        }];
 
         let mut shell = ShellView::new(page.clone(), mode, false);
         shell.live = Some(live);
 
-        let mut target = Offscreen::new(1280.0, 800.0, 1.0).expect("offscreen");
+        let mut target = Offscreen::new(1240.0, 800.0, 1.0).expect("offscreen");
         let theme = if mode == ThemeMode::Dark {
             Theme::dark()
         } else {

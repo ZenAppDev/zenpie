@@ -287,7 +287,7 @@ impl ProviderKeysTabState {
                         });
                     }
                 } else {
-                    tonal_section(ui, p).overflow_hidden().children(|ui| {
+                    tonal_section(ui, p).children(|ui| {
                         for (row_idx, k) in keys.iter().enumerate() {
                             if row_idx > 0 {
                                 hairline_h(ui, p);

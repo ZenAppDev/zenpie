@@ -370,7 +370,7 @@ fn render_endpoints_block(
             },
         );
 
-        tonal_section(ui, p).overflow_hidden().children(|ui| {
+        tonal_section(ui, p).children(|ui| {
             for (idx, proto_id) in display_protos.iter().enumerate() {
                 let spec = protocol_spec(proto_id);
                 let full_url = build_gateway_endpoint_url(base_url, proto_id);
@@ -536,7 +536,7 @@ fn render_passthrough_block(
             |_| {},
         );
 
-        tonal_section(ui, p).overflow_hidden().children(|ui| {
+        tonal_section(ui, p).children(|ui| {
             for (idx, proto_id) in PASSTHROUGH_GATEWAY_PROTOCOLS.iter().enumerate() {
                 let spec = protocol_spec(proto_id);
                 let full_url = build_gateway_endpoint_url(base_url, proto_id);

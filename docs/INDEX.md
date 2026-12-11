@@ -61,7 +61,6 @@
 - `crates/zenpie-host/src/wasm/`
   - `**`：ADR-0011
   - `services.rs`：ADR-0019
-- `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
 - `crates/zenpie-x/src/ota/**`：ADR-0020

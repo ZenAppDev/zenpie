@@ -259,7 +259,7 @@ impl ShellView {
                             |_| {},
                         );
                     } else {
-                        tonal_section(ui, &p).overflow_hidden().children(|ui| {
+                        tonal_section(ui, &p).children(|ui| {
                             for (row_idx, trace_idx) in
                                 filtered_indices.iter().take(120).copied().enumerate()
                             {
@@ -269,7 +269,14 @@ impl ShellView {
                                 if row_idx > 0 {
                                     hairline_h(ui, &p);
                                 }
-                                if render_request_compact_row(ui, &p, row_idx, t, selected) {
+                                if render_request_compact_row(
+                                    ui,
+                                    &p,
+                                    row_idx,
+                                    t,
+                                    selected,
+                                    selected_trace.is_some(),
+                                ) {
                                     next_selected = Some(Some(t.request_id.clone()));
                                 }
                             }
@@ -313,15 +320,20 @@ fn render_request_compact_row(
     idx: usize,
     t: &TraceRow,
     selected: bool,
+    drawer_open: bool,
 ) -> bool {
     let st = trace_status_kind(t);
     let hover_bg = state_layer_hover(p, selected);
     let swapped = trace_model_callout(t);
     let tool_badge = format_tool_calls_badge(t);
 
-    let latency_tps = match trace_output_tps(t) {
-        Some(tps) => format!("{} · {:.0} tok/s", format_duration_ms(t.total_ms), tps),
-        None => format_duration_ms(t.total_ms),
+    let latency_tps = if drawer_open {
+        format_duration_ms(t.total_ms)
+    } else {
+        match trace_output_tps(t) {
+            Some(tps) => format!("{} · {:.0} tok/s", format_duration_ms(t.total_ms), tps),
+            None => format_duration_ms(t.total_ms),
+        }
     };
     let status_fg = if (200..300).contains(&t.status) {
         p.ok
@@ -422,7 +434,7 @@ fn render_request_compact_row(
                             .font_weight(weight(600))
                             .truncate();
 
-                            if let Some(actual_or_served) = &swapped {
+                            if !drawer_open && let Some(actual_or_served) = &swapped {
                                 ui.row()
                                     .px(6.0)
                                     .py(1.0)
@@ -438,7 +450,7 @@ fn render_request_compact_row(
                                     });
                             }
 
-                            if !t.provider.is_empty() && t.provider != "—" {
+                            if !drawer_open && !t.provider.is_empty() && t.provider != "—" {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -452,11 +464,12 @@ fn render_request_compact_row(
                                 .truncate();
                             }
 
-                            if let Some(effort) = t
-                                .reasoning_effort
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
+                            if !drawer_open
+                                && let Some(effort) = t
+                                    .reasoning_effort
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
                             {
                                 label(
                                     ui,
@@ -471,7 +484,7 @@ fn render_request_compact_row(
                                 .truncate();
                             }
 
-                            if let Some(badge) = &tool_badge {
+                            if !drawer_open && let Some(badge) = &tool_badge {
                                 ui.row()
                                     .px(6.0)
                                     .py(1.0)
@@ -494,20 +507,23 @@ fn render_request_compact_row(
 
                         // Right fixed-width tabular columns
                         ui.row().items_center().gap(10.0).children(|ui| {
-                            ui.row().w(124.0).justify_end().children(|ui| {
-                                ui.text(&latency_tps)
-                                    .mono()
-                                    .tabular_nums(true)
-                                    .text_size(12.0)
-                                    .font_weight(weight(500))
-                                    .text_align(Align::End)
-                                    .text_color(c(if selected {
-                                        p.on_primary_container()
-                                    } else {
-                                        p.text_primary
-                                    }))
-                                    .truncate();
-                            });
+                            ui.row()
+                                .w(if drawer_open { 72.0 } else { 152.0 })
+                                .justify_end()
+                                .children(|ui| {
+                                    ui.text(&latency_tps)
+                                        .mono()
+                                        .tabular_nums(true)
+                                        .text_size(12.0)
+                                        .font_weight(weight(500))
+                                        .text_align(Align::End)
+                                        .text_color(c(if selected {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.text_primary
+                                        }))
+                                        .truncate();
+                                });
 
                             ui.row()
                                 .w(46.0)

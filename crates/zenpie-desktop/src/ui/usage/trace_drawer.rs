@@ -607,7 +607,7 @@ fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_last: 
 
     ui.row().w_fill().gap(10.0).children(|ui| {
         // Timeline rail
-        ui.column().w(12.0).items_center().children(|ui| {
+        ui.column().w(12.0).h_fill().items_center().children(|ui| {
             ui.row().mt(6.0).children(|ui| {
                 dot(ui, p, st);
             });

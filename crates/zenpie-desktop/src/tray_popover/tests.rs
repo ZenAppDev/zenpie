@@ -303,6 +303,27 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
                 colors >= 5 && non_corner > 10_000,
                 "popover {preset:?}/{tab:?}/{edge:?} rendered blank: colors={colors}, non_corner={non_corner}"
             );
+            // Middle body band (y=104..320, x=24..416) must render non-collapsed tonal_panel content.
+            let mut body_colors = BTreeSet::new();
+            let mut body_non_bg = 0usize;
+            let body_bg = rendered.pixels[104 * rendered.width as usize + 24];
+            for y in 104..320usize {
+                let row = y * rendered.width as usize;
+                for x in 24..416usize {
+                    let px = rendered.pixels[row + x];
+                    if px != body_bg {
+                        body_non_bg += 1;
+                    }
+                    if (x + y) % 7 == 0 {
+                        body_colors.insert(px & 0x00FF_FFFF);
+                    }
+                }
+            }
+            assert!(
+                body_colors.len() >= 4 && body_non_bg > 1_500,
+                "popover body collapsed for {preset:?}/{tab:?}/{edge:?}: body_colors={}, body_non_bg={body_non_bg}",
+                body_colors.len()
+            );
 
             // Every accessible node stays inside the fixed 440x392 bounds (zero overflow).
             for (_, node) in &ctx.accessibility().nodes {

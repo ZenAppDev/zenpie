@@ -102,16 +102,13 @@ fn all_16_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
     assert_eq!(pages.len(), 16);
     let fonts = build_font_set(None, None);
 
-    for (idx, page) in pages.into_iter().enumerate() {
-        let mode = if idx % 2 == 0 {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        let preset = mode.default_preset();
-        let palette = Palette::for_preset(preset, AccentPreset::Graphite);
-        let mut view = ShellView::new(page.clone(), mode, page == PageId::Agents)
-            .with_preview_appearance(preset, mode.appearance_mode(), AccentPreset::Graphite, true);
+    let mut rendered_pages: Vec<(String, Vec<u32>)> = Vec::with_capacity(16);
+    let preset = ThemeMode::Light.default_preset();
+    let palette = Palette::for_preset(preset, AccentPreset::Graphite);
+    for page in pages {
+        let mut view = ShellView::new(page.clone(), ThemeMode::Light, page == PageId::Agents)
+            .with_preview_live()
+            .with_preview_appearance(preset, AppearanceMode::Light, AccentPreset::Graphite, true);
 
         let mut target = Offscreen::with_fonts(1240.0, 800.0, 1.0, &fonts).expect("offscreen");
         let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
@@ -134,6 +131,18 @@ fn all_16_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
             "invalid PNG for page {}",
             page.as_key()
         );
+        rendered_pages.push((page.as_key(), snap.pixels.clone()));
+    }
+
+    // All 16 live pages under the same theme must render distinct frames (no fallback stub collisions).
+    for i in 0..rendered_pages.len() {
+        for j in (i + 1)..rendered_pages.len() {
+            assert_ne!(
+                rendered_pages[i].1, rendered_pages[j].1,
+                "live pages {} and {} rendered identical frames",
+                rendered_pages[i].0, rendered_pages[j].0
+            );
+        }
     }
 }
 
@@ -164,12 +173,9 @@ fn theme_presets_light_dark_and_glass_produce_distinct_visual_renders() {
         } else {
             ThemeMode::Light
         };
-        let mut view = ShellView::new(PageId::Overview, mode, false).with_preview_appearance(
-            preset,
-            appearance,
-            AccentPreset::Graphite,
-            true,
-        );
+        let mut view = ShellView::new(PageId::Overview, mode, false)
+            .with_preview_live()
+            .with_preview_appearance(preset, appearance, AccentPreset::Graphite, true);
         let mut target = Offscreen::with_fonts(1120.0, 720.0, 1.0, &fonts).expect("offscreen");
         let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
         ctx.set_locale(Locale::zh_cn());
@@ -245,6 +251,7 @@ fn layout_constants_and_responsive_sidebar_collapse_align_strictly() {
     let theme = palette_to_cpui_theme(&palette, true);
 
     let mut wide_view = ShellView::new(PageId::Skills, ThemeMode::Light, false)
+        .with_preview_live()
         .with_preview_appearance(
             ThemePreset::GraphiteLight,
             AppearanceMode::Light,
@@ -259,6 +266,7 @@ fn layout_constants_and_responsive_sidebar_collapse_align_strictly() {
     assert!(pixel_stats(wide_target.snapshot()).1 > 5_000);
 
     let mut narrow_view = ShellView::new(PageId::Skills, ThemeMode::Light, false)
+        .with_preview_live()
         .with_preview_appearance(
             ThemePreset::GraphiteLight,
             AppearanceMode::Light,

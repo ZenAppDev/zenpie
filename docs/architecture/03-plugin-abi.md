@@ -2,7 +2,7 @@
 
 > 状态：ABI `1.1`（当前代 `1.1`，向下兼容 `1.0`；预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[06-e2e-testing.md](06-e2e-testing.md)、[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
-> 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的契约边界、9 类槽位、Core Wasm `1.1` 调用约定、打包分发格式与 7 阶段加载器生命周期。
+> 适用范围：定义 `zenpie-abi`、`zenpie-plugin`（含 `testing` 合规测试特性）、`zenpie-host` 与 `zenpie-agent` 的契约边界、9 类槽位、Core Wasm `1.1` 调用约定、打包分发格式与 7 阶段加载器生命周期。
 
 ---
 
@@ -259,11 +259,11 @@ cargo build --target wasm32-unknown-unknown --release
 | `LEGACY_1_0` | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `1.0` 稳定代插件免重编兼容 |
 
 - **严格同代一致性**：同一模块不得混用不同代的导入/导出命名；未登记的代（含已退役的 `0.1`）或与 `plugin.toml` `abi_version` 不一致的模块均以 `abi_incompatible` 拒绝。后续若引入本机识别模型宿主导入（如 `host-detect`，见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)），同样按 `1.x` 新代加法扩展。
-- **5 个公开契约 crate 独立 `1.x` 版本**：`zenpie-decl`（`1.0.0`，`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`（`1.1.0`）独立于宿主工作区版本号（`0.0.1`+），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
+- **4 个公开契约 crate 独立 `1.x` 版本**：`zenpie-decl`（`1.0.0`，`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`（`1.1.0`，含可选 `testing` 合规测试特性）独立于宿主工作区版本号（`0.0.1`+），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 
-### 8.2 插件一致性测试套件（`zenpie-plugin-test`）
+### 8.2 插件一致性测试套件（`zenpie-plugin::testing`）
 
-[`crates/zenpie-plugin-test/src/lib.rs`](../../crates/zenpie-plugin-test/src/lib.rs) 提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规断言，供官方与社区插件仓在 CI 直接调用：
+[`crates/zenpie-plugin/src/testing.rs`](../../crates/zenpie-plugin/src/testing.rs)（经 `zenpie-plugin` 的 `testing` 特性启用）提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规断言，供官方与社区插件仓在 CI 直接调用：
 
 1. 清单 `[[modules]]`、基数、`nav_slot` 与实际导出一致性；
 2. 关闭单向权限时的 `CapabilityDenied` 错误处理；

@@ -135,7 +135,6 @@ impl MatrixWorkbenchState {
                     .rounded(size::CONTROL_RADIUS)
                     .bg(c(p.canvas))
                     .border(1.0, c(p.hairline))
-                    .overflow_hidden()
                     .children(|ui| {
                         for (idx, skill) in props.external_skills.iter().enumerate() {
                             if idx > 0 {

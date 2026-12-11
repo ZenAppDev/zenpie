@@ -56,7 +56,7 @@ impl RouteEditorState {
                 |_| {},
             );
 
-            tonal_section(ui, p).overflow_hidden().children(|ui| {
+            tonal_section(ui, p).children(|ui| {
                 // Top inline composer row (`200px` key + arrow + flex target + `132px` actions)
                 ui.column()
                     .w_fill()
@@ -228,7 +228,7 @@ impl RouteEditorState {
         let mut set_default: Option<String> = None;
         let mut promote_route: Option<RouterRouteDto> = None;
 
-        tonal_section(ui, p).overflow_hidden().children(|ui| {
+        tonal_section(ui, p).children(|ui| {
             let (_, header_resp) = ui
                 .row()
                 .w_fill()

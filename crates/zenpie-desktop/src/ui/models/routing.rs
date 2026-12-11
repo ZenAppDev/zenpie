@@ -153,7 +153,7 @@ impl ShellView {
                 "请求会按从上到下的顺序依次经过已启用的请求处理插件（例如隐私脱敏、审计记录等）。仅统计真实经过本地网关的请求（插件内模拟试跑不计入）；本机服务重启后计数从 0 开始。",
             );
 
-            tonal_section(ui, &p).overflow_hidden().children(|ui| {
+            tonal_section(ui, &p).children(|ui| {
                 for (idx, mw) in middlewares.iter().enumerate() {
                     if idx > 0 {
                         hairline_h(ui, &p);

@@ -345,3 +345,49 @@ fn startup_recovery_clears_stale_boot_error_but_preserves_post_connect_errors() 
     assert_eq!(status, Status::Ok);
     assert_eq!(message.as_deref(), Some("保存供应商配置失败"));
 }
+
+#[core::prelude::v1::test]
+fn with_preview_live_renders_all_live_pages_offscreen() {
+    use cpui::{Context, Offscreen, Theme};
+
+    use crate::shell::SettingsSection;
+    use crate::tokens::ThemeMode;
+
+    let cases = [
+        (PageId::Overview, false),
+        (PageId::Agents, false),
+        (PageId::Agents, true),
+        (PageId::Mcp, false),
+        (PageId::Skills, false),
+        (PageId::Providers, false),
+        (PageId::Routing, false),
+        (PageId::Gateway, false),
+        (PageId::Usage, false),
+        (PageId::Requests, false),
+        (PageId::Requests, true),
+        (PageId::Logs, false),
+        (PageId::Plugins, false),
+        (PageId::Plugins, true),
+        (PageId::Settings(SettingsSection::Appearance), false),
+        (PageId::Settings(SettingsSection::Network), false),
+        (PageId::Settings(SettingsSection::General), false),
+        (PageId::Settings(SettingsSection::Sync), false),
+        (PageId::Settings(SettingsSection::Storage), false),
+    ];
+
+    let mut target = Offscreen::new(1240.0, 800.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+
+    for (page, drawer) in cases {
+        let mut shell = ShellView::new(page.clone(), ThemeMode::Light, drawer).with_preview_live();
+        assert!(shell.live.is_some(), "live fixture missing for {page:?}");
+        assert!(shell.is_mcp_enabled(), "mcp_enabled should be true");
+        assert!(shell.is_skills_enabled(), "skills_enabled should be true");
+        ctx.frame(&mut target, &mut shell);
+        ctx.frame(&mut target, &mut shell);
+        assert!(
+            !target.snapshot().pixels.is_empty(),
+            "empty render for {page:?} (drawer={drawer})"
+        );
+    }
+}

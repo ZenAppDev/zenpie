@@ -480,7 +480,7 @@ impl RouteEditorState {
                         );
                     });
                 } else if !custom_routes.is_empty() {
-                    tonal_section(ui, p).overflow_hidden().children(|ui| {
+                    tonal_section(ui, p).children(|ui| {
                         for (idx, route) in custom_routes.iter().copied().enumerate() {
                             if idx > 0 {
                                 hairline_h(ui, p);

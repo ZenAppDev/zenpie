@@ -375,7 +375,7 @@ impl ProviderModelsTabState {
                         );
                     });
                 } else {
-                    tonal_section(ui, p).overflow_hidden().children(|ui| {
+                    tonal_section(ui, p).children(|ui| {
                         for (pos, idx) in filtered.into_iter().enumerate() {
                             let Some(m) = snap.models.get(idx) else {
                                 continue;

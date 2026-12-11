@@ -583,10 +583,22 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             } else {
                 muted_ink.alpha(0.78)
             };
+            let avail_w = (layout.width - (pos.center.x + 14.0) - 12.0).max(32.0);
+            let max_chars = ((avail_w / 6.1).floor() as usize).max(6);
+            let display_model: String = if model_name.chars().count() > max_chars {
+                let mut s: String = model_name
+                    .chars()
+                    .take(max_chars.saturating_sub(1))
+                    .collect();
+                s.push('…');
+                s
+            } else {
+                model_name.to_string()
+            };
             paint_canvas_label(
                 painter,
                 Vec2::new(pos.center.x + 14.0, pos.center.y + 8.5),
-                model_name,
+                &display_model,
                 CanvasLabelStyle {
                     mono: true,
                     size_px: 10.0,

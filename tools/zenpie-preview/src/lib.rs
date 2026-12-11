@@ -455,7 +455,10 @@ cardinality = "multi"
             PreviewTheme::GLASS_DARK
         );
         assert!(PreviewTheme::parse("sakura_glass").is_ok());
+        assert!(PreviewTheme::parse("sakura-glass").is_ok());
         assert!(PreviewTheme::parse("frosted_obsidian").is_ok());
+        assert!(PreviewTheme::parse("frosted-obsidian").is_ok());
+        assert!(PreviewTheme::parse("graphite-light").is_ok());
         assert!(PreviewTheme::parse("nonexistent").is_err());
 
         assert_eq!(

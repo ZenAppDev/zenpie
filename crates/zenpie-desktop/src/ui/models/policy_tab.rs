@@ -242,7 +242,7 @@ impl ModelPolicyPanelState {
                     });
                 } else {
                     let tools_snapshot = self.tools.clone();
-                    tonal_section(ui, p).overflow_hidden().children(|ui| {
+                    tonal_section(ui, p).children(|ui| {
                         for (idx, tool) in tools_snapshot.iter().enumerate() {
                             if idx > 0 {
                                 hairline_h(ui, p);

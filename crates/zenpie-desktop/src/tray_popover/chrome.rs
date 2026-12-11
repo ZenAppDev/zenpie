@@ -111,7 +111,6 @@ impl TrayPopoverView {
             .rounded(12.0)
             .bg(c_alpha(p.canvas, alpha))
             .border(1.0, c_alpha(p.hairline, border_alpha))
-            .overflow_hidden()
     }
 
     fn status_pill_label(snap: &TraySnapshot) -> &'static str {

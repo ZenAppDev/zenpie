@@ -82,7 +82,7 @@ ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发�
 | --- | --- |
 | `zenpie-api` / `zenpie-core` | 远程服务器契约、追踪头常量、`instance_id` / `zone` / `peers` 配置与 `enc:v1:` 调用密钥加密 |
 | `zenpie-gateway` / `zenpie` | 首启配对码生成、`zenpie key` CLI、`/v1/federation/catalog`、健康探活、单跳零拷贝流式转发与防环门禁 |
-| `zenpie-client` / `zenpie-desktop` | 多服务器 `AdminClient` 与 SSE 连接管理、系统钥匙串管理密钥存取（[`crates/zenpie-desktop/src/federation.rs`](../../crates/zenpie-desktop/src/federation.rs)）、顶栏工作区切换与一键配对面板 |
+| `zenpie-desktop`（含 `client`） | 多服务器 `AdminClient` 与 SSE 连接管理（[`crates/zenpie-desktop/src/client.rs`](../../crates/zenpie-desktop/src/client.rs)）、系统钥匙串管理密钥存取（[`crates/zenpie-desktop/src/federation.rs`](../../crates/zenpie-desktop/src/federation.rs)）、顶栏工作区切换与一键配对面板 |
 | `router-core` / `mcp-hub` | `target = "peer"` 路线编排、模型别名、跨范围备用开关与远程服务器 MCP 工具矩阵 |
 
 ---

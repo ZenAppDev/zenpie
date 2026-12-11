@@ -122,9 +122,10 @@ impl PreviewTheme {
             "glass" | "glass-light" | "glass_light" | "sakura" => Ok(Self::GLASS_LIGHT),
             "glass-dark" | "glass_dark" | "obsidian" => Ok(Self::GLASS_DARK),
             other => {
-                let preset = ThemePreset::parse(other).ok_or_else(|| {
+                let normalized = other.replace('-', "_");
+                let preset = ThemePreset::parse(&normalized).ok_or_else(|| {
                     PreviewError::InvalidDocument(format!(
-                        "未知主题 `{raw}`（支持 light / dark / glass / glass-dark 或 14 套 ThemePreset key）"
+                        "未知主题 `{raw}`（支持 light / dark / glass / glass-dark 或 14 套 ThemePreset key，兼容 `-` 与 `_`）"
                     ))
                 })?;
                 let appearance = if preset.is_dark() {
@@ -298,6 +299,7 @@ pub fn render_desktop_page(req: &PageRenderRequest) -> Result<RenderedFrame> {
     ctx.set_locale(Locale::zh_cn());
 
     let mut view = ShellView::new(req.page.clone(), req.theme.mode(), req.drawer)
+        .with_preview_live()
         .with_preview_appearance(
             req.theme.preset,
             req.theme.appearance,

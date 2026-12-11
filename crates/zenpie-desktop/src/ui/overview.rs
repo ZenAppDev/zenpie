@@ -333,10 +333,7 @@ impl ShellView {
 
             scroll_column(ui).gap(16.0).children(|ui| {
                 // 4-column tonal metric strip
-                tonal_section(ui, &p)
-                    .flex_row()
-                    .overflow_hidden()
-                    .children(|ui| {
+                tonal_section(ui, &p).flex_row().children(|ui| {
                         for (idx, (key, title, value, sub, target)) in
                             metric_cells.into_iter().enumerate()
                         {
@@ -460,7 +457,7 @@ impl ShellView {
                 section_divider(ui, &p);
 
                 // Section 2: 最近请求速览
-                tonal_section(ui, &p).overflow_hidden().children(|ui| {
+                tonal_section(ui, &p).children(|ui| {
                     ui.row()
                         .w_fill()
                         .px(20.0)
@@ -634,7 +631,7 @@ impl ShellView {
                 // Section 3: 多设备连接 (only when peers exist)
                 if !live.peers.is_empty() {
                     section_divider(ui, &p);
-                    tonal_section(ui, &p).overflow_hidden().children(|ui| {
+                    tonal_section(ui, &p).children(|ui| {
                         ui.row()
                             .w_fill()
                             .px(20.0)

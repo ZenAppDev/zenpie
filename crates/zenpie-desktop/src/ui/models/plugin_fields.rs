@@ -359,7 +359,7 @@ impl ProviderPluginTabState {
                     );
                 });
             } else {
-                tonal_section(ui, p).overflow_hidden().children(|ui| {
+                tonal_section(ui, p).children(|ui| {
                     for (idx, inst) in snap.custom_instances.iter().enumerate() {
                         if idx > 0 {
                             hairline_h(ui, p);

@@ -98,7 +98,7 @@ zenpie key add --api --label laptop
 ## Plugin ecosystem (9 slots · 7 categories)
 
 - **Two-axis Plugin Management.** Browse **Installed** plugins and the **Plugin Marketplace** across **7 categories**: **All**, **Core Components** (`router`, `mcp`, `skills`, `protocol`), **Model Providers** (`provider`), **AI Tools** (`agent`), **Utilities** (`tools`), **Request Processing** (`middleware`), and **Usage & Analytics** (`observer`). Every install or permission change requires explicit confirmation against source-bound SHA-256 digests. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery ADR](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
-- **Build plugins in pure Rust.** ZenPie runs sandboxed Core Wasm plugins (`wasm32-unknown-unknown` on `wasmi`, ABI `1.1` backward-compatible with `1.0`) and declarative packages with `zenpie-decl 1.1` schemas. Use `zenpie-plugin`, `zenpie-plugin-test`, and `zenpie-preview` to build and test offline. [Plugin ABI & Core Wasm spec](docs/architecture/03-plugin-abi.md) · [Changelog](CHANGELOG.md)
+- **Build plugins in pure Rust.** ZenPie runs sandboxed Core Wasm plugins (`wasm32-unknown-unknown` on `wasmi`, ABI `1.1` backward-compatible with `1.0`) and declarative packages with `zenpie-decl 1.1` schemas. Use `zenpie-plugin` (with optional `testing` conformance feature) and `zenpie-preview` to build and test offline. [Plugin ABI & Core Wasm spec](docs/architecture/03-plugin-abi.md) · [Changelog](CHANGELOG.md)
 
 ## Development guide
 
@@ -131,9 +131,9 @@ cargo test --locked --workspace --exclude zenpie-e2e
 | Area | Entry point |
 | --- | --- |
 | Unified `zenpie` binary (CLI default, `--gui` desktop) | [`crates/zenpie`](crates/zenpie) |
-| Desktop workspace UI and local AI tool sync | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) · [`crates/zenpie-edit`](crates/zenpie-edit) |
-| Zero-C gateway, routing, and Wasm plugin host | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) |
-| Public `1.x` contracts and SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) · [`crates/zenpie-plugin-test`](crates/zenpie-plugin-test) |
+| Desktop workspace UI and local AI tool sync | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) |
+| Zero-C gateway, routing, and Wasm plugin host | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) · [`crates/zenpie-x`](crates/zenpie-x) |
+| Public `1.x` contracts and SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
 | E2E verification and architecture guards | [`tests/e2e`](tests/e2e) · [`tests/deps`](tests/deps) · [Contributing](CONTRIBUTING.md) · [Docs index](docs/INDEX.md) |
 
 </details>

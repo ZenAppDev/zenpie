@@ -455,7 +455,7 @@ impl ShellView {
                                 });
                             let cols = AgentRowColumns::compute(drawer_open, any_row_has_effort);
 
-                            tonal_section(ui, &p).overflow_hidden().children(|ui| {
+                            tonal_section(ui, &p).children(|ui| {
                                 for (idx, (row, entries)) in
                                     detected_rows.iter().zip(row_entries).enumerate()
                                 {
@@ -660,7 +660,7 @@ fn render_inactive_agents_section(
     let hover_bg = state_layer_hover(p, false);
     let mut toggle_clicked = false;
 
-    tonal_section(ui, p).overflow_hidden().children(|ui| {
+    tonal_section(ui, p).children(|ui| {
         let (_, resp) = ui
             .row()
             .w_fill()

@@ -351,6 +351,7 @@ fn render_top_right_badge(
         .absolute()
         .top(14.0)
         .right(16.0)
+        .max_w(260.0)
         .px(10.0)
         .py(4.0)
         .rounded_full()
@@ -416,7 +417,7 @@ fn render_bottom_left_ticker(
                                     .text_color(c(p.text_tertiary()))
                                     .truncate();
                             });
-                            ui.row().w(70.0).children(|ui| {
+                            ui.row().w(84.0).children(|ui| {
                                 ui.text(&item.agent_label)
                                     .mono()
                                     .text_size(11.0)
@@ -426,7 +427,7 @@ fn render_bottom_left_ticker(
                                     .w_fill()
                                     .truncate();
                             });
-                            ui.row().w(86.0).children(|ui| {
+                            ui.row().w(118.0).children(|ui| {
                                 ui.text(&item.target_label)
                                     .mono()
                                     .text_size(11.0)
@@ -435,7 +436,7 @@ fn render_bottom_left_ticker(
                                     .w_fill()
                                     .truncate();
                             });
-                            ui.row().w(40.0).justify_end().children(|ui| {
+                            ui.row().w(48.0).justify_end().children(|ui| {
                                 ui.text(&item.latency_label)
                                     .mono()
                                     .tabular_nums(true)

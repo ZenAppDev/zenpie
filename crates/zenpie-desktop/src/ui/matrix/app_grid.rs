@@ -363,10 +363,10 @@ impl MatrixWorkbenchState {
                     .gap(10.0)
                     .children(|ui| {
                         let placeholder = match cap {
-                            Capability::Mcp => "搜索已添加的 MCP 服务、地址或远程服务器…",
+                            Capability::Mcp => "搜索已添加的 MCP 服务、名称或地址…",
                             Capability::Skills => "搜索已添加的技能名称、路径或来源…",
                         };
-                        ui.row().w(280.0).items_center().gap(4.0).children(|ui| {
+                        ui.row().w(296.0).items_center().gap(4.0).children(|ui| {
                             ui.text_input(self.active_query_mut(cap))
                                 .placeholder(placeholder)
                                 .icon(IconName::Search)

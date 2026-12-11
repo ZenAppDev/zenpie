@@ -9,7 +9,7 @@
 
 | # | 决策 |
 | --- | --- |
-| D1 | **薄宿主安全原语 + 独立插件（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）**：宿主内置模型路由与四协议兜底转换，并保留沙箱加载器、能力总线、多密钥轮换、加密存储、保格式落盘执行器（`zenpie-edit` / `SyncExecutor`）、`<data>/skills/` 安全审阅与 `zenpie-decl 1.1` 声明骨架；宿主不保留内置 MCP/Skills 运行时或黄页抓取器，官方与社区插件共用同一公开接口 |
+| D1 | **薄宿主安全原语 + 独立插件（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）**：宿主内置模型路由与四协议兜底转换，并保留沙箱加载器、能力总线、多密钥轮换、加密存储、保格式落盘执行器（`zenpie-agent::edit` / `SyncExecutor`）、`<data>/skills/` 安全审阅与 `zenpie-decl 1.1` 声明骨架；宿主不保留内置 MCP/Skills 运行时或黄页抓取器，官方与社区插件共用同一公开接口 |
 | D2 | **9 类插件槽位（4 个核心独占 + 5 个多例扩展）**：`router`、`mcp`、`protocol`、`skills` 为核心独占槽位（全局最多激活 1 个）；`provider`、`agent`、`tools`、`middleware`、`observer` 为多例扩展槽位（可同时激活 `0..N` 个）（§1.1） |
 | D3 | **全界面闭环与二维分配矩阵**：`MCP 服务` 与 `技能库` 将「页内发现黄页一键添加 + 已添加与分配二维矩阵（行 = 服务/技能，列 = 已装 AI 工具）+ 常驻直出（`static`）与按需披露（`dynamic`）」统一在桌面端闭环呈现，零手调管理接口 |
 | D4 | **多密钥调度原语**：模型 `provider` 与 `mcp` 联网搜索工具共用宿主两层调度（跨源备用 + 单源多密钥轮换），支持 `random`、`round_robin`、`failover` 与 `429`/`5xx` 自动冷却（[03-plugin-abi.md §2.3](03-plugin-abi.md)） |
@@ -20,7 +20,7 @@
 | D9 | **`wasmi` Core Wasm `1.x` 稳定基线（[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）**：主力运行时采用 `wasmi` 执行 `wasm32-unknown-unknown` Core Wasm（当前 ABI `1.1`，向下兼容 `1.0`）；原生动态库 `rust-dylib` 延后至 1.0 之后 |
 | D10 | **最小权限、无停机重载与异常停用隔离**：Stage 0 零代码执行；`wasmi` 1M Fuel 分片 + 内存上限 + `ArcSwap` 排空重载；单插件崩溃探针自动标为异常停用，60 秒内 3 次异常退出进入全局安全模式（[03-plugin-abi.md §7](03-plugin-abi.md)） |
 | D11 | **固定主骨架与声明式插件视图**：顶栏常驻 `本机 ▾ / 远程服务器 ▾` 切换器与 `⌘K/Ctrl+K` 命令面板；多例插件不进入一级侧栏，统一通过 `zenpie-decl 1.1` 类型化配置/动作/状态组件嵌入固定工作区（[02-layout.md](02-layout.md)） |
-| D12 | **首批 6 款独立 `agent` 插件 + `Plan-Only` 落盘**：覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`；插件只读探测并输出 `SyncPlan`，由宿主预览 Diff、自动备份并经 `zenpie-edit` 保格式写入与一键回滚（§5） |
+| D12 | **首批 6 款独立 `agent` 插件 + `Plan-Only` 落盘**：覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`；插件只读探测并输出 `SyncPlan`，由宿主预览 Diff、自动备份并经 `zenpie-agent::edit` 保格式写入与一键回滚（§5） |
 | D13 | **双端口隔离与系统级密钥保护**：AI 接口（`3625`：`/v1/*`、`/mcp`）与管理接口（`3626`：`/api/v1/*`、SSE）分端口鉴权；本地凭据以 `enc:v1:` 加密落盘，远程服务器管理密钥仅存桌面端系统钥匙串（[ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)） |
 | D14 | **克制发版、桌面原生归档与 Linux 纯 Docker 发行**：仅含 `[release]` 标记的 `main` 推送触发发布；macOS（`.dmg` + `.tar.gz`）与 Windows（`.zip`）发布统一 `zenpie` 原生包并支持纯 Rust 单二进制 OTA，Linux 仅发布多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（[04-cicd-ota.md](04-cicd-ota.md)） |
 | D15 | **本地优先持久化与后台增量刷新**：数据统一收拢在 `~/.zenpie/` 且严守单写者边界；界面首帧直读本地资产与缓存，所有远端索引/黄页/OTA 刷新一律后台 Single-Flight + `ETag` 异步执行（[11-persistence-and-caching.md](11-persistence-and-caching.md)） |
@@ -89,7 +89,7 @@
 
 ## 3. AI 工具安全落盘与双端口鉴权
 
-- **四维编排与 `Plan-Only` 落盘**：按全局或项目组合「模型与路线、MCP 服务、技能库、`AGENTS.md` 指令规则」。6 款官方 `agent.*` 插件仅通过只读 `host-local-probe` 探测白名单路径并输出 `SyncPlan`（结构化配置编辑、受管 Markdown 区块、技能目录链接/拷贝、专属文件托管）；宿主核验白名单并备份快照，经用户确认 Diff 后由 `zenpie-edit` 保留原有注释与缩进原子写入，支持一键回滚。
+- **四维编排与 `Plan-Only` 落盘**：按全局或项目组合「模型与路线、MCP 服务、技能库、`AGENTS.md` 指令规则」。6 款官方 `agent.*` 插件仅通过只读 `host-local-probe` 探测白名单路径并输出 `SyncPlan`（结构化配置编辑、受管 Markdown 区块、技能目录链接/拷贝、专属文件托管）；宿主核验白名单并备份快照，经用户确认 Diff 后由 `zenpie-agent::edit` 保留原有注释与缩进原子写入，支持一键回滚。
 - **双端口与加密体系**：AI 接口（默认 `127.0.0.1:3625`）使用 AI 调用密钥哈希鉴权并按目标工具收窄模型与 MCP 可见集；管理接口（默认 `127.0.0.1:3626`）使用 `X-Zenpie-Admin-Key` 常量时间哈希鉴权；所有已保存的上游密钥与插件机密字段均经纯 Rust AEAD + HKDF（`enc:v1:`）加密落盘，主密钥或密文损坏时严格拒绝启动（fail-closed）。
 
 ---
@@ -103,7 +103,7 @@
 | 异步与 HTTP | `tokio` + `axum` + `hyper` + `tower`；`reqwest`（关闭默认特性，注入纯 Rust `rustls` 提供方） |
 | TLS、密码学与压缩 | `rustls` + `graviola` / `rustls-graviola` + `rustls-native-certs` + `webpki-roots` + `subtle`；`tar` + `flate2` + 纯 Rust `zip`（严禁 `openssl-sys`、`aws-lc-*`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`） |
 | 插件沙箱 | `wasmi` Core Wasm 解释器 + [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)（无 JIT、零 C 编译） |
-| 编辑与系统原语 | `zenpie-edit`（TOML / JSONC / YAML 保格式编辑与受管 Markdown 块）；`zenpie-x`（原子写盘、代理、日志、Git 同步与单二进制 OTA） |
+| 编辑与系统原语 | `zenpie-agent::edit`（TOML / JSONC 保格式编辑与受管 Markdown 块）；`zenpie-x`（原子写盘、代理、日志、Git 同步与单二进制 OTA） |
 | 桌面界面（`gui` 特性） | `cpui` + `cpui-desktop` + `cpui-icons`（纯 Rust 即时模式 CPU 渲染：`harfrust` + `skrifa` + `zeno` + `winit` + `softbuffer` + `accesskit`，自绘托盘浮层与右键菜单，无原生 OS 灰色菜单库）、`keyring` |
 
 ### 4.2 双仓库目录与架构守门（`tests/deps`）
@@ -113,10 +113,9 @@
 zenpie/
 ├── deny.toml & wit/zenpie-plugin.wit
 ├── crates/
-│   ├── zenpie-decl/ zenpie-abi/ zenpie-api/ zenpie-plugin/ zenpie-plugin-test/  # 独立 1.x 契约与 SDK
-│   ├── zenpie-client/ zenpie-edit/ zenpie-x/                                    # 管理客户端与系统原语
-│   ├── zenpie-host/ zenpie-core/ zenpie-gateway/                                # 零 C 核心加载器与网关库
-│   ├── zenpie-agent/ zenpie-desktop/                                            # 本机插件宿主与 #![forbid(unsafe_code)] 桌面库
+│   ├── zenpie-decl/ zenpie-abi/ zenpie-api/ zenpie-plugin/                      # 独立 1.x 契约与 SDK（含 testing 特性）
+│   ├── zenpie-x/ zenpie-host/ zenpie-core/ zenpie-gateway/                      # 零 C 系统原语、插件加载器与网关库
+│   ├── zenpie-agent/ zenpie-desktop/                                            # 本机插件宿主（含 edit）与 #![forbid(unsafe_code)] 桌面库（含 client）
 │   └── zenpie/                                                                  # 唯一 [[bin]] zenpie（default=["gui"]）
 ├── tools/zenpie-preview/                                                        # 声明式界面离线预览工具
 └── tests/{deps,e2e}/                                                            # 依赖零 C / 分层守门与端到端验收

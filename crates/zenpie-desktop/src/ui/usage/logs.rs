@@ -259,7 +259,7 @@ fn render_live_stream(
     }
 
     scroll_column(ui).children(|ui| {
-        tonal_section(ui, p).overflow_hidden().children(|ui| {
+        tonal_section(ui, p).children(|ui| {
             for (idx, entry) in filtered.into_iter().enumerate() {
                 let level_upper = entry.level.to_ascii_uppercase();
                 let st = match level_upper.as_str() {
