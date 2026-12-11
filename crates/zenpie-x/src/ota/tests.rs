@@ -846,3 +846,32 @@ async fn cached_check_respects_ttl_etag_and_channel_isolation() {
     assert_eq!(revalidated.version, "0.0.2-rc.1");
     assert_eq!(hits.load(Ordering::SeqCst), hits_after_pre + 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn is_pid_alive_treats_unreaped_zombie_child_as_exited() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn short-lived child");
+    let pid = child.id();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while replace::is_pid_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !replace::is_pid_alive(pid),
+        "unreaped zombie child (pid={pid}) must be reported as exited"
+    );
+
+    let status = child.wait().expect("reap zombie child");
+    assert!(status.success());
+    assert!(!replace::is_pid_alive(pid));
+}

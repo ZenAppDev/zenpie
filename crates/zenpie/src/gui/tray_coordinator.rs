@@ -26,7 +26,7 @@ use super::native_tray::{
     MENU_OPEN, MENU_POPOVER, MENU_QUICK_MENU, MENU_QUIT_ALL, MENU_QUIT_UI, MENU_TOGGLE_GW,
     MENU_UPDATE_NOW, NativeTray, note_tray_click, resolve_popover_anchor,
 };
-use super::single_instance::{SingleInstanceRelease, stop_owned_daemon_blocking};
+use super::single_instance::SingleInstanceRelease;
 #[cfg(windows)]
 use super::win_tray_anchor;
 
@@ -70,7 +70,6 @@ pub(super) struct TrayCoordinator {
     pub(super) lifecycle: TrayWindowLifecycle,
     explicit_quit: Arc<AtomicBool>,
     single_instance_release: SingleInstanceRelease,
-    daemon_preexisting: bool,
     quit_started: bool,
 }
 
@@ -134,7 +133,6 @@ impl TrayCoordinator {
             lifecycle: TrayWindowLifecycle::new(!start_idle, !start_idle),
             explicit_quit,
             single_instance_release,
-            daemon_preexisting,
             quit_started: false,
         }
     }
@@ -446,7 +444,15 @@ impl TrayCoordinator {
         }
     }
 
-    pub(super) fn begin_quit(&mut self, scope: QuitScope, app: &mut AppControl<'_>) {
+    /// Start graceful quit without blocking the UI thread: close tray popups, remove the native
+    /// tray icon, and release the single-instance lock immediately, then drain `zenpie-tray-sync`
+    /// and any local daemon on a background thread before waking the event loop to call `app.quit()`.
+    pub(super) fn begin_quit(
+        &mut self,
+        scope: QuitScope,
+        app: &mut AppControl<'_>,
+        quit_ready: Arc<AtomicBool>,
+    ) {
         if self.quit_started {
             return;
         }
@@ -456,27 +462,36 @@ impl TrayCoordinator {
         self.native_tray = None;
         self.single_instance_release.release();
 
-        let pending_ota = scope != QuitScope::UiOnly
-            && zenpie_desktop::updater::has_pending_update(
-                &self.dirs.data,
-                env!("CARGO_PKG_VERSION"),
-            );
+        let sync = Arc::clone(&self.sync);
+        let dirs = self.dirs.clone();
+        let waker = app.waker();
+        let quit_ready_bg = Arc::clone(&quit_ready);
+        let spawn_res = std::thread::Builder::new()
+            .name("zenpie-quit".into())
+            .spawn(move || {
+                let pending_ota = scope != QuitScope::UiOnly
+                    && zenpie_desktop::updater::has_pending_update(
+                        &dirs.data,
+                        env!("CARGO_PKG_VERSION"),
+                    );
 
-        if pending_ota || matches!(scope, QuitScope::All) {
-            self.sync
-                .shutdown_for_quit(QuitScope::All, Duration::from_secs(6));
-            let daemon_bin = zenpie_desktop::daemonctl::DaemonCtl::current_binary();
-            zenpie_desktop::updater::drain_local_daemon_blocking(
-                &self.dirs.runtime,
-                daemon_bin.as_deref(),
-                Duration::from_secs(4),
-            );
-            if !self.daemon_preexisting {
-                stop_owned_daemon_blocking(&self.dirs.runtime);
-            }
-        } else {
-            self.sync.shutdown_for_quit(scope, Duration::from_secs(3));
+                if pending_ota || matches!(scope, QuitScope::All) {
+                    sync.shutdown_for_quit(QuitScope::All, Duration::from_secs(6));
+                    let daemon_bin = zenpie_desktop::daemonctl::DaemonCtl::current_binary();
+                    zenpie_desktop::updater::drain_local_daemon_blocking(
+                        &dirs.runtime,
+                        daemon_bin.as_deref(),
+                        Duration::from_secs(4),
+                    );
+                } else {
+                    sync.shutdown_for_quit(scope, Duration::from_secs(3));
+                }
+                quit_ready_bg.store(true, Ordering::SeqCst);
+                waker.wake();
+            });
+        if spawn_res.is_err() {
+            quit_ready.store(true, Ordering::SeqCst);
+            app.quit();
         }
-        app.quit();
     }
 }

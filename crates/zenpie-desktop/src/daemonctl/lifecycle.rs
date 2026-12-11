@@ -525,6 +525,22 @@ pub(super) async fn wait_for_ports_or_daemon_before_spawn(
     }
 }
 
+/// Poll briefly after IPC `stop` until the daemon transitions out of `Ready`, returning `true`
+/// if shutdown took effect within `budget` (avoiding a fixed 350ms sleep on prompt exits).
+async fn confirm_ipc_stop_took_effect(endpoint: &Endpoint, budget: Duration) -> bool {
+    let started = tokio::time::Instant::now();
+    loop {
+        if !matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)) {
+            return true;
+        }
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50).min(remaining)).await;
+    }
+}
+
 /// Gracefully stop any local `zenpie serve` listening on `runtime_dir`'s IPC endpoint and wait
 /// until IPC, loopback TCP ports, and the daemon process exit cleanly.
 ///
@@ -545,8 +561,7 @@ pub async fn stop_running_daemon(
             let need_http_fallback = if !ipc_ok {
                 true
             } else {
-                tokio::time::sleep(IPC_STOP_CONFIRM_WAIT.min(deadline)).await;
-                matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_))
+                !confirm_ipc_stop_took_effect(&endpoint, IPC_STOP_CONFIRM_WAIT.min(deadline)).await
             };
             if need_http_fallback {
                 let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
