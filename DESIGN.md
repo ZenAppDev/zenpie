@@ -513,7 +513,7 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 
 ZenPie 的图标体系只服务于快速识别对象和动作，服从 **The Status-Only Color Rule**，采用**零手绘三层图标栈**：所有图标均为单色矢量，不允许彩色品牌标志破坏中性仪器界面，也不允许在桌面端手绘品牌或通用能力 SVG。
 
-- **项目唯一自持标志（Project Mark）**：ZenPie 自身品牌标以 `assets/brand/` 为唯一真源（[ADR-0008](docs/adr/0008-Generate-brand-assets-from-code-with-graphite-li.md)），桌面端内联图标使用归一化后的单色版 `icons/zenpie-mark.svg`。这是仓库内唯一项目自持绘制的图标。
+- **项目唯一自持标志（Project Mark）**：ZenPie 自身品牌标以 `assets/brand/` 为唯一真源（[ADR-0008](docs/adr/0008-Generate-brand-assets-from-code-with-graphite-li.md)），桌面端内联图标使用归一化后的单色版 `crates/zenpie-desktop/assets/icons/zenpie-mark.svg`。这是仓库内唯一项目自持绘制的图标。
 - **Tier 1A AI 品牌与生态图标**：本机 Agent、模型供应商、AI MCP 服务、联网搜索源与协议图标取自 **LobeHub Icons**（`@lobehub/icons-static-svg` / [icons.lobehub.com](https://icons.lobehub.com/)，MIT 许可），采用单色 `currentColor` 变体。
 - **Tier 1B 非 AI 开发工具品牌**：数据库、编辑器、问题追踪与可观测等非 AI 工具品牌（如 Zed、Linear、Sentry、PostgreSQL、Upstash / Context7）取自 **Simple Icons**（`simple-icons` / [simpleicons.org](https://simpleicons.org/)，CC0-1.0 许可），统一归一化为 24×24 实心单色 `currentColor`。
 - **Tier 2 UI 控件与通用兜底**：常规操作、导航与通用能力兜底图标统一来自 `gpui-kit-assets` 内置 **Lucide**（ISC/MIT 许可，通过 `icon_assets!` 与 `gpui_kit::assets::Assets` 随包嵌入）。说明：Vercel Geist Icons 为专有许可，不引入桌面端，Lucide 与 `gpui-component` 视觉语言一致，作为规范 UI 控件层。未知小众 MCP 与自定义工具按分类回退至标准图标（MCP 协议标 `mcp`、网络抓取 `globe`、搜索 `search`、技能 `book-open`、AI 能力 `sparkles`、终端/CLI `terminal`、通用供应商 `box`）。

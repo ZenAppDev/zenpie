@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-10T09:50:00+08:00",
+  "generatedAt": "2026-12-11T18:15:00+08:00",
   "title": "Design System: ZenPie",
   "extensions": {
     "colorMeta": {
@@ -136,7 +136,7 @@
       "syncScript": "scripts/sync-icons.mjs",
       "projectMark": {
         "source": "assets/brand/",
-        "asset": "icons/zenpie-mark.svg",
+        "asset": "crates/zenpie-desktop/assets/icons/zenpie-mark.svg",
         "adr": "ADR-0008",
         "note": "唯一项目自持绘制图标。"
       },
@@ -337,8 +337,8 @@
       "name": "Top Navigation",
       "kind": "nav",
       "refersTo": "nav-tab",
-      "description": "顶栏里的页面导航，选中项下方一条 1.5px 下划线。",
-      "html": "<nav class=\"ds-nav\"><button class=\"ds-nav-tab on\">工作台</button><button class=\"ds-nav-tab\">模型<span class=\"ds-nav-pip\"></span></button><button class=\"ds-nav-tab\">能力</button></nav>",
+      "description": "顶栏左侧四个顶级业务页签（工作台 / 模型 / 能力 / 插件），选中项下方一条 1.5px 下划线；右侧状态胶囊承载全画布运行控制台。",
+      "html": "<nav class=\"ds-nav\"><button class=\"ds-nav-tab on\">工作台</button><button class=\"ds-nav-tab\">模型<span class=\"ds-nav-pip\"></span></button><button class=\"ds-nav-tab\">能力</button><button class=\"ds-nav-tab\">插件</button></nav>",
       "css": ".ds-nav { display: flex; height: 44px; gap: 2px; background: #FAFAFA; border-bottom: 1px solid #EAEAEA; padding: 0 16px; } .ds-nav-tab { position: relative; padding: 0 16px; border: 0; background: none; font: 500 13px/1 Geist, system-ui, sans-serif; letter-spacing: -0.01em; color: #737373; cursor: pointer; transition: color 140ms ease; } .ds-nav-tab:hover { color: #525252; } .ds-nav-tab.on { color: #171717; } .ds-nav-tab.on::after { content: \"\"; position: absolute; left: 0; right: 0; bottom: 0; height: 1.5px; background: #171717; } .ds-nav-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px #171717; } .ds-nav-pip { position: absolute; top: 14px; right: 6px; width: 5px; height: 5px; border-radius: 9999px; background: #C5893B; }"
     },
     {
