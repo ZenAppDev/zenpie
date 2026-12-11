@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **CI/CD `-rc.N` 预发布流水线**：支持通过提交标记 `[release:rc]` 或在 `main` 上手动触发 `workflow_dispatch`（`release_mode=rc|stable`）发布 `vX.Y.Z-rc.N` 预发布候选版；预发布创建 GitHub Pre-release 与多架构 Docker 镜像标签，不回写 `main` 分支版本与 `CHANGELOG.md`，也不改写 `:latest` 镜像指针。
+- **OTA SemVer 2.0 预发布比较与更新通道**：`zenpie-x::ota` 支持纯 Rust SemVer 2.0 预发布解析与排序（`0.0.4-rc.1 < 0.0.4-rc.2 < 0.0.4`）及按通道隔离的 `ota-latest.json` 缓存；桌面端「设置 → 通用 → 软件更新」新增「接收预发布测试版」开关，CLI `zenpie update check|apply` 新增 `--channel` / `--prerelease` 选项。
+
+### Changed
+
+- **OTA 默认通道统一收敛为稳定版**：取消 `0.x` 阶段隐式自动探测预发布的行为，无论 `0.x` 还是 `1.x` 均默认仅接收正式版本，需用户主动开启预发布通道才推送 `-rc.N` 候选版。
+
+### Fixed
+
+- **macOS 磨砂主题启动白屏与透明背板层级遮挡**：修复 macOS 下启用 Vibrancy 主题时的启动白屏及透明背板遮挡问题（#111）。
+
 ## [0.0.3] - 2026-12-11
 
 ### Added

@@ -441,6 +441,7 @@ fn manual_ota_check_feedback_emits_conclusive_notice_or_error() {
         checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.2/zenpie-v0.0.2-x86_64-pc-windows-msvc.zip.sha256".into(),
         notes_url: None,
         is_zip: true,
+        is_prerelease: false,
     };
     let available = manual_ota_check_feedback(&UpdateState::Available(offer.clone()), false);
     assert!(matches!(available, Some(Update::Notice(msg)) if msg.contains("v0.0.2")));

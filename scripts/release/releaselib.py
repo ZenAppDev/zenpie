@@ -12,9 +12,11 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 REPO_URL = "https://github.com/ZenAppDev/zenpie"
 
-SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
-BUMP_SUBJECT_RE = re.compile(r"^chore\(release\): bump to (\d+\.\d+\.\d+)$")
-CLEANUP_REF_RE = re.compile(r"^ci/release-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$")
+SEMVER_STABLE_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+SEMVER_RC_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-rc\.([1-9]\d*)$")
+SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?$")
+BUMP_SUBJECT_RE = re.compile(r"^chore\(release\): bump to (\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?)$")
+CLEANUP_REF_RE = re.compile(r"^ci/release-[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?-[0-9]+$")
 VERSION_FILES = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
 
 
@@ -28,28 +30,75 @@ Version = Tuple[int, int, int]
 
 
 def parse_version(text: str) -> Version:
-    m = SEMVER_RE.match(text.strip())
+    m = SEMVER_STABLE_RE.match(text.strip())
     if not m:
         raise ReleaseError(f"版本号 {text!r} 不是严格的 MAJOR.MINOR.PATCH")
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def parse_release_version(text: str) -> Tuple[Version, Optional[int]]:
+    """解析正式版本 `X.Y.Z` 或预发布版本 `X.Y.Z-rc.N`（N >= 1）。"""
+    m = SEMVER_RE.match(text.strip())
+    if not m:
+        raise ReleaseError(f"版本号 {text!r} 不是合法的 MAJOR.MINOR.PATCH 或 MAJOR.MINOR.PATCH-rc.N")
+    base = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    rc = int(m.group(4)) if m.group(4) is not None else None
+    return base, rc
 
 
 def fmt_version(v: Version) -> str:
     return f"{v[0]}.{v[1]}.{v[2]}"
 
 
+def fmt_release_version(base: Version, rc: Optional[int] = None) -> str:
+    return f"{fmt_version(base)}-rc.{rc}" if rc is not None else fmt_version(base)
+
+
+def _normalize_tag(t: str) -> str:
+    t = t.strip()
+    if t.startswith("refs/tags/"):
+        t = t[len("refs/tags/"):]
+    if t.endswith("^{}"):
+        t = t[:-3]
+    return t
+
+
 def stable_tag_versions(tags: Iterable[str]) -> List[Version]:
     """从 `v1.2.3` 形式的标签里取稳定版本；预发布、构建元数据与其它标签一律忽略。"""
     out = []
-    for t in tags:
-        t = t.strip()
-        if t.startswith("refs/tags/"):
-            t = t[len("refs/tags/"):]
-        if t.endswith("^{}"):
-            t = t[:-3]
-        if t.startswith("v") and SEMVER_RE.match(t[1:]):
+    for raw in tags:
+        t = _normalize_tag(raw)
+        if t.startswith("v") and SEMVER_STABLE_RE.match(t[1:]):
             out.append(parse_version(t[1:]))
     return sorted(set(out))
+
+
+def is_release_tag(tag: str) -> bool:
+    """判断标签是否为受控的正式标签 `vX.Y.Z` 或预发布标签 `vX.Y.Z-rc.N`。"""
+    t = _normalize_tag(tag)
+    return t.startswith("v") and SEMVER_RE.match(t[1:]) is not None
+
+
+def rc_tag_numbers(tags: Iterable[str], base: Version) -> List[int]:
+    """提取所有匹配 `v{base}-rc.<N>` 的正整数序号（升序去重）。"""
+    out = []
+    for raw in tags:
+        t = _normalize_tag(raw)
+        if not t.startswith("v"):
+            continue
+        m = SEMVER_RC_RE.match(t[1:])
+        if m and (int(m.group(1)), int(m.group(2)), int(m.group(3))) == base:
+            out.append(int(m.group(4)))
+    return sorted(set(out))
+
+
+def choose_rc_version(base: Version, tags: Iterable[str]) -> Tuple[int, Optional[int]]:
+    """为目标正式基线版本分配下一个空闲 `-rc.N`，返回 `(next_rc, prev_rc)`。"""
+    existing = rc_tag_numbers(tags, base)
+    if not existing:
+        return 1, None
+    highest = existing[-1]
+    return highest + 1, highest
 
 
 PATCH_CARRY_MAX = 9

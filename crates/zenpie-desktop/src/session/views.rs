@@ -491,11 +491,18 @@ pub(super) fn manual_ota_check_feedback(
             "当前已是最新版本 v{}",
             env!("CARGO_PKG_VERSION")
         ))),
-        UpdateState::Available(offer) => Some(Update::Notice(if auto_downloading {
-            format!("发现新版本 v{}，正在后台自动下载…", offer.version)
-        } else {
-            format!("发现新版本 v{}，可前往设置页下载更新", offer.version)
-        })),
+        UpdateState::Available(offer) => {
+            let label = if offer.is_prerelease {
+                "预发布版本"
+            } else {
+                "新版本"
+            };
+            Some(Update::Notice(if auto_downloading {
+                format!("发现{label} v{}，正在后台自动下载…", offer.version)
+            } else {
+                format!("发现{label} v{}，可前往设置页下载更新", offer.version)
+            }))
+        }
         UpdateState::Failed(err) => Some(Update::Error(format!("检查更新失败：{err}"))),
         UpdateState::Ready(prep) => Some(Update::Notice(format!(
             "更新包 v{} 已校验就绪，点击「立即重启更新」应用",

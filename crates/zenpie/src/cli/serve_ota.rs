@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use zenpie_host::HostPolicy;
 
-use super::{UpdateCommand, dirs, fail, print_json, runtime};
+use super::{CliUpdateChannel, UpdateCommand, dirs, fail, print_json, runtime};
 
 pub(super) fn serve(
     home: Option<&PathBuf>,
@@ -122,10 +122,39 @@ const fn current_asset_family() -> zenpie_x::ota::AssetFamily {
     zenpie_x::ota::AssetFamily::Zenpie
 }
 
+#[derive(serde::Deserialize, Default)]
+struct StoredUpdateChannel {
+    #[serde(default)]
+    channel: zenpie_x::ota::UpdateChannel,
+}
+
+fn load_stored_update_channel(home: Option<&PathBuf>) -> zenpie_x::ota::UpdateChannel {
+    let Ok(d) = dirs(home) else {
+        return zenpie_x::ota::UpdateChannel::Stable;
+    };
+    let Ok(raw) = std::fs::read(d.update_prefs_path()) else {
+        return zenpie_x::ota::UpdateChannel::Stable;
+    };
+    serde_json::from_slice::<StoredUpdateChannel>(&raw)
+        .map(|s| s.channel)
+        .unwrap_or_default()
+}
+
 pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
-    let make_cfg = |api_base: Option<String>, download_base: Option<String>| {
+    let make_cfg = |channel: Option<CliUpdateChannel>,
+                    prerelease: bool,
+                    api_base: Option<String>,
+                    download_base: Option<String>| {
+        let resolved_channel = if prerelease {
+            zenpie_x::ota::UpdateChannel::Prerelease
+        } else if let Some(ch) = channel {
+            ch.into()
+        } else {
+            load_stored_update_channel(home)
+        };
         let mut cfg =
-            zenpie_x::ota::OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"));
+            zenpie_x::ota::OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"))
+                .with_channel(resolved_channel);
         if let Some(api) = api_base {
             cfg.allow_http_for_tests = api.starts_with("http://");
             cfg.api_base = api;
@@ -149,10 +178,12 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
     match command {
         UpdateCommand::Check {
             json,
+            channel,
+            prerelease,
             api_base,
             download_base,
         } => {
-            let cfg = make_cfg(api_base, download_base);
+            let cfg = make_cfg(channel, prerelease, api_base, download_base);
             let offer = match runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
                 Ok(o) => o,
                 Err(e) => return fail(e),
@@ -160,15 +191,23 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             if json {
                 return print_json(&serde_json::json!({
                     "current_version": cfg.current_version,
+                    "channel": cfg.channel,
                     "update_available": offer.is_some(),
                     "offer": offer,
                 }));
             }
             match offer {
-                Some(o) => println!(
-                    "发现新版本 v{}（安装包：{}，下载地址：{}）",
-                    o.version, o.asset_name, o.download_url
-                ),
+                Some(o) => {
+                    let suffix = if o.is_prerelease {
+                        "（预发布）"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "发现新版本 v{}{suffix}（安装包：{}，下载地址：{}）",
+                        o.version, o.asset_name, o.download_url
+                    );
+                }
                 None => println!("当前已是最新版本（v{}）", cfg.current_version),
             }
             ExitCode::SUCCESS
@@ -176,13 +215,15 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
         UpdateCommand::Apply {
             yes,
             no_relaunch,
+            channel,
+            prerelease,
             api_base,
             download_base,
         } => {
             if api_base.is_none() && zenpie_x::ota::is_update_disabled() {
                 return fail("当前为开发调试环境或已设置 ZENPIE_NO_UPDATE=1，已跳过自动更新");
             }
-            let cfg = make_cfg(api_base, download_base);
+            let cfg = make_cfg(channel, prerelease, api_base, download_base);
             let d = match dirs(home) {
                 Ok(d) => d,
                 Err(e) => return fail(e),
@@ -203,8 +244,13 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                 Err(e) => return fail(e),
             };
             if !yes {
+                let suffix = if offer.is_prerelease {
+                    "（预发布）"
+                } else {
+                    ""
+                };
                 println!(
-                    "可更新版本：v{} -> v{}\n安装包：{}\n校验文件：{}\n请加上 --yes 确认下载并安装新版本。",
+                    "可更新版本：v{} -> v{}{suffix}\n安装包：{}\n校验文件：{}\n请加上 --yes 确认下载并安装新版本。",
                     cfg.current_version, offer.version, offer.asset_name, offer.checksum_url
                 );
                 return ExitCode::SUCCESS;

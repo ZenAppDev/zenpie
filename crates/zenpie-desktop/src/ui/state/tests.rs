@@ -161,6 +161,7 @@ fn sample_offer(version: &str) -> zenpie_x::ota::ReleaseOffer {
         ),
         notes_url: None,
         is_zip: true,
+        is_prerelease: version.contains('-'),
     }
 }
 

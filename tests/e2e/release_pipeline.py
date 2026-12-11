@@ -50,20 +50,21 @@ def main():
         bins.mkdir()
         for name in ('zenpie', 'zenpie.exe'):
             (bins / name).write_bytes(name.encode('ascii'))
-        version = '0.0.1'
-        dist = root / 'dist'
-        for target in TARGETS:
-            for family in FAMILIES:
-                package(family, version, target, bins, dist)
-        expect_rejection(dist, version)
-        image = dist / f'zenpie-v{version}-aarch64-apple-darwin.dmg'
-        image.write_bytes(b'dmg fixture for asset inventory')
-        write_sidecar(str(image))
-        verify(dist, version)
-        image.write_bytes(b'different content')
-        expect_rejection(dist, version)
+        for version in ('0.0.1', '0.0.2-rc.1'):
+            dist = root / f'dist-{version}'
+            for target in TARGETS:
+                for family in FAMILIES:
+                    package(family, version, target, bins, dist)
+            expect_rejection(dist, version)
+            image = dist / f'zenpie-v{version}-aarch64-apple-darwin.dmg'
+            image.write_bytes(b'dmg fixture for asset inventory')
+            write_sidecar(str(image))
+            verify(dist, version)
+            image.write_bytes(b'different content')
+            expect_rejection(dist, version)
         if sys.platform == 'darwin':
             subprocess.run(['bash', SCRIPTS / 'make_dmg.sh', '--self-test'], env=env, check=True)
+            subprocess.run(['bash', SCRIPTS / 'make_dmg.sh', '--self-test', '0.0.2-rc.1'], env=env, check=True)
     print('E2E-OTA-001 passed')
 
 

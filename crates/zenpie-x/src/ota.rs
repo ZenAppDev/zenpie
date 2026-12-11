@@ -15,6 +15,7 @@ mod stage;
 #[cfg(test)]
 mod tests;
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -100,8 +101,43 @@ pub enum OtaError {
     Io(String),
 }
 
-/// 严格三段式语义版本（`MAJOR.MINOR.PATCH`，兼容 `v` 前缀，04-cicd-ota.md §3.2）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// SemVer 2.0 预发布标识符段（纯数字按数值比较，其余按 ASCII 字典序比较）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PreId {
+    /// 纯数字段（不含非法前导零）。
+    Numeric(u64),
+    /// 字母数字或连字符段。
+    AlphaNum(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNum(_)) => Ordering::Less,
+            (Self::AlphaNum(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Display for PreId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Numeric(n) => write!(f, "{n}"),
+            Self::AlphaNum(s) => f.write_str(s),
+        }
+    }
+}
+
+/// SemVer 2.0 语义版本（`MAJOR.MINOR.PATCH` 及可选预发布段，兼容 `v` 前缀，04-cicd-ota.md §3.2 / §5.1）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SemVer {
     /// 主版本。
     pub major: u64,
@@ -109,30 +145,132 @@ pub struct SemVer {
     pub minor: u64,
     /// 补丁版本。
     pub patch: u64,
+    /// 预发布标识符列表；为空表示正式版本。
+    pub prerelease: Vec<PreId>,
+}
+
+fn parse_strict_u64(seg: &str) -> Option<u64> {
+    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if seg.len() > 1 && seg.starts_with('0') {
+        return None;
+    }
+    seg.parse::<u64>().ok()
 }
 
 impl SemVer {
-    /// 解析 `X.Y.Z` 或 `vX.Y.Z`。含预发布后缀、多余段或前导零外非法字符均返回 `None`。
+    /// 解析 `X.Y.Z`、`X.Y.Z-rc.N` 等 SemVer 2.0 版本（兼容 `v` 前缀；拒绝构建元数据 `+...` 与非法前导零）。
     pub fn parse(raw: &str) -> Option<Self> {
-        let s = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-        let mut parts = s.split('.');
-        let major = parts.next()?.parse::<u64>().ok()?;
-        let minor = parts.next()?.parse::<u64>().ok()?;
-        let patch = parts.next()?.parse::<u64>().ok()?;
+        let s = raw.trim();
+        let s = s.strip_prefix('v').unwrap_or(s);
+        if s.is_empty() || s.contains('+') {
+            return None;
+        }
+        let (core, pre_opt) = match s.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (s, None),
+        };
+        let mut parts = core.split('.');
+        let major = parse_strict_u64(parts.next()?)?;
+        let minor = parse_strict_u64(parts.next()?)?;
+        let patch = parse_strict_u64(parts.next()?)?;
         if parts.next().is_some() {
             return None;
+        }
+        let mut prerelease = Vec::new();
+        if let Some(pre) = pre_opt {
+            if pre.is_empty() {
+                return None;
+            }
+            for seg in pre.split('.') {
+                if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    return None;
+                }
+                if seg.bytes().all(|b| b.is_ascii_digit()) {
+                    prerelease.push(PreId::Numeric(parse_strict_u64(seg)?));
+                } else {
+                    prerelease.push(PreId::AlphaNum(seg.to_string()));
+                }
+            }
         }
         Some(Self {
             major,
             minor,
             patch,
+            prerelease,
         })
+    }
+
+    /// 是否带有预发布后缀。
+    pub fn is_prerelease(&self) -> bool {
+        !self.prerelease.is_empty()
+    }
+
+    /// 供 macOS `Info.plist` `CFBundleVersion` 使用的纯数字点分版本号（`-rc.N` 映射为 `X.Y.Z.N`）。
+    pub fn macos_bundle_version(&self) -> String {
+        if let [PreId::AlphaNum(tag), PreId::Numeric(n)] = self.prerelease.as_slice()
+            && tag == "rc"
+            && *n > 0
+        {
+            return format!("{}.{}.{}.{}", self.major, self.minor, self.patch, n);
+        }
+        format!("{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(
+                || match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    (false, false) => self.prerelease.cmp(&other.prerelease),
+                },
+            )
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
 impl fmt::Display for SemVer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if !self.prerelease.is_empty() {
+            f.write_str("-")?;
+            for (idx, id) in self.prerelease.iter().enumerate() {
+                if idx > 0 {
+                    f.write_str(".")?;
+                }
+                write!(f, "{id}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// OTA 更新通道（04-cicd-ota.md §5.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateChannel {
+    /// 稳定版通道（默认）：仅接收正式版本，绝不推送预发布版本。
+    #[default]
+    Stable,
+    /// 预发布通道：同时接收正式版本与预发布候选版（如 `-rc.N`），取最高可用版本。
+    Prerelease,
+}
+
+impl UpdateChannel {
+    /// 是否允许接收预发布版本。
+    pub const fn allows_prereleases(self) -> bool {
+        matches!(self, Self::Prerelease)
     }
 }
 
@@ -185,8 +323,8 @@ pub struct OtaConfig {
     pub os: String,
     /// CPU 架构标识（默认 `std::env::consts::ARCH`）。
     pub arch: String,
-    /// 是否包含 GitHub 标记为 `prerelease` 的版本（`0.x` 阶段默认开启，`1.0+` 默认关闭）。
-    pub include_prereleases: bool,
+    /// 更新通道（默认 `Stable`，无论 `0.x` 还是 `1.x` 均需显式开启才接收预发布版本）。
+    pub channel: UpdateChannel,
     /// 单归档体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
     pub max_archive_bytes: u64,
     /// 单解压二进制体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
@@ -196,22 +334,26 @@ pub struct OtaConfig {
 }
 
 impl OtaConfig {
-    /// 官方默认配置。
+    /// 官方默认配置（默认稳定版通道 `UpdateChannel::Stable`）。
     pub fn official(family: AssetFamily, current_version: impl Into<String>) -> Self {
-        let current_version = current_version.into();
-        let include_prereleases = SemVer::parse(&current_version).is_some_and(|v| v.major == 0);
         Self {
             api_base: DEFAULT_API_BASE.into(),
             download_base: DEFAULT_DOWNLOAD_BASE.into(),
-            current_version,
+            current_version: current_version.into(),
             family,
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
-            include_prereleases,
+            channel: UpdateChannel::Stable,
             max_archive_bytes: MAX_ARCHIVE_BYTES,
             max_binary_bytes: MAX_BINARY_BYTES,
             allow_http_for_tests: false,
         }
+    }
+
+    /// 设置更新通道。
+    pub fn with_channel(mut self, channel: UpdateChannel) -> Self {
+        self.channel = channel;
+        self
     }
 }
 
@@ -232,7 +374,7 @@ pub fn is_update_disabled() -> bool {
 pub struct ReleaseOffer {
     /// 目标版本（不含 `v`）。
     pub version: String,
-    /// GitHub Release Tag（`vX.Y.Z`）。
+    /// GitHub Release Tag（`vX.Y.Z` 或 `vX.Y.Z-rc.N`）。
     pub tag: String,
     /// 归档资产名。
     pub asset_name: String,
@@ -244,6 +386,9 @@ pub struct ReleaseOffer {
     pub notes_url: Option<String>,
     /// 是否 `.zip` 归档（Windows 为 true，Unix 为 false）。
     pub is_zip: bool,
+    /// 是否为预发布版本（GitHub 标记为 `prerelease` 或版本号含预发布段）。
+    #[serde(default)]
+    pub is_prerelease: bool,
 }
 
 /// 暂存清单中的单个目标二进制条目。
@@ -438,13 +583,15 @@ pub fn validate_download_url(
 
 /// OTA Release 检查默认 Fresh TTL：6 小时（11-persistence-and-caching.md §4.2）。
 pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
-/// OTA 缓存结构版本（`1`：支持 `/releases?per_page=20` 预发布列表回退）。
-const OTA_CACHE_SCHEMA_VERSION: u32 = 1;
+/// OTA 缓存结构版本（`2`：按更新通道 `Stable` / `Prerelease` 隔离缓存）。
+const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
     #[serde(default)]
     schema_version: u32,
+    #[serde(default)]
+    channel: UpdateChannel,
     #[serde(default)]
     etag: Option<String>,
     #[serde(default)]
@@ -458,21 +605,26 @@ struct OtaLatestCache {
 }
 
 fn release_eligible_version(release: &GithubRelease, cfg: &OtaConfig) -> Option<SemVer> {
-    if release.draft || (release.prerelease && !cfg.include_prereleases) {
+    if release.draft {
         return None;
     }
-    SemVer::parse(&release.tag_name)
+    let ver = SemVer::parse(&release.tag_name)?;
+    let is_pre = release.prerelease || ver.is_prerelease();
+    if is_pre && !cfg.channel.allows_prereleases() {
+        return None;
+    }
+    Some(ver)
 }
 
 fn release_to_offer(
     release: GithubRelease,
     cfg: &OtaConfig,
-    current: SemVer,
+    current: &SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
     let Some(latest) = release_eligible_version(&release, cfg) else {
         return Ok(None);
     };
-    if latest <= current {
+    if &latest <= current {
         return Ok(None);
     }
 
@@ -498,6 +650,7 @@ fn release_to_offer(
     )?;
 
     let checksum_url = format!("{}.sha256", asset.browser_download_url);
+    let is_prerelease = release.prerelease || latest.is_prerelease();
     Ok(Some(ReleaseOffer {
         version: latest.to_string(),
         tag: release.tag_name,
@@ -506,24 +659,29 @@ fn release_to_offer(
         checksum_url,
         notes_url: release.html_url,
         is_zip: ext == "zip",
+        is_prerelease,
     }))
 }
 
 fn select_best_from_list(
     releases: Vec<GithubRelease>,
     cfg: &OtaConfig,
-    current: SemVer,
+    current: &SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
-    let best = releases
-        .into_iter()
-        .filter_map(|r| {
-            let ver = release_eligible_version(&r, cfg)?;
-            (ver > current).then_some((ver, r))
-        })
-        .max_by_key(|(ver, _)| *ver)
-        .map(|(_, r)| r);
+    let mut best: Option<(SemVer, GithubRelease)> = None;
+    for r in releases {
+        let Some(ver) = release_eligible_version(&r, cfg) else {
+            continue;
+        };
+        if &ver <= current {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(best_ver, _)| &ver > best_ver) {
+            best = Some((ver, r));
+        }
+    }
     match best {
-        Some(release) => release_to_offer(release, cfg, current),
+        Some((_, release)) => release_to_offer(release, cfg, current),
         None => Ok(None),
     }
 }
@@ -531,7 +689,7 @@ fn select_best_from_list(
 fn parse_release_list_offer(
     body: &[u8],
     cfg: &OtaConfig,
-    current: SemVer,
+    current: &SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
     let releases: Vec<GithubRelease> = serde_json::from_slice(body)
         .map_err(|e| OtaError::Http(brief(&format!("解析 Release 列表 JSON 失败：{e}"))))?;
@@ -546,7 +704,7 @@ fn parse_single_release(body: &[u8]) -> Result<GithubRelease, OtaError> {
 fn parse_cached_offer(
     cache: &OtaLatestCache,
     cfg: &OtaConfig,
-    current: SemVer,
+    current: &SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
     if cache.not_found {
         return Ok(None);
@@ -566,6 +724,9 @@ fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
 }
 
 /// 检查最新版本（只读 HTTPS，零遥测，§5.2）。
+///
+/// - `UpdateChannel::Stable`：只查询 `/releases/latest`，绝不推送预发布版本；
+/// - `UpdateChannel::Prerelease`：查询 `/releases?per_page=20`，在正式版与预发布版中选择最高可用版本。
 pub async fn check_latest(
     client: &reqwest::Client,
     cfg: &OtaConfig,
@@ -574,9 +735,14 @@ pub async fn check_latest(
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
 
     let api_base = cfg.api_base.trim_end_matches('/');
-    let latest_url = format!("{api_base}/releases/latest");
+    let use_list = cfg.channel.allows_prereleases();
+    let url = if use_list {
+        format!("{api_base}/releases?per_page=20")
+    } else {
+        format!("{api_base}/releases/latest")
+    };
     let resp = client
-        .get(&latest_url)
+        .get(&url)
         .header("accept", "application/vnd.github+json")
         .timeout(DOWNLOAD_IDLE_TIMEOUT)
         .send()
@@ -584,52 +750,26 @@ pub async fn check_latest(
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
 
     let status = resp.status().as_u16();
-    let should_fallback = if status == 404 {
-        true
-    } else if !(200..300).contains(&status) {
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
         let body = resp.text().await.unwrap_or_default();
         return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
-    } else {
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-        let release = parse_single_release(&body)?;
-        let newer = release_eligible_version(&release, cfg).is_some_and(|v| v > current);
-        if newer {
-            return release_to_offer(release, cfg, current);
-        }
-        cfg.include_prereleases
-    };
-
-    if !should_fallback {
-        return Ok(None);
     }
-
-    let list_url = format!("{api_base}/releases?per_page=20");
-    let list_resp = client
-        .get(&list_url)
-        .header("accept", "application/vnd.github+json")
-        .timeout(DOWNLOAD_IDLE_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let list_status = list_resp.status().as_u16();
-    if list_status == 404 {
-        return Ok(None);
-    }
-    if !(200..300).contains(&list_status) {
-        let body = list_resp.text().await.unwrap_or_default();
-        return Err(OtaError::Http(brief(&format!("HTTP {list_status} {body}"))));
-    }
-    let body = list_resp
+    let body = resp
         .bytes()
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    parse_release_list_offer(&body, cfg, current)
+    if use_list {
+        parse_release_list_offer(&body, cfg, &current)
+    } else {
+        let release = parse_single_release(&body)?;
+        release_to_offer(release, cfg, &current)
+    }
 }
 
-/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 离线回落）的版本检查（11-persistence-and-caching.md §4.2）。
+/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 按通道隔离 + 离线回落）的版本检查（11-persistence-and-caching.md §4.2）。
 pub async fn check_latest_cached(
     client: &reqwest::Client,
     cfg: &OtaConfig,
@@ -639,24 +779,34 @@ pub async fn check_latest_cached(
     let current = SemVer::parse(&cfg.current_version)
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
     let now = crate::now_unix_secs();
+    let use_list = cfg.channel.allows_prereleases();
     let mut cache: OtaLatestCache = crate::load_cache_json(cache_path).unwrap_or_default();
-    if cache.schema_version < OTA_CACHE_SCHEMA_VERSION {
+    if cache.schema_version < OTA_CACHE_SCHEMA_VERSION
+        || cache.channel != cfg.channel
+        || cache.is_list != use_list
+    {
         cache = OtaLatestCache::default();
     }
 
     let has_cached = cache.schema_version >= OTA_CACHE_SCHEMA_VERSION
+        && cache.channel == cfg.channel
+        && cache.is_list == use_list
         && (cache.not_found || !cache.body.is_empty());
     if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
-        return parse_cached_offer(&cache, cfg, current);
+        return parse_cached_offer(&cache, cfg, &current);
     }
 
     let api_base = cfg.api_base.trim_end_matches('/');
-    let latest_url = format!("{api_base}/releases/latest");
+    let url = if use_list {
+        format!("{api_base}/releases?per_page=20")
+    } else {
+        format!("{api_base}/releases/latest")
+    };
     let mut req = client
-        .get(&latest_url)
+        .get(&url)
         .header("accept", "application/vnd.github+json")
         .timeout(DOWNLOAD_IDLE_TIMEOUT);
-    if !cache.is_list
+    if has_cached
         && !cache.body.is_empty()
         && let Some(etag) = cache.etag.as_deref()
     {
@@ -665,116 +815,58 @@ pub async fn check_latest_cached(
 
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(_) if has_cached => return parse_cached_offer(&cache, cfg, current),
+        Err(_) if has_cached => return parse_cached_offer(&cache, cfg, &current),
         Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
     };
 
     let status = resp.status().as_u16();
-    let fallback_to_list = if status == 304 && !cache.is_list && !cache.body.is_empty() {
-        let cached_release = parse_single_release(cache.body.as_bytes())?;
-        let newer = release_eligible_version(&cached_release, cfg).is_some_and(|v| v > current);
-        if newer || !cfg.include_prereleases {
-            cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
-            cache.fetched_at = now;
-            persist_ota_cache(cache_path, &cache);
-            return release_to_offer(cached_release, cfg, current);
-        }
-        true
-    } else if status == 404 {
-        true
-    } else if !(200..300).contains(&status) {
-        if has_cached {
-            return parse_cached_offer(&cache, cfg, current);
-        }
-        let body = resp.text().await.unwrap_or_default();
-        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
-    } else {
-        let etag = resp
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-        let release = parse_single_release(&body)?;
-        let newer = release_eligible_version(&release, cfg).is_some_and(|v| v > current);
-        if newer || !cfg.include_prereleases {
-            let offer = release_to_offer(release, cfg, current)?;
-            cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
-            cache.etag = etag;
-            cache.not_found = false;
-            cache.is_list = false;
-            cache.body = String::from_utf8_lossy(&body).into_owned();
-            cache.fetched_at = now;
-            persist_ota_cache(cache_path, &cache);
-            return Ok(offer);
-        }
-        true
-    };
-
-    if !fallback_to_list {
-        return Ok(None);
-    }
-
-    let list_url = format!("{api_base}/releases?per_page=20");
-    let mut list_req = client
-        .get(&list_url)
-        .header("accept", "application/vnd.github+json")
-        .timeout(DOWNLOAD_IDLE_TIMEOUT);
-    if cache.is_list
-        && !cache.body.is_empty()
-        && let Some(etag) = cache.etag.as_deref()
-    {
-        list_req = list_req.header("if-none-match", etag);
-    }
-
-    let list_resp = match list_req.send().await {
-        Ok(r) => r,
-        Err(_) if has_cached => return parse_cached_offer(&cache, cfg, current),
-        Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
-    };
-
-    let list_status = list_resp.status().as_u16();
-    if list_status == 304 && cache.is_list && !cache.body.is_empty() {
+    if status == 304 && has_cached && !cache.body.is_empty() {
         cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+        cache.channel = cfg.channel;
+        cache.is_list = use_list;
         cache.fetched_at = now;
         persist_ota_cache(cache_path, &cache);
-        return parse_cached_offer(&cache, cfg, current);
+        return parse_cached_offer(&cache, cfg, &current);
     }
-    if list_status == 404 {
+    if status == 404 {
         cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+        cache.channel = cfg.channel;
         cache.not_found = true;
-        cache.is_list = true;
+        cache.is_list = use_list;
         cache.body.clear();
         cache.etag = None;
         cache.fetched_at = now;
         persist_ota_cache(cache_path, &cache);
         return Ok(None);
     }
-    if !(200..300).contains(&list_status) {
+    if !(200..300).contains(&status) {
         if has_cached {
-            return parse_cached_offer(&cache, cfg, current);
+            return parse_cached_offer(&cache, cfg, &current);
         }
-        let body = list_resp.text().await.unwrap_or_default();
-        return Err(OtaError::Http(brief(&format!("HTTP {list_status} {body}"))));
+        let body = resp.text().await.unwrap_or_default();
+        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
     }
 
-    let etag = list_resp
+    let etag = resp
         .headers()
         .get("etag")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body = list_resp
+    let body = resp
         .bytes()
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let offer = parse_release_list_offer(&body, cfg, current)?;
+    let offer = if use_list {
+        parse_release_list_offer(&body, cfg, &current)?
+    } else {
+        let release = parse_single_release(&body)?;
+        release_to_offer(release, cfg, &current)?
+    };
     cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+    cache.channel = cfg.channel;
     cache.etag = etag;
     cache.not_found = false;
-    cache.is_list = true;
+    cache.is_list = use_list;
     cache.body = String::from_utf8_lossy(&body).into_owned();
     cache.fetched_at = now;
     persist_ota_cache(cache_path, &cache);

@@ -19,6 +19,14 @@ on:
         description: "Run full 3-OS E2E scenarios and Desktop Smoke (disabled by default during pre-1.0 dev)"
         type: boolean
         default: false
+      release_mode:
+        description: "Manual release trigger on main: none (CI checks only), rc (-rc.N prerelease), or stable (formal release)"
+        type: choice
+        default: none
+        options:
+          - none
+          - rc
+          - stable
 
 permissions:
   contents: read
@@ -36,9 +44,9 @@ env:
 
 jobs:
   fmt:
-    # 所有常规质量检查均在 PR 合并前（或手动 workflow_dispatch）门禁完成，
-    # main 推送不再重复跑整套检查，命中 [release] 时直接进入发版构建与发布。
-    if: &pr-checks ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    # 所有常规质量检查均在 PR 合并前（或手动 workflow_dispatch 且未触发发版）门禁完成，
+    # main 推送命中 [release] / [release:rc] 或手动选择 release_mode 时直接进入发版构建与发布。
+    if: &pr-checks ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none') }}
     name: Format
     runs-on: ubuntu-latest
     steps:
@@ -97,7 +105,7 @@ jobs:
       - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
 
   test:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none'
     # 0.x 开发阶段 PR 门禁仅保留 1 分钟级轻校验；
     # clippy + 全量单测/契约测试通过手动 workflow_dispatch 按需触发，E2E 与桌面冒烟需勾选 run_e2e=true。
     name: Lint & Unit Tests
@@ -129,7 +137,7 @@ jobs:
       - run: python3 tests/e2e/release_pipeline.py
 
   e2e:
-    if: &manual-e2e ${{ github.event_name == 'workflow_dispatch' && inputs.run_e2e }}
+    if: &manual-e2e ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.run_e2e }}
     name: E2E (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -218,18 +226,26 @@ jobs:
           retention-days: 14
 
   release-plan:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       release: ${{ steps.plan.outputs.release }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
       prev_tag: ${{ steps.plan.outputs.prev_tag }}
       cleanup_ref: ${{ steps.plan.outputs.cleanup_ref }}
     steps:
+      - name: Verify manual release runs on main
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Manual release must be triggered from refs/heads/main (got $GITHUB_REF)"
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -237,7 +253,8 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/release_plan.py --before "$BEFORE" --head "$GITHUB_SHA"
+          RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || 'auto' }}
+        run: python3 scripts/release/release_plan.py --mode "$RELEASE_MODE" --before "$BEFORE" --head "$GITHUB_SHA"
 
   release-build:
     needs: release-plan
@@ -413,6 +430,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.release-plan.outputs.tag }}
       VERSION: ${{ needs.release-plan.outputs.version }}
+      PRERELEASE: ${{ needs.release-plan.outputs.prerelease }}
       SHA: ${{ needs.release-plan.outputs.sha }}
       PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
     steps:
@@ -432,8 +450,14 @@ jobs:
           python3 scripts/release/verify_assets.py dist "$VERSION"
           python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
           python3 scripts/release/publish_tag.py --tag "$TAG" --sha "$SHA" --title "ZenPie $TAG"
-          gh release create "$TAG" dist/* --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md
-          python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
+          gh_args=(release create "$TAG" dist/* --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md)
+          if [ "$PRERELEASE" = "true" ]; then
+            gh_args+=(--prerelease)
+          fi
+          gh "${gh_args[@]}"
+          if [ "$PRERELEASE" != "true" ]; then
+            python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
+          fi
 
   release-image-tags:
     # 独立成作业：挂标签失败时可单独「Re-run failed jobs」，不会重跑已成功的 gh release create
@@ -462,7 +486,7 @@ jobs:
       - name: Tag multi-arch image
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
           sources=()
           for arch in amd64 arm64; do
             digest=$(cat "$RUNNER_TEMP/digests/$arch")
@@ -480,7 +504,8 @@ jobs:
 
   release-image-latest:
     # 本次 Release 恰好是 GitHub 上的 Latest 时才把 :latest 指过来；预发布不动 :latest
-    needs: release-image-tags
+    needs: [release-plan, release-image-tags]
+    if: needs.release-plan.outputs.prerelease != 'true'
     permissions:
       contents: read
       packages: write
@@ -497,5 +522,5 @@ jobs:
       - env:
           TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
         run: |
-          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
           git push origin --delete "$TEMP_REF"
