@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.4-rc.1] - 2026-12-11
+
 ### Added
 
 - **CI/CD 分支 `-rc.N` 预发布流水线**：支持在任意本仓开发分支不合入 `main` 的前提下，通过给同仓 PR 贴 `release:rc` 标签（需维护者写权限，发版结束后自动移除标签并评论下载链接）或手动触发 `workflow_dispatch`（`release_mode=rc`）发布 `vX.Y.Z-rc.N` 预发布候选版；正式版仍严格锁定在 `main` 触发，预发布不回写分支版本与 `CHANGELOG.md`，也不改写 `:latest` 镜像指针。
@@ -67,7 +69,8 @@
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4-rc.1...HEAD
+[0.0.4-rc.1]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...v0.0.4-rc.1
 [0.0.3]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/ZenAppDev/zenpie/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.1
