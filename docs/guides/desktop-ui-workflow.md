@@ -11,7 +11,7 @@
 3. **根目录 DESIGN.md**：锁定的视觉世界、Token 合约、组件规范、信息架构与页面范围（作为全局 UI/UX 规范的单一事实源；不改写维护者负责的 `docs/architecture/` 架构文档）。
 4. **`gpui-kit-design-guides` 与 `gpui-kit`**：`gpui-kit`（当前锁定 `0.13.0`）原生桌面交互习惯、组件 API 签名与生命周期红线。
 5. **Vercel Geist 与 Web Interface Guidelines 框架无关条款**：单色 10 阶色阶纪律、4px 间距标尺、排版节奏、焦态、表格 `tabular-nums`、微文案与破坏性操作二次确认。
-6. **`emilkowalski/skills` 精选 5 项**：动效取舍、缓动/时长预算、极端数据压测与审美规则沉淀；所有实现一律映射到 `gpui-kit` 原语。
+6. **`emilkowalski/skills` 动效与交互技能集（16 项）**：专职负责动效取舍与删减、多元素编排、中途打断、手势物理、掉帧与布局抖动排查、极端数据压测及品味规则沉淀；与负责整体 UI/UX 视觉与信息架构的 `impeccable` 职责解耦，所有动效实现一律映射到 `gpui-kit` 原语。
 
 ## 2. 跨规范冲突裁决表
 
@@ -32,14 +32,14 @@
 
 | 类别 | Skill | 路径 | 来源与维护方式 | 何时加载 |
 | --- | --- | --- | --- | --- |
-| **视觉系统与流程** | `impeccable` | `.agents/skills/impeccable/SKILL.md` | `pbakaus/impeccable`（v4.13.2，CLI 管理） | 视觉世界选型（`concept-seed`）、规划界面简报（`shape`）、新建界面、审校（`critique`/`audit`/`polish`）、生成或更新 `DESIGN.md` |
+| **视觉系统与 UI/UX** | `impeccable` | `.agents/skills/impeccable/SKILL.md` | `pbakaus/impeccable`（v4.13.2，CLI 管理） | 专职整体 UI/UX：视觉世界选型（`concept-seed`）、界面简报（`shape`）、新建界面、启发式评审与技术审计（`critique`/`audit`/`polish`）、生成或更新 `DESIGN.md` |
 | **GPUI 桌面设计** | `gpui-kit-design-guides` | `.agents/skills/gpui-kit-design-guides/SKILL.md` | `longbridge/gpui-kit`（`skills-lock.json`） | 任何桌面端界面布局、组件选型、间距密度、状态反馈、浮层与文案设计之前 |
 | **GPUI 工程实现** | `gpui-kit` | `.agents/skills/gpui-kit/SKILL.md` | `longbridge/gpui-kit`（`skills-lock.json`） | 编写或重构 `crates/zenpie-desktop` 代码、查组件签名、`Entity`/`RenderOnce` 拆分、焦点/快捷键、测试与 `gpui_kit::driver` 截图之前 |
-| **交互与动效哲学** | `emil-design-eng` | `.agents/skills/emil-design-eng/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 打磨按压/悬停/浮层弹出/Tooltip 连续悬停细节与动效取舍 |
-| **动效设计** | `animate` | `.agents/skills/animate/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 新增抽屉、弹窗、展开折叠、状态切换动效时确定曲线、时长与打断行为（映射到 GPUI `MotionTokens`） |
-| **动效审查** | `review-animations` | `.agents/skills/review-animations/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 收尾前审计界面动效是否越界、拖慢高频操作或缺少打断处理 |
-| **极端数据压测** | `break-ui` | `.agents/skills/break-ui/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 用超长模型 ID、超长 MCP URL、0 条目、单条边界、上千条列表与中英混排验证界面不破版 |
-| **设计纠偏沉淀** | `learn-taste` | `.agents/skills/learn-taste/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 评审收到设计修改意见后，把稳定偏好沉淀为 `DESIGN.md` 规则或自动检查 |
+| **动效总控与路由** | `emil-design-eng` / `ask-emil` / `animation-vocabulary` | `.agents/skills/emil-design-eng/SKILL.md` 等 | `emilkowalski/skills`（`skills-lock.json`） | 专职动效总控与交互手感（按压/悬停/浮层原点/Tooltip 宽限）、选择合适动效子技能与统一动效术语 |
+| **动效构建与编排** | `animate` / `choreograph` / `gestures` / `apple-design` | `.agents/skills/animate/SKILL.md` 等 | `emilkowalski/skills`（`skills-lock.json`） | 从零构建单组件动效、多元素交错编排、拖拽/手势跟手物理、macOS 流体动效原则（映射到 GPUI `MotionTokens` / `Spring`） |
+| **动效审计与减法** | `review-animations` / `improve-animations` / `find-animation-opportunities` / `remove-animations` | `.agents/skills/review-animations/SKILL.md` 等 | `emilkowalski/skills`（`skills-lock.json`） | 逐项审查或全仓审计动效、寻找值得加动效的节点、批量清除拖慢高频操作的冗余动效 |
+| **动效稳定性与压测** | `interrupt-ui` / `animation-performance` / `fix-layout-shift` / `break-ui` | `.agents/skills/interrupt-ui/SKILL.md` 等 | `emilkowalski/skills`（`skills-lock.json`） | 压测中途打断（连点/快切不跳变）、定位掉帧与主线程卡顿、消除布局抖动、极端数据压测防破版 |
+| **设计纠偏沉淀** | `learn-taste` | `.agents/skills/learn-taste/SKILL.md` | `emilkowalski/skills`（`skills-lock.json`） | 评审收到设计或动效修改意见后，把稳定偏好沉淀为 `DESIGN.md` 规则或自动检查 |
 | **仓库治理（自研）** | `technical-writing` | `.agents/skills/technical-writing/SKILL.md` | 本仓库自研 | 编写或修改 `docs/`、README、ADR 与 PR 描述之前 |
 | **仓库治理（自研）** | `correct` | `.agents/skills/correct/SKILL.md` | 本仓库自研 | 同类 Agent 错误第二次出现时，将其前置为架构、类型、检查或测试 |
 | **仓库治理（自研）** | `no-prose` | `.agents/skills/no-prose/SKILL.md` | 本仓库自研 | 审计并清理过长或与代码重复的文档与规则 |
