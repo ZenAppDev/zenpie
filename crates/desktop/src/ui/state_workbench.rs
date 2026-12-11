@@ -10,7 +10,7 @@ use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::demo::{DemoMode, normalize_agent_id};
 use crate::federation::TraceRow;
 use crate::session::Command;
-use crate::ui::components::StatusTone;
+use crate::ui::components::{StatusTone, compact_tps_label, format_local_hms};
 use crate::ui::state::{DesktopModel, DesktopStore, StoreEvent, TraceFilter};
 
 /// 由工作台「主模型 + 备用模型」自动编译维护的托管路由组名前缀。
@@ -335,6 +335,25 @@ impl DesktopModel {
         row.hops.len() > 1 || row.cross_zone_fallback
     }
 
+    /// 判定单条追踪记录的最终展示状态色调（遵循 `The Status-Only Color Rule`）：
+    /// - 最终非 2xx 或存在错误摘要 → `StatusTone::Err`（红）
+    /// - 最终 `HTTP 2xx` 但经备用跳/重试/跨安全域回退恢复 → `StatusTone::Warn`（琥珀）
+    /// - 历史正常 `HTTP 2xx` 请求 → `StatusTone::Neutral`（中性圆点，不滥用绿色噪声）
+    pub fn trace_final_status_tone(row: &TraceRow) -> StatusTone {
+        let final_failed = !(200..300).contains(&row.status)
+            || row
+                .error_summary
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+        if final_failed {
+            StatusTone::Err
+        } else if Self::trace_triggered_fallback(row) || Self::trace_is_error(row) {
+            StatusTone::Warn
+        } else {
+            StatusTone::Neutral
+        }
+    }
+
     /// 计算单条推理追踪的生成速率（`tok/s`，无真实输出 Token 或耗时为 0 时返回 `None`）。
     pub fn trace_tokens_per_sec(row: &TraceRow) -> Option<f64> {
         let output = row.output_tokens.filter(|&v| v > 0)?;
@@ -348,17 +367,9 @@ impl DesktopModel {
         Some((output as f64) * 1000.0 / (decode_ms as f64))
     }
 
-    /// 将 Unix 毫秒时间戳格式化为确定性 `HH:MM:SS`（UTC 钟面，零 unsafe）。
+    /// 将 Unix 毫秒时间戳格式化为本地时区 `HH:MM:SS`（`0` 返回 `"—"`，零 unsafe）。
     pub fn format_trace_hms(epoch_ms: u64) -> String {
-        if epoch_ms == 0 {
-            return "—".to_string();
-        }
-        let total_secs = epoch_ms / 1_000;
-        let day_secs = total_secs % 86_400;
-        let hours = day_secs / 3_600;
-        let minutes = (day_secs % 3_600) / 60;
-        let seconds = day_secs % 60;
-        format!("{hours:02}:{minutes:02}:{seconds:02}")
+        format_local_hms(epoch_ms)
     }
 
     /// 统计全部追踪记录在三个筛选维度的数量：`(全部, 异常, 触发备用)`。
@@ -432,8 +443,9 @@ impl DesktopModel {
         rows
     }
 
-    /// 打开工作台「请求记录」抽屉，可选聚焦并展开指定 `request_id`。
+    /// 打开工作台「请求记录」抽屉（先关闭所有其他右侧抽屉确保单抽屉互斥），可选聚焦并展开指定 `request_id`。
     pub fn open_trace_drawer(&mut self, focus_request_id: Option<String>) {
+        self.close_all_right_drawers();
         self.trace_drawer_open = true;
         if let Some(req_id) = focus_request_id {
             if let Some(row) = self.trace_rows.iter().find(|r| r.request_id == req_id) {
@@ -488,8 +500,10 @@ impl DesktopModel {
         let ttft_str = row
             .ttft_ms
             .map_or_else(|| "—".to_string(), |ms| format!("{ms}ms"));
-        let tps_str = Self::trace_tokens_per_sec(row)
-            .map_or_else(|| "—".to_string(), |tps| format!("{tps:.1} tok/s"));
+        let tps_str = Self::trace_tokens_per_sec(row).map_or_else(
+            || "—".to_string(),
+            |tps| format!("{} tok/s", compact_tps_label(tps)),
+        );
         lines.push(format!(
             "Timing: total {}ms | TTFT {ttft_str} | speed {tps_str}",
             row.total_ms
@@ -775,5 +789,45 @@ mod tests {
         // Esc 遵循 Topmost First Rule 关闭请求记录抽屉
         assert!(model.handle_escape());
         assert!(!model.is_trace_drawer_open());
+
+        // 最终状态语义校验：备用恢复的 HTTP 200 用 Warn，最终失败用 Err，历史正常 200 用 Neutral
+        let fallback_row = model
+            .trace_rows()
+            .iter()
+            .find(|r| r.request_id == "req_demo_fallback_08")
+            .expect("fallback trace exists");
+        assert_eq!(
+            DesktopModel::trace_final_status_tone(fallback_row),
+            StatusTone::Warn
+        );
+        let err_row = model
+            .trace_rows()
+            .iter()
+            .find(|r| r.request_id == "req_demo_error_09")
+            .expect("error trace exists");
+        assert_eq!(
+            DesktopModel::trace_final_status_tone(err_row),
+            StatusTone::Err
+        );
+        let ok_row = model
+            .trace_rows()
+            .iter()
+            .find(|r| {
+                r.status == 200
+                    && !DesktopModel::trace_triggered_fallback(r)
+                    && !DesktopModel::trace_is_error(r)
+            })
+            .expect("normal 200 trace exists");
+        assert_eq!(
+            DesktopModel::trace_final_status_tone(ok_row),
+            StatusTone::Neutral
+        );
+
+        // 单抽屉互斥：打开请求记录抽屉必须先关闭系统抽屉
+        model.open_system_drawer(crate::ui::state::SystemSection::Network);
+        assert!(model.system_drawer.is_some());
+        model.open_trace_drawer(None);
+        assert!(model.system_drawer.is_none());
+        assert!(model.is_trace_drawer_open());
     }
 }

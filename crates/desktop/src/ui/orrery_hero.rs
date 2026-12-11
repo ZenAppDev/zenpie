@@ -1870,8 +1870,9 @@ pub(crate) fn compact_call_target_label(raw: &str, is_tool: bool) -> String {
         _ => trimmed,
     };
 
-    // 2. 剥离冗余 `claude-` 前缀（对齐 hero-light.png 的 `opus-4-6` / `sonnet-4-6`）
-    if s.len() > 7 && s[..7].eq_ignore_ascii_case("claude-") {
+    // 2. 剥离冗余 `claude-` 前缀（对齐 hero-light.png 的 `opus-4-6` / `sonnet-4-6`），
+    //    先校验 UTF-8 字符边界，避免多字节中文/Emoji 模型名触发切片 panic
+    if s.len() > 7 && s.is_char_boundary(7) && s[..7].eq_ignore_ascii_case("claude-") {
         s = &s[7..];
     }
 
@@ -1889,8 +1890,10 @@ fn strip_trailing_model_date(s: &str) -> &str {
     let bytes = s.as_bytes();
     // `-YYYY-MM-DD` (11 bytes)
     if bytes.len() > 11 {
-        let tail = &bytes[bytes.len() - 11..];
-        if tail[0] == b'-'
+        let cut = bytes.len() - 11;
+        let tail = &bytes[cut..];
+        if s.is_char_boundary(cut)
+            && tail[0] == b'-'
             && tail[1..5].iter().all(u8::is_ascii_digit)
             && tail[5] == b'-'
             && tail[6..8].iter().all(u8::is_ascii_digit)
@@ -1898,17 +1901,19 @@ fn strip_trailing_model_date(s: &str) -> &str {
             && tail[9..11].iter().all(u8::is_ascii_digit)
             && &tail[1..3] == b"20"
         {
-            return &s[..bytes.len() - 11];
+            return &s[..cut];
         }
     }
     // `-YYYYMMDD` or `@YYYYMMDD` (9 bytes)
     if bytes.len() > 9 {
-        let tail = &bytes[bytes.len() - 9..];
-        if (tail[0] == b'-' || tail[0] == b'@')
+        let cut = bytes.len() - 9;
+        let tail = &bytes[cut..];
+        if s.is_char_boundary(cut)
+            && (tail[0] == b'-' || tail[0] == b'@')
             && tail[1..9].iter().all(u8::is_ascii_digit)
             && &tail[1..3] == b"20"
         {
-            return &s[..bytes.len() - 9];
+            return &s[..cut];
         }
     }
     s
@@ -4010,6 +4015,28 @@ fn paint_phase_sphere(
     }
 }
 
+/// 判断西侧子午弧上某个 Agent 标签是否应该绘制：
+/// - 展开态（`morph_m <= 0.5`）：绘制全部可见 Agent 标签；
+/// - 86px 操作态（`morph_m > 0.5`）：仅绘制当前悬停的 Agent（若有）或当前选中的 Agent，
+///   保留全部方点交互命中区与悬停切换，杜绝 86px 高度下多行 emoji/变音符标签纵向叠字。
+#[inline]
+pub(crate) fn should_render_west_agent_label(
+    morph_m: f64,
+    is_selected: bool,
+    is_hovered: bool,
+    any_agent_hovered: bool,
+) -> bool {
+    if morph_m > 0.5 {
+        if any_agent_hovered {
+            is_hovered
+        } else {
+            is_selected
+        }
+    } else {
+        true
+    }
+}
+
 /// Layer 9: 绘制西侧子午弧上的 Agent 方形像素（选中实心、未选中空心）与带 `textHalo` 的标签。
 #[allow(clippy::too_many_arguments)]
 fn paint_agents(
@@ -4028,6 +4055,7 @@ fn paint_agents(
     let c = &tokens.colors;
     let origin = bounds.origin;
     let m = frame.morph_m;
+    let any_agent_hovered = matches!(hovered, Some(HitTarget::Agent(_)));
 
     for agent in agents {
         if agent.opacity <= 0.01 {
@@ -4071,7 +4099,9 @@ fn paint_agents(
         }
 
         // Agent 名称标签（右对齐在方点左侧，不压入 176px 实面底板，带 textHalo，状态文字使用 WCAG AA `err_fg`）
-        if frame.labels_opacity > 0.05 {
+        if frame.labels_opacity > 0.05
+            && should_render_west_agent_label(m, agent.selected, is_hovered, any_agent_hovered)
+        {
             let label_color = if is_err {
                 c.err_fg.alpha(la)
             } else if agent.selected || is_hovered {
@@ -5379,6 +5409,31 @@ mod tests {
         );
         // 工具名保持原样
         assert_eq!(compact_call_target_label("context7", true), "context7");
+
+        // 多字节 UTF-8 中文模型名与带连字符模型名不得 panic，并正确剥离尾部日期后缀
+        assert_eq!(
+            compact_call_target_label("中文模型名称", false),
+            "中文模型名称"
+        );
+        assert_eq!(
+            compact_call_target_label("推理-深度思考", false),
+            "推理-深度思考"
+        );
+        assert_eq!(
+            compact_call_target_label("vendor/中文模型名称-20250929", false),
+            "中文模型名称"
+        );
+        assert_eq!(
+            compact_call_target_label("推理-深度思考-2025-11-01", false),
+            "推理-深度思考"
+        );
+
+        // 86px 折叠操作态仅展示当前选中或悬停的单个 Agent 标签，避免 emoji/变音符叠字
+        assert!(should_render_west_agent_label(0.0, false, false, false));
+        assert!(!should_render_west_agent_label(1.0, false, false, false));
+        assert!(should_render_west_agent_label(1.0, true, false, false));
+        assert!(!should_render_west_agent_label(1.0, true, false, true));
+        assert!(should_render_west_agent_label(1.0, false, true, true));
 
         // 0 TPS 游标：无读数且不点亮任何刻度；正读数正常点亮对应尖端
         let mut spring = VernierSpring::new(0.0);

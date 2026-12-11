@@ -15,6 +15,7 @@
 //!   「取消」与固定宽度「确认写入」主按钮；
 //! - 严禁 `unsafe`、`.unwrap()` 与裸 hex/rgb 字面量。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -31,8 +32,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, BoxShadow, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
+    AnyElement, App, BoxShadow, ClickEvent, ElementId, Entity, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, linear_color_stop,
     linear_gradient, point, px, svg,
 };
@@ -62,12 +63,33 @@ struct FileTabsScrollState {
     primed_key: SharedString,
 }
 
+#[inline]
+fn maybe_test_target<E: gpui_kit::TestSupportExt + IntoElement>(
+    el: E,
+    enabled: bool,
+) -> AnyElement {
+    if enabled {
+        el.test_support().into_any_element()
+    } else {
+        el.into_any_element()
+    }
+}
+
 /// 模态按帧复用的内部状态句柄集合（避免渲染辅助方法参数膨胀）。
 struct SyncModalViewHandles {
     selected_file: Entity<Option<String>>,
     raw_expanded: Entity<bool>,
     tabs_scroll: Entity<FileTabsScrollState>,
     diff_state: Entity<DiffState>,
+}
+
+/// 关闭退场期（`Presence::Exiting`）保留的末帧内容快照，确保滑出期间展示真实内容而非空白方框。
+#[derive(Clone)]
+struct SyncModalRenderSnapshot {
+    session: SyncDiffSession,
+    semantic_rows: Vec<SemanticChangeRow>,
+    agent_config_path: Option<String>,
+    has_snapshot: bool,
 }
 
 /// Proof Sheet 顶部语义变更摘要的单条记录。
@@ -609,7 +631,7 @@ impl SyncDiffModal {
             .flex_shrink_0()
             .bg(c.slab)
             .child(if cap_height && rows.len() > 4 {
-                list.max_h(px(SEMANTIC_SUMMARY_MAX_HEIGHT_PX))
+                list.max_h(px_to_rems(SEMANTIC_SUMMARY_MAX_HEIGHT_PX))
                     .overflow_y_scrollbar()
                     .id((modal_id.clone(), "semantic-summary-scroll"))
                     .into_any_element()
@@ -1294,7 +1316,12 @@ impl RenderOnce for SyncDiffModal {
                     .or_else(|| model.find_agent(&session.agent_id));
                 let agent_config_path = agent.and_then(|a| a.config_path.clone());
                 let has_snapshot = agent.is_some_and(|a| a.last_snapshot.is_some());
-                (session, semantic_rows, agent_config_path, has_snapshot)
+                SyncModalRenderSnapshot {
+                    session,
+                    semantic_rows,
+                    agent_config_path,
+                    has_snapshot,
+                }
             })
         };
 
@@ -1318,42 +1345,42 @@ impl RenderOnce for SyncDiffModal {
             window.use_keyed_state((modal_id.clone(), "focused-session"), cx, |_, _| {
                 SharedString::from("")
             });
+        let last_snapshot = window
+            .use_keyed_state((modal_id.clone(), "last-snapshot"), cx, |_, _| {
+                Rc::new(RefCell::new(None::<SyncModalRenderSnapshot>))
+            })
+            .read(cx)
+            .clone();
 
-        let Some((session, semantic_rows, agent_config_path, has_snapshot)) = open_data else {
+        let (closing, snapshot) = if let Some(live_snap) = open_data {
+            *last_snapshot.borrow_mut() = Some(live_snap.clone());
+            (false, live_snap)
+        } else {
             if !last_focused_session.read(cx).is_empty() {
                 last_focused_session.update(cx, |slot, _| {
                     *slot = SharedString::from("");
                 });
             }
             if !presence.should_render() {
+                *last_snapshot.borrow_mut() = None;
                 return div().into_any_element();
             }
-            // 180ms ease-drawer 非交互退场残影（零 test_support / 零焦点陷阱 / 零点击拦截）
-            let mut scrim_bg = c.scrim;
-            scrim_bg.a *= p;
-            return div()
-                .id((modal_id.clone(), "exiting-scrim"))
-                .absolute()
-                .inset_0()
-                .bg(scrim_bg)
-                .flex()
-                .justify_end()
-                .items_stretch()
-                .child(
-                    div()
-                        .id((modal_id, "exiting-sheet"))
-                        .relative()
-                        .left(exit_slide_travel * (1.0 - p))
-                        .w(tokens.layout.drawer_width)
-                        .max_w_full()
-                        .h_full()
-                        .bg(c.slab)
-                        .border_l_1()
-                        .border_color(c.line_strong)
-                        .opacity(p)
-                        .shadow(scale_shadows(&drawer_shadows, p.powi(3))),
-                )
-                .into_any_element();
+            let Some(cached_snap) = last_snapshot.borrow().clone() else {
+                return div().into_any_element();
+            };
+            (true, cached_snap)
+        };
+
+        let SyncModalRenderSnapshot {
+            session,
+            semantic_rows,
+            agent_config_path,
+            has_snapshot,
+        } = snapshot;
+        let render_modal_id = if closing {
+            ElementId::from("sync-diff-modal-exiting")
+        } else {
+            modal_id.clone()
         };
 
         let store = self.store.clone();
@@ -1440,7 +1467,7 @@ impl RenderOnce for SyncDiffModal {
             .clone();
         let open_session_id =
             SharedString::from(format!("{}:{}", session.plugin_id, session.is_unsync));
-        if *last_focused_session.read(cx) != open_session_id {
+        if !closing && *last_focused_session.read(cx) != open_session_id {
             last_focused_session.update(cx, |slot, _| {
                 *slot = open_session_id.clone();
             });
@@ -1479,74 +1506,82 @@ impl RenderOnce for SyncDiffModal {
         let can_apply = session.is_ready_to_apply() && session.drift_path.is_none();
         let confirm_label = sync_confirm_button_label(session.is_unsync, applying);
 
-        let close_btn = div()
-            .id((modal_id.clone(), "close-slot"))
-            .test_support()
-            .flex_shrink_0()
-            .child(
-                ZpButton::new((modal_id.clone(), "close"))
-                    .icon_only()
-                    .icon(IconName::Close)
-                    .disabled(applying)
-                    .tooltip("关闭预览（Esc）")
-                    .on_click(move |_: &ClickEvent, window, cx| {
-                        Self::dismiss(&close_store, &close_dismiss, window, cx);
-                    }),
-            );
-
-        let cancel_btn = div()
-            .id((modal_id.clone(), "cancel-slot"))
-            .test_support()
-            .flex_shrink_0()
-            .child(
-                ZpButton::new((modal_id.clone(), "cancel"))
-                    .ghost()
-                    .label("取消")
-                    .disabled(applying)
-                    .on_click(move |_: &ClickEvent, window, cx| {
-                        Self::dismiss(&cancel_store, &cancel_dismiss, window, cx);
-                    }),
-            );
-
-        let apply_btn = div()
-            .id((modal_id.clone(), "apply-slot"))
-            .test_support()
-            .flex_shrink_0()
-            .child(
-                ZpButton::new((modal_id.clone(), "apply"))
-                    .primary()
-                    .fixed_width(px(96.0))
-                    .label(confirm_label)
-                    .disabled(!can_apply)
-                    .on_click(move |_: &ClickEvent, _, cx| {
-                        apply_store.update(cx, |s, cx| {
-                            if s.apply_sync_diff(cx) && s.model().is_demo() {
-                                s.reset_sync_drift_decisions(cx);
-                            }
-                        });
-                    }),
-            );
-
-        let rollback_control = if has_snapshot {
+        let apply_btn_width = px_to_rems(112.0).to_pixels(window.rem_size());
+        let close_btn = maybe_test_target(
             div()
-                .id((modal_id.clone(), "rollback-slot"))
-                .test_support()
+                .id((render_modal_id.clone(), "close-slot"))
                 .flex_shrink_0()
                 .child(
-                    ZpButton::new((modal_id.clone(), "rollback"))
-                        .ghost()
-                        .label("还原接入前快照")
-                        .disabled(applying)
+                    ZpButton::new((render_modal_id.clone(), "close"))
+                        .icon_only()
+                        .icon(IconName::Close)
+                        .disabled(applying || closing)
+                        .tooltip("关闭预览（Esc）")
                         .on_click(move |_: &ClickEvent, window, cx| {
-                            let rolled_back = rollback_store.update(cx, |s, cx| {
-                                s.rollback_agent_sync(&rollback_plugin_id, None, cx)
-                            });
-                            if rolled_back {
-                                Self::dismiss(&rollback_store, &rollback_dismiss, window, cx);
-                            }
+                            Self::dismiss(&close_store, &close_dismiss, window, cx);
                         }),
-                )
-                .into_any_element()
+                ),
+            !closing,
+        );
+
+        let cancel_btn = maybe_test_target(
+            div()
+                .id((render_modal_id.clone(), "cancel-slot"))
+                .flex_shrink_0()
+                .child(
+                    ZpButton::new((render_modal_id.clone(), "cancel"))
+                        .ghost()
+                        .label("取消")
+                        .disabled(applying || closing)
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            Self::dismiss(&cancel_store, &cancel_dismiss, window, cx);
+                        }),
+                ),
+            !closing,
+        );
+
+        let apply_btn = maybe_test_target(
+            div()
+                .id((render_modal_id.clone(), "apply-slot"))
+                .flex_shrink_0()
+                .child(
+                    ZpButton::new((render_modal_id.clone(), "apply"))
+                        .primary()
+                        .fixed_width(apply_btn_width)
+                        .label(confirm_label)
+                        .disabled(!can_apply || closing)
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            apply_store.update(cx, |s, cx| {
+                                if s.apply_sync_diff(cx) && s.model().is_demo() {
+                                    s.reset_sync_drift_decisions(cx);
+                                }
+                            });
+                        }),
+                ),
+            !closing,
+        );
+
+        let rollback_control = if has_snapshot {
+            maybe_test_target(
+                div()
+                    .id((render_modal_id.clone(), "rollback-slot"))
+                    .flex_shrink_0()
+                    .child(
+                        ZpButton::new((render_modal_id.clone(), "rollback"))
+                            .ghost()
+                            .label("还原接入前快照")
+                            .disabled(applying || closing)
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                let rolled_back = rollback_store.update(cx, |s, cx| {
+                                    s.rollback_agent_sync(&rollback_plugin_id, None, cx)
+                                });
+                                if rolled_back {
+                                    Self::dismiss(&rollback_store, &rollback_dismiss, window, cx);
+                                }
+                            }),
+                    ),
+                !closing,
+            )
         } else {
             div()
                 .flex_1()
@@ -1560,6 +1595,8 @@ impl RenderOnce for SyncDiffModal {
 
         let (sheet_offset, sheet_opacity) = if reduced_motion {
             (px(0.0), 1.0)
+        } else if closing {
+            (exit_slide_travel * (1.0 - p), p)
         } else {
             // 透明先于位移落定，Proof Sheet 保持 ease-drawer 零回弹且首帧不将右侧控件推出视口
             (
@@ -1574,9 +1611,9 @@ impl RenderOnce for SyncDiffModal {
 
         let drift_banner = session.drift_path.as_deref().map(|drift_path| {
             Self::render_drift_banner(
-                &modal_id,
+                &render_modal_id,
                 drift_path,
-                session.loading || applying,
+                session.loading || applying || closing,
                 &store,
                 cx,
             )
@@ -1588,7 +1625,7 @@ impl RenderOnce for SyncDiffModal {
             diff_state,
         };
         let body_el = Self::render_sheet_body(
-            &modal_id,
+            &render_modal_id,
             &session_key,
             &session,
             &semantic_rows,
@@ -1598,8 +1635,7 @@ impl RenderOnce for SyncDiffModal {
         );
 
         let sheet = v_flex()
-            .id(modal_id.clone())
-            .test_support()
+            .id(render_modal_id.clone())
             .relative()
             .w(tokens.layout.drawer_width)
             .max_w_full()
@@ -1608,20 +1644,22 @@ impl RenderOnce for SyncDiffModal {
             .border_l_1()
             .border_color(c.line_strong)
             .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                // 阻止点击面板内部冒泡到遮罩关闭
-                cx.stop_propagation();
-            })
-            .on_click(|_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_key_down(move |ev, window, cx| {
-                if ev.keystroke.key == "escape" {
-                    if !applying {
-                        Self::dismiss(&key_store, &key_dismiss, window, cx);
-                    }
+            .when(!closing, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    // 阻止点击面板内部冒泡到遮罩关闭
                     cx.stop_propagation();
-                }
+                })
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_key_down(move |ev, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        if !applying {
+                            Self::dismiss(&key_store, &key_dismiss, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
             })
             // 1. 顶栏：Agent 单色品牌图标 + 标题/主配置路径 + 关闭按钮（min_h 56px，左右 24px）
             .child(
@@ -1672,7 +1710,7 @@ impl RenderOnce for SyncDiffModal {
                                         .gap(tokens.spacing.sm)
                                         .child(
                                             OverflowTooltipText::new(
-                                                (modal_id.clone(), "header-path"),
+                                                (render_modal_id.clone(), "header-path"),
                                                 path,
                                             )
                                             .role(tokens.typography.mono)
@@ -1707,7 +1745,7 @@ impl RenderOnce for SyncDiffModal {
                 |this, err_msg| {
                     this.child(
                         h_flex()
-                            .id((modal_id.clone(), "error-banner"))
+                            .id((render_modal_id.clone(), "error-banner"))
                             .w_full()
                             .flex_shrink_0()
                             .px(tokens.spacing.xl)
@@ -1761,24 +1799,36 @@ impl RenderOnce for SyncDiffModal {
             )
             .left(sheet_offset)
             .opacity(sheet_opacity)
-            .shadow(scale_shadows(&drawer_shadows, sheet_opacity.powi(3)))
-            .focus_trap(modal_id.clone(), &sheet_focus);
+            .shadow(scale_shadows(&drawer_shadows, sheet_opacity.powi(3)));
 
-        // scrim 遮罩 + 468px 右侧滑出式 Proof Sheet
-        div()
-            .id((modal_id, "scrim"))
-            .test_support()
-            .absolute()
-            .inset_0()
-            .bg(scrim_bg)
-            .flex()
-            .justify_end()
-            .items_stretch()
-            .on_click(move |_, window, cx| {
-                Self::dismiss(&scrim_store, &scrim_dismiss, window, cx);
-            })
-            .child(sheet)
-            .into_any_element()
+        let sheet_el = if closing {
+            sheet.into_any_element()
+        } else {
+            sheet
+                .test_support()
+                .focus_trap(modal_id.clone(), &sheet_focus)
+                .into_any_element()
+        };
+
+        // scrim 遮罩 + 468px 右侧滑出式 Proof Sheet（退场期保持真实内容与非交互态，零白框）
+        maybe_test_target(
+            div()
+                .id((render_modal_id, "scrim"))
+                .absolute()
+                .inset_0()
+                .bg(scrim_bg)
+                .flex()
+                .justify_end()
+                .items_stretch()
+                .when(!closing, |this| {
+                    this.on_click(move |_, window, cx| {
+                        Self::dismiss(&scrim_store, &scrim_dismiss, window, cx);
+                    })
+                })
+                .child(sheet_el),
+            !closing,
+        )
+        .into_any_element()
     }
 }
 
