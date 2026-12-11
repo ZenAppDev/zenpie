@@ -21,6 +21,7 @@ use super::views::{
     list_local_only_log_files, live_agent_rows, load_managed_nodes, load_workspace_log_files,
     manual_ota_check_feedback, open_directory_in_explorer, ota_snapshot, push_global_rules,
     push_monitor_views, push_runtime_views, push_traces, session_autostart_config, snapshot,
+    spawn_external_skills_scan,
 };
 use super::{Command, Update, WorkspaceTarget};
 use crate::autostart;
@@ -344,6 +345,7 @@ impl WorkspaceRuntime {
                 if let Ok(s) = snapshot(&self.admin, Some(&self.host), &self.matrix).await {
                     let _ = tx.send(s);
                 }
+                spawn_external_skills_scan(&self.host, tx);
                 push_plugins_local(&self.plugins, false, tx).await;
                 push_runtime_views(&self.admin, Some(&self.host), &self.data_dir, tx).await;
                 let _ = tx.send(Update::LogFiles(
@@ -415,6 +417,8 @@ impl WorkspaceRuntime {
                 self.persist_workspace_scope();
                 self.emit_workspace_state(tx);
 
+                let _ = tx.send(Update::ExternalSkills(Vec::new()));
+                let _ = tx.send(Update::ExternalSkillsLoading(false));
                 if let Ok(s) = snapshot(&self.admin, None, &self.matrix).await {
                     let _ = tx.send(s);
                 }
@@ -582,6 +586,7 @@ pub(super) async fn run(
     if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
         let _ = tx.send(s);
     }
+    spawn_external_skills_scan(&rt.host, tx);
     push_plugins_local(&rt.plugins, false, tx).await;
     push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
     let _ = tx.send(Update::LogFiles(
@@ -737,6 +742,7 @@ pub(super) async fn run(
                                 &rt.config_dir,
                                 &rt.data_dir,
                             )));
+                            spawn_external_skills_scan(&rt.host, tx);
                             rt.refresh_local_peers().await;
                             rt.emit_workspace_state(tx);
                         }

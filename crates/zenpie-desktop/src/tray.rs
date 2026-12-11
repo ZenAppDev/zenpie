@@ -297,6 +297,29 @@ pub struct TrayMcpItem {
     pub url: String,
 }
 
+/// Compact recent gateway request row rendered in the mini popover `请求记录` tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayRequestItem {
+    /// Cross-node request trace ID.
+    pub request_id: String,
+    /// Compact `HH:MM:SS` timestamp label.
+    pub time_label: String,
+    /// Model or MCP tool target name.
+    pub target: String,
+    /// Friendly AI tool display name (e.g. `Claude Code`, `Pi`, `本地客户端`).
+    pub agent_label: String,
+    /// Compact latency label (e.g. `412 ms`, `1.4 s`).
+    pub latency_label: String,
+    /// HTTP status code returned to caller (`0` when unavailable).
+    pub status: u16,
+    /// Whether this request failed or returned an error status.
+    pub is_error: bool,
+    /// Compact token summary (e.g. `1.2K Token`), if reported.
+    pub tokens_label: Option<String>,
+    /// Number of model tool calls triggered in this response.
+    pub tool_call_count: u32,
+}
+
 /// Lifecycle phase of an in-place tray update (`check -> download -> apply -> relaunch`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TrayUpdatePhase {
@@ -362,6 +385,8 @@ pub struct TraySnapshot {
     pub quotas_loading: bool,
     /// Configured remote MCP servers.
     pub mcp_servers: Vec<TrayMcpItem>,
+    /// Latest gateway request traces (capped at 20, sliced from already-fetched traces).
+    pub recent_requests: Vec<TrayRequestItem>,
     /// Number of enabled/available skills.
     pub skills_count: usize,
     /// Unix timestamp (seconds) of the last successful sync.
@@ -383,6 +408,7 @@ impl Default for TraySnapshot {
             quotas: Vec::new(),
             quotas_loading: false,
             mcp_servers: Vec::new(),
+            recent_requests: Vec::new(),
             skills_count: 0,
             last_synced_secs: None,
         }
@@ -475,6 +501,41 @@ impl TraySnapshot {
                     id: "web-search".into(),
                     label: "内置联网搜索".into(),
                     url: "http://127.0.0.1:3625/mcp".into(),
+                },
+            ],
+            recent_requests: vec![
+                TrayRequestItem {
+                    request_id: "demo-req-1".into(),
+                    time_label: "14:32:18".into(),
+                    target: "claude-sonnet-4".into(),
+                    agent_label: "Claude Code".into(),
+                    latency_label: "1.4 s".into(),
+                    status: 200,
+                    is_error: false,
+                    tokens_label: Some("3.42K Token".into()),
+                    tool_call_count: 2,
+                },
+                TrayRequestItem {
+                    request_id: "demo-req-2".into(),
+                    time_label: "14:31:05".into(),
+                    target: "gpt-5.2-codex".into(),
+                    agent_label: "Codex".into(),
+                    latency_label: "680 ms".into(),
+                    status: 200,
+                    is_error: false,
+                    tokens_label: Some("1.85K Token".into()),
+                    tool_call_count: 0,
+                },
+                TrayRequestItem {
+                    request_id: "demo-req-3".into(),
+                    time_label: "14:29:44".into(),
+                    target: "gemini-2.5-pro".into(),
+                    agent_label: "OpenCode".into(),
+                    latency_label: "512 ms".into(),
+                    status: 200,
+                    is_error: false,
+                    tokens_label: Some("940 Token".into()),
+                    tool_call_count: 1,
                 },
             ],
             skills_count: 5,

@@ -34,6 +34,7 @@ pub(super) struct UsageTelemetrySummary {
     pub(super) total_requests: usize,
     pub(super) today_requests: usize,
     pub(super) inference_requests: usize,
+    pub(super) tool_call_inference_requests: usize,
     pub(super) mcp_requests: usize,
     pub(super) error_requests: usize,
     pub(super) has_token_data: bool,
@@ -69,6 +70,7 @@ impl UsageTelemetrySummary {
         let mut latency_sum: u64 = 0;
         let mut tps_tokens: u64 = 0;
         let mut tps_gen_ms: u64 = 0;
+        let mut effective_input_sum: u64 = 0;
 
         for t in traces {
             if t.started_at_ms == 0 || t.started_at_ms >= day_start_ms {
@@ -82,6 +84,11 @@ impl UsageTelemetrySummary {
                 continue;
             }
             s.inference_requests += 1;
+            if !t.tool_calls.is_empty()
+                || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
+            {
+                s.tool_call_inference_requests += 1;
+            }
             latency_sum = latency_sum.saturating_add(t.total_ms);
             if let Some(ttft) = t.ttft_ms {
                 ttfts.push(ttft);
@@ -110,11 +117,19 @@ impl UsageTelemetrySummary {
                 s.has_cache_data = true;
                 s.cache_write_tokens = s.cache_write_tokens.saturating_add(cw);
             }
+            if t.input_tokens.is_some()
+                || t.cache_read_tokens.is_some()
+                || t.cache_write_tokens.is_some()
+            {
+                effective_input_sum =
+                    effective_input_sum.saturating_add(normalized_trace_input_tokens(t));
+            }
         }
 
-        if s.input_tokens > 0 {
+        if s.has_cache_data && effective_input_sum > 0 {
             s.cache_hit_rate_pct = Some(
-                ((s.cache_read_tokens as f64 / s.input_tokens as f64) * 100.0).clamp(0.0, 100.0),
+                ((s.cache_read_tokens as f64 / effective_input_sum as f64) * 100.0)
+                    .clamp(0.0, 100.0),
             );
         }
         if !ttfts.is_empty() {
@@ -135,6 +150,20 @@ impl UsageTelemetrySummary {
             s.output_tokens_per_sec = Some(tps_tokens as f64 / (tps_gen_ms as f64 / 1000.0));
         }
         s
+    }
+}
+
+/// Compute normalized total input tokens for a trace, handling legacy unnormalized records
+/// where `input_tokens` excluded `cache_read_tokens` / `cache_write_tokens`.
+pub(super) fn normalized_trace_input_tokens(t: &TraceRow) -> u64 {
+    let inp = t.input_tokens.unwrap_or(0);
+    let cr = t.cache_read_tokens.unwrap_or(0);
+    let cw = t.cache_write_tokens.unwrap_or(0);
+    let cache_sum = cr.saturating_add(cw);
+    if inp < cache_sum {
+        inp.saturating_add(cache_sum)
+    } else {
+        inp
     }
 }
 

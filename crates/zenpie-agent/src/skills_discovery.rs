@@ -13,10 +13,10 @@ use zenpie_x::crypto::sha256_hex;
 
 use crate::HostError;
 
-mod frontmatter;
+pub(crate) mod frontmatter;
 use frontmatter::frontmatter;
 
-const MAX_FILES: usize = 256;
+pub(crate) const MAX_FILES: usize = 256;
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -378,7 +378,7 @@ impl Review {
     }
 }
 
-fn audit(path: &str, file: &str, executable: bool, findings: &mut Vec<Finding>) {
+pub(crate) fn audit(path: &str, file: &str, executable: bool, findings: &mut Vec<Finding>) {
     let ext = Path::new(path)
         .extension()
         .and_then(|s| s.to_str())

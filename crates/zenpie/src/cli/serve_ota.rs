@@ -67,7 +67,8 @@ pub(super) fn serve(
     opts.bootstrap_admin_key = std::env::var("ZENPIE_ADMIN_KEY")
         .ok()
         .filter(|k| !k.is_empty());
-    runtime().block_on(async move {
+    let rt = runtime();
+    let code = rt.block_on(async move {
         let running = match zenpie_gateway::gateway::start(opts).await {
             Ok(r) => r,
             Err(e) => {
@@ -110,7 +111,11 @@ pub(super) fn serve(
         running.wait().await;
         zenpie_x::logging::set_runtime_log_sink(None);
         ExitCode::SUCCESS
-    })
+    });
+    // Bounded runtime teardown so lingering blocking tasks can never hang process exit and keep
+    // `zenpie.exe` locked during Quit All or OTA replacement.
+    rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    code
 }
 
 const fn current_asset_family() -> zenpie_x::ota::AssetFamily {
@@ -319,14 +324,27 @@ fn stop_daemon_at_runtime(
         .filter_map(|raw| raw.trim().parse::<SocketAddr>().ok())
         .filter(|addr| addr.ip().is_loopback() && addr.port() != 0)
         .collect();
-    let _ = rt.block_on(zenpie_x::ipc::call_with_timeout(
-        &endpoint,
-        br#"{"cmd":"stop"}"#,
-        std::time::Duration::from_secs(3),
-    ));
+    let ipc_stop_ok = rt
+        .block_on(zenpie_x::ipc::call_with_timeout(
+            &endpoint,
+            br#"{"cmd":"stop"}"#,
+            std::time::Duration::from_secs(3),
+        ))
+        .is_ok();
+    if !ipc_stop_ok {
+        let _ = rt.block_on(try_http_shutdown_at_runtime(
+            runtime_dir,
+            addrs.admin_addr.as_deref(),
+        ));
+    }
 
+    let admin_addr_for_wait = addrs.admin_addr.clone();
+    let runtime_dir_buf = runtime_dir.to_path_buf();
     rt.block_on(async move {
         let started = tokio::time::Instant::now();
+        let grace_budget = deadline.min(std::time::Duration::from_secs(4));
+        let mut http_fallback_sent = !ipc_stop_ok;
+        let mut forced_kill_sent = false;
         while started.elapsed() < deadline {
             let ipc_alive = zenpie_x::ipc::call_with_timeout(
                 &endpoint,
@@ -335,6 +353,15 @@ fn stop_daemon_at_runtime(
             )
             .await
             .is_ok();
+            if ipc_alive
+                && !http_fallback_sent
+                && started.elapsed() >= std::time::Duration::from_millis(350)
+            {
+                http_fallback_sent = true;
+                let _ =
+                    try_http_shutdown_at_runtime(&runtime_dir_buf, admin_addr_for_wait.as_deref())
+                        .await;
+            }
             let mut ports_busy = false;
             if !ipc_alive {
                 for addr in &loopback_addrs {
@@ -348,35 +375,121 @@ fn stop_daemon_at_runtime(
                     }
                 }
             }
-            if !ipc_alive && !ports_busy {
-                if let Some(pid) = prev_pid {
-                    let exit_started = tokio::time::Instant::now();
-                    let remaining = deadline.saturating_sub(started.elapsed());
-                    let budget = remaining.min(std::time::Duration::from_secs(5));
-                    while exit_started.elapsed() < budget {
-                        let alive = tokio::task::spawn_blocking(move || {
-                            zenpie_x::ota::replace::is_pid_alive(pid)
-                        })
-                        .await
-                        .unwrap_or(false);
-                        if !alive {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    }
-                } else {
+            let pid_alive = if let Some(pid) = prev_pid {
+                tokio::task::spawn_blocking(move || zenpie_x::ota::replace::is_pid_alive(pid))
+                    .await
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if !ipc_alive && !ports_busy && !pid_alive {
+                if prev_pid.is_none() {
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 }
                 break;
             }
+            if !forced_kill_sent && started.elapsed() >= grace_budget {
+                forced_kill_sent = true;
+                if let Some(pid) = prev_pid {
+                    let _ = tokio::task::spawn_blocking(move || force_terminate_pid(pid)).await;
+                }
+            }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     });
+    rt.shutdown_timeout(std::time::Duration::from_secs(2));
     Some(addrs)
 }
 
+async fn try_http_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
+    let Some(root) = runtime_dir.parent() else {
+        return false;
+    };
+    let data_dir = root.join("data");
+    let secret = ["desktop-admin.key", "admin-key.json"]
+        .into_iter()
+        .find_map(|name| {
+            let raw = std::fs::read(data_dir.join(name)).ok()?;
+            let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            val.get("secret")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+    let Some(secret) = secret else {
+        return false;
+    };
+    let default_addr = format!("127.0.0.1:{}", zenpie_api::DEFAULT_ADMIN_PORT);
+    let addr = admin_addr
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_addr.as_str());
+    let base = if addr.starts_with("http://") || addr.starts_with("https://") {
+        addr.trim_end_matches('/').to_string()
+    } else {
+        format!("http://{}", addr.trim_end_matches('/'))
+    };
+    let url = format!("{base}{}", zenpie_api::paths::SHUTDOWN);
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+    else {
+        return false;
+    };
+    client
+        .post(url)
+        .bearer_auth(secret)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
+fn force_terminate_pid(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("taskkill");
+        zenpie_x::process::configure_no_window(&mut cmd);
+        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.status().is_ok_and(|s| s.success())
+    }
+    #[cfg(not(windows))]
+    {
+        let pid_str = pid.to_string();
+        let term_ok = std::process::Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if term_ok {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if !zenpie_x::ota::replace::is_pid_alive(pid) {
+                return true;
+            }
+        }
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid_str])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
 /// `--zenpie-apply-update` 替换前的兜底停服：从 `<root>/data/update/manifest.json` 推导 `<root>/run`，
-/// 若仍有残留的本地 `zenpie serve` 进程运行则经 IPC 等待其停止。
+/// 若仍有残留的本地 `zenpie serve` 进程运行则经 IPC/HTTP 兜底并等待其停止。
 pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {
     let Some(runtime_dir) = manifest_path
         .parent()

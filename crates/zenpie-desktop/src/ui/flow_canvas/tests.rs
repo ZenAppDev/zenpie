@@ -348,6 +348,7 @@ fn snapshot_shows_only_observed_trace_nodes_and_clean_standby_when_idle() {
 
     let empty_bare = build_snapshot_from_parts(FlowSnapshotInput {
         traces: &[],
+        active_flights: &[],
         agent_rows: &[],
         providers: &[],
         keypools: &[],
@@ -363,6 +364,7 @@ fn snapshot_shows_only_observed_trace_nodes_and_clean_standby_when_idle() {
 
     let idle_populated = build_snapshot_from_parts(FlowSnapshotInput {
         traces: &[],
+        active_flights: &[],
         agent_rows: &agent_rows,
         providers: &provider_descs,
         keypools: &pools,
@@ -401,6 +403,7 @@ fn snapshot_shows_only_observed_trace_nodes_and_clean_standby_when_idle() {
 
     let snap = build_snapshot_from_parts(FlowSnapshotInput {
         traces: &traces,
+        active_flights: &[],
         agent_rows: &agent_rows,
         providers: &provider_descs,
         keypools: &pools,
@@ -443,6 +446,56 @@ fn snapshot_shows_only_observed_trace_nodes_and_clean_standby_when_idle() {
     assert_eq!(format_duration_ms_compact(29), "29ms");
     assert_eq!(format_duration_ms_hud(29), "29 ms");
     assert_eq!(format_duration_ms_hud(1_450), "1.45 s");
+    assert_eq!(
+        snap.next_expiry_at_ms,
+        Some((now_ms - 3_000) + LIVE_ACTIVE_WINDOW_MS)
+    );
+
+    // After LIVE_ACTIVE_WINDOW_MS passes with no active flights, orbital nodes cleanly clear back to standby.
+    let expired_snap = build_snapshot_from_parts(FlowSnapshotInput {
+        traces: &traces,
+        active_flights: &[],
+        agent_rows: &agent_rows,
+        providers: &provider_descs,
+        keypools: &pools,
+        overview: None,
+        gateway_online: true,
+        now_ms: now_ms + LIVE_ACTIVE_WINDOW_MS + 1_000,
+    });
+    assert!(expired_snap.is_standby());
+    assert!(expired_snap.agents.is_empty());
+    assert!(expired_snap.providers.is_empty());
+    assert!(expired_snap.recent_edges.is_empty());
+    assert_eq!(expired_snap.next_expiry_at_ms, None);
+
+    // Historical old traces alone must not show nodes, while an active flight keeps its endpoints alive.
+    let mut engine = FlowEngine::new();
+    let _ = engine.ingest_traces(&traces, 0.0, now_ms);
+    let _ = engine.ingest_traces(
+        &[sample_trace(
+            "live_flight_1",
+            now_ms - 500,
+            "pi",
+            "zenmux-builder",
+            200,
+            (800, Some(100), Some(64)),
+        )],
+        1.0,
+        now_ms + 1_000,
+    );
+    let with_flight = build_snapshot_from_parts(FlowSnapshotInput {
+        traces: &traces,
+        active_flights: engine.flights(),
+        agent_rows: &agent_rows,
+        providers: &provider_descs,
+        keypools: &pools,
+        overview: None,
+        gateway_online: true,
+        now_ms: now_ms + LIVE_ACTIVE_WINDOW_MS + 1_000,
+    });
+    assert!(!with_flight.is_standby());
+    assert!(with_flight.agents.iter().any(|a| a.key == "pi"));
+    assert!(with_flight.providers.iter().any(|p| p.key == "zenmux"));
 }
 
 #[core::prelude::v1::test]

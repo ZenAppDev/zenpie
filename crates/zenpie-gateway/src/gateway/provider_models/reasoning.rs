@@ -738,6 +738,33 @@ pub(super) fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoni
         return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
     }
 
+    // Meta Muse family
+    if bare.starts_with("muse-ember")
+        || bare.starts_with("muse-wonder")
+        || ((bare.starts_with("muse-spark-1.3") || bare.starts_with("muse-spark-1-3"))
+            && !bare.contains("-contributor"))
+    {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "minimal", "low", "medium", "high", "xhigh", "max",
+        ])));
+    }
+    if bare.starts_with("muse-spark-1.1")
+        || bare.starts_with("muse-spark-1-1")
+        || bare.starts_with("muse-spark-1.2")
+        || bare.starts_with("muse-spark-1-2")
+        || ((bare.starts_with("muse-spark-1.3") || bare.starts_with("muse-spark-1-3"))
+            && bare.contains("-contributor"))
+    {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "minimal", "low", "medium", "high", "xhigh",
+        ])));
+    }
+    if bare.starts_with("muse-spark-open") || bare.starts_with("muse-glimmer") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "medium", "high", "xhigh",
+        ])));
+    }
+
     None
 }
 

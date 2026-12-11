@@ -282,7 +282,7 @@ fn parse_yaml_scalar(
     Ok(parts.join(" "))
 }
 
-fn parse_frontmatter_yaml(yaml: &str) -> Result<Frontmatter, &'static str> {
+fn parse_frontmatter_fields(yaml: &str) -> Result<(Option<String>, Option<String>), &'static str> {
     let lines: Vec<&str> = yaml.lines().collect();
     let mut idx = 0usize;
     let mut name: Option<String> = None;
@@ -333,10 +333,57 @@ fn parse_frontmatter_yaml(yaml: &str) -> Result<Frontmatter, &'static str> {
         }
     }
 
+    Ok((name, description))
+}
+
+fn parse_frontmatter_yaml(yaml: &str) -> Result<Frontmatter, &'static str> {
+    let (name, description) = parse_frontmatter_fields(yaml)?;
     Ok(Frontmatter {
         name: name.ok_or("missing name")?,
         description: description.ok_or("missing description")?,
     })
+}
+
+/// 宽松解析得到的外部 `SKILL.md` frontmatter 字段。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LenientFrontmatter {
+    pub(crate) name: Option<String>,
+    pub(crate) description: Option<String>,
+}
+
+/// 宽松解析外部本地 `SKILL.md` 的 YAML frontmatter（供外部技能发现与纳管使用）。
+///
+/// - 若文档不以 `---` 开头，返回 `Ok(None)`（允许纯 Markdown 本地技能回退到目录名）；
+/// - 若以 `---` 开头但未闭合或 YAML 语法损坏，返回 `Err`；
+/// - 合法 frontmatter 中 `name` 与 `description` 均可选。
+pub(crate) fn parse_frontmatter_lenient(
+    text: &str,
+) -> Result<Option<LenientFrontmatter>, HostError> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Ok(None);
+    }
+    let mut yaml = String::new();
+    for line in lines {
+        if line.trim_end() == "---" {
+            let (name, description) = parse_frontmatter_fields(&yaml)
+                .map_err(|e| bad(format!("SKILL.md frontmatter 解析失败：{e}")))?;
+            let clean_name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let clean_desc = description
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            return Ok(Some(LenientFrontmatter {
+                name: clean_name,
+                description: clean_desc,
+            }));
+        }
+        if yaml.len() + line.len() >= 32 * 1024 {
+            break;
+        }
+        yaml.push_str(line);
+        yaml.push('\n');
+    }
+    Err(bad("SKILL.md frontmatter 过长或缺少结束标记"))
 }
 
 pub(super) fn frontmatter(text: &str) -> Result<Frontmatter, HostError> {

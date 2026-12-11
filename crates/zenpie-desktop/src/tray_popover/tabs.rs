@@ -1,19 +1,16 @@
-//! `用量`, `本地服务`, and conditional `工具与技能` tabs inside [`TrayPopoverView`].
+//! `用量`, `请求记录`, and conditional `工具与技能` tabs inside [`TrayPopoverView`].
 
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::shell::PageId;
-use crate::tray::{
-    TrayEvent, TrayQuotaItem, TraySnapshot, TrayUpdatePhase, format_compact_tokens,
-    format_endpoint_url, format_uptime_cn, tray_update_action_hint, tray_update_phase_label,
-};
+use crate::tray::{TrayEvent, TrayQuotaItem, TrayRequestItem, TraySnapshot, format_compact_tokens};
 use crate::ui::motion::state_layer_hover;
 
 use super::{
-    MCP_PER_PAGE, QUOTAS_PER_PAGE, TABULAR_NUMS, TrayPopoverView, c, mask_if_hidden,
-    paginate_slice, scaled_rem, weight,
+    MCP_PER_PAGE, QUOTAS_PER_PAGE, REQUESTS_PER_PAGE, TABULAR_NUMS, TrayPopoverView, c,
+    mask_if_hidden, paginate_slice, scaled_rem, weight,
 };
 
 impl TrayPopoverView {
@@ -303,298 +300,263 @@ impl TrayPopoverView {
             })
     }
 
-    pub(super) fn render_gateway_tab(
+    pub(super) fn render_requests_tab(
         &self,
         snap: &TraySnapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, false);
-        let url = format_endpoint_url(&snap.summary.gateway_addr);
-        let url_for_copy = url.clone();
-        let mono_family = cx.theme().mono_font_family.clone();
-        let copied = self.copied_endpoint;
+        let (page_reqs, req_page, req_total_pages) =
+            paginate_slice(&snap.recent_requests, self.requests_page, REQUESTS_PER_PAGE);
+        let pager = self.render_pager(
+            "tray-requests-pager",
+            req_page,
+            req_total_pages,
+            move |this, _, _, cx| {
+                if this.requests_page > 0 {
+                    this.requests_page -= 1;
+                    cx.notify();
+                }
+            },
+            move |this, _, _, cx| {
+                if this.requests_page + 1 < req_total_pages {
+                    this.requests_page += 1;
+                    cx.notify();
+                }
+            },
+            cx,
+        );
 
-        let status_label = if snap.gateway_busy {
-            if snap.summary.gateway_running {
-                "正在暂停服务…"
-            } else {
-                "正在启动服务…"
-            }
-        } else if snap.summary.gateway_running {
-            "服务运行中"
-        } else {
-            "服务已暂停"
-        };
-
-        let meta_caption = if snap.summary.gateway_running {
-            format!(
-                "已运行 {} · v{}",
-                format_uptime_cn(snap.uptime_secs),
-                snap.version
+        let header = div()
+            .w_full()
+            .h(px(24.))
+            .px(px(2.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(scaled_rem(12.5))
+                    .font_weight(weight(600))
+                    .line_height(scaled_rem(16.))
+                    .text_color(c(p.text_primary))
+                    .child(if snap.recent_requests.is_empty() {
+                        "最近请求".to_string()
+                    } else {
+                        format!("最近请求（{}）", snap.recent_requests.len())
+                    }),
             )
-        } else {
-            format!("v{}", snap.version)
-        };
-
-        let toggle_label = if snap.gateway_busy {
-            "处理中…"
-        } else if snap.summary.gateway_running {
-            "暂停服务"
-        } else {
-            "启动服务"
-        };
-
-        let update_label = tray_update_phase_label(&snap.summary, &snap.update_phase);
-        let update_hint = tray_update_action_hint(&snap.summary, &snap.update_phase);
-        let update_busy = snap.update_phase.is_busy();
-        let has_update = snap.summary.update_version.is_some()
-            || matches!(
-                snap.update_phase,
-                TrayUpdatePhase::Downloading { .. }
-                    | TrayUpdatePhase::Applying { .. }
-                    | TrayUpdatePhase::Ready { .. }
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when_some(pager, |d, pg| d.child(pg))
+                    .child(
+                        div()
+                            .id("tray-requests-view-all")
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded_full()
+                            .hover(move |d| d.bg(hover_bg))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(scaled_rem(12.))
+                                    .font_weight(weight(500))
+                                    .text_color(c(p.accent_text))
+                                    .whitespace_nowrap()
+                                    .child("查看全部"),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(px(12.))
+                                    .text_color(c(p.accent_text)),
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+                                this.emit(TrayEvent::OpenMainWindow(Some(PageId::Requests)));
+                                this.dismiss(window);
+                            })),
+                    ),
             );
 
-        let panel =
-            self.tonal_panel()
-                // Row 1: Live status + uptime
-                .child(
-                    div()
-                        .w_full()
-                        .min_h(px(60.))
-                        .px(px(14.))
-                        .py(px(12.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .child(self.status_dot(self.status_color(snap)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(scaled_rem(13.5))
-                                                .font_weight(weight(600))
-                                                .line_height(scaled_rem(18.))
-                                                .text_color(c(p.text_primary))
-                                                .child(status_label),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(scaled_rem(12.))
-                                                .line_height(scaled_rem(16.))
-                                                .font_features(TABULAR_NUMS.clone())
-                                                .text_color(c(p.text_secondary))
-                                                .child(meta_caption),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("tray-gateway-toggle-btn")
-                                .flex_none()
-                                .h(px(30.))
-                                .px(px(12.))
-                                .rounded_full()
-                                .bg(c(if snap.summary.gateway_running {
-                                    p.surface_container_high
-                                } else {
-                                    p.primary_container
-                                }))
-                                .hover(move |d| d.bg(hover_bg))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .text_size(scaled_rem(12.5))
-                                        .font_weight(weight(500))
-                                        .text_color(c(if snap.summary.gateway_running {
-                                            p.text_primary
-                                        } else {
-                                            p.on_primary_container
-                                        }))
-                                        .whitespace_nowrap()
-                                        .child(toggle_label),
-                                )
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
-                                    this.emit(TrayEvent::ToggleGateway);
-                                })),
-                        ),
-                )
-                // Row 2: One-click copy local address
-                .child(
-                    div()
-                        .w_full()
-                        .min_h(px(60.))
-                        .px(px(14.))
-                        .py(px(12.))
-                        .border_t_1()
-                        .border_color(c(p.hairline).opacity(0.65))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(scaled_rem(12.))
-                                        .line_height(scaled_rem(16.))
-                                        .text_color(c(p.text_secondary))
-                                        .child("本地接入地址"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(mono_family)
-                                        .font_features(TABULAR_NUMS.clone())
-                                        .text_size(scaled_rem(12.5))
-                                        .line_height(scaled_rem(17.))
-                                        .text_color(c(p.text_primary))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(url),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("tray-gateway-copy-btn")
-                                .flex_none()
-                                .h(px(28.))
-                                .px(px(10.))
-                                .rounded_full()
-                                .bg(c(p.surface_container_high))
-                                .hover(move |d| d.bg(hover_bg))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .child(
-                                    Icon::new(if copied {
-                                        IconName::Check
-                                    } else {
-                                        IconName::Copy
-                                    })
-                                    .size(px(12.))
-                                    .text_color(c(if copied { p.ok } else { p.text_secondary })),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(scaled_rem(12.))
-                                        .font_weight(weight(500))
-                                        .text_color(c(if copied { p.ok } else { p.text_primary }))
-                                        .whitespace_nowrap()
-                                        .child(if copied { "已复制" } else { "复制地址" }),
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.copy_endpoint(url_for_copy.clone(), cx);
-                                })),
-                        ),
-                )
-                // Row 3: Update check / version hint
-                .child(
-                    div()
-                        .id("tray-gateway-update-row")
-                        .w_full()
-                        .min_h(px(46.))
-                        .px(px(14.))
-                        .py(px(11.))
-                        .border_t_1()
-                        .border_color(c(p.hairline).opacity(0.65))
-                        .hover(move |d| d.bg(hover_bg))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(Icon::new(IconName::RefreshCw).size(px(13.)).text_color(c(
-                                    if has_update {
-                                        p.accent_text
-                                    } else {
-                                        p.text_secondary
-                                    },
-                                )))
-                                .child(
-                                    div()
-                                        .text_size(scaled_rem(13.))
-                                        .font_weight(weight(if has_update { 600 } else { 500 }))
-                                        .line_height(scaled_rem(18.))
-                                        .text_color(c(if has_update {
-                                            p.accent_text
-                                        } else {
-                                            p.text_primary
-                                        }))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(update_label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(scaled_rem(12.))
-                                .text_color(c(if has_update {
-                                    p.accent_text
-                                } else {
-                                    p.text_tertiary
-                                }))
-                                .whitespace_nowrap()
-                                .child(update_hint),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                            if !update_busy {
-                                this.emit(TrayEvent::UpdateNow);
-                            }
-                        })),
-                );
+        let mut list_box = self.tonal_panel();
+        if snap.recent_requests.is_empty() {
+            list_box = list_box.child(
+                div()
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(28.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(scaled_rem(13.))
+                            .font_weight(weight(500))
+                            .line_height(scaled_rem(18.))
+                            .text_color(c(p.text_primary))
+                            .child("暂无请求记录"),
+                    )
+                    .child(
+                        div()
+                            .text_size(scaled_rem(12.))
+                            .line_height(scaled_rem(16.))
+                            .text_color(c(p.text_secondary))
+                            .child("AI 工具经本地网关发起请求后会实时显示在这里"),
+                    ),
+            );
+        } else {
+            for (offset, req) in page_reqs.iter().enumerate() {
+                list_box = list_box.child(self.render_request_row(offset, req, cx));
+            }
+        }
 
         div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .child(panel)
-            .when_some(snap.status_notice.clone(), |d, notice| {
-                d.child(
-                    div()
-                        .w_full()
-                        .px(px(12.))
-                        .py(px(7.))
-                        .rounded(px(10.))
-                        .bg(c(p.surface_container_high).opacity(0.75))
-                        .text_size(scaled_rem(12.))
-                        .text_color(c(p.text_secondary))
-                        .child(notice),
-                )
+            .gap(px(6.))
+            .child(header)
+            .child(list_box)
+    }
+
+    fn render_request_row(
+        &self,
+        offset: usize,
+        req: &TrayRequestItem,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette;
+        let hover_bg = state_layer_hover(&p, false);
+        let dot_color = if req.is_error { p.error } else { p.ok };
+        let tool_badge_bg = c(p.primary_container).opacity(if p.is_dark() { 0.72 } else { 0.86 });
+        let sub_text = match &req.tokens_label {
+            Some(tok) => format!("{} · {tok}", req.agent_label),
+            None => req.agent_label.clone(),
+        };
+
+        div()
+            .id(SharedString::from(format!("tray-req-row-{offset}")))
+            .w_full()
+            .h(px(44.))
+            .px(px(12.))
+            .when(offset > 0, |d| {
+                d.border_t_1().border_color(c(p.hairline).opacity(0.55))
             })
+            .hover(move |d| d.bg(hover_bg))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.status_dot(dot_color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(scaled_rem(12.5))
+                                            .font_weight(weight(500))
+                                            .line_height(scaled_rem(16.))
+                                            .text_color(c(if req.is_error {
+                                                p.error
+                                            } else {
+                                                p.text_primary
+                                            }))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(req.target.clone()),
+                                    )
+                                    .when(req.tool_call_count > 0, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .h(px(16.))
+                                                .px(px(5.))
+                                                .rounded_full()
+                                                .bg(tool_badge_bg)
+                                                .flex()
+                                                .items_center()
+                                                .text_size(scaled_rem(10.5))
+                                                .font_weight(weight(500))
+                                                .text_color(c(p.on_primary_container))
+                                                .whitespace_nowrap()
+                                                .child(format!("工具 ×{}", req.tool_call_count)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(scaled_rem(11.5))
+                                    .line_height(scaled_rem(15.))
+                                    .text_color(c(p.text_secondary))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(sub_text),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(scaled_rem(12.))
+                            .font_weight(weight(500))
+                            .line_height(scaled_rem(16.))
+                            .font_features(TABULAR_NUMS.clone())
+                            .text_color(c(if req.is_error {
+                                p.error
+                            } else {
+                                p.text_primary
+                            }))
+                            .whitespace_nowrap()
+                            .child(req.latency_label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(scaled_rem(11.))
+                            .line_height(scaled_rem(14.))
+                            .font_features(TABULAR_NUMS.clone())
+                            .text_color(c(p.text_tertiary))
+                            .whitespace_nowrap()
+                            .child(req.time_label.clone()),
+                    ),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+                this.emit(TrayEvent::OpenMainWindow(Some(PageId::Requests)));
+                this.dismiss(window);
+            }))
     }
 
     pub(super) fn render_tools_tab(

@@ -15,8 +15,9 @@ fn strictly_omits_tools_tab_when_both_mcp_and_skills_disabled() {
     let none = visible_tabs(false, false);
     assert_eq!(
         none,
-        vec![PopoverTab::Agents, PopoverTab::Usage, PopoverTab::Gateway]
+        vec![PopoverTab::Agents, PopoverTab::Usage, PopoverTab::Requests]
     );
+    assert_eq!(PopoverTab::Requests.label(), "请求记录");
     assert!(!none.contains(&PopoverTab::Tools));
     assert_eq!(
         normalize_tab(PopoverTab::Tools, false, false),
@@ -61,7 +62,7 @@ fn fixed_popover_height_is_invariant_across_tabs_and_item_counts() {
     for tab in [
         PopoverTab::Agents,
         PopoverTab::Usage,
-        PopoverTab::Gateway,
+        PopoverTab::Requests,
         PopoverTab::Tools,
     ] {
         assert_eq!(desired_popover_height(&empty, tab), expected);
@@ -201,15 +202,32 @@ fn visual_popover_tabs_align_cleanly_with_zero_empty_bottom_void() {
         ),
         ("agents-demo-3", TraySnapshot::demo(), PopoverTab::Agents),
         ("usage-demo", TraySnapshot::demo(), PopoverTab::Usage),
-        ("gateway-plain", TraySnapshot::demo(), PopoverTab::Gateway),
         (
-            "gateway-notice",
+            "requests-empty",
+            TraySnapshot::default(),
+            PopoverTab::Requests,
+        ),
+        ("requests-demo", TraySnapshot::demo(), PopoverTab::Requests),
+        (
+            "requests-paged",
             {
                 let mut s = TraySnapshot::demo();
-                s.status_notice = Some("当前已是最新版本".into());
+                s.recent_requests = (0..6)
+                    .map(|i| crate::tray::TrayRequestItem {
+                        request_id: format!("req-{i}"),
+                        time_label: format!("14:30:0{i}"),
+                        target: format!("claude-sonnet-{i}"),
+                        agent_label: "Claude Code".into(),
+                        latency_label: "420 ms".into(),
+                        status: 200,
+                        is_error: false,
+                        tokens_label: Some("1.20K Token".into()),
+                        tool_call_count: if i % 2 == 0 { 2 } else { 0 },
+                    })
+                    .collect();
                 s
             },
-            PopoverTab::Gateway,
+            PopoverTab::Requests,
         ),
         ("tools-demo", TraySnapshot::demo(), PopoverTab::Tools),
     ];

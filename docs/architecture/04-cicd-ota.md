@@ -94,7 +94,7 @@ ZenPie 按平台定位分发对应形态（[ADR-0020](../adr/0020-Unify-desktop-
 
 桌面端与本地后台服务共用同一份 `zenpie[.exe]` 映像，替换前必须先释放双进程文件锁：
 
-1. **排空停止本地服务并等待 PID 退出**：触发更新时先经本机 IPC `status` 获取运行中 `zenpie serve` 的 PID 并发送 `stop`，确认网关进程完全退出后再退出桌面进程（当网关与当前进程指向同一可执行文件时自动跳过自锁重复替换）。
+1. **排空停止本地服务并等待 PID 退出**：触发「全部退出」或更新重启时，先断开桌面与托盘 SSE 连接（且绝不误取消已装弹的后台 OTA 替换器），再经本机 IPC `status` 获取运行中 `zenpie serve` 的 PID 并依次通过 IPC `stop` → HTTP `POST /admin/shutdown` 兜底 → 宽限超时后安全终止已核验的非自身守护进程 PID；`zenpie serve` 退出时以有界 `shutdown_timeout(2s)` 回收 Tokio 运行时，确保迅速释放进程与可执行文件锁（当网关与当前进程指向同一可执行文件时自动跳过自锁重复替换）。
 2. **Windows 自拷贝脱离辅助进程**：将自身拷贝为带单调序号的 `<data-dir>/update/zenpie-update-helper-*.exe`（清除标准句柄继承标志并以 `CREATE_NO_WINDOW` 启动），通过**只读匿名 `stdin` 管道等待父进程 EOF** 再核验进程表退出（零轮询、抗 PID 复用），随后抢占持久化文件锁 `<exe>.zenpie-update-lock`，经同目录 `.zenpie-incoming` / `.zenpie-previous` 完成原子替换与复验，并按 `relaunch_args`（桌面端为 `["--gui"]`）重拉起。
 3. **macOS 新 inode 原子换包**：脱离 `/bin/sh` 脚本（全单引号字面量转义）使用 `cp -p` + 同卷 `mv -f` 切换新 inode（规避 Apple Silicon 原地覆写已映射签名页触发 `SIGKILL`），运行在 `ZenPie.app` 内时同步更新 `Info.plist` 版本；只读目录（如未拖出 `.dmg`）直接提示移至可写目录，不尝试提权。
 4. **`main()` 初始化顺序防竞态**：严格按「拦截 `--zenpie-apply-update` → 处理 `--version`/`--help` 与初始化 `logs/zenpie-*.log` → Windows 发布版非便携 GUI 自安装至 `~/.zenpie/bin/zenpie.exe` → 抢占单实例锁 → 清理已退出进程的过期暂存（锁占用时跳过）→ `reconcile_pending_update()` → 启动服务或桌面界面」顺序执行。

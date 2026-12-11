@@ -11,8 +11,10 @@ mod tests;
 mod views;
 mod worker;
 
+use std::path::PathBuf;
+
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use zenpie_agent::Preview;
+use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill, Preview};
 use zenpie_api::{
     AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
     McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo,
@@ -413,6 +415,9 @@ pub(crate) enum Command {
         action_id: String,
         payload: serde_json::Value,
     },
+    ScanExternalSkills,
+    AdoptExternalSkill(AdoptExternalSkillRequest),
+    RemoveBrokenExternalLink(PathBuf),
     #[cfg(target_os = "windows")]
     RecreateWindowsShortcuts,
     CloseForTray,
@@ -499,6 +504,8 @@ pub(crate) enum Update {
         plugin_id: String,
         snapshot: String,
     },
+    ExternalSkills(Vec<ExternalSkill>),
+    ExternalSkillsLoading(bool),
     ZedCredentials(ZedCredentialUpdate),
     SseConnected(bool),
     Notice(String),

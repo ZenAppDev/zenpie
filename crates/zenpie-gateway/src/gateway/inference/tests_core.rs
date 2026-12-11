@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::auth::{error_payload, presented_api_key, presented_api_key_with_query};
 use super::mcp::matches_find_tools_query;
 use super::route_resolve::collect_forward_headers;
-use super::telemetry::StreamTelemetryTracker;
+use super::telemetry::{StreamTelemetryTracker, count_offered_tools};
 use super::{InferenceProtocol, parse_gemini_target, sanitize_gemini_query};
 
 #[test]
@@ -461,4 +461,271 @@ fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_acr
     assert_eq!(gtel.reasoning_tokens, Some(120));
     assert!(gtel.reasoning_observed);
     assert_eq!(gtel.stop_reason.as_deref(), Some("STOP"));
+}
+
+#[test]
+fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_tools() {
+    use serde_json::json;
+    use zenpie_api::TraceToolCall;
+
+    let tc = |name: &str, kind: &str, count: u32| TraceToolCall {
+        name: name.into(),
+        kind: kind.into(),
+        count,
+    };
+
+    // 0) Inbound tools_offered counting
+    assert_eq!(
+        count_offered_tools(InferenceProtocol::OpenAiChat, &json!({})),
+        None
+    );
+    assert_eq!(
+        count_offered_tools(InferenceProtocol::OpenAiChat, &json!({"tools": []})),
+        None
+    );
+    assert_eq!(
+        count_offered_tools(
+            InferenceProtocol::OpenAiChat,
+            &json!({"tools": [{"type": "function"}, {"type": "function"}]})
+        ),
+        Some(2)
+    );
+    assert_eq!(
+        count_offered_tools(
+            InferenceProtocol::OpenAiResponses,
+            &json!({"tools": [{"type": "function"}, {"type": "custom"}, {"type": "web_search"}]})
+        ),
+        Some(3)
+    );
+    assert_eq!(
+        count_offered_tools(
+            InferenceProtocol::Anthropic,
+            &json!({"tools": [{"name": "read"}]})
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        count_offered_tools(
+            InferenceProtocol::Gemini,
+            &json!({"tools": [{"functionDeclarations": [{"name": "a"}, {"name": "b"}]}, {"googleSearch": {}}]})
+        ),
+        Some(3)
+    );
+
+    // 1) OpenAI Chat streaming (dedup by index across chunks) & non-streaming
+    let mut oai_sse =
+        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+    oai_sse.feed_at(
+        br#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":""}}]}}]}"#,
+        100,
+    );
+    oai_sse.feed_at(b"\n\n", 100);
+    oai_sse.feed_at(
+        br#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{\"p\":1}"}}]}}]}"#,
+        120,
+    );
+    oai_sse.feed_at(b"\n\n", 120);
+    oai_sse.feed_at(
+        br#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"grep","arguments":"{}"}}]}}]}"#,
+        140,
+    );
+    oai_sse.feed_at(b"\n\n", 140);
+    oai_sse.feed_at(
+        br#"data: {"choices":[{"delta":{"tool_calls":[{"index":2,"id":"call_3","type":"function","function":{"name":"read","arguments":"{}"}}]}}]}"#,
+        160,
+    );
+    oai_sse.feed_at(b"\n\n", 160);
+    assert_eq!(
+        oai_sse.finish_at(200).tool_calls,
+        vec![tc("read", "function", 2), tc("grep", "function", 1)]
+    );
+
+    let mut oai_json =
+        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, false, Instant::now());
+    oai_json.feed_at(
+        br#"{"choices":[{"message":{"tool_calls":[{"id":"c1","type":"function","function":{"name":"bash"}},{"id":"c2","type":"function","function":{"name":"bash"}}]}}]}"#,
+        100,
+    );
+    assert_eq!(
+        oai_json.finish_at(120).tool_calls,
+        vec![tc("bash", "function", 2)]
+    );
+
+    // 2) OpenAI Responses streaming (dedup across added/done/completed) & non-streaming
+    let mut resp_sse =
+        StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, true, Instant::now());
+    resp_sse.feed_at(
+        br#"data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","name":"read"}}"#,
+        100,
+    );
+    resp_sse.feed_at(b"\n\n", 100);
+    resp_sse.feed_at(
+        br#"data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","name":"read"}}"#,
+        120,
+    );
+    resp_sse.feed_at(b"\n\n", 120);
+    resp_sse.feed_at(
+        br#"data: {"type":"response.output_item.done","output_index":1,"item":{"id":"ct_1","type":"custom_tool_call","name":"apply_patch"}}"#,
+        140,
+    );
+    resp_sse.feed_at(b"\n\n", 140);
+    resp_sse.feed_at(
+        br#"data: {"type":"response.completed","response":{"status":"completed","output":[{"id":"fc_1","type":"function_call","name":"read"},{"id":"ct_1","type":"custom_tool_call","name":"apply_patch"}]}}"#,
+        160,
+    );
+    resp_sse.feed_at(b"\n\n", 160);
+    assert_eq!(
+        resp_sse.finish_at(180).tool_calls,
+        vec![tc("read", "function", 1), tc("apply_patch", "custom", 1)]
+    );
+
+    let mut resp_json =
+        StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, false, Instant::now());
+    resp_json.feed_at(
+        br#"{"object":"response","status":"completed","output":[{"id":"fc_a","type":"function_call","name":"edit"},{"id":"fc_b","type":"custom_tool_call","name":"patch"}]}"#,
+        100,
+    );
+    assert_eq!(
+        resp_json.finish_at(120).tool_calls,
+        vec![tc("edit", "function", 1), tc("patch", "custom", 1)]
+    );
+
+    // 3) Anthropic streaming & non-streaming (tool_use + server_tool_use)
+    let mut ant_sse =
+        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+    ant_sse.feed_at(
+        br#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"read"}}"#,
+        100,
+    );
+    ant_sse.feed_at(b"\n\n", 100);
+    ant_sse.feed_at(
+        br#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"read"}}"#,
+        110,
+    );
+    ant_sse.feed_at(b"\n\n", 110);
+    ant_sse.feed_at(
+        br#"data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"stu_1","name":"web_search"}}"#,
+        120,
+    );
+    ant_sse.feed_at(b"\n\n", 120);
+    assert_eq!(
+        ant_sse.finish_at(150).tool_calls,
+        vec![tc("read", "function", 1), tc("web_search", "server", 1)]
+    );
+
+    let mut ant_json =
+        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, false, Instant::now());
+    ant_json.feed_at(
+        br#"{"content":[{"type":"tool_use","id":"t1","name":"grep"},{"type":"server_tool_use","id":"t2","name":"web_search"},{"type":"tool_use","id":"t3","name":"grep"}]}"#,
+        100,
+    );
+    assert_eq!(
+        ant_json.finish_at(120).tool_calls,
+        vec![tc("grep", "function", 2), tc("web_search", "server", 1)]
+    );
+
+    // 4) Gemini streaming & non-streaming
+    let mut gem_sse = StreamTelemetryTracker::new(InferenceProtocol::Gemini, true, Instant::now());
+    gem_sse.feed_at(
+        br#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"search","args":{}}}]}}]}"#,
+        100,
+    );
+    gem_sse.feed_at(b"\n\n", 100);
+    gem_sse.feed_at(
+        br#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"search","args":{}}},{"functionCall":{"name":"read","args":{}}}]}}]}"#,
+        120,
+    );
+    gem_sse.feed_at(b"\n\n", 120);
+    assert_eq!(
+        gem_sse.finish_at(140).tool_calls,
+        vec![tc("search", "function", 2), tc("read", "function", 1)]
+    );
+
+    let mut gem_json =
+        StreamTelemetryTracker::new(InferenceProtocol::Gemini, false, Instant::now());
+    gem_json.feed_at(
+        br#"{"candidates":[{"content":{"parts":[{"functionCall":{"id":"g1","name":"ls"}},{"functionCall":{"id":"g1","name":"ls"}}]}}]}"#,
+        100,
+    );
+    assert_eq!(
+        gem_json.finish_at(120).tool_calls,
+        vec![tc("ls", "function", 1)]
+    );
+}
+
+#[test]
+fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normalization() {
+    // 1) OpenAI Chat with protocol-bridge prompt_tokens_details.cache_write_tokens + trailing 0 chunk
+    let mut oai_chat =
+        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+    oai_chat.feed_at(
+        br#"data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":1000,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":250}}}"#,
+        100,
+    );
+    oai_chat.feed_at(b"\n\n", 100);
+    oai_chat.feed_at(
+        br#"data: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":25,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}"#,
+        200,
+    );
+    oai_chat.feed_at(b"\n\n", 200);
+    let t1 = oai_chat.finish_at(220);
+    assert_eq!(t1.input_tokens, Some(1000));
+    assert_eq!(t1.output_tokens, Some(25));
+    assert_eq!(t1.cache_read_tokens, Some(600));
+    assert_eq!(t1.cache_write_tokens, Some(250));
+
+    // 2) OpenAI Responses with input_tokens_details.cache_write_tokens & uncached-only input_tokens normalization
+    let mut oai_resp =
+        StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, false, Instant::now());
+    oai_resp.feed_at(
+        br#"{"object":"response","status":"completed","usage":{"input_tokens":120,"output_tokens":40,"input_tokens_details":{"cached_tokens":800,"cache_write_tokens":300}}}"#,
+        100,
+    );
+    let t2 = oai_resp.finish_at(150);
+    // 120 < (800 + 300), so normalized total input = 120 + 800 + 300 = 1220
+    assert_eq!(t2.input_tokens, Some(1220));
+    assert_eq!(t2.cache_read_tokens, Some(800));
+    assert_eq!(t2.cache_write_tokens, Some(300));
+
+    // 3) Anthropic message_start with ephemeral_5m + ephemeral_1h cache_creation, followed by message_delta with 0s
+    let mut ant = StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+    ant.feed_at(
+        br#"data: {"type":"message_start","message":{"usage":{"input_tokens":150,"output_tokens":1,"cache_read_input_tokens":500,"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":100}}}}"#,
+        100,
+    );
+    ant.feed_at(b"\n\n", 100);
+    ant.feed_at(
+        br#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,"output_tokens":88,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#,
+        300,
+    );
+    ant.feed_at(b"\n\n", 300);
+    let t3 = ant.finish_at(320);
+    assert_eq!(t3.cache_read_tokens, Some(500));
+    assert_eq!(t3.cache_write_tokens, Some(300));
+    assert_eq!(t3.input_tokens, Some(950));
+    assert_eq!(t3.output_tokens, Some(88));
+
+    // 4) JSON null short-circuit and zero-shadowing must NOT hide real non-zero fallback fields
+    let mut oai_null_zero =
+        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, false, Instant::now());
+    oai_null_zero.feed_at(
+        br#"{"usage":{"prompt_tokens":null,"input_tokens":1000,"completion_tokens":null,"output_tokens":50,"prompt_tokens_details":{"cached_tokens":null,"cache_write_tokens":0},"cache_read_input_tokens":600,"cache_creation_input_tokens":200}}"#,
+        100,
+    );
+    let t4 = oai_null_zero.finish_at(120);
+    assert_eq!(t4.input_tokens, Some(1000));
+    assert_eq!(t4.output_tokens, Some(50));
+    assert_eq!(t4.cache_read_tokens, Some(600));
+    assert_eq!(t4.cache_write_tokens, Some(200));
+
+    let mut ant_zero_shadow =
+        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, false, Instant::now());
+    ant_zero_shadow.feed_at(
+        br#"{"usage":{"input_tokens":100,"output_tokens":30,"cache_read_input_tokens":null,"cache_read_tokens":450,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":180,"ephemeral_1h_input_tokens":70}}}"#,
+        100,
+    );
+    let t5 = ant_zero_shadow.finish_at(120);
+    assert_eq!(t5.cache_read_tokens, Some(450));
+    assert_eq!(t5.cache_write_tokens, Some(250));
+    assert_eq!(t5.input_tokens, Some(800));
 }

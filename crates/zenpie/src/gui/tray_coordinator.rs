@@ -623,7 +623,18 @@ impl TrayCoordinator {
         let _ = self.native_tray.borrow_mut().take();
         let sync = self.sync.clone();
         let dirs = self.dirs.clone();
+        let main_handle_slot = self.launcher.main_window_handle.clone();
         cx.spawn(async move |cx| {
+            // Wait briefly for GPUI to finish closing the main window and dropping `ShellView`
+            // (which tears down its SSE stream) before stopping the local daemon.
+            for _ in 0..12 {
+                if main_handle_slot.get().is_none() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+            }
             cx.background_executor()
                 .spawn(async move {
                     let pending_ota = scope != QuitScope::UiOnly
@@ -632,13 +643,18 @@ impl TrayCoordinator {
                             env!("CARGO_PKG_VERSION"),
                         );
                     if pending_ota || scope == QuitScope::All {
+                        // First let the tray sync worker disconnect its SSE stream, preserve any
+                        // armed background OTA replacer (NEVER pass `QuitScope::UiOnly` here),
+                        // and stop the local service.
+                        sync.shutdown_for_quit(QuitScope::All, Duration::from_secs(10));
+                        // Idempotent defense-in-depth recheck ensuring the daemon has fully exited
+                        // and released IPC, ports, and executable image locks.
                         let daemon_bin = zenpie_desktop::daemonctl::DaemonCtl::current_binary();
                         zenpie_desktop::updater::drain_local_daemon_blocking(
                             &dirs.runtime,
                             daemon_bin.as_deref(),
-                            Duration::from_secs(10),
+                            Duration::from_secs(6),
                         );
-                        sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(2));
                     } else {
                         sync.shutdown_for_quit(scope, Duration::from_secs(4));
                     }
@@ -696,9 +712,11 @@ impl TrayCoordinator {
                         cx.background_executor()
                             .spawn(async move {
                                 // `DesktopUpdater::restart_to_apply` already stopped the local
-                                // service and armed a single `--relaunch` replacer; detach the
-                                // tray worker cleanly and exit immediately so the swap runs.
-                                sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(2));
+                                // service and armed a single `--relaunch` replacer; pass
+                                // `QuitScope::All` so the sync worker disconnects SSE without
+                                // canceling any armed replacer and idempotently verifies no local
+                                // daemon lingers before exit.
+                                sync.shutdown_for_quit(QuitScope::All, Duration::from_secs(4));
                             })
                             .await;
                         cx.update(|cx| cx.quit());

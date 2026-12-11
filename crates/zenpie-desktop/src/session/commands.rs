@@ -666,7 +666,11 @@ pub(super) async fn dispatch_command(
                             error,
                         });
                         push_runtime_views(&p_admin, p_host.as_deref(), &p_data, &p_tx).await;
-                        let _ = p_tx.send(Update::Notice(msg));
+                        if res.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                            let _ = p_tx.send(Update::Error(msg));
+                        } else {
+                            let _ = p_tx.send(Update::Notice(msg));
+                        }
                     }
                     Err(e) => {
                         let _ = p_tx.send(Update::Error(format!(

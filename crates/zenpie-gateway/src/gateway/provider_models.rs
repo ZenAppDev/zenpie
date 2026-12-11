@@ -19,6 +19,8 @@ mod store;
 #[cfg(test)]
 mod tests_reasoning;
 #[cfg(test)]
+mod tests_reasoning_systemic;
+#[cfg(test)]
 mod tests_sync;
 
 use std::collections::BTreeSet;

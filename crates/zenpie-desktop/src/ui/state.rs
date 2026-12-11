@@ -35,6 +35,15 @@ use crate::session::{
 };
 use crate::win_install::InstallInfo;
 
+/// 本机全局外部技能扫描缓存（存于 GPUI Global，避免耦合无关测试构造器）。
+#[derive(Debug, Clone, Default)]
+pub(super) struct ExternalSkillsState {
+    pub(super) external_skills: Vec<zenpie_agent::ExternalSkill>,
+    pub(super) external_skills_loading: bool,
+}
+
+impl Global for ExternalSkillsState {}
+
 #[derive(Debug)]
 pub(super) struct LiveMatrix {
     pub(super) tx: UnboundedSender<Command>,
@@ -644,6 +653,19 @@ impl ShellView {
                     }
                 })
                 .detach();
+            }
+            Update::ExternalSkills(skills) => {
+                if cx.try_global::<ExternalSkillsState>().is_none() {
+                    cx.set_global(ExternalSkillsState::default());
+                }
+                cx.global_mut::<ExternalSkillsState>().external_skills = skills;
+            }
+            Update::ExternalSkillsLoading(loading) => {
+                if cx.try_global::<ExternalSkillsState>().is_none() {
+                    cx.set_global(ExternalSkillsState::default());
+                }
+                cx.global_mut::<ExternalSkillsState>()
+                    .external_skills_loading = loading;
             }
             Update::SseConnected(connected) => {
                 live.sse_connected = connected;

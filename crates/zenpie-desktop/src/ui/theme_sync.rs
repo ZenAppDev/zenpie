@@ -62,7 +62,9 @@ pub fn apply_theme_spec(
     };
     let scale = clamp_text_scale(text_scale);
 
-    Theme::change(kit_mode, window.as_deref_mut(), cx);
+    if Theme::global(cx).mode != kit_mode {
+        Theme::change(kit_mode, window.as_deref_mut(), cx);
+    }
 
     if let Some(win) = window {
         win.set_background_appearance(window_background_appearance(p.backdrop));

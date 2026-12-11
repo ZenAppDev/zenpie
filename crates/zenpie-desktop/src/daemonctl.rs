@@ -40,7 +40,10 @@ use self::lifecycle::{
     IpcProbe, StartingWait, collect_loopback_addrs, drain_stale_daemon_for_upgrade,
     extract_status_addrs, extract_status_pid, ipc, is_ipc_endpoint_still_bound, probe_ipc_state,
     wait_for_endpoint_released, wait_for_ports_or_daemon_before_spawn, wait_for_starting_daemon,
+    wait_graceful_or_force_terminate,
 };
+#[cfg(test)]
+use self::lifecycle::{derive_admin_key_paths, force_terminate_daemon_pid};
 pub use self::lifecycle::{
     is_same_exe_as_current, is_windows_image_locked, stop_local_daemon_blocking,
     stop_running_daemon,
@@ -651,36 +654,54 @@ impl DaemonCtl {
             return Ok(());
         }
 
-        if let Err(err) = ipc(&self.endpoint, json!({"cmd": "stop"})).await
-            && (!allow_already_stopped
-                || ipc(&self.endpoint, json!({"cmd": "status"})).await.is_ok())
-        {
-            return Err(err);
+        if let Err(err) = ipc(&self.endpoint, json!({"cmd": "stop"})).await {
+            let http_ok = matches!(
+                tokio::time::timeout(Duration::from_secs(3), self.admin.shutdown()).await,
+                Ok(Ok(_))
+            );
+            if !http_ok
+                && (!allow_already_stopped
+                    || ipc(&self.endpoint, json!({"cmd": "status"})).await.is_ok())
+            {
+                return Err(err);
+            }
         }
 
         let mut waited_for_live_child = false;
         if let Some(mut child) = self.child.take() {
-            let status = match tokio::time::timeout(deadline, child.wait()).await {
-                Ok(Ok(s)) => s,
+            let child_grace = Duration::from_secs(4).min(deadline);
+            let status = match tokio::time::timeout(child_grace, child.wait()).await {
+                Ok(Ok(s)) => Some(s),
                 Ok(Err(e)) => return Err(DaemonError::Io(e.to_string())),
                 Err(_) => {
-                    let _ = child.start_kill();
-                    let _ = child.wait().await;
-                    return Err(DaemonError::NotReady("排空超时，已强制结束".into()));
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), self.admin.shutdown()).await;
+                    if let Ok(Ok(s)) =
+                        tokio::time::timeout(Duration::from_secs(2), child.wait()).await
+                    {
+                        Some(s)
+                    } else {
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        None
+                    }
                 }
             };
             // If another daemon instance (e.g. restarted via system tray) is still serving the IPC
             // endpoint, `self.child` was an already-dead handle; do not exit early or blame its
             // exit status — fall through and wait for the live endpoint to release.
             if !is_ipc_endpoint_still_bound(&self.endpoint).await {
-                if !allow_already_stopped && !status.success() {
-                    return Err(DaemonError::Spawn(format!("zenpie 网关退出码 {status}")));
+                if let Some(s) = status
+                    && !allow_already_stopped
+                    && !s.success()
+                {
+                    return Err(DaemonError::Spawn(format!("zenpie 网关退出码 {s}")));
                 }
                 waited_for_live_child = true;
             }
         }
 
-        wait_for_endpoint_released(
+        wait_graceful_or_force_terminate(
             &self.endpoint,
             &prev_addrs,
             prev_pid,

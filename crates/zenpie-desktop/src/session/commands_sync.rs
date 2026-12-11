@@ -8,7 +8,7 @@ use zenpie_api::{NetworkTestRequest, SyncGatewaySnapshot, WebSearchMode};
 use super::commands::CommandFlow;
 use super::views::{
     live_agent_rows, load_workspace_log_files, open_directory_in_explorer, push_global_rules,
-    push_runtime_views, snapshot,
+    push_runtime_views, snapshot, spawn_external_skills_scan,
 };
 use super::worker::WorkspaceRuntime;
 use super::{Command, Update};
@@ -168,11 +168,101 @@ pub(super) async fn dispatch_sync_and_io_command(
         Command::SaveModelPolicy(policy) => match rt.admin.put_model_policy(&policy).await {
             Ok(saved) => {
                 let _ = tx.send(Update::ModelPolicy(saved));
+                let mut synced_names: Vec<String> = Vec::new();
+                let mut failed_count = 0usize;
+                if rt.active_workspace.is_local() {
+                    let states = rt.host.agent_sync_states();
+                    let detections = rt.host.detect_agents();
+                    let policies = crate::agent_sync::load_agent_sync_policies(&rt.config_dir);
+                    let candidates: Vec<(String, String, crate::agent_sync::AgentSyncPolicy)> = rt
+                        .host
+                        .plugins()
+                        .into_iter()
+                        .filter(|p| {
+                            p.state == zenpie_agent::LocalState::Active
+                                && p.slots.iter().any(|s| s == "agent")
+                        })
+                        .filter(|p| detections.get(&p.id).is_some_and(|(det, _)| *det))
+                        .filter(|p| states.contains_key(&p.id))
+                        .filter_map(|p| {
+                            let agent_policy = policies.get(&p.id).cloned().unwrap_or_default();
+                            if agent_policy.mode == crate::agent_sync::AgentOwnershipMode::Private
+                                || !agent_policy.sync_models
+                            {
+                                return None;
+                            }
+                            Some((p.id, p.name, agent_policy))
+                        })
+                        .collect();
+                    for (plugin_id, plugin_name, agent_policy) in candidates {
+                        match crate::agent_sync::plan_agent_sync_with_policy(
+                            &rt.local_admin,
+                            &rt.host,
+                            &rt.config_dir,
+                            &rt.data_dir,
+                            &rt.local_inference_url,
+                            &plugin_id,
+                            &agent_policy,
+                        )
+                        .await
+                        {
+                            Ok(preview) => match rt.host.apply(&preview, &preview.digest) {
+                                Ok(_) => synced_names.push(plugin_name),
+                                Err(e) => {
+                                    failed_count += 1;
+                                    tracing::warn!(
+                                        plugin_id = %plugin_id,
+                                        error = %e,
+                                        "auto-sync agent after saving model policy failed on apply"
+                                    );
+                                }
+                            },
+                            Err(e) => {
+                                failed_count += 1;
+                                tracing::warn!(
+                                    plugin_id = %plugin_id,
+                                    error = %e,
+                                    "auto-sync agent after saving model policy failed on plan"
+                                );
+                            }
+                        }
+                    }
+                    if !synced_names.is_empty() {
+                        let _ = tx.send(Update::Agents(live_agent_rows(
+                            &rt.host,
+                            &rt.config_dir,
+                            &rt.data_dir,
+                        )));
+                    }
+                }
                 if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
                     let _ = tx.send(s);
                 }
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                let _ = tx.send(Update::Notice("已保存模型与上下文策略".into()));
+                let notice = if !synced_names.is_empty() {
+                    let first = &synced_names[0];
+                    let target_desc = if synced_names.len() == 1 {
+                        format!("{first} 配置")
+                    } else {
+                        format!("{first} 等 {} 个工具配置", synced_names.len())
+                    };
+                    let fail_suffix = if failed_count > 0 {
+                        format!("，另有 {failed_count} 个工具同步失败")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "已保存模型与上下文策略，并自动同步 {target_desc}{fail_suffix}（已打开的会话请执行 /reload、重选 /model 或重启生效）"
+                    )
+                } else if failed_count > 0 {
+                    format!(
+                        "已保存模型与上下文策略，但自动同步 {failed_count} 个工具配置失败，请到「AI 工具」页手动同步"
+                    )
+                } else {
+                    "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）"
+                        .to_string()
+                };
+                let _ = tx.send(Update::Notice(notice));
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(format!("保存模型与上下文策略失败：{e}")));
@@ -293,6 +383,159 @@ pub(super) async fn dispatch_sync_and_io_command(
                 }
                 let _ = l_tx.send(Update::LogTailLoading(false));
             });
+        }
+        Command::ScanExternalSkills => {
+            if !rt.active_workspace.is_local() {
+                let _ = tx.send(Update::ExternalSkills(Vec::new()));
+                let _ = tx.send(Update::ExternalSkillsLoading(false));
+            } else {
+                spawn_external_skills_scan(&rt.host, tx);
+            }
+        }
+        Command::AdoptExternalSkill(req) => {
+            if !rt.active_workspace.is_local() {
+                let _ = tx.send(Update::Error(
+                    "外部全局技能属于本机电脑配置，请先切回「本机」工作区".into(),
+                ));
+            } else {
+                let targets_for_sync = req.targets.clone();
+                let mode = req.mode;
+                let host = std::sync::Arc::clone(&rt.host);
+                let adopt_res = tokio::task::spawn_blocking(move || host.adopt_external_skill(req))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                match adopt_res {
+                    Ok(res) => {
+                        let mut synced_agents = 0usize;
+                        let states = rt.host.agent_sync_states();
+                        let detections = rt.host.detect_agents();
+                        let policies = crate::agent_sync::load_agent_sync_policies(&rt.config_dir);
+                        let candidates: Vec<(String, crate::agent_sync::AgentSyncPolicy)> = rt
+                            .host
+                            .plugins()
+                            .into_iter()
+                            .filter(|p| {
+                                p.state == zenpie_agent::LocalState::Active
+                                    && p.slots.iter().any(|s| s == "agent")
+                            })
+                            .filter(|p| detections.get(&p.id).is_some_and(|(det, _)| *det))
+                            .filter(|p| states.contains_key(&p.id))
+                            .filter_map(|p| {
+                                let agent_policy = policies.get(&p.id).cloned().unwrap_or_default();
+                                if agent_policy.mode
+                                    == crate::agent_sync::AgentOwnershipMode::Private
+                                    || !agent_policy.sync_skills
+                                {
+                                    return None;
+                                }
+                                let norm = crate::matrix::canonical_agent_id(&p.id);
+                                let matches_target = match &targets_for_sync {
+                                    zenpie_decl::Targets::Specific { agents } => agents
+                                        .iter()
+                                        .any(|a| crate::matrix::canonical_agent_id(a) == norm),
+                                    zenpie_decl::Targets::Global | _ => true,
+                                };
+                                if !matches_target {
+                                    return None;
+                                }
+                                Some((p.id, agent_policy))
+                            })
+                            .collect();
+                        for (plugin_id, agent_policy) in candidates {
+                            match crate::agent_sync::plan_agent_sync_with_policy(
+                                &rt.local_admin,
+                                &rt.host,
+                                &rt.config_dir,
+                                &rt.data_dir,
+                                &rt.local_inference_url,
+                                &plugin_id,
+                                &agent_policy,
+                            )
+                            .await
+                            {
+                                Ok(preview) => {
+                                    if let Err(e) = rt.host.apply(&preview, &preview.digest) {
+                                        tracing::warn!(
+                                            plugin_id = %plugin_id,
+                                            error = %e,
+                                            "auto-resync agent skills after adopt failed on apply"
+                                        );
+                                    } else {
+                                        synced_agents += 1;
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        plugin_id = %plugin_id,
+                                        error = %e,
+                                        "auto-resync agent skills after adopt failed on plan"
+                                    );
+                                }
+                            }
+                        }
+                        if synced_agents > 0 {
+                            let _ = tx.send(Update::Agents(live_agent_rows(
+                                &rt.host,
+                                &rt.config_dir,
+                                &rt.data_dir,
+                            )));
+                        }
+                        if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
+                        {
+                            let _ = tx.send(s);
+                        }
+                        spawn_external_skills_scan(&rt.host, tx);
+
+                        let action_label = match mode {
+                            zenpie_agent::AdoptMode::MoveIntoManaged => "已挪入 ZenPie 共管",
+                            zenpie_agent::AdoptMode::CopyOnly => "已复制到 ZenPie 技能库",
+                        };
+                        let mut parts = vec![format!(
+                            "技能「{}」{action_label}（{} 个文件）",
+                            res.id, res.files_copied
+                        )];
+                        if synced_agents > 0 {
+                            parts.push(format!("已自动同步 {synced_agents} 个 AI 工具"));
+                        }
+                        if let Some(snap) = &res.snapshot_id {
+                            parts.push(format!("原目录已备份快照 {snap}"));
+                        }
+                        if !res.warnings.is_empty() {
+                            parts.push(format!("含 {} 条安全扫描提示", res.warnings.len()));
+                        }
+                        let _ = tx.send(Update::Notice(parts.join(" · ")));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("纳管外部技能失败：{e}")));
+                    }
+                }
+            }
+        }
+        Command::RemoveBrokenExternalLink(path) => {
+            if !rt.active_workspace.is_local() {
+                let _ = tx.send(Update::Error("清理失效链接仅适用于本机工作区".into()));
+            } else {
+                let host = std::sync::Arc::clone(&rt.host);
+                let target = path.clone();
+                let res =
+                    tokio::task::spawn_blocking(move || host.remove_broken_external_link(&target))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()));
+                match res {
+                    Ok(()) => {
+                        spawn_external_skills_scan(&rt.host, tx);
+                        let _ = tx.send(Update::Notice(format!(
+                            "已清理失效技能链接：{}",
+                            path.display()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("清理失效链接失败：{e}")));
+                    }
+                }
+            }
         }
         Command::OpenLogsDir => match open_directory_in_explorer(&rt.dirs.logs) {
             Ok(()) => {

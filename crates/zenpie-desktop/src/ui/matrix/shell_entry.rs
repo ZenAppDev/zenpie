@@ -17,7 +17,7 @@ use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{c, empty_state_card, text};
-use crate::ui::state::{LiveMatrix, row_key};
+use crate::ui::state::{ExternalSkillsState, LiveMatrix, row_key};
 
 fn slot_for_plugin_in_live(
     capabilities: &[CapabilityPlugin],
@@ -250,6 +250,11 @@ impl ShellView {
         let agent_columns =
             build_agent_columns(cap, &live.agents, &live.agent_rows, &effective_rows);
 
+        let (external_skills, external_skills_loading) = cx
+            .try_global::<ExternalSkillsState>()
+            .map(|s| (s.external_skills.clone(), s.external_skills_loading))
+            .unwrap_or_default();
+
         let props = WorkbenchProps {
             palette: *p,
             reduce_motion: self.reduce_motion(),
@@ -267,6 +272,8 @@ impl ShellView {
             keypools: live.keypools.clone(),
             peers: live.peers.clone(),
             skills_checked: live.skills_checked.clone(),
+            external_skills,
+            external_skills_loading,
             current_entry_id: live.current(plugin_id).map(|r| r.assignment.id.clone()),
             live_status: live.status,
             live_message: live.message.clone(),

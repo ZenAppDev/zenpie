@@ -405,6 +405,11 @@ mod tests {
         assert!(is_hard_excluded("../escape.json"));
         assert!(!is_hard_excluded("gateway/router.json"));
         assert!(!is_hard_excluded("local/profiles/global.json"));
+        assert!(!is_hard_excluded("local/skills-manifest.json"));
+        assert!(!is_hard_excluded("local/skills/my-skill/SKILL.md"));
+        assert!(!is_hard_excluded("local/skills/my-skill/assets/icon.png"));
+        assert!(is_hard_excluded("local/skills/../escape.md"));
+        assert!(is_hard_excluded("local/skills/my-skill/evil.wasm"));
         assert!(!is_hard_excluded("secrets/secrets.enc.json"));
 
         let a = canonical_json_bytes(&json!({"b": 1, "a": {"d": 2, "c": 3}}));

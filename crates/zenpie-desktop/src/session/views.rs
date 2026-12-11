@@ -690,3 +690,27 @@ pub(super) async fn push_monitor_views(
         let _ = tx.send(Update::Pipeline(pipeline));
     }
 }
+
+pub(super) fn spawn_external_skills_scan(
+    host: &std::sync::Arc<LocalHost>,
+    tx: &UnboundedSender<Update>,
+) {
+    let host = std::sync::Arc::clone(host);
+    let tx = tx.clone();
+    let _ = tx.send(Update::ExternalSkillsLoading(true));
+    tokio::spawn(async move {
+        let res = tokio::task::spawn_blocking(move || host.scan_external_skills())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+        match res {
+            Ok(skills) => {
+                let _ = tx.send(Update::ExternalSkills(skills));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "scan external global skills failed");
+            }
+        }
+        let _ = tx.send(Update::ExternalSkillsLoading(false));
+    });
+}

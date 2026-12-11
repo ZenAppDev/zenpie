@@ -95,7 +95,7 @@ pub fn normalize_skill_rel_path(raw: &str) -> Result<String, HostError> {
 
 /// Normalize and strictly validate a POSIX relative file path inside a skill directory
 /// (e.g. `"SKILL.md"` or `"scripts/run.sh"`).
-fn normalize_inner_rel_path(raw: &str) -> Result<String, HostError> {
+pub(crate) fn normalize_inner_rel_path(raw: &str) -> Result<String, HostError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('/')
@@ -386,13 +386,23 @@ impl LocalSettings {
             if let Some(map) = skill.as_object_mut() {
                 map.remove("files");
             }
+            let source = match skill
+                .get("source")
+                .and_then(|s| s.get("adopted_from"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(adopted_from) => json!({"kind": "local", "adopted_from": adopted_from}),
+                None => json!({"kind": "local"}),
+            };
             kept.push(json!({
                 "id": id,
                 "name": name,
                 "summary": summary,
                 "origin": "local",
                 "path": rel_path,
-                "source": {"kind": "local"},
+                "source": source,
             }));
         }
 
@@ -503,9 +513,41 @@ impl LocalSettings {
         zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
         Ok(id.clone())
     }
+
+    pub(crate) fn is_remote_locked(&self, id: &str) -> Result<bool, HostError> {
+        let library = self.library()?;
+        Ok(library
+            .skills
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(id)))
+    }
+
+    pub(crate) fn registered_ids(
+        &self,
+        plugin: &str,
+    ) -> Result<std::collections::BTreeSet<String>, HostError> {
+        let mut ids = std::collections::BTreeSet::new();
+        let library = self.library()?;
+        for key in library.skills.keys() {
+            ids.insert(key.to_ascii_lowercase());
+        }
+        let current = self.view(plugin, MODULE)?;
+        for section in ["skills", "assignments"] {
+            if let Some(items) = current.get(section).and_then(Value::as_array) {
+                for item in items {
+                    if let Some(id) = item.get("id").and_then(Value::as_str)
+                        && !id.is_empty()
+                    {
+                        ids.insert(id.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        Ok(ids)
+    }
 }
 
-fn valid_skill_id(id: &str) -> bool {
+pub(crate) fn valid_skill_id(id: &str) -> bool {
     !id.is_empty()
         && !id.starts_with('.')
         && id

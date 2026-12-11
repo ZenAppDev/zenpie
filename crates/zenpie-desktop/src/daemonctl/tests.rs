@@ -650,3 +650,105 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
     let _ = bg_task.await;
     http_task.abort();
 }
+
+#[test]
+fn derive_admin_key_paths_and_force_terminate_self_guard() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(tmp.path());
+    let paths = super::derive_admin_key_paths(&dirs.runtime);
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0], dirs.data.join(ADMIN_KEY_FILE));
+    assert_eq!(paths[1], dirs.data.join("admin-key.json"));
+
+    // Must never attempt to kill PID 0 or our own process ID.
+    assert!(!super::force_terminate_daemon_pid(0));
+    assert!(!super::force_terminate_daemon_pid(std::process::id()));
+}
+
+#[tokio::test]
+async fn stop_running_daemon_falls_back_to_http_admin_shutdown_when_ipc_stop_fails() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(tmp.path());
+    dirs.ensure().expect("ensure dirs");
+
+    let secret = "zpa_http_fallback_secret";
+    std::fs::write(
+        dirs.data.join(ADMIN_KEY_FILE),
+        serde_json::json!({ "id": "desktop-1", "secret": secret }).to_string(),
+    )
+    .expect("write admin key");
+
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let stop_tx = Arc::new(std::sync::Mutex::new(Some(stop_tx)));
+
+    let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock admin http");
+    let http_addr = http_listener.local_addr().expect("http addr");
+    let stop_tx_http = Arc::clone(&stop_tx);
+    let http_task = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = http_listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.contains(zenpie_api::paths::SHUTDOWN) && req.contains(secret) {
+                if let Some(tx) = stop_tx_http
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    let _ = tx.send(());
+                }
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let ep = Endpoint::for_runtime(&dirs.runtime);
+    let ipc_server = IpcServer::bind(&ep).await.expect("bind mock ipc");
+    let addr_str = http_addr.to_string();
+    let ipc_task = tokio::spawn(async move {
+        let _ = ipc_server
+            .serve(
+                move |req| {
+                    let addr_str = addr_str.clone();
+                    async move {
+                        let v: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
+                        match v.get("cmd").and_then(serde_json::Value::as_str) {
+                            Some("status") => serde_json::to_vec(&json!({
+                                "ok": {
+                                    "version": env!("CARGO_PKG_VERSION"),
+                                    "inference_addr": addr_str,
+                                    "admin_addr": addr_str,
+                                }
+                            }))
+                            .unwrap_or_default(),
+                            // Simulate broken/rejected IPC stop so HTTP fallback must take over.
+                            Some("stop") => br#"{"err":"ipc stop rejected"}"#.to_vec(),
+                            _ => br#"{"err":"unknown"}"#.to_vec(),
+                        }
+                    }
+                },
+                async {
+                    let _ = stop_rx.await;
+                },
+            )
+            .await;
+    });
+
+    let stopped = stop_running_daemon(&dirs.runtime, None, Duration::from_secs(6))
+        .await
+        .expect("HTTP fallback must cleanly stop mock daemon");
+    assert!(stopped);
+
+    let _ = ipc_task.await;
+    let _ = http_task.await;
+}

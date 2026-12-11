@@ -322,25 +322,29 @@ impl ShellView {
                 )
         };
 
-        let mut perf_parts = vec![
-            format!(
+        let has_trace_cache = t.cache_read_tokens.is_some() || t.cache_write_tokens.is_some();
+        let mut perf_parts = Vec::new();
+        if has_trace_cache {
+            perf_parts.push(format!(
                 "缓存读取 {}",
                 t.cache_read_tokens
                     .map_or_else(|| "0".into(), format_token_count)
-            ),
-            format!(
+            ));
+            perf_parts.push(format!(
                 "缓存写入 {}",
                 t.cache_write_tokens
                     .map_or_else(|| "0".into(), format_token_count)
-            ),
-            format!(
-                "首字延迟 {}",
-                t.ttft_ms
-                    .map(format_duration_ms)
-                    .unwrap_or_else(|| "—".into())
-            ),
-            format!("总耗时 {}", format_duration_ms(t.total_ms)),
-        ];
+            ));
+        } else {
+            perf_parts.push("缓存统计 —".into());
+        }
+        perf_parts.push(format!(
+            "首字延迟 {}",
+            t.ttft_ms
+                .map(format_duration_ms)
+                .unwrap_or_else(|| "—".into())
+        ));
+        perf_parts.push(format!("总耗时 {}", format_duration_ms(t.total_ms)));
         if let Some(tps) = trace_output_tps(t) {
             perf_parts.push(format!("生成速度 {tps:.1} tok/s"));
         }
@@ -372,6 +376,133 @@ impl ShellView {
                 p.text_secondary,
                 perf_parts.join(" · "),
             ));
+
+        let has_tool_section = t.tools_offered.is_some()
+            || !t.tool_calls.is_empty()
+            || t.web_search_requests.is_some()
+            || t.web_search_mode
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty())
+            || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"));
+        let tool_section = has_tool_section.then(|| {
+            let mut sec = tonal_section(p)
+                .flex_shrink_0()
+                .p(px(16.))
+                .gap(px(10.))
+                .child(text(type_scale::GROUP, p.text_primary, "工具调用"));
+
+            let mut summary_row = div().flex().flex_wrap().gap(px(12.));
+            if let Some(offered) = t.tools_offered {
+                summary_row = summary_row.child(kv_cell(
+                    "声明可用工具数",
+                    format!("{offered} 个"),
+                    p.text_primary,
+                    false,
+                ));
+            }
+            if let Some(ws_count) = t.web_search_requests {
+                let ws_text = match t
+                    .web_search_mode
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(mode) => format!("{ws_count} 次（{mode}）"),
+                    None => format!("{ws_count} 次"),
+                };
+                summary_row =
+                    summary_row.child(kv_cell("联网搜索", ws_text, p.text_primary, false));
+            } else if let Some(mode) = t
+                .web_search_mode
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                summary_row = summary_row.child(kv_cell(
+                    "联网搜索模式",
+                    mode.to_string(),
+                    p.text_primary,
+                    false,
+                ));
+            }
+            if t.tools_offered.is_some()
+                || t.web_search_requests.is_some()
+                || t.web_search_mode
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+            {
+                sec = sec.child(summary_row);
+            }
+
+            if t.tool_calls.is_empty() {
+                let note = if matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls")) {
+                    "本次已触发工具调用（上游未返回具体工具名明细）。"
+                } else {
+                    "本次请求声明了可用工具，但模型未触发工具调用。"
+                };
+                sec = sec.child(text(type_scale::SUB, p.text_secondary, note));
+            } else {
+                let mut calls_col = div().flex().flex_col().gap(px(6.));
+                calls_col =
+                    calls_col.child(text(type_scale::SUB, p.text_secondary, "实际触发工具"));
+                for tc in &t.tool_calls {
+                    let kind_label = match tc.kind.as_str() {
+                        "function" | "" => "函数",
+                        "custom" => "自定义",
+                        "server" => "服务端",
+                        other => other,
+                    };
+                    let count = tc.count.max(1);
+                    calls_col = calls_col.child(
+                        div()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(c(p.surface_container_high()))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        mono(p.text_primary, tc.name.clone(), cx)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis(),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(c(p.accent).opacity(if p.is_dark() {
+                                                0.16
+                                            } else {
+                                                0.10
+                                            }))
+                                            .child(text(
+                                                type_scale::SUB,
+                                                p.accent_text(),
+                                                kind_label,
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                text(type_scale::SUB, p.text_secondary, format!("×{count}"))
+                                    .font_weight(weight(600))
+                                    .flex_none(),
+                            ),
+                    );
+                }
+                sec = sec.child(calls_col);
+            }
+            sec
+        });
 
         let mut hops_section = tonal_section(p)
             .flex_shrink_0()
@@ -448,6 +579,7 @@ impl ShellView {
             .gap(px(14.))
             .child(routing_section)
             .child(perf_section)
+            .when_some(tool_section, |d, tools| d.child(tools))
             .child(hops_section)
             .when_some(error_section, |d, err| d.child(err));
 

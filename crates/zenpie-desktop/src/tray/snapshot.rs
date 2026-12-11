@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    McpServerInfo, ModelPolicyDto, ProviderQuotaResponse, ProviderQuotaStatus, RouterConfigDto,
-    Status as GatewayStatus,
+    McpServerInfo, ModelPolicyDto, ProviderQuotaResponse, ProviderQuotaStatus, RequestTrace,
+    RouterConfigDto, Status as GatewayStatus,
 };
 use zenpie_client::AdminClient;
 use zenpie_x::dirs::Dirs;
@@ -17,7 +17,10 @@ use zenpie_x::ipc::Endpoint;
 use crate::agent_sync::load_agent_sync_policies;
 use crate::daemonctl::{ADMIN_KEY_FILE, DaemonCtl};
 
-use super::{TrayAgentItem, TrayMcpItem, TrayQuotaItem, TrayStore, aggregate_today_usage};
+use super::{
+    TrayAgentItem, TrayMcpItem, TrayQuotaItem, TrayRequestItem, TrayStore, aggregate_today_usage,
+    format_compact_tokens,
+};
 
 #[derive(Debug, Deserialize)]
 struct StoredAdminKey {
@@ -229,18 +232,168 @@ fn build_mcp_items(servers: Vec<McpServerInfo>) -> Vec<TrayMcpItem> {
         .collect()
 }
 
-fn count_local_skills(dirs: &Dirs) -> usize {
-    let skills_dir = dirs.data.join("skills");
-    let Ok(entries) = std::fs::read_dir(&skills_dir) else {
+fn count_skills_in_settings_value(val: &serde_json::Value) -> Option<usize> {
+    let skills = val.get("skills")?;
+    if let Some(arr) = skills.as_array() {
+        Some(
+            arr.iter()
+                .filter(|item| item.get("id").and_then(serde_json::Value::as_str).is_some())
+                .count(),
+        )
+    } else {
+        skills.as_object().map(serde_json::Map::len)
+    }
+}
+
+fn count_skills_from_agent_settings_file(data_dir: &Path) -> Option<usize> {
+    let raw = std::fs::read(data_dir.join("agent-settings.json")).ok()?;
+    let saved: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, serde_json::Value>,
+    > = serde_json::from_slice(&raw).ok()?;
+    if let Some(count) = saved
+        .get("skills-hub")
+        .and_then(|mods| mods.get("default"))
+        .and_then(count_skills_in_settings_value)
+    {
+        return Some(count);
+    }
+    for mods in saved.values() {
+        if let Some(count) = mods.get("default").and_then(count_skills_in_settings_value) {
+            return Some(count);
+        }
+    }
+    None
+}
+
+fn count_skill_dirs_with_manifest(root: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
     };
-    entries
-        .flatten()
-        .filter(|e| {
-            e.file_type().is_ok_and(|ft| ft.is_dir() || ft.is_file())
-                && !e.file_name().to_string_lossy().starts_with('.')
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if path.join("SKILL.md").is_file() {
+            count += 1;
+        } else if name_str == "local" {
+            // `data/skills/local/` is a container directory; only count actual skill subdirectories
+            // that contain a `SKILL.md` file inside it.
+            count += count_skill_dirs_with_manifest(&path);
+        }
+    }
+    count
+}
+
+pub(super) fn count_local_skills(dirs: &Dirs, host: Option<&LocalHost>) -> usize {
+    if let Some(h) = host
+        && let Some(plugin_id) = h.active_skills_plugin()
+    {
+        let settings = h.settings(&plugin_id, "default");
+        if let Some(count) = count_skills_in_settings_value(&settings) {
+            return count;
+        }
+        return 0;
+    }
+    if let Some(count) = count_skills_from_agent_settings_file(&dirs.data) {
+        return count;
+    }
+    count_skill_dirs_with_manifest(&dirs.data.join("skills"))
+}
+
+fn format_request_time_hms(started_at_ms: u64) -> String {
+    if started_at_ms == 0 {
+        return "--:--:--".into();
+    }
+    let sod = (started_at_ms / 1_000) % 86_400;
+    let h = sod / 3_600;
+    let m = (sod % 3_600) / 60;
+    let s = sod % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+fn format_latency_compact(total_ms: u64) -> String {
+    if total_ms >= 10_000 {
+        format!("{:.0} s", total_ms as f64 / 1_000.0)
+    } else if total_ms >= 1_000 {
+        format!("{:.1} s", total_ms as f64 / 1_000.0)
+    } else {
+        format!("{total_ms} ms")
+    }
+}
+
+fn pretty_agent_label(raw: Option<&str>) -> String {
+    let Some(agent) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "本地客户端".into();
+    };
+    let key = agent.strip_prefix("agent-").unwrap_or(agent);
+    match key.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => "Claude Code".into(),
+        "codex" => "Codex".into(),
+        "opencode" => "OpenCode".into(),
+        "pi" => "Pi".into(),
+        "zed" => "Zed".into(),
+        "cursor" => "Cursor".into(),
+        "windsurf" => "Windsurf".into(),
+        "cline" => "Cline".into(),
+        _ => key.to_string(),
+    }
+}
+
+pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayRequestItem> {
+    traces
+        .iter()
+        .filter(|t| t.via.is_empty())
+        .take(limit)
+        .map(|t| {
+            let target = t
+                .model
+                .as_deref()
+                .or(t.actual_model.as_deref())
+                .or(t.served_model.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if t.kind == "mcp" {
+                    "MCP 工具"
+                } else {
+                    "未命名模型"
+                })
+                .to_string();
+            let total_tokens = t
+                .input_tokens
+                .unwrap_or(0)
+                .saturating_add(t.output_tokens.unwrap_or(0));
+            let tokens_label = if total_tokens > 0 {
+                Some(format!("{} Token", format_compact_tokens(total_tokens)))
+            } else {
+                None
+            };
+            let tool_call_count: u32 = t
+                .tool_calls
+                .iter()
+                .map(|tc| tc.count)
+                .fold(0u32, u32::saturating_add);
+            let is_error = t.status == 0 || t.status >= 400 || t.error_summary.is_some();
+            TrayRequestItem {
+                request_id: t.request_id.clone(),
+                time_label: format_request_time_hms(t.started_at_ms),
+                target,
+                agent_label: pretty_agent_label(t.agent.as_deref()),
+                latency_label: format_latency_compact(t.total_ms),
+                status: t.status,
+                is_error,
+                tokens_label,
+                tool_call_count,
+            }
         })
-        .count()
+        .collect()
 }
 
 pub(super) async fn pull_live_snapshot(
@@ -270,6 +423,11 @@ pub(super) async fn pull_live_snapshot(
     let traces = admin.requests(None, 400).await.unwrap_or_default();
     let (today_requests, today_tokens, avg_latency_ms) =
         aggregate_today_usage(&traces, zenpie_x::now_unix_ms());
+    let recent_requests = if lightweight_idle {
+        None
+    } else {
+        Some(build_recent_requests(&traces, 20))
+    };
     drop(traces);
 
     let gateway_addr = if status.inference_addr.trim().is_empty() {
@@ -319,7 +477,7 @@ pub(super) async fn pull_live_snapshot(
         None => status.skills_enabled,
     };
     let skills_count = if skills_enabled {
-        count_local_skills(dirs)
+        count_local_skills(dirs, host)
     } else {
         0
     };
@@ -341,6 +499,9 @@ pub(super) async fn pull_live_snapshot(
         }
         snap.agents = agents;
         snap.mcp_servers = mcp_servers;
+        if let Some(reqs) = recent_requests {
+            snap.recent_requests = reqs;
+        }
         snap.skills_count = skills_count;
         snap.last_synced_secs = Some(zenpie_x::now_unix_secs());
     });

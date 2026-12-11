@@ -35,6 +35,10 @@ use zenpie_host::{Candidate, HostPolicy, Manifest, Slot, TrustLedger, Version};
 use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
+use crate::skills_external::{
+    self, AdoptExternalSkillRequest, AdoptExternalSkillResult, DEFAULT_SKILLS_PLUGIN_ID,
+    ExternalSkill, ExternalSkillDirs,
+};
 use crate::skills_library::LocalSettings;
 use crate::sync::{SyncError, SyncExecutor};
 
@@ -522,6 +526,90 @@ impl LocalHost {
             return Err(HostError::Skill("Skills 总控插件已切换，请重新审阅".into()));
         }
         self.settings.install(plugin, review, agents)
+    }
+
+    fn resolve_external_skill_dirs(&self) -> Result<(PathBuf, Option<PathBuf>), HostError> {
+        let caps = zenpie_host::Capabilities {
+            agent_paths: vec!["$HOME/**".into(), "$CONFIG_DIR/**".into()],
+            ..zenpie_host::Capabilities::default()
+        };
+        let home = self
+            .probe
+            .resolve_for_write(&caps, "$HOME/.zenpie-home-probe")
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(zenpie_x::dirs::home_dir)
+            .ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
+        let config_dir = self
+            .probe
+            .resolve_for_write(&caps, "$CONFIG_DIR/.zenpie-config-probe")
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        Ok((home, config_dir))
+    }
+
+    fn effective_skills_plugin_id(&self) -> String {
+        self.skills_hub()
+            .unwrap_or_else(|| DEFAULT_SKILLS_PLUGIN_ID.to_string())
+    }
+
+    /// 扫描本机各 Agent 全局技能目录与未登记的本地技能目录。
+    pub fn scan_external_skills(&self) -> Result<Vec<ExternalSkill>, HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let plugin_id = self.effective_skills_plugin_id();
+        let registered = self.settings.registered_ids(&plugin_id)?;
+        skills_external::scan_external_skills(
+            &home_dir,
+            config_dir.as_deref(),
+            &self.data_dir,
+            &registered,
+        )
+    }
+
+    /// 将外部全局技能纳管进 ZenPie 受管技能库（支持移动共管与仅复制两种模式）。
+    pub fn adopt_external_skill(
+        &self,
+        req: AdoptExternalSkillRequest,
+    ) -> Result<AdoptExternalSkillResult, HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let plugin_id = self.effective_skills_plugin_id();
+        let registered = self.settings.registered_ids(&plugin_id)?;
+        let dirs = ExternalSkillDirs {
+            home_dir: &home_dir,
+            config_dir: config_dir.as_deref(),
+            data_dir: &self.data_dir,
+        };
+        let adopted_from_logical = skills_external::sanitize_adopted_from(&req.source_path, &dirs);
+        skills_external::adopt_external_skill_with(
+            &dirs,
+            &req,
+            &registered,
+            |id| self.settings.is_remote_locked(id),
+            |id, name, description, managed_rel_path, assignment| {
+                let current = self.settings(&plugin_id, "default");
+                let updated = skills_external::upsert_adopted_skill_settings(
+                    current,
+                    id,
+                    name,
+                    description,
+                    managed_rel_path,
+                    &adopted_from_logical,
+                    assignment,
+                )?;
+                self.set_settings(&plugin_id, "default", updated)
+            },
+        )
+    }
+
+    /// 安全清理已知外部技能根目录下的悬空符号链接或失效目录联接点。
+    pub fn remove_broken_external_link(&self, path: &Path) -> Result<(), HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        skills_external::remove_broken_external_link_under(
+            &home_dir,
+            config_dir.as_deref(),
+            &self.data_dir,
+            path,
+        )
     }
 
     /// Whether any external `skills` slot plugin is installed on disk.

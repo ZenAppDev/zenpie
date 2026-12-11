@@ -151,10 +151,18 @@ impl PasteImportView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let paste_placeholder = match config.capability {
+            Capability::Skills => {
+                "粘贴 GitHub 技能仓库地址：\n• owner/repo（如 anthropics/skills）\n• https://github.com/owner/repo/tree/main/skills/...\n• npx skills add owner/repo --skill <技能名>"
+            }
+            Capability::Mcp => {
+                "直接粘贴任意一种 MCP 配置：\n• mcpServers JSON 配置片段\n• https://mcp.context7.com/mcp 远程地址（或 curl 命令）"
+            }
+        };
         let paste_area = cx.new(|cx| {
-            TextareaState::new(window, cx).rows(6).placeholder(
-                "直接粘贴任意一种内容：\n• mcpServers JSON 配置片段\n• https://mcp.context7.com/mcp 远程地址（或 curl 命令）\n• owner/repo GitHub 技能仓库（如 anthropics/skills）",
-            )
+            TextareaState::new(window, cx)
+                .rows(6)
+                .placeholder(paste_placeholder)
         });
         let manual_label =
             cx.new(|cx| InputState::new(window, cx).placeholder("例如：Context7 / 自建团队服务"));
@@ -278,10 +286,13 @@ impl PasteImportView {
                 self.scrubbed_notice = false;
                 self.parsed_skill_repo = Some((repository, skill));
             }
-            Err(_) => {
+            Err(err) => {
                 if !raw.contains("<已移入下方加密密钥栏>") {
                     self.parsed_mcp_items.clear();
                     self.parsed_skill_repo = None;
+                }
+                if err.contains("请切换到") {
+                    self.error = Some(err);
                 }
             }
         }
@@ -559,63 +570,60 @@ impl PasteImportView {
 
     fn render_compose(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.palette;
-        let thumb = shadow_thumb(p);
-        let mode_bar = div()
-            .flex()
-            .p(px(size::TRACK_PADDING))
-            .gap(px(2.))
-            .rounded(px(size::COMPACT_TRACK_RADIUS))
-            .bg(c(p.segment_track))
-            .children(
-                [
-                    ("智能粘贴识别", ImportMode::SmartPaste),
-                    ("手动填写 MCP", ImportMode::ManualMcp),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (lbl, m))| {
-                    let active = self.mode == m;
-                    let shadows = thumb.clone();
-                    div()
-                        .id(SharedString::from(format!("paste-mode-tab-{idx}")))
-                        .h(px(26.))
-                        .px(px(12.))
-                        .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                        .cursor_pointer()
-                        .when(active, move |d| d.bg(c(p.segment_thumb)).shadow(shadows))
-                        .flex()
-                        .items_center()
-                        .child(
-                            text(
-                                type_scale::SUB,
-                                if active {
-                                    p.text_primary
-                                } else {
-                                    p.text_secondary
-                                },
-                                lbl,
-                            )
-                            .font_weight(weight(if active {
-                                600
-                            } else {
-                                500
-                            })),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.mode = m;
-                            this.error = None;
-                            cx.notify();
-                        }))
-                }),
-            );
+        let is_mcp = self.capability == Capability::Mcp;
+        let mut col = div().flex().flex_col().gap(px(12.));
 
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(div().flex().child(mode_bar));
+        if is_mcp {
+            let thumb = shadow_thumb(p);
+            let mode_bar =
+                div()
+                    .flex()
+                    .p(px(size::TRACK_PADDING))
+                    .gap(px(2.))
+                    .rounded(px(size::COMPACT_TRACK_RADIUS))
+                    .bg(c(p.segment_track))
+                    .children(
+                        [
+                            ("智能粘贴识别", ImportMode::SmartPaste),
+                            ("手动填写 MCP", ImportMode::ManualMcp),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (lbl, m))| {
+                            let active = self.mode == m;
+                            let shadows = thumb.clone();
+                            div()
+                                .id(SharedString::from(format!("paste-mode-tab-{idx}")))
+                                .h(px(26.))
+                                .px(px(12.))
+                                .rounded(px(size::COMPACT_CONTROL_RADIUS))
+                                .cursor_pointer()
+                                .when(active, move |d| d.bg(c(p.segment_thumb)).shadow(shadows))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    text(
+                                        type_scale::SUB,
+                                        if active {
+                                            p.text_primary
+                                        } else {
+                                            p.text_secondary
+                                        },
+                                        lbl,
+                                    )
+                                    .font_weight(weight(if active { 600 } else { 500 })),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.mode = m;
+                                    this.error = None;
+                                    cx.notify();
+                                }))
+                        }),
+                    );
+            col = col.child(div().flex().child(mode_bar));
+        }
 
-        if self.mode == ImportMode::ManualMcp {
+        if is_mcp && self.mode == ImportMode::ManualMcp {
             col = col
                 .child(text(type_scale::SUB, p.text_secondary, "服务名称"))
                 .child(Input::new(&self.manual_label))
@@ -716,7 +724,7 @@ impl PasteImportView {
 
         col = col.child(Textarea::new(&self.paste_area));
 
-        if self.scrubbed_notice {
+        if is_mcp && self.scrubbed_notice {
             col = col.child(status_pill(
                 p,
                 Status::Ok,
@@ -724,7 +732,7 @@ impl PasteImportView {
             ));
         }
 
-        if !self.parsed_mcp_items.is_empty() {
+        if is_mcp && !self.parsed_mcp_items.is_empty() {
             let mut preview_card = tonal_section(p).p(px(12.)).gap(px(6.)).child(text(
                 type_scale::SUB,
                 p.text_primary,
@@ -772,22 +780,24 @@ impl PasteImportView {
             col = col.child(preview_card);
         }
 
-        for row in &self.paste_headers {
-            col = col.child(
-                tonal_section(p)
-                    .p(px(10.))
-                    .gap(px(6.))
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_primary,
-                        format!("{} · 加密请求头密钥", row.server_label),
-                    ))
-                    .child(Input::new(&row.name))
-                    .child(Input::new(&row.secret).mask_toggle()),
-            );
+        if is_mcp {
+            for row in &self.paste_headers {
+                col = col.child(
+                    tonal_section(p)
+                        .p(px(10.))
+                        .gap(px(6.))
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_primary,
+                            format!("{} · 加密请求头密钥", row.server_label),
+                        ))
+                        .child(Input::new(&row.name))
+                        .child(Input::new(&row.secret).mask_toggle()),
+                );
+            }
         }
 
-        if let Some((repo, skill)) = &self.parsed_skill_repo {
+        if !is_mcp && let Some((repo, skill)) = &self.parsed_skill_repo {
             let desc = match skill {
                 Some(sk) => format!("识别到 GitHub 技能仓库：{repo}（指定技能：{sk}）"),
                 None => format!("识别到 GitHub 技能仓库：{repo}（将拉取提交并执行静态安全检查）"),
@@ -803,8 +813,12 @@ impl PasteImportView {
             col = col.child(self.render_agent_pills(cx));
         }
 
-        let cta_label = if self.parsed_skill_repo.is_some() {
-            "查找并安全审阅技能".to_string()
+        let cta_label = if !is_mcp {
+            if self.parsed_skill_repo.is_some() {
+                "查找并安全审阅技能".to_string()
+            } else {
+                "解析并查找技能".to_string()
+            }
         } else if !self.parsed_mcp_items.is_empty() {
             format!("导入 {} 个 MCP 服务", self.parsed_mcp_items.len())
         } else {

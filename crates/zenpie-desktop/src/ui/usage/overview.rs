@@ -87,17 +87,20 @@ impl ShellView {
         );
 
         let req_val = format!("{}", tel.today_requests);
-        let req_note = if tel.error_requests > 0 {
-            format!(
-                "对话 {} · 工具 {} · 异常 {}",
-                tel.inference_requests, tel.mcp_requests, tel.error_requests
-            )
+        let mut req_parts = Vec::new();
+        if tel.tool_call_inference_requests > 0 {
+            req_parts.push(format!(
+                "对话 {}（含 {} 次工具调用）",
+                tel.inference_requests, tel.tool_call_inference_requests
+            ));
         } else {
-            format!(
-                "对话 {} · 工具 {}",
-                tel.inference_requests, tel.mcp_requests
-            )
-        };
+            req_parts.push(format!("对话 {}", tel.inference_requests));
+        }
+        req_parts.push(format!("MCP {}", tel.mcp_requests));
+        if tel.error_requests > 0 {
+            req_parts.push(format!("异常 {}", tel.error_requests));
+        }
+        let req_note = req_parts.join(" · ");
         let req_st = if tel.error_requests > 0 {
             Status::Error
         } else if tel.today_requests > 0 {
@@ -133,12 +136,14 @@ impl ShellView {
             Some(rate) => (format!("{rate:.1}%"), p.text_primary, Status::Idle),
             None => ("—".into(), p.text_primary, Status::Idle),
         };
-        let cache_note = if tel.has_cache_data || tel.has_token_data {
+        let cache_note = if tel.has_cache_data {
             format!(
                 "读取 {} · 写入 {}",
                 format_token_count(tel.cache_read_tokens),
                 format_token_count(tel.cache_write_tokens)
             )
+        } else if tel.has_token_data {
+            "暂无供应商上报缓存统计".into()
         } else {
             "支持提示词缓存命中统计".into()
         };

@@ -16,7 +16,7 @@ use super::{ModelsUiGlobal, RoutingSection, select_routing_section};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::type_scale;
+use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, dot, page_header_bar, scroll_column, section_heading, status_color, text, tonal_section,
@@ -143,22 +143,19 @@ impl ShellView {
             } else {
                 Status::Ok
             };
-            let policy_label = match mw.on_error {
-                MiddlewareErrorPolicy::FailClosed => "出错时拦截",
-                MiddlewareErrorPolicy::FailOpen | _ => "出错时继续",
-            };
             let has_inf = mw.surfaces.contains(&PipelineSurface::Inference);
             let has_mcp = mw.surfaces.contains(&PipelineSurface::Mcp);
-            let surface_label = match (has_inf, has_mcp) {
-                (true, true) => "全部请求",
-                (true, false) => "仅模型请求",
-                (false, true) => "仅工具请求",
-                (false, false) => "未选择范围",
+            let surface_mode = match (has_inf, has_mcp) {
+                (true, true) => 0usize,
+                (true, false) => 1usize,
+                (false, true) => 2usize,
+                (false, false) => 3usize,
             };
+            let fail_closed = matches!(mw.on_error, MiddlewareErrorPolicy::FailClosed);
 
-            let mut controls = div().flex_none().flex().items_center().gap(px(6.));
+            let mut order_controls = div().flex_none().flex().items_center().gap(px(6.));
             if idx > 0 {
-                controls = controls.child(
+                order_controls = order_controls.child(
                     Button::new(SharedString::from(format!("mw-up-{}", mw.plugin_id)))
                         .label("上移")
                         .ghost()
@@ -176,7 +173,7 @@ impl ShellView {
                 );
             }
             if idx + 1 < total {
-                controls = controls.child(
+                order_controls = order_controls.child(
                     Button::new(SharedString::from(format!("mw-down-{}", mw.plugin_id)))
                         .label("下移")
                         .ghost()
@@ -193,65 +190,155 @@ impl ShellView {
                         })),
                 );
             }
-            controls = controls
-                .child(
-                    Button::new(SharedString::from(format!("mw-surface-{}", mw.plugin_id)))
-                        .label(surface_label)
-                        .outline()
-                        .compact()
+            order_controls = order_controls.child(
+                Switch::new(SharedString::from(format!("mw-switch-{}", mw.plugin_id)))
+                    .checked(mw.enabled)
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        if let Some(live) = &this.live {
+                            let mut cfg = pipeline_status_to_config(&live.pipeline);
+                            if let Some(item) = cfg.middlewares.get_mut(idx) {
+                                item.enabled = *checked;
+                                let _ = live.tx.send(Command::SavePipeline(cfg));
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
+
+            let surface_options: [(usize, &str, Vec<PipelineSurface>); 3] = [
+                (
+                    0,
+                    "全部",
+                    vec![PipelineSurface::Inference, PipelineSurface::Mcp],
+                ),
+                (1, "仅模型", vec![PipelineSurface::Inference]),
+                (2, "仅工具", vec![PipelineSurface::Mcp]),
+            ];
+            let mut surface_seg = div()
+                .flex()
+                .items_center()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(px(size::COMPACT_TRACK_RADIUS))
+                .bg(c(p.surface_container_high));
+            for (opt_idx, label, surfaces) in surface_options {
+                let active = surface_mode == opt_idx;
+                let surfaces_for_click = surfaces.clone();
+                surface_seg = surface_seg.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "mw-surface-{}-{opt_idx}",
+                            mw.plugin_id
+                        )))
+                        .h(px(24.))
+                        .px(px(9.))
+                        .rounded(px(size::COMPACT_CONTROL_RADIUS))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .when(active, |d| d.bg(c(p.primary_container)))
+                        .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                        .child(
+                            text(
+                                type_scale::SUB,
+                                if active {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_secondary
+                                },
+                                label,
+                            )
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .whitespace_nowrap(),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(live) = &this.live {
                                 let mut cfg = pipeline_status_to_config(&live.pipeline);
                                 if let Some(item) = cfg.middlewares.get_mut(idx) {
-                                    let inf = item.surfaces.contains(&PipelineSurface::Inference);
-                                    let mcp = item.surfaces.contains(&PipelineSurface::Mcp);
-                                    item.surfaces = match (inf, mcp) {
-                                        (true, true) => vec![PipelineSurface::Inference],
-                                        (true, false) => vec![PipelineSurface::Mcp],
-                                        _ => vec![PipelineSurface::Inference, PipelineSurface::Mcp],
-                                    };
+                                    item.surfaces = surfaces_for_click.clone();
                                     let _ = live.tx.send(Command::SavePipeline(cfg));
                                 }
                             }
                             cx.notify();
                         })),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("mw-policy-{}", mw.plugin_id)))
-                        .label(policy_label)
-                        .outline()
-                        .compact()
+                );
+            }
+
+            let error_options: [(bool, &str, MiddlewareErrorPolicy); 2] = [
+                (false, "继续放行", MiddlewareErrorPolicy::FailOpen),
+                (true, "拦截报错", MiddlewareErrorPolicy::FailClosed),
+            ];
+            let mut error_seg = div()
+                .flex()
+                .items_center()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(px(size::COMPACT_TRACK_RADIUS))
+                .bg(c(p.surface_container_high));
+            for (is_closed, label, policy) in error_options {
+                let active = fail_closed == is_closed;
+                error_seg = error_seg.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "mw-policy-{}-{}",
+                            mw.plugin_id,
+                            if is_closed { "closed" } else { "open" }
+                        )))
+                        .h(px(24.))
+                        .px(px(9.))
+                        .rounded(px(size::COMPACT_CONTROL_RADIUS))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .when(active, |d| d.bg(c(p.primary_container)))
+                        .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                        .child(
+                            text(
+                                type_scale::SUB,
+                                if active {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_secondary
+                                },
+                                label,
+                            )
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .whitespace_nowrap(),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(live) = &this.live {
                                 let mut cfg = pipeline_status_to_config(&live.pipeline);
                                 if let Some(item) = cfg.middlewares.get_mut(idx) {
-                                    item.on_error = match item.on_error {
-                                        MiddlewareErrorPolicy::FailClosed => {
-                                            MiddlewareErrorPolicy::FailOpen
-                                        }
-                                        MiddlewareErrorPolicy::FailOpen | _ => {
-                                            MiddlewareErrorPolicy::FailClosed
-                                        }
-                                    };
+                                    item.on_error = policy;
                                     let _ = live.tx.send(Command::SavePipeline(cfg));
                                 }
                             }
                             cx.notify();
                         })),
+                );
+            }
+
+            let policy_bar = div()
+                .pl(px(24.))
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(text(type_scale::SUB, p.text_secondary, "生效范围："))
+                        .child(surface_seg),
                 )
                 .child(
-                    Switch::new(SharedString::from(format!("mw-switch-{}", mw.plugin_id)))
-                        .checked(mw.enabled)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Some(live) = &this.live {
-                                let mut cfg = pipeline_status_to_config(&live.pipeline);
-                                if let Some(item) = cfg.middlewares.get_mut(idx) {
-                                    item.enabled = *checked;
-                                    let _ = live.tx.send(Command::SavePipeline(cfg));
-                                }
-                            }
-                            cx.notify();
-                        })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(text(type_scale::SUB, p.text_secondary, "出错时："))
+                        .child(error_seg),
                 );
 
             let stats_line = if mw.error_count > 0 {
@@ -259,60 +346,72 @@ impl ShellView {
                     "已处理 {} 次 · 出错 {} 次",
                     mw.requests_processed, mw.error_count
                 )
+            } else if mw.requests_processed == 0 {
+                "已处理 0 次（仅统计真实网关请求，插件内试跑不计入）".to_string()
             } else {
                 format!("已处理 {} 次", mw.requests_processed)
             };
 
             rows_box = rows_box.child(
                 div()
-                    .min_h(px(56.))
                     .px(px(16.))
-                    .py(px(10.))
+                    .py(px(12.))
                     .when(idx > 0, |d| d.border_t_1().border_color(c(p.hairline)))
                     .hover(move |d| d.bg(hover_bg))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
+                    .flex_col()
+                    .gap(px(8.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
-                            .child(
-                                text(type_scale::SUB, p.text_tertiary, format!("{}", idx + 1))
-                                    .font_weight(weight(600)),
-                            )
-                            .child(dot(p, st))
+                            .justify_between()
+                            .gap(px(12.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(1.))
+                                    .items_center()
+                                    .gap(px(10.))
                                     .child(
                                         text(
-                                            type_scale::BODY,
-                                            p.text_primary,
-                                            mw.plugin_id.clone(),
+                                            type_scale::SUB,
+                                            p.text_tertiary,
+                                            format!("{}", idx + 1),
                                         )
-                                        .font_weight(weight(500)),
+                                        .font_weight(weight(600)),
                                     )
-                                    .child(text(
-                                        type_scale::SUB,
-                                        if mw.error_count > 0 {
-                                            status_color(p, Status::Warn)
-                                        } else {
-                                            p.text_secondary
-                                        },
-                                        stats_line,
-                                    )),
-                            ),
+                                    .child(dot(p, st))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.))
+                                            .child(
+                                                text(
+                                                    type_scale::BODY,
+                                                    p.text_primary,
+                                                    mw.plugin_id.clone(),
+                                                )
+                                                .font_weight(weight(500)),
+                                            )
+                                            .child(text(
+                                                type_scale::SUB,
+                                                if mw.error_count > 0 {
+                                                    status_color(p, Status::Warn)
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                stats_line,
+                                            )),
+                                    ),
+                            )
+                            .child(order_controls),
                     )
-                    .child(controls),
+                    .child(policy_bar),
             );
         }
 
@@ -342,7 +441,7 @@ impl ShellView {
             .child(text(
                 type_scale::SUB,
                 p.text_secondary,
-                "请求会按从上到下的顺序依次经过已启用的请求处理插件（例如隐私脱敏、审计记录等）。",
+                "请求会按从上到下的顺序依次经过已启用的请求处理插件（例如隐私脱敏、审计记录等）。仅统计真实经过本地网关的请求（插件内模拟试跑不计入）；本机服务重启后计数从 0 开始。",
             ))
             .child(rows_box)
     }

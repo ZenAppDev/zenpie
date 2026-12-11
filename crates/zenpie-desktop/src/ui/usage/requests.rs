@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::{
     effective_gen_ms, format_duration_ms, format_timestamp_hms, format_token_count,
-    requests_list_section, requests_scroll_column,
+    normalized_trace_input_tokens, requests_list_section, requests_scroll_column,
 };
 use crate::federation::TraceRow;
 use crate::pages::Status;
@@ -35,16 +35,43 @@ pub(super) fn trace_output_tps(t: &TraceRow) -> Option<f64> {
 }
 
 pub(super) fn trace_cache_hit_pct(t: &TraceRow) -> Option<u32> {
-    let inp = t.input_tokens?;
     let read = t.cache_read_tokens?;
-    if inp == 0 || read == 0 {
+    let denom = normalized_trace_input_tokens(t);
+    if denom == 0 || read == 0 {
         return None;
     }
     Some(
-        ((read as f64 / inp as f64) * 100.0)
+        ((read as f64 / denom as f64) * 100.0)
             .round()
             .clamp(0.0, 100.0) as u32,
     )
+}
+
+pub(super) fn trace_has_tool_call(t: &TraceRow) -> bool {
+    t.kind == "mcp"
+        || !t.tool_calls.is_empty()
+        || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
+}
+
+pub(super) fn format_tool_calls_badge(t: &TraceRow) -> Option<String> {
+    if !t.tool_calls.is_empty() {
+        let total: u32 = t.tool_calls.iter().map(|c| c.count.max(1)).sum();
+        let preview: Vec<&str> = t
+            .tool_calls
+            .iter()
+            .take(2)
+            .map(|c| c.name.as_str())
+            .collect();
+        let mut s = format!("工具 ×{total}: {}", preview.join(", "));
+        if t.tool_calls.len() > 2 {
+            s.push_str(&format!(" +{}", t.tool_calls.len() - 2));
+        }
+        return Some(s);
+    }
+    if t.kind != "mcp" && matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls")) {
+        return Some("触发工具调用".to_string());
+    }
+    None
 }
 
 pub(super) fn trace_model_callout(t: &TraceRow) -> Option<String> {
@@ -152,7 +179,7 @@ impl ShellView {
             .iter()
             .filter(|t| match req_filter {
                 1 => t.kind != "mcp",
-                2 => t.kind == "mcp",
+                2 => trace_has_tool_call(t),
                 3 => t.status >= 400 || t.error_summary.is_some(),
                 _ => true,
             })
@@ -342,6 +369,29 @@ impl ShellView {
             );
         }
 
+        if let Some(tool_badge) = format_tool_calls_badge(t) {
+            line1_left = line1_left.child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(c(p.accent).opacity(if p.is_dark() { 0.18 } else { 0.11 }))
+                    .child(
+                        div()
+                            .text_size(scaled_rem(11.5))
+                            .font_weight(weight(500))
+                            .text_color(c(if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.accent_text()
+                            }))
+                            .whitespace_nowrap()
+                            .child(tool_badge),
+                    ),
+            );
+        }
+
         let latency_tps = match trace_output_tps(t) {
             Some(tps) => format!("{} · {:.0} tok/s", format_duration_ms(t.total_ms), tps),
             None => format_duration_ms(t.total_ms),
@@ -419,8 +469,20 @@ impl ShellView {
             }
             meta_parts.push(tok);
         }
-        if let Some(pct) = trace_cache_hit_pct(t) {
-            meta_parts.push(format!("缓存 {pct}%"));
+        match (
+            trace_cache_hit_pct(t),
+            t.cache_write_tokens.filter(|&v| v > 0),
+        ) {
+            (Some(pct), Some(cw)) => {
+                meta_parts.push(format!("缓存 {pct}% · 写入 {}", format_token_count(cw)));
+            }
+            (Some(pct), None) => {
+                meta_parts.push(format!("缓存 {pct}%"));
+            }
+            (None, Some(cw)) => {
+                meta_parts.push(format!("缓存写入 {}", format_token_count(cw)));
+            }
+            (None, None) => {}
         }
         if let Some(ttft) = t.ttft_ms {
             meta_parts.push(format!("首字 {}", format_duration_ms(ttft)));

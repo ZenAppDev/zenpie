@@ -168,11 +168,39 @@ impl TrayPopoverView {
         let status_pill_bg = c(status_color).opacity(if p.is_dark() { 0.18 } else { 0.12 });
 
         let right_controls = if place_open_in_header {
+            let copied = self.copied_endpoint;
             div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(6.))
+                .child(
+                    div()
+                        .id("tray-header-copy-port-top")
+                        .size(px(28.))
+                        .rounded_full()
+                        .hover(move |d| d.bg(hover_bg))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(if copied {
+                                IconName::Check
+                            } else {
+                                IconName::Copy
+                            })
+                            .size(px(13.))
+                            .text_color(c(if copied {
+                                p.ok
+                            } else {
+                                p.text_secondary
+                            })),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.copy_endpoint(url.clone(), cx);
+                        })),
+                )
                 .child(
                     div()
                         .id("tray-header-refresh")
@@ -644,6 +672,12 @@ impl TrayPopoverView {
 
         let footer_bg = c(p.surface_container).opacity(if p.is_dark() { 0.42 } else { 0.56 });
         let has_update = snap.summary.update_version.is_some();
+        let update_busy = snap.update_phase.is_busy();
+        let footer_label = if has_update || update_busy {
+            left_status
+        } else {
+            format!("{left_status} · v{}", strip_leading_v(&snap.version))
+        };
 
         div()
             .h(px(46.))
@@ -660,8 +694,15 @@ impl TrayPopoverView {
             .gap(px(10.))
             .child(
                 div()
+                    .id("tray-footer-status-update")
                     .flex_1()
                     .min_w_0()
+                    .h(px(28.))
+                    .px(px(6.))
+                    .ml(px(-6.))
+                    .rounded_full()
+                    .hover(move |d| d.bg(hover_bg))
+                    .cursor_pointer()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -683,8 +724,13 @@ impl TrayPopoverView {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(left_status),
-                    ),
+                            .child(footer_label),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                        if !update_busy {
+                            this.emit(TrayEvent::UpdateNow);
+                        }
+                    })),
             )
             .child(right_actions)
     }

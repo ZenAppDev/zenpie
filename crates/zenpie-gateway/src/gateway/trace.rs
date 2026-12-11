@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use zenpie_api::{RequestTrace, TraceHop};
+use zenpie_api::{RequestTrace, TraceHop, TraceToolCall};
 
 use super::lock;
 
@@ -50,6 +50,7 @@ pub(crate) struct TraceTelemetry {
     pub(crate) stop_reason: Option<String>,
     pub(crate) web_search_requests: Option<u32>,
     pub(crate) web_search_mode: Option<String>,
+    pub(crate) tool_calls: Vec<TraceToolCall>,
 }
 
 impl TraceStore {
@@ -121,6 +122,9 @@ impl TraceStore {
                 }
                 if let Some(mode) = telemetry.web_search_mode {
                     entry.web_search_mode = Some(mode);
+                }
+                if !telemetry.tool_calls.is_empty() {
+                    entry.tool_calls = telemetry.tool_calls;
                 }
                 true
             } else {
@@ -271,6 +275,11 @@ mod tests {
                 stop_reason: Some("end_turn".into()),
                 web_search_requests: Some(2),
                 web_search_mode: Some("emulated".into()),
+                tool_calls: vec![TraceToolCall {
+                    name: "read".into(),
+                    kind: "function".into(),
+                    count: 2,
+                }],
             },
         ));
         assert_eq!(hits.load(Ordering::Relaxed), 2);
@@ -292,5 +301,13 @@ mod tests {
         assert_eq!(latest[0].stop_reason.as_deref(), Some("end_turn"));
         assert_eq!(latest[0].web_search_requests, Some(2));
         assert_eq!(latest[0].web_search_mode.as_deref(), Some("emulated"));
+        assert_eq!(
+            latest[0].tool_calls,
+            vec![TraceToolCall {
+                name: "read".into(),
+                kind: "function".into(),
+                count: 2,
+            }]
+        );
     }
 }
