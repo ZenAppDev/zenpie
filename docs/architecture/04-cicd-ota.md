@@ -7,7 +7,7 @@
 
 ## 1. 核心发版红线
 
-1. **人工克制发版**：Pull Request 仅执行质量门禁，绝不打包发布；仅当合入 `main` 的非 bot 推送包含显式 `[release]`（正式版）或 `[release:rc]`（`-rc.N` 预发布）标记，或在 `main` 上通过 `workflow_dispatch` 指定 `release_mode=stable|rc`，且 `CHANGELOG.md` 含有真实变更条目时，才启动自动化发版。
+1. **人工克制发版**：常规 Pull Request 仅执行质量门禁，绝不自动发版；正式版仅在合入 `main` 的非 bot 推送包含 `[release]` 或在 `main` 上手动触发 `workflow_dispatch`（`release_mode=stable`）时发布；`-rc.N` 预发布可在任意本仓分支通过给同仓 PR 贴 `release:rc` 标签（需维护者写权限，发版结束后自动移除标签）或在任意分支手动触发 `workflow_dispatch`（`release_mode=rc`）构建发布，且均须通过 `CHANGELOG.md` 非空门禁。
 2. **单提交真源**：同一次发布的 macOS、Windows 原生归档与 Linux 多架构 Docker 镜像全部从同一个已锁定版本的提交构建。
 3. **纯 Rust 零 C 更新链路**：OTA 检查、流式下载、四重 SHA-256 校验与 `.tar.gz`/`.zip` 解压全部复用工作区纯 Rust 组件，不引入原生解压或 TLS C 库。
 4. **默认不越界与零遥测**：OTA 仅向公开 GitHub Releases API 发起只读 HTTPS 请求，不携带任何机器指纹；安装重启经用户确认或退出时执行，绝不触碰本机 AI 工具配置文件。
@@ -23,22 +23,25 @@
   - `gateway-zero-c`：`CC=/bin/false CXX=/bin/false cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core`，零豁免验证核心、宿主与网关库真·零 C 编译。
   - `publishable`：`cargo package` 验证 4 个公开契约 crate（`zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`）。
   - `check-release`：运行 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py) 覆盖 [`scripts/release/`](../../scripts/release/) 全部发版脚本的 `--self-test`。
-- **`workflow_dispatch`（按需回归或手动发版）**：默认 `release_mode=none` 时运行 `cargo clippy --workspace --all-targets` 与工作区单测（`test` 作业），勾选 `run_e2e=true` 时额外执行三平台 `zenpie-e2e`、性能基准冒烟与 `desktop-smoke`；在 `main` 上选择 `release_mode=rc|stable` 时直接进入 `release-plan` 发版流程。
+- **`workflow_dispatch`（按需回归或手动发版）**：默认 `release_mode=none` 时运行 `cargo clippy --workspace --all-targets` 与工作区单测（`test` 作业），勾选 `run_e2e=true` 时额外执行三平台 `zenpie-e2e`、性能基准冒烟与 `desktop-smoke`；选择 `release_mode=rc`（任意本仓分支）或 `release_mode=stable`（仅限 `main`）时直接进入 `release-plan` 发版流程。
+- **`pull_request`（`labeled` = `release:rc`）**：仅对本仓分支 PR 生效并校验操作者写权限，从 PR 当前分支 `HEAD` 构建并发布 `-rc.N` 预发布，结束后在 PR 回复发布链接并自动移除 `release:rc` 标签。
 - **`push`（`main` 串行发版）**：设置 `cancel-in-progress: false` 防止并发发版冲突，直接进入 `release-plan`。
 
 ---
 
-## 3. `[release]` / `[release:rc]` 四段受控发版与 Docker 镜像流水线
+## 3. 受控正式版与分支 `-rc.N` 预发布流水线
 
 发版编排脚本位于 [`scripts/release/release_plan.py`](../../scripts/release/release_plan.py)、[`scripts/release/cargo_release_build.py`](../../scripts/release/cargo_release_build.py)、[`scripts/release/package.py`](../../scripts/release/package.py)、[`scripts/release/verify_assets.py`](../../scripts/release/verify_assets.py) 与 [`scripts/release/advance_main.py`](../../scripts/release/advance_main.py)：
 
 ```text
-push main (含 [release] 或 [release:rc]) / workflow_dispatch (main, release_mode=stable|rc)
+正式版：push main (含 [release]) / workflow_dispatch (main, release_mode=stable)
+预发布：同仓 PR 贴 `release:rc` 标签 / workflow_dispatch (任意本仓分支, release_mode=rc)
   └──▶ Stage 1: release-plan
+         ├─ 校验分支与写权限（正式版锁死 main；PR RC 仅限同仓且校验操作者写权限）
          ├─ 合并远端 Git Tags + GitHub Releases 仲裁空闲正式基线 SemVer（不自动跨越 1.0.0）
-         ├─ RC 模式为目标基线分配下一个空闲 `-rc.N`（N >= 1）；同一次推送禁止混用两类标记
+         ├─ RC 模式为目标基线分配下一个空闲 `-rc.N`（N >= 1），从当前分支 HEAD 构版
          ├─ 校验非空 CHANGELOG.md，统一改写全部工作区内部 crate 版本
-         └─ 推送版本提交至临时引用 refs/heads/ci/release-<ver>-<run_id>（此时不动 main）
+         └─ 推送版本提交至临时引用 refs/heads/ci/release-<ver>-<run_id>（不动当前分支与 main）
                 │
                 ▼
        Stage 2: release-build (macOS + Windows) & release-image (Linux amd64 + arm64)
@@ -49,12 +52,12 @@ push main (含 [release] 或 [release:rc]) / workflow_dispatch (main, release_mo
                 ▼
        Stage 3: release-publish ──▶ release-image-tags ──▶ docker-latest.yml (仅正式版)
          ├─ 全部产物与镜像就绪后创建 annotated Git Tag 与 GitHub Release（RC 附带 --prerelease）
-         ├─ 正式版通过 advance_main.py 无强推写回 main；RC 跳过回写，保留 main 的版本与 Unreleased
+         ├─ 正式版通过 advance_main.py 无强推写回 main；RC 跳过回写并在 PR 下评论发布链接
          └─ 合成多架构镜像清单挂 ghcr.io/zenappdev/zenpie:v<ver>（仅正式版同步更新 :latest）
                 │
                 ▼
        Stage 4: release-cleanup (if: always())
-         └─ 删除临时引用 ci/release-<ver>-<run_id>
+         └─ 删除临时引用 ci/release-<ver>-<run_id> 并移除 PR 的一次性 release:rc 标签
 ```
 
 ### Docker 多架构镜像（`ghcr.io/zenappdev/zenpie`）

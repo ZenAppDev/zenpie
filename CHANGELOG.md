@@ -4,7 +4,7 @@
 
 ### Added
 
-- **CI/CD `-rc.N` 预发布流水线**：支持通过提交标记 `[release:rc]` 或在 `main` 上手动触发 `workflow_dispatch`（`release_mode=rc|stable`）发布 `vX.Y.Z-rc.N` 预发布候选版；预发布创建 GitHub Pre-release 与多架构 Docker 镜像标签，不回写 `main` 分支版本与 `CHANGELOG.md`，也不改写 `:latest` 镜像指针。
+- **CI/CD 分支 `-rc.N` 预发布流水线**：支持在任意本仓开发分支不合入 `main` 的前提下，通过给同仓 PR 贴 `release:rc` 标签（需维护者写权限，发版结束后自动移除标签并评论下载链接）或手动触发 `workflow_dispatch`（`release_mode=rc`）发布 `vX.Y.Z-rc.N` 预发布候选版；正式版仍严格锁定在 `main` 触发，预发布不回写分支版本与 `CHANGELOG.md`，也不改写 `:latest` 镜像指针。
 - **OTA SemVer 2.0 预发布比较与更新通道**：`zenpie-x::ota` 支持纯 Rust SemVer 2.0 预发布解析与排序（`0.0.4-rc.1 < 0.0.4-rc.2 < 0.0.4`）及按通道隔离的 `ota-latest.json` 缓存；桌面端「设置 → 通用 → 软件更新」新增「接收预发布测试版」开关，CLI `zenpie update check|apply` 新增 `--channel` / `--prerelease` 选项。
 
 ### Changed

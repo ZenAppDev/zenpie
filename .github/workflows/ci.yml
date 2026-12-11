@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - '**/*.md'
       - 'docs/architecture/assets/**'
@@ -20,7 +21,7 @@ on:
         type: boolean
         default: false
       release_mode:
-        description: "Manual release trigger on main: none (CI checks only), rc (-rc.N prerelease), or stable (formal release)"
+        description: "Manual release trigger: none (CI checks only), rc (-rc.N prerelease on any branch), or stable (formal release on main only)"
         type: choice
         default: none
         options:
@@ -31,10 +32,10 @@ on:
 permissions:
   contents: read
 
-# 同一分支 / PR 的新推送取消旧运行，避免 Runner 积压
+# 同一分支 / PR 的新推送取消旧常规检查，但绝不取消正在进行的发版或 PR RC 构建
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && 'rc' || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,9 +45,9 @@ env:
 
 jobs:
   fmt:
-    # 所有常规质量检查均在 PR 合并前（或手动 workflow_dispatch 且未触发发版）门禁完成，
-    # main 推送命中 [release] / [release:rc] 或手动选择 release_mode 时直接进入发版构建与发布。
-    if: &pr-checks ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none') }}
+    # 所有常规质量检查均在 PR 合并前（不含贴标签事件）或手动 workflow_dispatch（release_mode=none）门禁完成，
+    # main 推送、PR 贴 `release:rc` 标签或手动选择 release_mode 时直接进入发版构建与发布。
+    if: &pr-checks ${{ (github.event_name == 'pull_request' && github.event.action != 'labeled') || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none') }}
     name: Format
     runs-on: ubuntu-latest
     steps:
@@ -229,6 +230,7 @@ jobs:
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
       || (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -240,21 +242,51 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       prev_tag: ${{ steps.plan.outputs.prev_tag }}
       cleanup_ref: ${{ steps.plan.outputs.cleanup_ref }}
+      pr_number: ${{ steps.plan.outputs.pr_number }}
     steps:
-      - name: Verify manual release runs on main
-        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+      - name: Verify release branch & actor permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.release_mode }}
+          REF_NAME: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
         run: |
-          echo "::error::Manual release must be triggered from refs/heads/main (got $GITHUB_REF)"
-          exit 1
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_MODE" = "stable" ] && [ "$REF_NAME" != "refs/heads/main" ]; then
+              echo "::error::Formal stable release must be triggered from refs/heads/main (got $REF_NAME)"
+              exit 1
+            fi
+            if [[ "$REF_NAME" != refs/heads/* ]]; then
+              echo "::error::Manual release must target a branch under refs/heads/* (got $REF_NAME)"
+              exit 1
+            fi
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+            case "$perm" in
+              admin|maintain|write) ;;
+              *)
+                echo "::error::Actor $ACTOR ($perm) does not have write permission to trigger PR RC release"
+                exit 1
+                ;;
+            esac
+          fi
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - id: plan
         env:
-          BEFORE: ${{ github.event.before }}
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          TARGET_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || 'auto' }}
-        run: python3 scripts/release/release_plan.py --mode "$RELEASE_MODE" --before "$BEFORE" --head "$GITHUB_SHA"
+          RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || (github.event_name == 'pull_request' && 'rc' || 'auto') }}
+        run: |
+          python3 scripts/release/release_plan.py --mode "$RELEASE_MODE" --before "$BEFORE" --head "$TARGET_SHA"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
   release-build:
     needs: release-plan
@@ -433,6 +465,7 @@ jobs:
       PRERELEASE: ${{ needs.release-plan.outputs.prerelease }}
       SHA: ${{ needs.release-plan.outputs.sha }}
       PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
+      PR_NUMBER: ${{ needs.release-plan.outputs.pr_number }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -457,6 +490,8 @@ jobs:
           gh "${gh_args[@]}"
           if [ "$PRERELEASE" != "true" ]; then
             python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
+          elif [ -n "$PR_NUMBER" ]; then
+            gh pr comment "$PR_NUMBER" --body "已为当前分支发布预发布版本 **$TAG**：https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
           fi
 
   release-image-tags:
@@ -512,15 +547,25 @@ jobs:
     uses: ./.github/workflows/docker-latest.yml
 
   release-cleanup:
-    if: always() && needs.release-plan.outputs.cleanup_ref != ''
+    if: always() && (needs.release-plan.outputs.cleanup_ref != '' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository))
     needs: [release-plan, release-build, release-image, release-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
-      - env:
+        if: needs.release-plan.outputs.cleanup_ref != ''
+      - name: Delete temporary release branch
+        if: needs.release-plan.outputs.cleanup_ref != ''
+        env:
           TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
         run: |
           [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
           git push origin --delete "$TEMP_REF"
+      - name: Remove one-shot release:rc PR label
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR_NUMBER" --remove-label "release:rc" || true
