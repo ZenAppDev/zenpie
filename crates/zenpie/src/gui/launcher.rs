@@ -34,11 +34,11 @@ pub(super) fn build_main_window_options(
         .visible(visible)
         .focused(visible);
 
-    let palette = prefs.resolve_palette(prefs.theme_preset.is_dark());
     if cfg!(target_os = "macos") {
-        opts = opts
-            .integrated_title_bar(true)
-            .transparent(palette.is_translucent());
+        // Keep per-pixel alpha enabled on macOS so switching between opaque and frosted/glass
+        // themes takes effect immediately at runtime without recreating the NSWindow; opaque
+        // themes still paint 100% alpha and `macos_backdrop` restores `setOpaque(YES)` + shadow.
+        opts = opts.integrated_title_bar(true).transparent(true);
     } else {
         opts = opts.decorations(false);
     }

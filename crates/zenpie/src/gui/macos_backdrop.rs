@@ -12,6 +12,7 @@ use cpui::raw_window_handle::RawWindowHandle;
 use zenpie_desktop::tokens::WindowBackdrop;
 
 const NS_WINDOW_BELOW: isize = -1;
+const NS_WINDOW_STYLE_MASK_TITLED: usize = 1 << 0;
 const NS_VISUAL_EFFECT_BLENDING_BEHIND_WINDOW: isize = 0;
 const NS_VISUAL_EFFECT_STATE_ACTIVE: isize = 1;
 const NS_VISUAL_EFFECT_MATERIAL_POPOVER: isize = 6;
@@ -46,6 +47,8 @@ unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> *mut c_void;
     fn sel_registerName(name: *const c_char) -> *mut c_void;
     fn objc_msgSend();
+    #[cfg(target_arch = "x86_64")]
+    fn objc_msgSend_stret();
     fn objc_autoreleasePoolPush() -> *mut c_void;
     fn objc_autoreleasePoolPop(pool: *mut c_void);
 }
@@ -104,10 +107,41 @@ unsafe fn msg_id_rect(receiver: *mut c_void, selector: *mut c_void, rect: NsRect
 }
 
 #[inline]
-unsafe fn msg_rect(receiver: *mut c_void, selector: *mut c_void) -> NsRect {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> NsRect =
+unsafe fn msg_void(receiver: *mut c_void, selector: *mut c_void) {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) =
         unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) }
+    unsafe { f(receiver, selector) };
+}
+
+#[inline]
+unsafe fn msg_rect(receiver: *mut c_void, selector: *mut c_void) -> NsRect {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut out = NsRect {
+            origin: NsPoint { x: 0.0, y: 0.0 },
+            size: NsSize {
+                width: 0.0,
+                height: 0.0,
+            },
+        };
+        let f: unsafe extern "C" fn(*mut NsRect, *mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(objc_msgSend_stret as *const ()) };
+        unsafe { f(&raw mut out, receiver, selector) };
+        out
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> NsRect =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(receiver, selector) }
+    }
+}
+
+#[inline]
+unsafe fn msg_void_f64(receiver: *mut c_void, selector: *mut c_void, arg: f64) {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, f64) =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(receiver, selector, arg) };
 }
 
 #[inline]
@@ -239,8 +273,21 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
         if content_view.is_null() {
             return;
         }
+        // CPUI renders into a raw `CALayer` sublayer directly on `contentView.layer`.
+        // Adding `NSVisualEffectView` as a subview of `contentView` makes AppKit place its
+        // backing layer ABOVE CPUI's raw sublayer (occluding the entire window into a blank
+        // frosted/white sheet) and intercepts `contentView` hit-testing.
+        // Instead, place `NSVisualEffectView` in `contentView.superview` (`NSThemeFrame` for
+        // titled windows, `NSNextStepFrame` for borderless popups) positioned strictly below
+        // `contentView` so CPUI composites on top of the native vibrancy surface.
+        let host_view = msg_id(content_view, sel(c"superview"));
+        if host_view.is_null() {
+            return;
+        }
+        let style_mask = msg_usize(ns_window, sel(c"styleMask"));
+        let is_titled = (style_mask & NS_WINDOW_STYLE_MASK_TITLED) != 0;
         let id_str = ns_string(BACKDROP_VIEW_ID);
-        let existing = find_backdrop_view(content_view, id_str);
+        let existing = find_backdrop_view(host_view, id_str);
 
         let material = match backdrop {
             WindowBackdrop::Mica | WindowBackdrop::MicaAlt => {
@@ -264,7 +311,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
                 }
             }
 
-            let bounds = msg_rect(content_view, sel(c"bounds"));
+            let bounds = msg_rect(host_view, sel(c"bounds"));
             let effect_view = if !existing.is_null() {
                 existing
             } else {
@@ -283,7 +330,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
                     sel(c"setAutoresizingMask:"),
                     NS_VIEW_WIDTH_HEIGHT_SIZABLE,
                 );
-                msg_add_subview_positioned(content_view, view, NS_WINDOW_BELOW, std::ptr::null());
+                msg_add_subview_positioned(host_view, view, NS_WINDOW_BELOW, content_view);
                 let _: *mut c_void = msg_id(view, sel(c"autorelease"));
                 view
             };
@@ -300,7 +347,24 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
                 sel(c"setState:"),
                 NS_VISUAL_EFFECT_STATE_ACTIVE,
             );
+            if !is_titled {
+                msg_void_bool(effect_view, sel(c"setWantsLayer:"), true);
+                let layer = msg_id(effect_view, sel(c"layer"));
+                if !layer.is_null() {
+                    let radius = if bounds.size.width >= 320.0 {
+                        16.0
+                    } else {
+                        14.0
+                    };
+                    msg_void_f64(layer, sel(c"setCornerRadius:"), radius);
+                    msg_void_bool(layer, sel(c"setMasksToBounds:"), true);
+                }
+            }
             msg_void_bool(effect_view, sel(c"setHidden:"), false);
+            if is_titled {
+                msg_void_bool(ns_window, sel(c"setHasShadow:"), true);
+                msg_void(ns_window, sel(c"invalidateShadow"));
+            }
         } else {
             if !existing.is_null() {
                 msg_void_bool(existing, sel(c"setHidden:"), true);
@@ -315,7 +379,18 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
                     }
                 }
             } else {
+                let color_cls = objc_getClass(c"NSColor".as_ptr());
+                if !color_cls.is_null() {
+                    let bg = msg_id(color_cls, sel(c"windowBackgroundColor"));
+                    if !bg.is_null() {
+                        msg_void_ptr(ns_window, sel(c"setBackgroundColor:"), bg);
+                    }
+                }
                 msg_void_bool(ns_window, sel(c"setOpaque:"), true);
+                if is_titled {
+                    msg_void_bool(ns_window, sel(c"setHasShadow:"), true);
+                    msg_void(ns_window, sel(c"invalidateShadow"));
+                }
             }
         }
     }
