@@ -8,10 +8,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px, svg,
+    TestSupportExt as _, Window, div, px, svg,
 };
 
-use super::motion::ClickHandler;
+use super::motion::{ClickHandler, StatusTone};
 use super::overflow_fade::OverflowTooltipText;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
@@ -430,6 +430,101 @@ impl fmt::Debug for MeterSegments {
             .field("id", &self.id)
             .field("segments", &self.segments)
             .field("size", &self.size)
+            .finish()
+    }
+}
+
+// ============================================================================
+// 8. SettingRow
+// ============================================================================
+
+/// 40px 设置行（`DESIGN.md` Setting Row 节）。
+///
+/// 左侧 Body 标签，右侧依次为状态位与控件。控件即时生效，不配分区保存按钮；
+/// 一次性操作按钮放在行尾，结果写进同一行的状态位（见 The Cursor Path Rule）。
+#[derive(IntoElement)]
+pub struct SettingRow {
+    id: ElementId,
+    label: SharedString,
+    status: Option<(SharedString, StatusTone)>,
+    control: Option<AnyElement>,
+}
+
+impl SettingRow {
+    /// 创建带稳定业务 `ElementId` 的设置行。
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            status: None,
+            control: None,
+        }
+    }
+
+    /// 设置状态位文字（只在异常时使用 `Warn` / `Err`）。
+    pub fn status(mut self, text: impl Into<SharedString>, tone: StatusTone) -> Self {
+        self.status = Some((text.into(), tone));
+        self
+    }
+
+    /// 设置右侧控件（Switch、分段、步进或行尾按钮）。
+    pub fn control(mut self, el: impl IntoElement) -> Self {
+        self.control = Some(el.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SettingRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        h_flex()
+            .id(self.id)
+            .test_support()
+            .w_full()
+            .h(tokens.height.dense_row)
+            .flex_shrink_0()
+            .px(tokens.spacing.xl)
+            .items_center()
+            .gap(tokens.spacing.md)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(c.ink)
+                    .zp_text(tokens.typography.body, &fonts)
+                    .child(self.label),
+            )
+            .when_some(self.status, |this, (text, tone)| {
+                let color = match tone {
+                    StatusTone::Neutral => c.ink_3,
+                    StatusTone::Live => c.live_fg,
+                    StatusTone::Warn => c.warn_fg,
+                    StatusTone::Err => c.err_fg,
+                };
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(color)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .zp_tabular_nums()
+                        .child(text),
+                )
+            })
+            .when_some(self.control, |this, el| {
+                this.child(h_flex().flex_shrink_0().items_center().child(el))
+            })
+    }
+}
+
+impl fmt::Debug for SettingRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingRow")
+            .field("id", &self.id)
+            .field("label", &self.label)
             .finish()
     }
 }

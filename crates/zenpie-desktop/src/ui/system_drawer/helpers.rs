@@ -1,11 +1,7 @@
 //! 系统设置抽屉共用的无状态 UI 辅助函数与映射工具。
 
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable as _, h_flex};
-use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled,
-    TestSupportExt as _, Window, div,
-};
+use gpui_kit::component::h_flex;
+use gpui_kit::{App, IntoElement, ParentElement as _, Pixels, SharedString, Styled, Window, div};
 use zenpie_api::NetworkZone;
 
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
@@ -16,30 +12,6 @@ use crate::ui::state::SystemSection;
 #[inline]
 pub(super) fn rem_px(window: &Window, value_px: f32) -> Pixels {
     px_to_rems(value_px).to_pixels(window.rem_size())
-}
-
-pub(super) fn unsaved_changes_indicator(id: &'static str, cx: &App) -> impl IntoElement {
-    let tokens = zp_tokens(cx);
-    let c = tokens.colors;
-    let fonts = zp_fonts(cx);
-    h_flex()
-        .id(id)
-        .test_support()
-        .items_center()
-        .gap(tokens.spacing.xs)
-        .child(
-            div()
-                .size(tokens.layout.status_dot_size)
-                .rounded(tokens.radius.full)
-                .bg(c.warn),
-        )
-        .child(
-            div()
-                .whitespace_nowrap()
-                .text_color(c.ink_3)
-                .zp_text(tokens.typography.label, &fonts)
-                .child("有未保存修改"),
-        )
 }
 
 pub(super) fn section_short_label(section: SystemSection) -> &'static str {
@@ -98,36 +70,6 @@ pub(super) fn field_label(label: &'static str, cx: &App) -> impl IntoElement {
         .text_color(c.ink_3)
         .zp_text(tokens.typography.label, &fonts)
         .child(label)
-}
-
-pub(super) fn inline_switch_row(
-    id: &'static str,
-    label: &'static str,
-    checked: bool,
-    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> impl IntoElement {
-    let tokens = zp_tokens(cx);
-    let c = tokens.colors;
-    let fonts = zp_fonts(cx);
-    h_flex()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(tokens.spacing.sm)
-        .child(
-            div()
-                .text_color(c.ink_2)
-                .zp_text(tokens.typography.control, &fonts)
-                .child(label),
-        )
-        .child(
-            Switch::new(id)
-                .small()
-                .checked(checked)
-                .accessibility_label(label)
-                .on_change(on_change),
-        )
 }
 
 pub(super) fn kv_row(

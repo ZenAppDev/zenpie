@@ -474,6 +474,11 @@ impl DesktopModel {
         self.plugin_sources_drawer_open
     }
 
+    /// 插件页「官方目录」抽屉是否打开。
+    pub const fn is_plugin_catalog_drawer_open(&self) -> bool {
+        self.plugin_catalog_drawer_open
+    }
+
     /// 插件目录是否正在同步。
     pub const fn is_catalog_syncing(&self) -> bool {
         self.catalog_syncing

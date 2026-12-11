@@ -108,6 +108,8 @@ pub struct DesktopModel {
     pub(in crate::ui) plugins_drawer_id: Option<String>,
     /// 顶层插件页「订阅源管理」右侧抽屉是否打开。
     pub(in crate::ui) plugin_sources_drawer_open: bool,
+    /// 顶层插件页「官方目录」右侧抽屉是否打开。
+    pub(in crate::ui) plugin_catalog_drawer_open: bool,
     /// 最近一次落盘完成态快照（驱动全局悬浮暂存台完成态 `Applied` 与快捷回滚）。
     pub(in crate::ui) last_applied_sync: Option<LastAppliedSyncNotice>,
     /// 全局规则上次落盘基线内容（用于一键撤销暂存还原 `AGENTS.md`）。

@@ -1,23 +1,23 @@
 //! 系统抽屉分区 3：跨设备同步（`SystemSection::Sync`）。
 
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, div,
+    AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
+    div,
 };
 use zenpie_api::{SyncConfigDto, SyncResolutionChoice};
 
 use super::SystemDrawerView;
-use super::helpers::{
-    field_label, inline_switch_row, kv_row, section_heading, unsaved_changes_indicator,
-};
+use super::helpers::{field_label, kv_row, section_heading};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    OverflowTooltipText, StatusTone, ZpButton, ZpCheckbox, ZpInput, smart_truncate_path,
-    truncate_sha_safe,
+    OverflowTooltipText, SettingRow, StatusTone, ZpButton, ZpCheckbox, ZpInput,
+    smart_truncate_path, truncate_sha_safe,
 };
 
 impl SystemDrawerView {
@@ -48,6 +48,35 @@ impl SystemDrawerView {
         }
     }
 
+    /// 把同步配置表单写回网关。成功后清除未生效标记。
+    pub(super) fn commit_sync_config(&mut self, cx: &mut Context<Self>) {
+        let Some(inp) = self.inputs.as_ref() else {
+            return;
+        };
+        let base_cfg = self.store.read(cx).model().sync_status().config.clone();
+        let mut next: SyncConfigDto = base_cfg.clone();
+        next.enabled = self.sync_enabled_draft.unwrap_or(base_cfg.enabled);
+        next.remote_url = inp.sync_remote_url.read(cx).value().to_string();
+        next.branch = inp.sync_branch.read(cx).value().to_string();
+        next.device_name = inp.sync_device_name.read(cx).value().to_string();
+        next.sync_desktop_prefs = self.sync_prefs_draft.unwrap_or(base_cfg.sync_desktop_prefs);
+        next.sync_agents_md = self.sync_agents_md_draft.unwrap_or(base_cfg.sync_agents_md);
+        next.sync_secrets = self.sync_secrets_draft.unwrap_or(base_cfg.sync_secrets);
+        let saved = self
+            .store
+            .update(cx, |s, cx| s.save_sync_config_flow(next, cx))
+            .is_ok();
+        if saved {
+            self.sync_synced_key = self.current_sync_form_key(cx);
+            self.sync_dirty = false;
+        } else {
+            self.refresh_sync_dirty(cx);
+        }
+        cx.notify();
+    }
+
+    /// 同步分区：冲突置顶；其下是 40px 设置行（开关即时生效，输入框回车或失焦生效），
+    /// 「立即同步」的结果写在同一行的状态位；Git 信息、SSH 公钥与配置快照收进默认收起的「高级」。
     pub(super) fn render_sync_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
@@ -80,233 +109,142 @@ impl SystemDrawerView {
             .unwrap_or(sync.config.sync_agents_md);
         let sync_secrets = self.sync_secrets_draft.unwrap_or(sync.config.sync_secrets);
 
-        let store_fetch = self.store.clone();
-        let store_pull = self.store.clone();
-        let store_push = self.store.clone();
+        let store_now = self.store.clone();
         let store_export = self.store.clone();
 
-        let actions_bar = h_flex()
-            .w_full()
-            .pt(tokens.spacing.xs)
-            .items_center()
-            .gap(tokens.spacing.sm)
-            .child(
-                ZpButton::new("system-sync-fetch")
-                    .small()
-                    .label("检查远端")
-                    .on_click(move |_, _, cx| {
-                        store_fetch.update(cx, |s, cx| s.sync_fetch_flow(cx));
-                    }),
+        let (status_text, status_tone) = if !sync.conflicts.is_empty() {
+            (
+                format!("冲突 {}，见上方", sync.conflicts.len()),
+                StatusTone::Err,
             )
-            .child(
-                ZpButton::new("system-sync-pull")
-                    .small()
-                    .label("拉取并应用")
-                    .on_click(move |_, _, cx| {
-                        store_pull.update(cx, |s, cx| s.sync_pull_flow(true, cx));
-                    }),
+        } else if !sync.local_ahead.is_empty() || !sync.remote_ahead.is_empty() {
+            (
+                format!(
+                    "待推送 {} · 待拉取 {}",
+                    sync.local_ahead.len(),
+                    sync.remote_ahead.len()
+                ),
+                StatusTone::Neutral,
             )
-            .child(
-                ZpButton::new("system-sync-push")
-                    .small()
-                    .label("推送本地")
-                    .on_click(move |_, _, cx| {
-                        store_push.update(cx, |s, cx| s.sync_push_flow(None, cx));
-                    }),
-            );
+        } else if sync.last_synced_commit.is_some() {
+            ("已同步".to_string(), StatusTone::Live)
+        } else {
+            ("尚未同步".to_string(), StatusTone::Neutral)
+        };
 
-        let mut git_config_form = v_flex()
-            .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .border_b_1()
-            .border_color(c.line)
-            .gap(tokens.spacing.sm)
-            .child(section_heading("跨设备 Git 同步", cx))
-            .child(kv_row("系统 Git", git_text, true, cx))
-            .child(kv_row("最近提交", last_commit, true, cx))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(tokens.spacing.md)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("待同步变更"),
+        let switch_row =
+            |id: &'static str, label: &'static str, checked: bool, apply: fn(&mut Self, bool)| {
+                SettingRow::new(SharedString::from(format!("{id}-row")), label)
+                    .control(
+                        Switch::new(id)
+                            .small()
+                            .checked(checked)
+                            .accessibility_label(label)
+                            .on_change(cx.listener(move |this, &next, _, cx| {
+                                apply(this, next);
+                                this.commit_sync_config(cx);
+                            })),
                     )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(tokens.spacing.md)
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_2)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(format!("待推送 {}", sync.local_ahead.len())),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_2)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(format!("待拉取 {}", sync.remote_ahead.len())),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(if sync.conflicts.is_empty() {
-                                        c.ink_3
-                                    } else {
-                                        c.err_fg
-                                    })
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(format!("冲突 {}", sync.conflicts.len())),
-                            ),
-                    ),
-            )
-            .child(actions_bar);
+                    .into_any_element()
+            };
 
+        let mut rows: Vec<AnyElement> = vec![switch_row(
+            "system-sync-enabled-toggle",
+            "跨设备同步",
+            sync_enabled,
+            |this, v| this.sync_enabled_draft = Some(v),
+        )];
+        let prefs_row = switch_row(
+            "system-sync-prefs-toggle",
+            "桌面端偏好",
+            sync_prefs,
+            |this, v| this.sync_prefs_draft = Some(v),
+        );
+        let agents_row = switch_row(
+            "system-sync-agents-toggle",
+            "受管 AGENTS.md",
+            sync_agents,
+            |this, v| this.sync_agents_md_draft = Some(v),
+        );
+        let secrets_row = switch_row(
+            "system-sync-secrets-toggle",
+            "加密凭据",
+            sync_secrets,
+            |this, v| this.sync_secrets_draft = Some(v),
+        );
+        rows.push(
+            SettingRow::new("system-sync-status-row", "状态")
+                .status(status_text, status_tone)
+                .control(
+                    ZpButton::new("system-sync-now")
+                        .small()
+                        .label("立即同步")
+                        .disabled(!sync_enabled)
+                        .on_click(move |_, _, cx| {
+                            store_now.update(cx, |s, cx| s.sync_now_flow(cx));
+                        }),
+                )
+                .into_any_element(),
+        );
         if let Some(inputs) = self.inputs.as_ref() {
-            let base_cfg = sync.config.clone();
-            git_config_form = git_config_form
-                .child(
-                    v_flex()
-                        .w_full()
-                        .border_t_1()
-                        .border_color(c.line)
-                        .pt(tokens.spacing.sm)
-                        .gap(tokens.spacing.xs)
-                        .child(field_label("私有 Git 仓库地址", cx))
-                        .child(ZpInput::new(
-                            "system-sync-remote-url",
-                            &inputs.sync_remote_url,
-                        )),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap(tokens.spacing.sm)
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(tokens.spacing.xs)
-                                .child(field_label("同步分支", cx))
-                                .child(ZpInput::new("system-sync-branch", &inputs.sync_branch)),
+            for (row_id, label, input_id, state) in [
+                (
+                    "system-sync-remote-row",
+                    "仓库",
+                    "system-sync-remote-url",
+                    &inputs.sync_remote_url,
+                ),
+                (
+                    "system-sync-branch-row",
+                    "分支",
+                    "system-sync-branch",
+                    &inputs.sync_branch,
+                ),
+                (
+                    "system-sync-device-row",
+                    "本机名称",
+                    "system-sync-device",
+                    &inputs.sync_device_name,
+                ),
+            ] {
+                rows.push(
+                    SettingRow::new(row_id, label)
+                        .control(
+                            div()
+                                .w(px_to_rems(260.0))
+                                .child(ZpInput::new(input_id, state)),
                         )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(tokens.spacing.xs)
-                                .child(field_label("设备名称", cx))
-                                .child(ZpInput::new(
-                                    "system-sync-device",
-                                    &inputs.sync_device_name,
-                                )),
-                        ),
-                )
-                .child(inline_switch_row(
-                    "system-sync-enabled-toggle",
-                    "启用跨设备同步",
-                    sync_enabled,
-                    cx.listener(|this, &next, _, cx| {
-                        this.sync_enabled_draft = Some(next);
-                        this.refresh_sync_dirty(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(inline_switch_row(
-                    "system-sync-prefs-toggle",
-                    "同步桌面端偏好",
-                    sync_prefs,
-                    cx.listener(|this, &next, _, cx| {
-                        this.sync_prefs_draft = Some(next);
-                        this.refresh_sync_dirty(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(inline_switch_row(
-                    "system-sync-agents-toggle",
-                    "同步受管 AGENTS.md",
-                    sync_agents,
-                    cx.listener(|this, &next, _, cx| {
-                        this.sync_agents_md_draft = Some(next);
-                        this.refresh_sync_dirty(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(inline_switch_row(
-                    "system-sync-secrets-toggle",
-                    "同步加密凭据",
-                    sync_secrets,
-                    cx.listener(|this, &next, _, cx| {
-                        this.sync_secrets_draft = Some(next);
-                        this.refresh_sync_dirty(cx);
-                        cx.notify();
-                    }),
-                    cx,
-                ))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.sm)
-                        .child(if self.sync_dirty {
-                            unsaved_changes_indicator("system-sync-dirty", cx).into_any_element()
-                        } else {
-                            div().into_any_element()
-                        })
-                        .child(
-                            ZpButton::new("system-sync-save-config")
-                                .when(self.sync_dirty, ZpButton::primary)
-                                .small()
-                                .label("保存同步配置")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let Some(inp) = this.inputs.as_ref() else {
-                                        return;
-                                    };
-                                    let mut next: SyncConfigDto = base_cfg.clone();
-                                    next.enabled =
-                                        this.sync_enabled_draft.unwrap_or(base_cfg.enabled);
-                                    next.remote_url =
-                                        inp.sync_remote_url.read(cx).value().to_string();
-                                    next.branch = inp.sync_branch.read(cx).value().to_string();
-                                    next.device_name =
-                                        inp.sync_device_name.read(cx).value().to_string();
-                                    next.sync_desktop_prefs = this
-                                        .sync_prefs_draft
-                                        .unwrap_or(base_cfg.sync_desktop_prefs);
-                                    next.sync_agents_md = this
-                                        .sync_agents_md_draft
-                                        .unwrap_or(base_cfg.sync_agents_md);
-                                    next.sync_secrets =
-                                        this.sync_secrets_draft.unwrap_or(base_cfg.sync_secrets);
-                                    let saved = this
-                                        .store
-                                        .update(cx, |s, cx| s.save_sync_config_flow(next, cx))
-                                        .is_ok();
-                                    if saved {
-                                        this.sync_synced_key = this.current_sync_form_key(cx);
-                                        this.sync_dirty = false;
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
+                        .into_any_element(),
                 );
+            }
         }
+        if self.sync_dirty {
+            rows.push(
+                SettingRow::new("system-sync-dirty", "改动")
+                    .status("有改动未生效，按回车保存", StatusTone::Warn)
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            div()
+                .w_full()
+                .h(px_to_rems(32.0))
+                .mt(tokens.spacing.sm)
+                .px(tokens.spacing.xl)
+                .flex()
+                .items_center()
+                .bg(c.bench)
+                .border_t_1()
+                .border_b_1()
+                .border_color(c.line)
+                .text_color(c.ink_3)
+                .zp_text(tokens.typography.label, &fonts)
+                .child("同步内容")
+                .into_any_element(),
+        );
+        rows.push(prefs_row);
+        rows.push(agents_row);
+        rows.push(secrets_row);
 
         // SSH 同步公钥展示与复制
         let ssh_key_section = ssh_pubkey.map(|key| {
@@ -387,7 +325,7 @@ impl SystemDrawerView {
                                 .text_color(c.err_fg)
                                 .zp_text(tokens.typography.headline, &fonts)
                                 .zp_tabular_nums()
-                                .child(format!("待处理冲突（{}）", sync.conflicts.len())),
+                                .child(format!("待处理冲突 {}", sync.conflicts.len())),
                         ),
                 );
             for (ix, conflict) in sync.conflicts.into_iter().enumerate() {
@@ -643,12 +581,65 @@ impl SystemDrawerView {
                 );
         }
 
+        let advanced_open = self.sync_advanced_open;
+        let advanced_toggle = h_flex()
+            .id("system-sync-advanced-toggle")
+            .test_support()
+            .w_full()
+            .h(tokens.height.dense_row)
+            .px(tokens.spacing.xl)
+            .items_center()
+            .gap(tokens.spacing.sm)
+            .border_t_1()
+            .border_color(c.line)
+            .hover(move |s| s.bg(c.hover_on(c.slab)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sync_advanced_open = !this.sync_advanced_open;
+                cx.notify();
+            }))
+            .child(
+                Icon::new(if advanced_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px_to_rems(14.0))
+                .text_color(c.ink_3),
+            )
+            .child(
+                div()
+                    .text_color(c.ink_2)
+                    .zp_text(tokens.typography.body, &fonts)
+                    .child("高级"),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child("Git 信息、SSH 公钥、配置快照"),
+            );
+
         v_flex()
             .id("system-section-sync")
             .w_full()
             .when_some(conflicts_section, |this, el| this.child(el))
-            .child(git_config_form)
-            .when_some(ssh_key_section, |this, el| this.child(el))
-            .child(snapshot_section)
+            .child(v_flex().w_full().py(tokens.spacing.sm).children(rows))
+            .child(advanced_toggle)
+            .when(advanced_open, |this| {
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .pb(tokens.spacing.md)
+                        .gap(tokens.spacing.xs)
+                        .border_b_1()
+                        .border_color(c.line)
+                        .child(kv_row("系统 Git", git_text, true, cx))
+                        .child(kv_row("最近同步", last_commit, true, cx)),
+                )
+                .when_some(ssh_key_section, |this, el| this.child(el))
+                .child(snapshot_section)
+            })
     }
 }

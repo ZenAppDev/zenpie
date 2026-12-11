@@ -50,6 +50,10 @@ gpui_kit::assets::icon_assets!(
         LayoutGrid,
         List,
         Grid3x3,
+        Route,
+        ArrowLeftRight,
+        EyeOff,
+        ScrollText,
         GripVertical,
         ArrowUpRight,
     ]

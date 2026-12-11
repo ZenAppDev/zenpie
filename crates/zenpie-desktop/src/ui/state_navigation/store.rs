@@ -186,9 +186,12 @@ impl DesktopStore {
         cx.notify();
     }
 
-    /// 关闭插件页详情抽屉或订阅源抽屉。
+    /// 关闭插件页详情、订阅源或官方目录抽屉。
     pub fn close_plugin_drawer(&mut self, cx: &mut Context<Self>) {
-        if self.model.plugins_drawer_id().is_some() || self.model.is_plugin_sources_drawer_open() {
+        if self.model.plugins_drawer_id().is_some()
+            || self.model.is_plugin_sources_drawer_open()
+            || self.model.is_plugin_catalog_drawer_open()
+        {
             self.model.close_plugin_drawer();
             cx.notify();
         }

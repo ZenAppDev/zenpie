@@ -1,20 +1,18 @@
 //! 系统抽屉分区 2：网络代理（`SystemSection::Network`）。
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::v_flex;
 use gpui_kit::{
-    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled,
-    TestSupportExt as _, Window, div,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled, Window, div,
 };
 use zenpie_api::NetworkConfigDto;
 
 use super::SystemDrawerView;
-use super::helpers::{
-    field_label, kv_row, network_mode_label, rem_px, section_heading, unsaved_changes_indicator,
-};
+use super::helpers::{network_mode_label, rem_px};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
+use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    SegmentItem, SegmentedUnderline, ZpButton, ZpInput, blend_event_lit_color, event_lit_alpha,
+    SegmentItem, SegmentedUnderline, SettingRow, StatusTone, ZpButton, ZpInput,
 };
 
 impl SystemDrawerView {
@@ -73,6 +71,27 @@ impl SystemDrawerView {
         (Some(draft), test_url)
     }
 
+    /// 把当前表单写回网关（模式、代理地址、绕过规则）。成功后清除未生效标记。
+    pub(super) fn commit_network(&mut self, cx: &mut Context<Self>) {
+        let (draft, _) = self.read_network_draft(cx);
+        let Some(next_cfg) = draft else {
+            return;
+        };
+        let saved = self
+            .store
+            .update(cx, |s, cx| s.save_network_config_flow(next_cfg, cx))
+            .is_ok();
+        if saved {
+            self.network_synced_key = self.current_network_form_key(cx);
+            self.network_dirty = false;
+        } else {
+            self.refresh_network_dirty(cx);
+        }
+        cx.notify();
+    }
+
+    /// 网络分区：一组 40px 设置行。模式切换立即生效，输入框回车或失焦时生效，
+    /// 连通性测试的结果写在同一行的状态位（DESIGN.md Setting Row、The Cursor Path Rule）。
     pub(super) fn render_network_section(
         &self,
         window: &Window,
@@ -86,9 +105,6 @@ impl SystemDrawerView {
         let cfg = model.network_config().clone();
         let testing = model.is_network_testing();
         let test_result = model.network_test_result().cloned();
-        let lit_intensity = self.network_lit_intensity(model);
-        let reduced_motion = cx.reduce_motion();
-        let lit_alpha = event_lit_alpha(lit_intensity, &tokens.motion, reduced_motion);
 
         let active_mode = match self
             .network_mode_draft
@@ -99,36 +115,26 @@ impl SystemDrawerView {
             "direct" => "direct",
             _ => "system",
         };
-        let mode_items = vec![
-            SegmentItem::new("system", "跟随系统"),
-            SegmentItem::new("direct", "直连"),
-            SegmentItem::new("custom", "自定义代理"),
-        ];
-
-        let mode_selector = SegmentedUnderline::new("system-network-mode", mode_items, active_mode)
-            .on_select(cx.listener(|this, mode: &SharedString, _, cx| {
-                let next_mode = mode.to_string();
-                this.network_mode_draft = Some(next_mode.clone());
-                if next_mode != "custom" {
-                    let (draft, _) = this.read_network_draft(cx);
-                    if let Some(mut next_cfg) = draft {
-                        next_cfg.mode = next_mode;
-                        let saved = this
-                            .store
-                            .update(cx, |s, cx| s.save_network_config_flow(next_cfg, cx))
-                            .is_ok();
-                        if saved {
-                            this.network_synced_key = this.current_network_form_key(cx);
-                            this.network_dirty = false;
-                        } else {
-                            this.refresh_network_dirty(cx);
-                        }
-                    }
-                } else {
-                    this.refresh_network_dirty(cx);
-                }
+        let mode_selector = SegmentedUnderline::new(
+            "system-network-mode",
+            vec![
+                SegmentItem::new("system", "跟随系统"),
+                SegmentItem::new("direct", "直连"),
+                SegmentItem::new("custom", "自定义"),
+            ],
+            active_mode,
+        )
+        .on_select(cx.listener(|this, mode: &SharedString, _, cx| {
+            let next_mode = mode.to_string();
+            this.network_mode_draft = Some(next_mode.clone());
+            // 自定义模式要等填好地址再生效，其余模式立即生效。
+            if next_mode == "custom" {
+                this.refresh_network_dirty(cx);
                 cx.notify();
-            }));
+            } else {
+                this.commit_network(cx);
+            }
+        }));
 
         let effective_source = cfg
             .effective_source
@@ -138,238 +144,98 @@ impl SystemDrawerView {
             .effective_proxy
             .clone()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "无（直连）".to_string());
+            .unwrap_or_else(|| "直连".to_string());
 
-        let mut config_block = v_flex()
-            .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .border_b_1()
-            .border_color(c.line)
-            .gap(tokens.spacing.sm)
-            .child(section_heading("本机代理配置", cx))
-            .child(mode_selector)
-            .child(kv_row("生效来源", effective_source, true, cx))
-            .child(kv_row("生效代理", effective_proxy, true, cx));
-
+        let mut rows: Vec<AnyElement> = vec![
+            SettingRow::new("system-network-mode-row", "代理")
+                .control(mode_selector)
+                .into_any_element(),
+        ];
         if let Some(inputs) = self.inputs.as_ref() {
             if active_mode == "custom" {
-                config_block = config_block.child(
-                    v_flex()
-                        .w_full()
-                        .gap(tokens.spacing.xs)
-                        .child(field_label("自定义代理地址", cx))
-                        .child(ZpInput::new(
+                rows.push(
+                    SettingRow::new("system-network-proxy-row", "代理地址")
+                        .control(div().w(px_to_rems(240.0)).child(ZpInput::new(
                             "system-network-proxy-url",
                             &inputs.net_proxy_url,
-                        )),
+                        )))
+                        .into_any_element(),
                 );
             }
-            config_block = config_block
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap(tokens.spacing.xs)
-                        .child(field_label("绕过规则（NO_PROXY）", cx))
-                        .child(ZpInput::new(
-                            "system-network-no-proxy",
-                            &inputs.net_no_proxy,
-                        )),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.sm)
-                        .pt(tokens.spacing.xs)
-                        .child(if self.network_dirty {
-                            unsaved_changes_indicator("system-network-dirty", cx).into_any_element()
-                        } else {
-                            div().into_any_element()
-                        })
-                        .child(
-                            ZpButton::new("system-network-save")
-                                .when(self.network_dirty, ZpButton::primary)
-                                .small()
-                                .label("保存代理配置")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let (draft, _) = this.read_network_draft(cx);
-                                    if let Some(next_cfg) = draft {
-                                        let saved = this
-                                            .store
-                                            .update(cx, |s, cx| {
-                                                s.save_network_config_flow(next_cfg, cx)
-                                            })
-                                            .is_ok();
-                                        if saved {
-                                            this.network_synced_key =
-                                                this.current_network_form_key(cx);
-                                            this.network_dirty = false;
-                                            cx.notify();
-                                        }
-                                    }
-                                })),
-                        ),
-                );
+            rows.push(
+                SettingRow::new("system-network-no-proxy-row", "绕过规则")
+                    .control(div().w(px_to_rems(240.0)).child(ZpInput::new(
+                        "system-network-no-proxy",
+                        &inputs.net_no_proxy,
+                    )))
+                    .into_any_element(),
+            );
         }
+        rows.push(if self.network_dirty {
+            SettingRow::new("system-network-dirty", "当前生效")
+                .status("有改动未生效，按回车保存", StatusTone::Warn)
+                .into_any_element()
+        } else {
+            SettingRow::new("system-network-effective", "当前生效")
+                .status(
+                    format!("{effective_proxy} · {effective_source}"),
+                    StatusTone::Neutral,
+                )
+                .into_any_element()
+        });
 
-        let test_section = v_flex()
-            .w_full()
-            .child(
-                v_flex()
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .pt(tokens.spacing.lg)
-                    .pb(tokens.spacing.sm)
-                    .gap(tokens.spacing.sm)
-                    .child(section_heading("测试连通", cx))
-                    .when_some(self.inputs.as_ref(), |this, inputs| {
-                        this.child(
-                            v_flex()
-                                .w_full()
-                                .gap(tokens.spacing.xs)
-                                .child(field_label("测试目标 URL", cx))
-                                .child(ZpInput::new(
-                                    "system-network-test-url",
-                                    &inputs.net_test_url,
-                                )),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_end()
-                            .pt(tokens.spacing.xs)
-                            .child(
-                                ZpButton::new("system-network-test")
-                                    .small()
-                                    .fixed_width(rem_px(window, 96.0))
-                                    .label(if testing {
-                                        "测试中…"
-                                    } else {
-                                        "测试代理连通"
-                                    })
-                                    .disabled(testing)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.trigger_network_test(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(match test_result {
-                Some(Ok(res)) => {
-                    let tone_color = blend_event_lit_color(
-                        c.ink,
-                        c.live_fg,
-                        lit_intensity,
-                        &tokens.motion,
-                        reduced_motion,
-                    );
-                    v_flex()
-                        .id("system-network-test-ok")
-                        .w_full()
-                        .px(tokens.spacing.xl)
-                        .py(tokens.spacing.md)
-                        .border_t_1()
-                        .border_color(c.line)
-                        .gap(tokens.spacing.sm)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .gap(tokens.spacing.sm)
-                                .child(
-                                    div()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .child("测试结果"),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(tokens.spacing.sm)
-                                        .child(
-                                            div()
-                                                .id("system-network-live-dot")
-                                                .test_support()
-                                                .size(tokens.layout.status_dot_size)
-                                                .rounded(tokens.radius.full)
-                                                .flex_shrink_0()
-                                                .bg(c.live)
-                                                .opacity(lit_alpha),
-                                        )
-                                        .child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_color(tone_color)
-                                                .zp_text(tokens.typography.mono, &fonts)
-                                                .zp_tabular_nums()
-                                                .child(format!("HTTP {}", res.status)),
-                                        )
-                                        .child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_color(tone_color)
-                                                .zp_text(tokens.typography.mono, &fonts)
-                                                .zp_tabular_nums()
-                                                .child(format!("{}ms", res.latency_ms)),
-                                        ),
-                                ),
-                        )
-                        .child(kv_row("测试目标", res.test_url, true, cx))
-                        .child(kv_row("代理来源", res.source, true, cx))
-                        .into_any_element()
-                }
-                Some(Err(err)) => v_flex()
+        if let Some(inputs) = self.inputs.as_ref() {
+            rows.push(
+                SettingRow::new("system-network-test-url-row", "测试地址")
+                    .control(div().w(px_to_rems(240.0)).child(ZpInput::new(
+                        "system-network-test-url",
+                        &inputs.net_test_url,
+                    )))
+                    .into_any_element(),
+            );
+        }
+        let (status_text, status_tone) = match &test_result {
+            _ if testing => ("测试中…".to_string(), StatusTone::Neutral),
+            Some(Ok(res)) => (
+                format!("HTTP {} · {}ms", res.status, res.latency_ms),
+                StatusTone::Live,
+            ),
+            Some(Err(_)) => ("连接失败".to_string(), StatusTone::Err),
+            None => ("未测试".to_string(), StatusTone::Neutral),
+        };
+        rows.push(
+            SettingRow::new("system-network-test-row", "连通性")
+                .status(status_text, status_tone)
+                .control(
+                    ZpButton::new("system-network-test")
+                        .small()
+                        .fixed_width(rem_px(window, 72.0))
+                        .label("测试")
+                        .disabled(testing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_network_test(cx);
+                        })),
+                )
+                .into_any_element(),
+        );
+        if let Some(Err(err)) = test_result {
+            rows.push(
+                div()
                     .id("system-network-test-err")
                     .w_full()
                     .px(tokens.spacing.xl)
-                    .py(tokens.spacing.md)
-                    .bg(c.err_soft)
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(c.err_line)
-                    .gap(tokens.spacing.xs)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(tokens.spacing.xs)
-                            .child(
-                                div()
-                                    .size(tokens.layout.status_dot_size)
-                                    .rounded(tokens.radius.full)
-                                    .bg(c.err),
-                            )
-                            .child(
-                                div()
-                                    .text_color(c.err_fg)
-                                    .zp_text(tokens.typography.control, &fonts)
-                                    .child("代理连通测试失败"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_color(c.ink_2)
-                            .zp_text(tokens.typography.mono, &fonts)
-                            .child(err),
-                    )
+                    .pb(tokens.spacing.sm)
+                    .text_color(c.err_fg)
+                    .zp_text(tokens.typography.mono, &fonts)
+                    .child(err)
                     .into_any_element(),
-                None => div()
-                    .px(tokens.spacing.xl)
-                    .pb(tokens.spacing.lg)
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.body, &fonts)
-                    .child("尚未执行代理连通测试")
-                    .into_any_element(),
-            });
+            );
+        }
 
         v_flex()
             .id("system-section-network")
             .w_full()
-            .child(config_block)
-            .child(test_section)
+            .py(tokens.spacing.sm)
+            .children(rows)
     }
 }

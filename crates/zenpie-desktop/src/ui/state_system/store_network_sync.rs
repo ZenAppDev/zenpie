@@ -633,6 +633,25 @@ impl DesktopStore {
         cx.notify();
     }
 
+    /// 立即同步：先拉取并应用远端改动，再推送本机改动。
+    ///
+    /// 会话 worker 按顺序逐条执行命令，推送一定发生在拉取之后；拉取产生冲突时，
+    /// 冲突列表出现在同步分区顶部等待裁决。
+    pub fn sync_now_flow(&mut self, cx: &mut Context<Self>) {
+        if self.model.is_demo() {
+            self.model.sync_status.remote_ahead.clear();
+            self.model.sync_status.local_ahead.clear();
+            if let Some(remote_head) = self.model.sync_status.last_remote_commit.clone() {
+                self.model.sync_status.last_synced_commit = Some(remote_head);
+            }
+            self.model.sync_status.last_synced_at = Some(self.model.now_ms() / 1_000);
+        } else {
+            self.send_command(Command::SyncPull { apply: true });
+            self.send_command(Command::SyncPush { message: None });
+        }
+        cx.notify();
+    }
+
     /// 裁决单个跨设备同步冲突文件（`保留本机` / `采用远端`）。
     pub fn sync_resolve_flow(
         &mut self,

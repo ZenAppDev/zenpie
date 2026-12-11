@@ -94,6 +94,8 @@ pub struct SystemDrawerView {
     sync_dirty: bool,
     suppress_sync_dirty: bool,
     sync_export_include_secrets: bool,
+    /// 同步分区的「高级」（Git 信息、SSH 公钥、配置快照）是否展开，默认收起。
+    sync_advanced_open: bool,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -147,6 +149,7 @@ impl SystemDrawerView {
             sync_dirty: false,
             suppress_sync_dirty: false,
             sync_export_include_secrets: false,
+            sync_advanced_open: false,
             _subscriptions: vec![sub],
         };
         view.sync_lit_events(&store, cx);
@@ -234,9 +237,16 @@ impl SystemDrawerView {
             &net_proxy_url,
             window,
             |this, _, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) && !this.suppress_network_dirty {
-                    this.refresh_network_dirty(cx);
-                    cx.notify();
+                match ev {
+                    InputEvent::Change if !this.suppress_network_dirty => {
+                        this.refresh_network_dirty(cx);
+                        cx.notify();
+                    }
+                    // 设置行的输入框回车或失焦时生效（DESIGN.md Setting Row）。
+                    InputEvent::PressEnter { .. } | InputEvent::Blur if this.network_dirty => {
+                        this.commit_network(cx);
+                    }
+                    _ => {}
                 }
             },
         );
@@ -244,9 +254,16 @@ impl SystemDrawerView {
             &net_no_proxy,
             window,
             |this, _, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) && !this.suppress_network_dirty {
-                    this.refresh_network_dirty(cx);
-                    cx.notify();
+                match ev {
+                    InputEvent::Change if !this.suppress_network_dirty => {
+                        this.refresh_network_dirty(cx);
+                        cx.notify();
+                    }
+                    // 设置行的输入框回车或失焦时生效（DESIGN.md Setting Row）。
+                    InputEvent::PressEnter { .. } | InputEvent::Blur if this.network_dirty => {
+                        this.commit_network(cx);
+                    }
+                    _ => {}
                 }
             },
         );
@@ -254,9 +271,16 @@ impl SystemDrawerView {
             &sync_remote_url,
             window,
             |this, _, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) && !this.suppress_sync_dirty {
-                    this.refresh_sync_dirty(cx);
-                    cx.notify();
+                match ev {
+                    InputEvent::Change if !this.suppress_sync_dirty => {
+                        this.refresh_sync_dirty(cx);
+                        cx.notify();
+                    }
+                    // 设置行的输入框回车或失焦时生效（DESIGN.md Setting Row）。
+                    InputEvent::PressEnter { .. } | InputEvent::Blur if this.sync_dirty => {
+                        this.commit_sync_config(cx);
+                    }
+                    _ => {}
                 }
             },
         );
@@ -264,9 +288,16 @@ impl SystemDrawerView {
             &sync_branch,
             window,
             |this, _, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) && !this.suppress_sync_dirty {
-                    this.refresh_sync_dirty(cx);
-                    cx.notify();
+                match ev {
+                    InputEvent::Change if !this.suppress_sync_dirty => {
+                        this.refresh_sync_dirty(cx);
+                        cx.notify();
+                    }
+                    // 设置行的输入框回车或失焦时生效（DESIGN.md Setting Row）。
+                    InputEvent::PressEnter { .. } | InputEvent::Blur if this.sync_dirty => {
+                        this.commit_sync_config(cx);
+                    }
+                    _ => {}
                 }
             },
         );
@@ -274,9 +305,16 @@ impl SystemDrawerView {
             &sync_device_name,
             window,
             |this, _, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) && !this.suppress_sync_dirty {
-                    this.refresh_sync_dirty(cx);
-                    cx.notify();
+                match ev {
+                    InputEvent::Change if !this.suppress_sync_dirty => {
+                        this.refresh_sync_dirty(cx);
+                        cx.notify();
+                    }
+                    // 设置行的输入框回车或失焦时生效（DESIGN.md Setting Row）。
+                    InputEvent::PressEnter { .. } | InputEvent::Blur if this.sync_dirty => {
+                        this.commit_sync_config(cx);
+                    }
+                    _ => {}
                 }
             },
         );

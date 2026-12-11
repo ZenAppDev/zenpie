@@ -34,6 +34,7 @@ impl DesktopModel {
             nav_back_stack: Vec::new(),
             plugins_drawer_id: None,
             plugin_sources_drawer_open: false,
+            plugin_catalog_drawer_open: false,
             last_applied_sync: None,
             synced_global_rules_content: String::new(),
             synced_rules_by_agent: BTreeMap::new(),

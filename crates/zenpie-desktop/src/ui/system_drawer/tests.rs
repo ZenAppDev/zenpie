@@ -335,6 +335,10 @@ async fn system_drawer_exercises_issued_key_banner_sync_snapshot_and_log_filter_
             s.export_sync_snapshot(false, cx);
         });
         window.render_frame(cx);
+        // 配置快照收在默认收起的「高级」里，展开后才可见
+        assert!(window.try_find("system-sync-exported-preview").is_none());
+        window.click("system-sync-advanced-toggle", cx);
+        window.render_frame(cx);
         assert!(window.try_find("system-sync-exported-preview").is_some());
         assert!(window.try_find("system-sync-conflicts").is_some());
 
@@ -556,6 +560,10 @@ async fn system_drawer_progressive_disclosure_expandable_logs_and_focus_handle(
             conflicts_y < remote_input_y,
             "待处理冲突横幅应置顶于同步表单上方（conflicts_y={conflicts_y}, remote_y={remote_input_y}）"
         );
+        if window.try_find("system-sync-export-secrets-row").is_none() {
+            window.click("system-sync-advanced-toggle", cx);
+            window.render_frame(cx);
+        }
         window.click("system-sync-export-secrets-row", cx);
         window.render_frame(cx);
         assert!(view.read(cx).sync_export_include_secrets);

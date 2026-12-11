@@ -649,6 +649,12 @@ impl DesktopStore {
         cx.notify();
     }
 
+    /// 打开插件页「官方目录」右侧抽屉。
+    pub fn open_plugin_catalog_drawer(&mut self, cx: &mut Context<Self>) {
+        self.model.open_plugin_catalog_drawer();
+        cx.notify();
+    }
+
     /// 添加自定义插件索引订阅源并触发目录同步。
     pub fn add_plugin_source_flow(
         &mut self,

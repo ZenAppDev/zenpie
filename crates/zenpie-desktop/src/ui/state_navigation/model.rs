@@ -537,10 +537,20 @@ impl DesktopModel {
         self.plugin_sources_drawer_open = true;
     }
 
-    /// 关闭顶层插件页详情抽屉或订阅源抽屉。
+    /// 打开顶层插件页「官方目录」右侧抽屉（经全局单抽屉互斥底座关闭其他抽屉）。
+    pub fn open_plugin_catalog_drawer(&mut self) {
+        if self.plugin_catalog_drawer_open {
+            return;
+        }
+        self.close_all_right_drawers();
+        self.plugin_catalog_drawer_open = true;
+    }
+
+    /// 关闭顶层插件页详情、订阅源或官方目录抽屉。
     pub fn close_plugin_drawer(&mut self) {
         self.plugins_drawer_id = None;
         self.plugin_sources_drawer_open = false;
+        self.plugin_catalog_drawer_open = false;
         self.pending_danger_confirm = None;
     }
 
