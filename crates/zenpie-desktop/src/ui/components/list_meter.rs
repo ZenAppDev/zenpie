@@ -1,0 +1,434 @@
+//! 列表对象行（`ListRow`）与 API Key 池计量竖条（`MeterSegments`）。
+
+use std::fmt;
+use std::rc::Rc;
+
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, px, svg,
+};
+
+use super::motion::{ClickHandler, use_smooth_hover};
+use super::overflow_fade::OverflowTooltipText;
+use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
+use crate::tokens::px_to_rems;
+
+// ============================================================================
+// 5. ListRow
+// ============================================================================
+
+/// 56px 列表对象行（`DESIGN.md` List Row 节）。
+///
+/// - 默认：`bench` 底、名称 `ink-2`、悬停 `hover` 且通过 `.group("row")` 提亮标题至 `ink`；
+/// - 选中：`slab` 底、单条 1px 上下发丝线（复用相邻行底线，杜绝 2px 双线）、名称 `ink`；
+/// - 未使用：名称降至 `ink-3` 并可显示中性“未使用”标注；
+/// - 遵循 `The Drawer Zone Rule`：横向比较信息放名称右侧（`middle`），行尾（`trailing`）仅放次要信息；
+///   行内子元素可使用 `.group_hover("row", ...)` 实现悬停显隐。
+#[derive(IntoElement)]
+pub struct ListRow {
+    id: ElementId,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    pub(super) subtitle_is_sans: bool,
+    selected: bool,
+    unused: bool,
+    unused_tag: bool,
+    leading: Option<AnyElement>,
+    pub(super) leading_icon_path: Option<SharedString>,
+    middle: Option<AnyElement>,
+    trailing: Option<AnyElement>,
+    stop_propagation: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl ListRow {
+    /// 创建带稳定业务 `ElementId` 的列表行。
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: None,
+            subtitle_is_sans: false,
+            selected: false,
+            unused: false,
+            unused_tag: false,
+            leading: None,
+            leading_icon_path: None,
+            middle: None,
+            trailing: None,
+            stop_propagation: true,
+            on_click: None,
+        }
+    }
+
+    /// 设置技术标识副标题（路径 / URL / 模型 ID，使用 12px `Mono` 字体）。
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self.subtitle_is_sans = false;
+        self
+    }
+
+    /// 设置无衬线副标题（普通描述或分类，使用 11px `Label` 字体，避免非技术文案滥用等宽字）。
+    pub fn subtitle_sans(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self.subtitle_is_sans = true;
+        self
+    }
+
+    /// 设置选中态（`slab` 底 + 单条 `line` 发丝线）。
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// 标记为未被任何激活 Agent 使用（名称降为 `ink-3`）。
+    pub fn unused(mut self, unused: bool) -> Self {
+        self.unused = unused;
+        self
+    }
+
+    /// 当 `unused == true` 时附加“未使用”中性文字标注（如模型页密钥池）。
+    pub fn show_unused_tag(mut self, show: bool) -> Self {
+        self.unused_tag = show;
+        self
+    }
+
+    /// 设置行首自定义插槽（如状态点或复合徽标）。
+    pub fn leading(mut self, el: impl IntoElement) -> Self {
+        self.leading = Some(el.into_any_element());
+        self
+    }
+
+    /// 设置行首 17px 无框单色品牌 SVG 图标路径（例如供应商或 MCP 图标）。
+    pub fn leading_icon_path(mut self, path: impl Into<SharedString>) -> Self {
+        self.leading_icon_path = Some(path.into());
+        self
+    }
+
+    /// 设置名称列右侧的横向比较区（不受右侧 468px 抽屉遮挡）。
+    pub fn middle(mut self, el: impl IntoElement) -> Self {
+        self.middle = Some(el.into_any_element());
+        self
+    }
+
+    /// 设置行尾次要信息/操作区（可使用 `.group_hover("row", ...)` 在悬停时显现）。
+    pub fn trailing(mut self, el: impl IntoElement) -> Self {
+        self.trailing = Some(el.into_any_element());
+        self
+    }
+
+    /// 控制点击行时是否阻止事件向父级空白区域冒泡（默认 `true`，避免点击列表行误触发父级空白处关闭抽屉）。
+    pub fn stop_propagation(mut self, stop: bool) -> Self {
+        self.stop_propagation = stop;
+        self
+    }
+
+    /// 注册点击事件。
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let bg = if self.selected { c.slab } else { c.bench };
+        let title_color = if self.selected {
+            c.ink
+        } else if self.unused {
+            c.ink_3
+        } else {
+            c.ink_2
+        };
+        let icon_color = if self.unused { c.ink_3 } else { c.ink };
+        let selected = self.selected;
+        let stop_propagation = self.stop_propagation;
+        let row_id = self.id.clone();
+        let subtitle_role = if self.subtitle_is_sans {
+            tokens.typography.label
+        } else {
+            tokens.typography.mono
+        };
+
+        h_flex()
+            .id(self.id)
+            .group("row")
+            .w_full()
+            .h(tokens.height.list_row)
+            .flex_shrink_0()
+            .px(tokens.spacing.xl)
+            .bg(bg)
+            .border_b_1()
+            .border_color(c.line)
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.lg)
+            .when(!selected, |this| {
+                this.hover(move |s| s.bg(c.hover_on(bg)))
+                    .active(move |s| s.bg(c.pressed_on(bg)))
+            })
+            .when_some(self.on_click, |this, cb| {
+                this.on_click(move |ev, window, cx| {
+                    if stop_propagation {
+                        cx.stop_propagation();
+                    }
+                    cb(ev, window, cx);
+                })
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(tokens.spacing.lg)
+                    .when_some(self.leading, |this, el| this.child(el))
+                    .when_some(self.leading_icon_path, |this, path| {
+                        this.child(
+                            svg()
+                                .path(path)
+                                .size(px_to_rems(17.0))
+                                .text_color(icon_color)
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .w(px_to_rems(220.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .gap(tokens.spacing.xxs)
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(tokens.spacing.sm)
+                                    .child(
+                                        OverflowTooltipText::new(
+                                            (row_id.clone(), "title"),
+                                            self.title,
+                                        )
+                                        .role(tokens.typography.name)
+                                        .color(title_color)
+                                        .group_hover_color("row", c.ink),
+                                    )
+                                    .when(self.unused && self.unused_tag, |this| {
+                                        this.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child("未使用"),
+                                        )
+                                    }),
+                            )
+                            .when_some(self.subtitle, |this, sub| {
+                                this.child(
+                                    OverflowTooltipText::new((row_id, "subtitle"), sub)
+                                        .role(subtitle_role)
+                                        .color(c.ink_3)
+                                        .w_full(),
+                                )
+                            }),
+                    )
+                    .when_some(self.middle, |this, mid| {
+                        this.child(div().flex_shrink_0().child(mid))
+                    }),
+            )
+            .when_some(self.trailing, |this, tr| {
+                this.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .child(tr),
+                )
+            })
+    }
+}
+
+impl fmt::Debug for ListRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListRow")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("subtitle_is_sans", &self.subtitle_is_sans)
+            .field("selected", &self.selected)
+            .field("unused", &self.unused)
+            .finish()
+    }
+}
+
+// ============================================================================
+// 7. MeterSegments
+// ============================================================================
+
+/// 计量竖条规格（工作台小号 4×12px，模型页大号 8×16px）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MeterSize {
+    /// 工作台路由条：4×12px，1px 圆角。
+    #[default]
+    Small,
+    /// 模型页列表：8×16px，2px 圆角。
+    Large,
+}
+
+/// 单把 API Key 在计量竖条中的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySegmentState {
+    /// 正在承接请求：实心。
+    Active,
+    /// 故障转移备用 Key：变淡（透明度 0.28）。
+    Standby,
+    /// 已停用：空心（`line-strong` 1px 描边）。
+    Disabled,
+    /// 限流（429）：`warn` 实心。
+    RateLimited,
+    /// 异常 / 鉴权失败：`err` 实心。
+    Error,
+}
+
+/// API Key 池计量竖条（`DESIGN.md` Meter Segments 节）。
+#[derive(IntoElement)]
+pub struct MeterSegments {
+    id: ElementId,
+    segments: Vec<KeySegmentState>,
+    size: MeterSize,
+    summary_text: Option<SharedString>,
+}
+
+impl MeterSegments {
+    /// 创建计量竖条。
+    pub fn new(id: impl Into<ElementId>, segments: Vec<KeySegmentState>) -> Self {
+        Self {
+            id: id.into(),
+            segments,
+            size: MeterSize::Small,
+            summary_text: None,
+        }
+    }
+
+    /// 使用小号 4×12px（工作台）。
+    pub fn small(mut self) -> Self {
+        self.size = MeterSize::Small;
+        self
+    }
+
+    /// 使用大号 8×16px（模型页）。
+    pub fn large(mut self) -> Self {
+        self.size = MeterSize::Large;
+        self
+    }
+
+    /// 可选附加文本摘要（如 `"3/4"` 或 `"429"`，作为第二非色彩线索）。
+    pub fn summary(mut self, text: impl Into<SharedString>) -> Self {
+        self.summary_text = Some(text.into());
+        self
+    }
+}
+
+impl RenderOnce for MeterSegments {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        // 健康竖条默认采用克制的 c.ink_2，悬停时在固定垂直槽位内以 120ms ease-out 居中抬升并提亮（零布局偏移）：
+        // - Small：固定 16px 槽位内 12px → 15px
+        // - Large：固定 18px 槽位内 16px → 18px
+        let ((w, rest_h), hover_h, slot_h, radius) = match self.size {
+            MeterSize::Small => (
+                tokens.layout.meter_small,
+                tokens.layout.meter_small.1 + px(3.0),
+                px(16.0),
+                tokens.radius.px,
+            ),
+            MeterSize::Large => (
+                tokens.layout.meter_large,
+                tokens.layout.meter_large.1 + px(2.0),
+                tokens.layout.meter_large.1 + px(2.0),
+                tokens.radius.xs,
+            ),
+        };
+        let hover = use_smooth_hover(self.id.clone(), true, window, cx);
+        let hover_t = hover.progress();
+        let lifted_h = px(f32::from(rest_h) + (f32::from(hover_h) - f32::from(rest_h)) * hover_t);
+        let active_bar_bg = hover.lerp_color(c.ink_2, c.ink);
+        let standby_opacity = 0.28 + (0.45 - 0.28) * hover_t;
+
+        let has_warn = self
+            .segments
+            .iter()
+            .any(|s| matches!(s, KeySegmentState::RateLimited));
+        let has_err = self
+            .segments
+            .iter()
+            .any(|s| matches!(s, KeySegmentState::Error));
+        let summary_color = if has_err {
+            c.err_fg
+        } else if has_warn {
+            c.warn_fg
+        } else {
+            c.ink_3
+        };
+
+        h_flex()
+            .id(self.id.clone())
+            .flex_shrink_0()
+            .items_center()
+            .gap(tokens.spacing.sm)
+            .on_hover(hover.on_hover())
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .h(slot_h)
+                    .items_center()
+                    .gap(tokens.layout.meter_gap)
+                    .children(self.segments.into_iter().map(|state| {
+                        let base = div().w(w).rounded(radius).flex_shrink_0();
+                        match state {
+                            KeySegmentState::Active => base.h(lifted_h).bg(active_bar_bg),
+                            KeySegmentState::Standby => {
+                                base.h(rest_h).bg(c.ink_2).opacity(standby_opacity)
+                            }
+                            KeySegmentState::Disabled => {
+                                base.h(rest_h).border_1().border_color(c.line_strong)
+                            }
+                            KeySegmentState::RateLimited => base.h(lifted_h).bg(c.warn),
+                            KeySegmentState::Error => base.h(lifted_h).bg(c.err),
+                        }
+                    })),
+            )
+            .when_some(self.summary_text, |this, text| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(summary_color)
+                        .zp_text(tokens.typography.mono, &fonts)
+                        .zp_tabular_nums()
+                        .child(text),
+                )
+            })
+    }
+}
+
+impl fmt::Debug for MeterSegments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MeterSegments")
+            .field("id", &self.id)
+            .field("segments", &self.segments)
+            .field("size", &self.size)
+            .finish()
+    }
+}
