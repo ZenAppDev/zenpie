@@ -3790,53 +3790,54 @@ impl RenderOnce for AgentStrip {
                     .into_any_element()
             };
 
-            rendered_chips.push(
-                div()
-                    .id((strip_id.clone(), chip.id))
-                    .relative()
-                    .size(tokens.layout.agent_square_size)
-                    .rounded(tokens.radius.sm)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when_some(focus_handle, |this, fh| {
-                        this.track_focus(&fh).focus_visible(move |s| {
-                            s.shadow(inset_focus_shadow(c.ink, focus_stroke_width))
-                        })
+            let chip_el = div()
+                .id((strip_id.clone(), chip.id))
+                .relative()
+                .size(tokens.layout.agent_square_size)
+                .rounded(tokens.radius.sm)
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(focus_handle, |this, fh| {
+                    this.track_focus(&fh).focus_visible(move |s| {
+                        s.shadow(inset_focus_shadow(c.ink, focus_stroke_width))
                     })
-                    .when(interactive, |this| {
-                        this.hover(move |s| s.bg(c.hover))
-                            .active(move |s| s.bg(c.pressed))
-                            .when_some(handler, |this, cb| {
-                                this.on_click(move |_, window, cx| {
-                                    zp_tooltip_suppress(cx);
-                                    cb(&chip_id, window, cx);
-                                })
+                })
+                .when(interactive, |this| {
+                    this.hover(move |s| s.bg(c.hover))
+                        .active(move |s| s.bg(c.pressed))
+                        .when_some(handler, |this, cb| {
+                            this.on_click(move |_, window, cx| {
+                                zp_tooltip_suppress(cx);
+                                cb(&chip_id, window, cx);
                             })
-                    })
-                    .on_hover(|hovered, _, cx| {
-                        if !*hovered {
-                            zp_tooltip_mark_left(cx);
-                        }
-                    })
-                    .tooltip_show_delay(zp_tooltip_delay(cx))
-                    .tooltip(move |window, cx| {
-                        zp_tooltip_mark_shown(cx);
-                        Tooltip::new(tip.clone()).build(window, cx)
-                    })
-                    .child(glyph)
-                    .when(has_warn_dot, |this| {
-                        // 右上角 4px 方点（The Square Pixel Rule）
-                        this.child(
-                            div()
-                                .absolute()
-                                .top(px(1.0))
-                                .right(px(1.0))
-                                .size(px(4.0))
-                                .bg(c.warn),
-                        )
-                    }),
-            );
+                        })
+                })
+                .on_hover(|hovered, _, cx| {
+                    if !*hovered {
+                        zp_tooltip_mark_left(cx);
+                    }
+                })
+                .tooltip_show_delay(zp_tooltip_delay(cx))
+                .tooltip(move |window, cx| {
+                    zp_tooltip_mark_shown(cx);
+                    Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .child(glyph)
+                .when(has_warn_dot, |this| {
+                    // 右上角 4px 方点（The Square Pixel Rule）
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(px(1.0))
+                            .right(px(1.0))
+                            .size(px(4.0))
+                            .bg(c.warn),
+                    )
+                });
+            #[cfg(test)]
+            let chip_el = chip_el.test_support();
+            rendered_chips.push(chip_el.into_any_element());
         }
 
         h_flex()

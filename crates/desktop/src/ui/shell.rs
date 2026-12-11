@@ -4689,4 +4689,349 @@ mod tests {
         );
         assert_eq!(classify_command_palette_paste("工作台"), None);
     }
+
+    /// 端到端双起点 KLM 集成测试（session 29517f0c 客观验收门禁）：
+    /// - **Loop A（工作台 Agent 优先 → 原位补货 → 仅预绑来源 Agent → 1 次点击弹出 SyncDiffModal，全程 ≤ 3 次点击、0 次重复选 Agent）**；
+    /// - **Loop B（货架 / ⌘K 全局粘贴直通 → 0 预选 → 1 次点击行内 AgentStrip 绑定 → 1 次点击页头预览 Diff 弹出 SyncDiffModal，全程 ≤ 3 次点击、0 折返）**。
+    #[gpui_kit::test]
+    async fn dual_entry_klm_loop_a_and_loop_b_complete_within_three_clicks(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_shell_keys(cx);
+            bind_workbench_keys(cx);
+            bind_models_keys(cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let opts = AppShellOptions::new()
+            .demo_mode(true)
+            .with_initial_tab(NavTab::Workbench)
+            .with_orrery_pose(CameraPose::Operational);
+        let (handle, shell) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| AppShell::new(opts, window, cx)),
+                )
+            })
+            .await
+            .expect("open dual-entry KLM integration window");
+
+        // ----------------------------------------------------------------
+        // Loop A-1（能力原位补货）：工作台选中 codex -> 点击「+ 添加能力」-> 粘贴 MCP URL 提交 -> 仅预绑 codex -> 1 次点击页头预览 Diff
+        // ----------------------------------------------------------------
+        cx.update_window(handle, |_, window, cx| {
+            let store = shell.read(cx).store().clone();
+            store.update(cx, |s, cx| {
+                assert!(s.select_agent("codex", cx));
+            });
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .selected_agent()
+                    .map(|a| a.agent_id.as_str()),
+                Some("codex")
+            );
+            assert_eq!(store.read(cx).model().pending_write_count(), 0);
+
+            // 点击 1：在工作台点击「+ 添加能力」原位跳入能力页，携带 intake_origin_agent = codex 并自动聚焦 44px 输入条
+            window.click("wb-tools-add-capability-slot", cx);
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Capabilities);
+            assert_eq!(store.read(cx).model().intake_origin_agent(), Some("codex"));
+            let cap_view = shell.read(cx).capabilities().clone();
+            assert!(
+                cap_view
+                    .read(cx)
+                    .intake_input()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "Loop A 跳入能力页后必须自动聚焦 44px 智能输入条"
+            );
+
+            // 粘贴（不计点击）并点击 2：提交 MCP 地址 -> 仅预选 codex（0 其它 Agent 受影响），确认接入
+            let cap_input = cap_view.read(cx).intake_input().clone();
+            cap_input.update(cx, |inp, cx| {
+                inp.set_value("https://mcp.linear.example.com/mcp", window, cx);
+            });
+            cap_view.update(cx, |v, cx| v.submit_intake(window, cx));
+            window.render_frame(cx);
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("intake drawer should open for MCP URL");
+                assert_eq!(draft.selected_agents.len(), 1);
+                assert!(draft.selected_agents.contains("codex"));
+            }
+            window.click("cap-intake-confirm-manual-wrap", cx);
+            window.render_frame(cx);
+
+            // 校验仅 codex 产生待写入（0 其它 Agent 被触碰）
+            assert_eq!(store.read(cx).model().agent_pending_count("codex"), 1);
+            assert_eq!(store.read(cx).model().agent_pending_count("claude"), 0);
+            assert_eq!(store.read(cx).model().agent_pending_count("opencode"), 0);
+            assert_eq!(store.read(cx).model().agent_pending_count("pi"), 0);
+            assert_eq!(store.read(cx).model().agent_pending_count("zed"), 0);
+
+            // 点击 3：1 次点击页头「待写入 1 处 · 预览 Diff」就地弹出 codex 的 SyncDiffModal
+            window.click("capabilities-pending-diff-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .sync_diff_modal
+                    .as_ref()
+                    .map(|m| m.agent_id.as_str()),
+                Some("codex")
+            );
+            assert!(window.try_find("sync-diff-modal").is_some());
+            assert!(store.update(cx, |s, cx| s.apply_sync_diff(cx)));
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().pending_write_count(), 0);
+        })
+        .expect("Loop A capabilities flow");
+
+        // ----------------------------------------------------------------
+        // Loop A-2（模型原位补货）：回到工作台选中 codex -> 打开模型选择器点击「+ 接入新密钥」-> 粘贴密钥提交 -> 仅预绑 codex -> 1 次点击页头预览 Diff
+        // ----------------------------------------------------------------
+        cx.update_window(handle, |_, window, cx| {
+            let store = shell.read(cx).store().clone();
+            shell.update(cx, |s, cx| s.set_active_tab(NavTab::Workbench, cx));
+            store.update(cx, |s, cx| {
+                assert!(s.select_agent("codex", cx));
+            });
+            window.render_frame(cx);
+
+            // 打开模型选择器并点击「+ 接入新密钥」
+            window.click("wb-model-picker-trigger", cx);
+            window.render_frame(cx);
+            window.click("wb-model-picker-add-key-slot", cx);
+            window.render_frame(cx);
+
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
+            assert_eq!(store.read(cx).model().intake_origin_agent(), Some("codex"));
+            let models_view = shell.read(cx).models().clone();
+            assert!(
+                models_view
+                    .read(cx)
+                    .intake_input()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "Loop A 跳入模型页后必须自动聚焦 44px 智能输入条"
+            );
+
+            // 粘贴 MiniMax 密钥并提交 -> 自动仅绑定 codex，不触碰其它 Agent
+            let models_input = models_view.read(cx).intake_input().clone();
+            models_input.update(cx, |inp, cx| {
+                inp.set_value("mm-cn-loopatest0001", window, cx);
+            });
+            window.render_frame(cx);
+            window.click("models-intake-submit-wrap", cx);
+            window.render_frame(cx);
+
+            assert_eq!(store.read(cx).model().intake_origin_agent(), None);
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_agent("codex")
+                    .is_some_and(|a| a.pending_sync)
+            );
+            assert!(
+                !store
+                    .read(cx)
+                    .model()
+                    .find_agent("claude")
+                    .is_some_and(|a| a.pending_sync)
+            );
+            assert!(
+                !store
+                    .read(cx)
+                    .model()
+                    .find_agent("opencode")
+                    .is_some_and(|a| a.pending_sync)
+            );
+
+            // 1 次点击页头「待写入 1 处 · 预览 Diff」就地打开 codex 的 SyncDiffModal
+            window.click("models-page-head-preview-diff-wrap", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .sync_diff_modal
+                    .as_ref()
+                    .map(|m| m.agent_id.as_str()),
+                Some("codex")
+            );
+            assert!(store.update(cx, |s, cx| s.apply_sync_diff(cx)));
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().total_pending_write_count(), 0);
+        })
+        .expect("Loop A models flow");
+
+        // ----------------------------------------------------------------
+        // Loop B-1（⌘K 全局粘贴直通能力页）：⌘K 粘贴 mcpServers JSON -> 0 预选确认接入 -> 1 次点击行内 AgentStrip 绑定 claude -> 1 次点击页头预览 Diff
+        // ----------------------------------------------------------------
+        cx.update_window(handle, |_, window, cx| {
+            let store = shell.read(cx).store().clone();
+            shell.update(cx, |s, cx| s.toggle_palette(window, cx));
+            window.render_frame(cx);
+            shell.update(cx, |s, cx| {
+                s.command_state.update(cx, |st, cx| {
+                    st.set_query(
+                        r#"{"mcpServers":{"stripe-k":{"url":"https://mcp.stripe.example.com/mcp"}}}"#,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                shell.read(cx).command_state().read(cx).selected_index(),
+                Some(IndexPath::new(0).section(0))
+            );
+
+            // 点击/回车 1：确认「识别并导入粘贴的配置…」-> 自动跳转能力页并打开批量导入预览，0 预选
+            shell.update(cx, |s, cx| {
+                s.run_command("paste-import-config", window, cx);
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Capabilities);
+            {
+                let draft = store
+                    .read(cx)
+                    .model()
+                    .intake_drawer()
+                    .expect("⌘K paste should open capabilities intake drawer");
+                assert!(
+                    draft.selected_agents.is_empty(),
+                    "Loop B 全局粘贴直通不得擅自预选任何 Agent"
+                );
+            }
+
+            // 确认接入（0 绑定）
+            window.click("cap-intake-confirm-manual-wrap", cx);
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().pending_write_count(), 0);
+
+            // 点击 2：1 次点击新增行上的行内 AgentStrip 芯片将 stripe-k 分配给 claude
+            window.click(
+                (gpui_kit::ElementId::from("cap-strip-mcp-stripe-k"), "claude"),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().agent_pending_count("claude"), 1);
+
+            // 点击 3：1 次点击页头「待写入 1 处 · 预览 Diff」就地打开 claude 的 SyncDiffModal（0 折返）
+            window.click("capabilities-pending-diff-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Capabilities);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .sync_diff_modal
+                    .as_ref()
+                    .map(|m| m.agent_id.as_str()),
+                Some("claude")
+            );
+            assert!(store.update(cx, |s, cx| s.apply_sync_diff(cx)));
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().total_pending_write_count(), 0);
+        })
+        .expect("Loop B capabilities ⌘K paste flow");
+
+        // ----------------------------------------------------------------
+        // Loop B-2（⌘K 全局粘贴直通模型页）：⌘K 粘贴 API Key -> 入池且 0 自动绑定 -> 1 次点击行内 AgentStrip 绑定 codex -> 1 次点击页头预览 Diff
+        // ----------------------------------------------------------------
+        cx.update_window(handle, |_, window, cx| {
+            let store = shell.read(cx).store().clone();
+            let ant_keys_before = store
+                .read(cx)
+                .model()
+                .find_pool("anthropic")
+                .expect("anthropic pool")
+                .keys
+                .len();
+
+            shell.update(cx, |s, cx| s.toggle_palette(window, cx));
+            window.render_frame(cx);
+            shell.update(cx, |s, cx| {
+                s.command_state.update(cx, |st, cx| {
+                    st.set_query("sk-ant-api03-loopbtest0000", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                shell.read(cx).command_state().read(cx).selected_index(),
+                Some(IndexPath::new(0).section(0))
+            );
+
+            // 点击/回车 1：确认导入 -> 自动转入模型页并真实入池，不擅自改动任何 Agent 绑定
+            shell.update(cx, |s, cx| {
+                s.run_command("paste-import-config", window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_pool("anthropic")
+                    .expect("anthropic pool")
+                    .keys
+                    .len(),
+                ant_keys_before + 1
+            );
+            assert_eq!(store.read(cx).model().total_pending_write_count(), 0);
+
+            // 点击 2：1 次点击行内 AgentStrip 芯片将 anthropic 绑定给 codex
+            window.click(
+                (
+                    gpui_kit::ElementId::from("models-agents-anthropic"),
+                    "codex",
+                ),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().total_pending_write_count(), 1);
+
+            // 点击 3：1 次点击页头「待写入 1 处 · 预览 Diff」就地弹出 codex 的 SyncDiffModal（0 折返）
+            window.click("models-page-head-preview-diff-wrap", cx);
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .sync_diff_modal
+                    .as_ref()
+                    .map(|m| m.agent_id.as_str()),
+                Some("codex")
+            );
+            assert!(window.try_find("sync-diff-modal").is_some());
+        })
+        .expect("Loop B models ⌘K paste flow");
+    }
 }

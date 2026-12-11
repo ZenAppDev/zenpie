@@ -1641,6 +1641,11 @@ impl ModelsView {
         cx.notify();
     }
 
+    /// 返回顶部 44px 智能接入输入框实体（供跨视图集成测试校验焦点与提交链路）。
+    pub fn intake_input(&self) -> &Entity<InputState> {
+        &self.intake_input
+    }
+
     /// 提交 44px 页面内输入条（粘贴 API Key / `curl` / `.env`），自动加密入池或预填至抽屉添加表单。
     pub fn submit_intake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.intake_input.read(cx).value();

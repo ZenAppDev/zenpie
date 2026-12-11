@@ -2520,42 +2520,6 @@ impl DesktopModel {
         true
     }
 
-    /// 停用或重新启用单把 API Key（停用后计量竖条为空心，天体仪不再渲染其卫星）。
-    pub fn set_pool_key_disabled(
-        &mut self,
-        plugin: &str,
-        pool: &str,
-        key_id: u64,
-        disabled: bool,
-    ) -> bool {
-        let exists = self
-            .keypools
-            .iter()
-            .any(|p| p.plugin == plugin && p.pool == pool && p.keys.iter().any(|k| k.id == key_id));
-        if !exists {
-            return false;
-        }
-        let meta = self
-            .key_meta
-            .entry((plugin.to_string(), pool.to_string(), key_id))
-            .or_default();
-        meta.disabled = disabled;
-        if disabled {
-            meta.is_primary_active = false;
-        }
-        self.mark_event_lit(format!("pool:{pool}:key:{key_id}"));
-        let action = if disabled {
-            "已停用密钥"
-        } else {
-            "已启用密钥"
-        };
-        self.show_toast(
-            format!("{action}（{}，编号 {key_id}）", self.pool_label(pool)),
-            StatusTone::Neutral,
-        );
-        true
-    }
-
     /// 从密钥池移除单把密钥（由二次点击确认后调用）。
     pub fn remove_pool_key(&mut self, plugin: &str, pool: &str, key_id: u64) -> bool {
         let Some(kp) = self
@@ -4827,23 +4791,6 @@ impl DesktopStore {
         }
     }
 
-    /// 停用或重新启用单把密钥。
-    pub fn set_pool_key_disabled(
-        &mut self,
-        plugin: &str,
-        pool: &str,
-        key_id: u64,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .model
-            .set_pool_key_disabled(plugin, pool, key_id, disabled)
-        {
-            cx.notify();
-        }
-    }
-
     /// 演示模式按需切换 Anthropic 主密钥 429 限流模拟（不污染默认启动态）。
     pub fn toggle_demo_429_simulation(&mut self, cx: &mut Context<Self>) {
         if self.model.toggle_demo_429_simulation() {
@@ -6056,7 +6003,11 @@ mod tests {
         assert_eq!(before_anthropic.available_keys, 2);
 
         let key2_id = after_pool.keys[1].id;
-        assert!(model.set_pool_key_disabled("provider-std", "anthropic", key2_id, true));
+        model
+            .key_meta
+            .entry(("provider-std".into(), "anthropic".into(), key2_id))
+            .or_default()
+            .disabled = true;
         let disabled_pool = model
             .find_pool("anthropic")
             .expect("anthropic 池应存在")
