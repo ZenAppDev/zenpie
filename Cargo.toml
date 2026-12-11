@@ -125,3 +125,9 @@ strip = "symbols"
 
 [profile.dist]
 inherits = "release"
+
+# RC 预发布专用 profile：启用多线程 thin LTO 与并行 codegen 显著提速构建，正式版保留 dist 的 fat LTO
+[profile.dist-rc]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

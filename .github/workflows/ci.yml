@@ -67,6 +67,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
+      - uses: Swatinem/rust-cache@v2
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check bans licenses sources
@@ -302,6 +303,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
+      PROFILE: ${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
     defaults:
       run:
         shell: bash
@@ -313,6 +315,10 @@ jobs:
         with:
           toolchain: nightly
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
+          cache-on-failure: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -366,15 +372,15 @@ jobs:
         with:
           tool: cargo-auditable
       - name: Build zenpie (macOS and Windows)
-        run: python scripts/release/cargo_release_build.py --target "$TARGET" -p zenpie --bin zenpie
+        run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie
       - name: Sign and notarize macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/dist/zenpie" --notarize
-      - run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/dist" --out dist
+        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/$PROFILE/zenpie" --notarize
+      - run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
       - name: Package, sign, and notarize macOS DMG
         if: runner.os == 'macOS'
         env:
@@ -383,7 +389,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           python3 -m pip install -r scripts/release/requirements-dmg.txt
-          bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/dist" dist
+          bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/$PROFILE" dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -425,6 +431,8 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
+          build-args: |
+            CARGO_PROFILE=${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
           # 关闭默认 provenance attestation，避免多架构索引在 GHCR 中多出 unknown/unknown 条目
           provenance: false
           labels: |
@@ -435,8 +443,8 @@ jobs:
             org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}
+          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
+          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
