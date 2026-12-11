@@ -664,7 +664,7 @@ impl ModelsView {
                             ZpButton::new("models-oauth-dismiss")
                                 .small()
                                 .ghost()
-                                .label("完成")
+                                .label("完成授权")
                                 .on_click(move |_, _, cx| {
                                     store_for_cancel.update(cx, |s, cx| {
                                         s.cancel_provider_oauth(cx);

@@ -221,13 +221,25 @@ impl SystemDrawerView {
                     .pt(tokens.spacing.lg)
                     .pb(tokens.spacing.sm)
                     .gap(tokens.spacing.sm)
+                    .child(section_heading("测试连通", cx))
+                    .when_some(self.inputs.as_ref(), |this, inputs| {
+                        this.child(
+                            v_flex()
+                                .w_full()
+                                .gap(tokens.spacing.xs)
+                                .child(field_label("测试目标 URL", cx))
+                                .child(ZpInput::new(
+                                    "system-network-test-url",
+                                    &inputs.net_test_url,
+                                )),
+                        )
+                    })
                     .child(
                         h_flex()
                             .w_full()
                             .items_center()
-                            .justify_between()
-                            .gap(tokens.spacing.sm)
-                            .child(section_heading("测试连通", cx))
+                            .justify_end()
+                            .pt(tokens.spacing.xs)
                             .child(
                                 ZpButton::new("system-network-test")
                                     .small()
@@ -242,19 +254,7 @@ impl SystemDrawerView {
                                         this.trigger_network_test(cx);
                                     })),
                             ),
-                    )
-                    .when_some(self.inputs.as_ref(), |this, inputs| {
-                        this.child(
-                            v_flex()
-                                .w_full()
-                                .gap(tokens.spacing.xs)
-                                .child(field_label("测试目标 URL", cx))
-                                .child(ZpInput::new(
-                                    "system-network-test-url",
-                                    &inputs.net_test_url,
-                                )),
-                        )
-                    }),
+                    ),
             )
             .child(match test_result {
                 Some(Ok(res)) => {

@@ -293,7 +293,7 @@ impl RenderOnce for PoolListRow {
                             .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.label, &fonts)
-                            .child("未使用"),
+                            .child("—"),
                     )
                 } else {
                     // 阻止点击 Agent 芯片或 `+N` 弹层时冒泡触发整行 ListRow 打开/关闭抽屉
@@ -481,7 +481,7 @@ impl RenderOnce for PoolListRow {
         .subtitle(self.host)
         .selected(self.is_selected)
         .unused(!self.is_used)
-        .show_unused_tag(false)
+        .show_unused_tag(!self.is_used)
         .middle(middle)
         .trailing(trailing)
         .on_click(move |_, window, cx| {
@@ -605,19 +605,41 @@ impl ModelsView {
         // 计算所有行共享的响应式列宽预算，保证 960px 总行宽严格 <= 960px 零裁切，1400px 铺满无留白
         let viewport_w_px: f32 = window.viewport_size().width.into();
         let budget = PoolRowColumnBudget::for_viewport(viewport_w_px);
+        let has_staged_changes = !self
+            .store
+            .read(cx)
+            .model()
+            .dirty_agents_summary()
+            .is_empty();
+        let trailing_spacer_rows = if has_staged_changes { 2 } else { 0 };
         let filtered_rc = Rc::new(filtered);
-        let item_count = filtered_rc.len();
+        let item_count = filtered_rc.len() + trailing_spacer_rows;
 
         let list_el = uniform_list(
             "models-pool-list",
             item_count,
             cx.processor(move |this, range: Range<usize>, _window, cx| {
                 let drawer_pool = this.store.read(cx).model().models_drawer_pool.clone();
+                let row_h = zp_tokens(cx).height.list_row;
                 let mut rows = Vec::with_capacity(range.len());
                 for ix in range {
                     if let Some(pool) = filtered_rc.get(ix) {
                         rows.push(
                             this.build_pool_row(pool, drawer_pool.as_deref(), budget, cx)
+                                .into_any_element(),
+                        );
+                    } else {
+                        rows.push(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "models-list-staging-spacer-{ix}"
+                                )))
+                                .w_full()
+                                .h(row_h)
+                                .flex_shrink_0()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_drawer_direct(window, cx);
+                                }))
                                 .into_any_element(),
                         );
                     }

@@ -186,8 +186,8 @@ pub fn apply_design_tokens(tokens: DesignTokens, cx: &mut App) {
         theme.colors.accent_foreground = c.ink;
 
         theme.colors.muted = c.cosmos;
-        // gpui-component Input 占位符读取 muted_foreground，按 DESIGN.md 对齐 ink-4
-        theme.colors.muted_foreground = c.ink_4;
+        // gpui-component Input 占位符读取 muted_foreground，采用 ink-3 满足浅/深双主题 WCAG AA 对比度
+        theme.colors.muted_foreground = c.ink_3;
 
         theme.colors.border = c.line;
         theme.colors.input = c.line;
@@ -211,20 +211,20 @@ pub fn apply_design_tokens(tokens: DesignTokens, cx: &mut App) {
         theme.colors.button_danger_hover = c.err_soft;
         theme.colors.button_danger_active = c.err_line;
 
-        theme.colors.danger = c.err;
+        theme.colors.danger = c.err_fg;
         theme.colors.danger_foreground = c.ink_inv;
-        theme.colors.danger_hover = c.err.opacity(0.88);
-        theme.colors.danger_active = c.err.opacity(0.80);
+        theme.colors.danger_hover = c.err_fg.opacity(0.88);
+        theme.colors.danger_active = c.err_fg.opacity(0.80);
 
-        theme.colors.warning = c.warn;
+        theme.colors.warning = c.warn_fg;
         theme.colors.warning_foreground = c.ink_inv;
-        theme.colors.warning_hover = c.warn.opacity(0.88);
-        theme.colors.warning_active = c.warn.opacity(0.80);
+        theme.colors.warning_hover = c.warn_fg.opacity(0.88);
+        theme.colors.warning_active = c.warn_fg.opacity(0.80);
 
-        theme.colors.success = c.live;
+        theme.colors.success = c.live_fg;
         theme.colors.success_foreground = c.ink_inv;
-        theme.colors.success_hover = c.live.opacity(0.88);
-        theme.colors.success_active = c.live.opacity(0.80);
+        theme.colors.success_hover = c.live_fg.opacity(0.88);
+        theme.colors.success_active = c.live_fg.opacity(0.80);
 
         theme.colors.title_bar = c.bench;
         theme.colors.title_bar_border = c.line;
@@ -453,13 +453,13 @@ mod tests {
             assert_eq!(cx.theme().foreground, light.ink);
             assert_eq!(cx.theme().primary, light.ink);
             assert_eq!(cx.theme().primary_foreground, light.ink_inv);
-            assert_eq!(cx.theme().danger, light.err);
+            assert_eq!(cx.theme().danger, light.err_fg);
             assert_eq!(cx.theme().button_danger_foreground, light.err_fg);
-            assert_eq!(cx.theme().warning, light.warn);
-            assert_eq!(cx.theme().success, light.live);
+            assert_eq!(cx.theme().warning, light.warn_fg);
+            assert_eq!(cx.theme().success, light.live_fg);
             assert_eq!(cx.theme().overlay, light.scrim);
             assert_eq!(cx.theme().border, light.line);
-            assert_eq!(cx.theme().muted_foreground, light.ink_4);
+            assert_eq!(cx.theme().muted_foreground, light.ink_3);
             assert_eq!(cx.theme().radius, px(6.0));
             assert_eq!(cx.theme().radius_lg, px(8.0));
             assert_eq!(cx.theme().font_size, px(BASE_REM_PX));
@@ -475,7 +475,7 @@ mod tests {
             assert_eq!(cx.theme().foreground, dark.ink);
             assert_eq!(cx.theme().popover, dark.slab);
             assert_eq!(cx.theme().border, dark.line);
-            assert_eq!(cx.theme().muted_foreground, dark.ink_4);
+            assert_eq!(cx.theme().muted_foreground, dark.ink_3);
             assert!(!cx.theme().shadow);
             assert!(!cx.theme().focus_ring);
 

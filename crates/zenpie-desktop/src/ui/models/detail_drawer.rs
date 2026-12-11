@@ -84,6 +84,19 @@ impl RenderOnce for DrawerMetaStrip {
         let store_for_quotas = self.store;
         let view_for_quotas = self.view;
         let refresh_lit_key = format!("quota:{pool_id}");
+        let is_over_limit = matches!(
+            self.quota_view,
+            DrawerQuotaMetaView::Ok {
+                is_over_limit: true,
+                ..
+            }
+        );
+        let is_quota_unsupported = matches!(self.quota_view, DrawerQuotaMetaView::Unsupported);
+        let quota_header_label = if is_over_limit {
+            "配额用量"
+        } else {
+            "剩余配额"
+        };
 
         let quota_value_el = match self.quota_view {
             DrawerQuotaMetaView::Ok {
@@ -230,9 +243,7 @@ impl RenderOnce for DrawerMetaStrip {
                                     div().id("models-drawer-probe-wrap").child(
                                         ZpButton::new("models-drawer-probe")
                                             .small()
-                                            .ghost()
-                                            .label("测试")
-                                            .tooltip("测试连通")
+                                            .label("测试连通")
                                             .on_click(move |_, _, cx| {
                                                 view_for_probe.update(cx, |this, cx| {
                                                     this.probe_pool_latency(&probe_pool_id, cx);
@@ -242,7 +253,7 @@ impl RenderOnce for DrawerMetaStrip {
                                 )),
                         ),
                 )
-                // 3. 剩余配额 + 刷新
+                // 3. 剩余配额 / 配额用量 + 刷新（无配额接口时隐藏刷新按钮，释放左侧协议列空间）
                 .child(
                     v_flex()
                         .flex_shrink_0()
@@ -251,7 +262,7 @@ impl RenderOnce for DrawerMetaStrip {
                             div()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
-                                .child("剩余配额"),
+                                .child(quota_header_label),
                         )
                         .child(
                             h_flex()
@@ -259,34 +270,36 @@ impl RenderOnce for DrawerMetaStrip {
                                 .items_center()
                                 .gap(tokens.spacing.xs)
                                 .child(quota_value_el)
-                                .child(register_test_target(
-                                    div().id("models-drawer-refresh-quotas-wrap").child(
-                                        ZpButton::new("models-drawer-refresh-quotas")
-                                            .small()
-                                            .ghost()
-                                            .fixed_width(px_to_rems(56.0).to_pixels(rem_size))
-                                            .disabled(self.quotas_loading)
-                                            .label(if self.quotas_loading {
-                                                "刷新中"
-                                            } else {
-                                                "刷新"
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                store_for_quotas.update(cx, |s, cx| {
-                                                    s.refresh_provider_quotas(cx)
-                                                });
-                                                view_for_quotas.update(cx, |this, cx| {
-                                                    this.restart_store_lit_in_demo(
-                                                        &[
-                                                            "quotas".to_string(),
-                                                            refresh_lit_key.clone(),
-                                                        ],
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                    ),
-                                )),
+                                .when(!is_quota_unsupported, |this| {
+                                    this.child(register_test_target(
+                                        div().id("models-drawer-refresh-quotas-wrap").child(
+                                            ZpButton::new("models-drawer-refresh-quotas")
+                                                .small()
+                                                .ghost()
+                                                .fixed_width(px_to_rems(56.0).to_pixels(rem_size))
+                                                .disabled(self.quotas_loading)
+                                                .label(if self.quotas_loading {
+                                                    "刷新中"
+                                                } else {
+                                                    "刷新"
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    store_for_quotas.update(cx, |s, cx| {
+                                                        s.refresh_provider_quotas(cx)
+                                                    });
+                                                    view_for_quotas.update(cx, |this, cx| {
+                                                        this.restart_store_lit_in_demo(
+                                                            &[
+                                                                "quotas".to_string(),
+                                                                refresh_lit_key.clone(),
+                                                            ],
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        ),
+                                    ))
+                                }),
                         ),
                 ),
         )
@@ -724,26 +737,32 @@ impl ModelsView {
 
         let quota_view = match quota_display {
             PoolQuotaDisplay::Ok {
+                used_pct,
                 normalized,
                 is_low,
                 is_over_limit,
                 readout,
                 ..
             } => {
+                let drawer_readout = if is_over_limit {
+                    format!("超限 {:.0}%", used_pct)
+                } else {
+                    readout
+                };
                 let (anim_norm, anim_readout) =
                     if let Some(spring) = self.quota_springs.get(&pool.pool) {
                         let disp = spring.display_value().clamp(0.0, 100.0);
                         let norm = (disp / 100.0).clamp(0.0, 1.0) as f32;
                         let text = if is_over_limit {
-                            readout
+                            drawer_readout
                         } else if !spring.is_settled() {
                             format!("{:.0}%", disp)
                         } else {
-                            readout
+                            drawer_readout
                         };
                         (norm, text)
                     } else {
-                        (normalized, readout)
+                        (normalized, drawer_readout)
                     };
                 DrawerQuotaMetaView::Ok {
                     anim_norm,

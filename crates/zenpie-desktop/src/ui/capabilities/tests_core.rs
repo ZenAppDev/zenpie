@@ -17,7 +17,7 @@ use crate::ui::state::{
     AssignmentToggleOutcome, DangerAction, DangerClickOutcome, DesktopModel, DesktopStore,
 };
 
-use super::helpers::{format_batch_subtitle, primary_pending_agent_id};
+use super::helpers::{format_batch_subtitle, primary_pending_agent_id, responsive_agent_strip_cap};
 use super::{
     CapabilitiesView, CapabilityFilter, CapabilityGroup, GROUP_HEADER_HEIGHT_PX,
     agent_write_location, bind_capabilities_keys, capability_assigned_counts, capability_group,
@@ -136,6 +136,13 @@ fn filter_groups_and_subtitles_preserve_order_and_distinguish_paths() {
         truncated_dotted.ends_with(".my-target-mcp"),
         "点分键路径应保留完整末级键名，实际: {truncated_dotted}"
     );
+
+    // 响应式 AgentStrip 槽位上限：>=1320 为 8，>=760 为 6，620..760 为 4，<620 为 3
+    assert_eq!(responsive_agent_strip_cap(1400.0, false), 8);
+    assert_eq!(responsive_agent_strip_cap(1400.0, true), 6);
+    assert_eq!(responsive_agent_strip_cap(960.0, false), 6);
+    assert_eq!(responsive_agent_strip_cap(700.0, false), 4);
+    assert_eq!(responsive_agent_strip_cap(960.0, true), 3);
 }
 
 #[gpui_kit::test]

@@ -29,12 +29,13 @@ impl DesktopModel {
         self.pending_danger_confirm = None;
     }
 
-    /// 切换顶层页签（保留各页上下文，不清空另一页选中态；自动退出运行控制台）。
+    /// 切换顶层页签（保留各页上下文，不清空另一页选中态；自动退出运行控制台并清空旧返回栈）。
     pub fn set_active_tab(&mut self, tab: NavTab) {
         self.active_tab = tab;
         self.runtime_console_open = false;
         self.system_drawer = None;
         self.pending_danger_confirm = None;
+        self.nav_back_stack.clear();
     }
 
     /// 双入口上下文总线：从指定 Agent 跳往 `Models` 或 `Capabilities` 并请求聚焦其 44px 智能输入条。
@@ -109,7 +110,9 @@ impl DesktopModel {
     /// 跨页跳转（Interaction Convention #8）：点击工作台计量竖条或天体仪密钥池行星后，
     /// 切换到 `NavTab::Models` 并直接打开该供应商密钥池的详情抽屉。
     pub fn open_pool_in_models(&mut self, pool_id: &str) {
-        self.push_nav_return();
+        if self.active_tab != NavTab::Models || self.runtime_console_open {
+            self.push_nav_return();
+        }
         let preserved_oauth = self
             .oauth_flow
             .as_ref()

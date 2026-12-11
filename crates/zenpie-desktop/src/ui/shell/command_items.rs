@@ -11,7 +11,10 @@ use gpui_kit::{
     SharedString, Styled, TestSupportExt as _, Window, div,
 };
 
-use super::{AppShell, NavTab, SwitchCapabilities, SwitchModels, SwitchPlugins, SwitchWorkbench};
+use super::{
+    AppShell, NavTab, OpenStagingDiff, SwitchCapabilities, SwitchModels, SwitchPlugins,
+    SwitchWorkbench,
+};
 use crate::demo::DemoMode;
 use crate::orrery::CameraPose;
 use crate::theme::{zp_mode, zp_tokens};
@@ -259,8 +262,8 @@ impl AppShell {
                         category: "天体仪与视图",
                         keywords: kw(&["preview-diff", "diff", "同步", "预览", "写入"]),
                         icon: LucideIcon::FileText,
-                        shortcut: None,
-                        action: None,
+                        shortcut: Some("⌘⇧D"),
+                        action: Some(Box::new(OpenStagingDiff)),
                     },
                     ShellCommandDef {
                         id: "open-traces",
@@ -351,15 +354,6 @@ impl AppShell {
             ShellCommandGroup {
                 heading: "系统与诊断",
                 items: vec![
-                    ShellCommandDef {
-                        id: "system-plugins",
-                        label: "插件管理".into(),
-                        category: "系统与诊断",
-                        keywords: kw(&["system-plugins", "plugins", "插件", "系统"]),
-                        icon: LucideIcon::Plug,
-                        shortcut: None,
-                        action: None,
-                    },
                     ShellCommandDef {
                         id: "system-network",
                         label: "网络代理".into(),
@@ -619,7 +613,8 @@ impl AppShell {
             .rounded(tokens.radius.lg)
             .placeholder("搜索命令、切换页面或系统设置…")
             .aria_label("命令面板搜索")
-            .max_h(px_to_rems(320.0))
+            .max_h(px_to_rems(384.0))
+            .pb(tokens.spacing.xs)
             .bg(c.slab)
             .text_color(c.ink);
 

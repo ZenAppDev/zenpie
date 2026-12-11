@@ -1,5 +1,6 @@
 //! 运行控制台「请求记录」二级页与无状态单行视图。
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -15,19 +16,57 @@ use gpui_kit::{
 
 use super::RuntimeConsoleView;
 use super::trace_drawer::TraceDetailDrawer;
+use crate::demo::normalize_agent_id;
 use crate::federation::TraceRow;
 use crate::icons::agent_icon_path;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    FilterInput, OverflowTooltipText, SegmentItem, SegmentedUnderline, ZpButton, compact_latency_ms,
+    FilterInput, OverflowTooltipText, SegmentItem, SegmentedUnderline, StatusTone,
+    compact_latency_ms,
 };
 use crate::ui::state::{DesktopModel, DesktopStore, TraceFilter};
+
+const ALL_AGENTS_SEGMENT_ID: &str = "__all__";
+
+fn trace_matches_agent_filter(
+    row_agent: &str,
+    selected_agent_id: &str,
+    selected_agent_name: Option<&str>,
+) -> bool {
+    let norm_row = normalize_agent_id(row_agent);
+    let norm_sel = normalize_agent_id(selected_agent_id);
+    if !norm_sel.is_empty() && norm_row == norm_sel {
+        return true;
+    }
+    if let Some(name) = selected_agent_name
+        && (row_agent.eq_ignore_ascii_case(name) || norm_row == normalize_agent_id(name))
+    {
+        return true;
+    }
+    row_agent.eq_ignore_ascii_case(selected_agent_id)
+}
+
+fn format_trace_row_subtitle(row: &TraceRow) -> String {
+    let Some(ttft) = row.ttft_ms else {
+        return row.chain.clone();
+    };
+    let bare_ttft = format!("·{ttft}ms");
+    if row.chain.contains(&bare_ttft) {
+        row.chain
+            .replacen(&bare_ttft, &format!(" · 首字 {ttft}ms"), 1)
+    } else if row.chain.is_empty() {
+        format!("首字 {ttft}ms")
+    } else {
+        format!("{} · 首字 {ttft}ms", row.chain)
+    }
+}
 
 /// 单条请求记录虚拟列表行（无状态 `RenderOnce` 子视图）。
 #[derive(IntoElement)]
 struct TraceRowView {
     row: TraceRow,
+    agent_display: String,
     is_selected: bool,
     store: Entity<DesktopStore>,
 }
@@ -38,23 +77,15 @@ impl RenderOnce for TraceRowView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let row = self.row;
+        let agent_display = self.agent_display;
         let is_selected = self.is_selected;
-        let is_err = DesktopModel::trace_is_error(&row);
-        let is_fallback = DesktopModel::trace_triggered_fallback(&row);
-        let status_color = if is_err {
-            c.err_fg
-        } else if is_fallback {
-            c.warn_fg
-        } else {
-            c.ink_3
+        let (dot_color, status_color) = match DesktopModel::trace_final_status_tone(&row) {
+            StatusTone::Err => (c.err, c.err_fg),
+            StatusTone::Warn => (c.warn, c.warn_fg),
+            StatusTone::Live => (c.live, c.live_fg),
+            StatusTone::Neutral => (c.ink_4, c.ink_3),
         };
-        let dot_color = if is_err {
-            c.err
-        } else if is_fallback {
-            c.warn
-        } else {
-            c.live
-        };
+        let subtitle = format_trace_row_subtitle(&row);
         let bg = if is_selected { c.slab } else { c.bench };
         let req_click = row.request_id.clone();
         let store_click = self.store;
@@ -123,7 +154,7 @@ impl RenderOnce for TraceRowView {
                                         "rt-trace-agent-{}",
                                         row.request_id
                                     )),
-                                    row.agent,
+                                    agent_display,
                                 )
                                 .role(tokens.typography.name)
                                 .color(c.ink)
@@ -150,7 +181,7 @@ impl RenderOnce for TraceRowView {
                             .child(
                                 OverflowTooltipText::new(
                                     SharedString::from(format!("rt-trace-hops-{}", row.request_id)),
-                                    row.chain,
+                                    subtitle,
                                 )
                                 .role(tokens.typography.label)
                                 .color(c.ink_3)
@@ -200,22 +231,46 @@ impl RuntimeConsoleView {
             .store
             .update(cx, |s, cx| s.take_focused_trace_request_id(cx));
 
-        let (filter, expanded_id, agents_list, all_rows) = {
+        let (filter, expanded_id, agents_list, agent_display_map, all_rows) = {
             let model = self.store.read(cx).model();
+            let agents: Vec<(String, String)> = model
+                .agents()
+                .iter()
+                .map(|a| (a.agent_id.clone(), a.name.clone()))
+                .collect();
+            let mut display_map: BTreeMap<String, String> = BTreeMap::new();
+            for (agent_id, name) in &agents {
+                let norm_id = normalize_agent_id(agent_id);
+                if !norm_id.is_empty() {
+                    display_map.insert(norm_id, name.clone());
+                }
+                let norm_name = normalize_agent_id(name);
+                if !norm_name.is_empty() {
+                    display_map.entry(norm_name).or_insert_with(|| name.clone());
+                }
+            }
+            let selected_agent_name = self.trace_agent_filter.as_deref().and_then(|sel_id| {
+                agents
+                    .iter()
+                    .find(|(aid, _)| aid == sel_id)
+                    .map(|(_, name)| name.as_str())
+            });
             let filtered: Vec<TraceRow> = model
                 .filtered_trace_rows(&self.trace_search_query)
                 .into_iter()
                 .filter(|row| match self.trace_agent_filter.as_deref() {
-                    Some(agent_name) => row.agent.eq_ignore_ascii_case(agent_name),
+                    Some(agent_id) => {
+                        trace_matches_agent_filter(&row.agent, agent_id, selected_agent_name)
+                    }
                     None => true,
                 })
                 .cloned()
                 .collect();
-            let agents: Vec<String> = model.agents().iter().map(|a| a.name.clone()).collect();
             (
                 model.trace_filter(),
                 model.expanded_trace_id().map(ToString::to_string),
                 agents,
+                display_map,
                 filtered,
             )
         };
@@ -256,6 +311,16 @@ impl RuntimeConsoleView {
             None
         };
 
+        let mut agent_segments = vec![SegmentItem::new(ALL_AGENTS_SEGMENT_ID, "全部 Agent")];
+        for (agent_id, agent_name) in agents_list.into_iter().take(5) {
+            agent_segments.push(SegmentItem::new(agent_id, agent_name));
+        }
+        let active_agent_id = self
+            .trace_agent_filter
+            .as_deref()
+            .filter(|id| agent_segments.iter().any(|s| s.id.as_ref() == *id))
+            .unwrap_or(ALL_AGENTS_SEGMENT_ID)
+            .to_string();
         let active_filter_id = match filter {
             TraceFilter::All => "all",
             TraceFilter::Fallback => "fallback",
@@ -307,40 +372,21 @@ impl RuntimeConsoleView {
                         ),
                     )
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap(tokens.spacing.xs)
-                            .child(
-                                ZpButton::new("rt-agent-filter-all")
-                                    .ghost()
-                                    .small()
-                                    .selected(self.trace_agent_filter.is_none())
-                                    .label("全部 Agent")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.trace_agent_filter = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .children(agents_list.into_iter().take(5).map(|name| {
-                                let selected =
-                                    self.trace_agent_filter.as_deref() == Some(name.as_str());
-                                let name_click = name.clone();
-                                ZpButton::new(SharedString::from(format!("rt-agent-filter-{name}")))
-                                    .ghost()
-                                    .small()
-                                    .selected(selected)
-                                    .label(name)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.trace_agent_filter.as_deref()
-                                            == Some(name_click.as_str())
-                                        {
-                                            this.trace_agent_filter = None;
-                                        } else {
-                                            this.trace_agent_filter = Some(name_click.clone());
-                                        }
-                                        cx.notify();
-                                    }))
-                            })),
+                        SegmentedUnderline::new(
+                            "rt-traces-agent-filter",
+                            agent_segments,
+                            active_agent_id,
+                        )
+                        .on_select(cx.listener(
+                            |this, seg: &SharedString, _, cx| {
+                                if seg.as_ref() == ALL_AGENTS_SEGMENT_ID {
+                                    this.trace_agent_filter = None;
+                                } else {
+                                    this.trace_agent_filter = Some(seg.to_string());
+                                }
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
             .child(
@@ -354,6 +400,7 @@ impl RuntimeConsoleView {
             );
 
         let rows_rc = Rc::new(all_rows);
+        let agent_display_rc = Rc::new(agent_display_map);
         let row_count = rows_rc.len();
         let store_for_rows = self.store.clone();
         let expanded_for_rows = expanded_id;
@@ -381,10 +428,15 @@ impl RuntimeConsoleView {
                     range
                         .filter_map(|ix| {
                             let row = rows_rc.get(ix)?.clone();
+                            let agent_display = agent_display_rc
+                                .get(&normalize_agent_id(&row.agent))
+                                .cloned()
+                                .unwrap_or_else(|| row.agent.clone());
                             let is_selected =
                                 expanded_for_rows.as_deref() == Some(row.request_id.as_str());
                             Some(TraceRowView {
                                 row,
+                                agent_display,
                                 is_selected,
                                 store: store_for_rows.clone(),
                             })

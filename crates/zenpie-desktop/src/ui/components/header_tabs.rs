@@ -8,9 +8,9 @@ use gpui_kit::base::{ElementExt as _, Transition, transition};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
 };
 
 use super::motion::{SelectHandler, StatusTone, inset_focus_shadow};
@@ -179,6 +179,20 @@ impl RenderOnce for SegmentedUnderline {
 
         let container_bounds = bounds_rc.clone();
         let focus_stroke_width = tokens.layout.focus_stroke_width;
+        let nav_entries: Rc<Vec<(SharedString, FocusHandle)>> = Rc::new(
+            self.items
+                .iter()
+                .map(|item| {
+                    let fh = window
+                        .use_keyed_state((group_id.clone(), item.id.clone()), cx, |_, cx| {
+                            cx.focus_handle().tab_stop(true)
+                        })
+                        .read(cx)
+                        .clone();
+                    (item.id.clone(), fh)
+                })
+                .collect(),
+        );
         let mut rendered_items = Vec::with_capacity(num_items);
 
         for (ix, item) in self.items.into_iter().enumerate() {
@@ -186,12 +200,8 @@ impl RenderOnce for SegmentedUnderline {
             let item_id = item.id.clone();
             let handler = on_select.clone();
             let item_bounds = bounds_rc.clone();
-            let focus_handle = window
-                .use_keyed_state((group_id.clone(), item.id.clone()), cx, |_, cx| {
-                    cx.focus_handle().tab_stop(true)
-                })
-                .read(cx)
-                .clone();
+            let focus_handle = nav_entries[ix].1.clone();
+            let nav_for_key = Rc::clone(&nav_entries);
 
             let dot_color = match item.status_dot {
                 Some(StatusTone::Warn) => Some(c.warn),
@@ -224,7 +234,45 @@ impl RenderOnce for SegmentedUnderline {
                     .hover(move |s| s.text_color(hover_color))
                     .focus_visible(move |s| s.shadow(inset_focus_shadow(c.ink, focus_stroke_width)))
                     .when_some(handler, |this, cb| {
-                        this.on_click(move |_, window, cx| cb(&item_id, window, cx))
+                        let cb_key = cb.clone();
+                        let item_id_key = item_id.clone();
+                        this.on_click(move |ev, window, cx| {
+                            if !matches!(ev, ClickEvent::Keyboard(_)) {
+                                cb(&item_id, window, cx);
+                            }
+                        })
+                        .on_key_down(
+                            move |ev: &KeyDownEvent, window, cx| {
+                                if ev.keystroke.modifiers.modified() {
+                                    return;
+                                }
+                                match ev.keystroke.key.as_str() {
+                                    "enter" | "space" | " " if !ev.is_held => {
+                                        cb_key(&item_id_key, window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                    "left" | "arrowleft" if nav_for_key.len() > 1 => {
+                                        let prev_ix = if ix == 0 {
+                                            nav_for_key.len() - 1
+                                        } else {
+                                            ix - 1
+                                        };
+                                        let (prev_id, prev_fh) = &nav_for_key[prev_ix];
+                                        window.focus(prev_fh, cx);
+                                        cb_key(prev_id, window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                    "right" | "arrowright" if nav_for_key.len() > 1 => {
+                                        let next_ix = (ix + 1) % nav_for_key.len();
+                                        let (next_id, next_fh) = &nav_for_key[next_ix];
+                                        window.focus(next_fh, cx);
+                                        cb_key(next_id, window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                    _ => {}
+                                }
+                            },
+                        )
                     })
                     .on_prepaint(move |bounds, _, _| {
                         let mut b = item_bounds.borrow_mut();

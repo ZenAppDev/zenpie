@@ -539,6 +539,13 @@ async fn system_drawer_progressive_disclosure_expandable_logs_and_focus_handle(
             view.read(cx).focus_handle(cx).is_focused(window),
             "打开 SystemDrawerView 后应自动聚焦 FocusHandle"
         );
+        // 网络分区：「测试代理连通」位于「测试目标 URL」输入框下方（自然表单流）
+        let test_url_y = f32::from(window.find("system-network-test-url").bounds().origin.y);
+        let test_btn_y = f32::from(window.find("system-network-test").bounds().origin.y);
+        assert!(
+            test_btn_y > test_url_y,
+            "测试代理连通按钮应位于测试目标 URL 输入框下方（url_y={test_url_y}, btn_y={test_btn_y}）"
+        );
 
         // 2. 跨设备同步：待处理冲突置顶于 Git 配置表单之上，包含加密凭据复选框可用
         store.update(cx, |s, cx| s.open_system_drawer(SystemSection::Sync, cx));

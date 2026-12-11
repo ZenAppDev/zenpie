@@ -11,9 +11,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, canvas, div, fill, point, px, size, svg,
+    Anchor, AnyElement, App, Bounds, ClickEvent, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, canvas, div, fill, point, px, size, svg,
 };
 
 use super::motion::{
@@ -260,10 +260,29 @@ impl RenderOnce for AgentStrip {
                     this.hover(move |s| s.bg(c.hover))
                         .active(move |s| s.bg(c.pressed))
                         .when_some(handler, |this, cb| {
-                            this.on_click(move |_, window, cx| {
-                                zp_tooltip_suppress(cx);
-                                cb(&chip_id, window, cx);
+                            let cb_key = cb.clone();
+                            let chip_id_key = chip_id.clone();
+                            this.on_click(move |ev, window, cx| {
+                                if !matches!(ev, ClickEvent::Keyboard(_)) {
+                                    zp_tooltip_suppress(cx);
+                                    cb(&chip_id, window, cx);
+                                }
                             })
+                            .on_key_down(
+                                move |ev: &KeyDownEvent, window, cx| {
+                                    if !ev.is_held
+                                        && !ev.keystroke.modifiers.modified()
+                                        && matches!(
+                                            ev.keystroke.key.as_str(),
+                                            "enter" | "space" | " "
+                                        )
+                                    {
+                                        zp_tooltip_suppress(cx);
+                                        cb_key(&chip_id_key, window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            )
                         })
                 })
                 .on_hover(|hovered, _, cx| {
@@ -536,8 +555,6 @@ impl RenderOnce for AgentStrip {
                         .w(px_to_rems(232.0))
                         .bg(tc.slab)
                         .rounded(t.radius.lg)
-                        .border_1()
-                        .border_color(tc.line_strong)
                         .shadow(t.shadow.overlay_shadows())
                         .p(t.spacing.xs)
                         .gap(px(2.0))
@@ -623,7 +640,7 @@ pub(crate) fn vernier_scale_tip_index(value: Option<f32>, tick_count: usize) -> 
 ///
 /// 使用单一轻量 `canvas` 元素直接绘制全部刻度（将每行 20 个 Taffy 布局节点压缩为 1 个）：
 /// 刻度宽 `1.5px`、间距 `2.5px`、方角（`0px` 圆角）、垂直居中对称游标样式：
-/// 普通刻度 `4px`、主刻度 `7px`、尖端指针 `8px`、未点亮刻度 `0.55` 透明度。
+/// 普通刻度 `4px`、主刻度 `7px`、尖端指针 `8px`、未点亮刻度按浅/深主题做可读弱化。
 /// 阻尼振子物理积分由 `orrery::spring` 驱动，本视图接收当前归一化位置 `0.0..=1.0` 或 `None`（非活跃 0 点亮）。
 #[derive(IntoElement)]
 pub struct VernierScaleView {
@@ -719,7 +736,11 @@ impl RenderOnce for VernierScaleView {
         let major_h = tokens.layout.vernier_major_height;
         let tip_h = tokens.layout.vernier_tip_height;
         let lit_color = c.ink_2;
-        let unlit_color = c.line_strong.opacity(0.55);
+        let unlit_color = if tokens.mode.is_dark() {
+            c.ink_3.opacity(0.42)
+        } else {
+            c.line_strong.opacity(0.65)
+        };
 
         let total_w = tick_w * (tick_count as f32) + tick_gap * (max_ix as f32);
         let tick_w_f = f32::from(tick_w);

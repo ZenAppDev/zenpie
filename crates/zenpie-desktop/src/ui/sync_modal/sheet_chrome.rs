@@ -12,7 +12,7 @@ use super::{DismissCallback, SyncDiffModal};
 use crate::icons::agent_icon_path;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{OverflowTooltipText, ZpButton};
+use crate::ui::components::{OverflowTooltipText, ZpButton, ZpButtonVariant};
 use crate::ui::state::{DesktopStore, DirtyAgentSummary};
 
 /// Proof Sheet 顶栏：Agent 单色品牌图标 + 标题/主配置路径 + 关闭按钮。
@@ -241,6 +241,20 @@ impl RenderOnce for SheetFooter {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let render_modal_id = self.render_modal_id;
+        let view_id = window.current_view();
+        let rollback_armed_state = window.use_keyed_state(
+            SharedString::from(format!("sync-sheet-rollback-armed:{}", self.plugin_id)),
+            cx,
+            |_, _| false,
+        );
+        if self.closing && *rollback_armed_state.read(cx) {
+            rollback_armed_state.update(cx, |armed, _| {
+                *armed = false;
+            });
+        }
+        let rollback_armed = *rollback_armed_state.read(cx);
+        let cancel_armed = rollback_armed_state.clone();
+        let apply_armed = rollback_armed_state.clone();
         let cancel_store = self.store.clone();
         let cancel_dismiss = self.on_dismiss.clone();
         let apply_store = self.store.clone();
@@ -260,6 +274,7 @@ impl RenderOnce for SheetFooter {
                         .label("取消")
                         .disabled(self.applying || self.closing)
                         .on_click(move |_: &ClickEvent, window, cx| {
+                            cancel_armed.update(cx, |armed, _| *armed = false);
                             SyncDiffModal::dismiss(&cancel_store, &cancel_dismiss, window, cx);
                         }),
                 ),
@@ -277,6 +292,7 @@ impl RenderOnce for SheetFooter {
                         .label(confirm_label)
                         .disabled(!self.can_apply || self.closing)
                         .on_click(move |_: &ClickEvent, _, cx| {
+                            apply_armed.update(cx, |armed, _| *armed = false);
                             apply_store.update(cx, |s, cx| {
                                 if s.apply_sync_diff(cx) && s.model().is_demo() {
                                     s.reset_sync_drift_decisions(cx);
@@ -288,29 +304,45 @@ impl RenderOnce for SheetFooter {
         );
 
         let rollback_control = if self.has_snapshot {
+            let rollback_btn = ZpButton::new((render_modal_id.clone(), "rollback"))
+                .with_variant(if rollback_armed {
+                    ZpButtonVariant::Danger
+                } else {
+                    ZpButtonVariant::Ghost
+                })
+                .confirm_pending(rollback_armed)
+                .label(if rollback_armed {
+                    "确认还原快照"
+                } else {
+                    "还原接入前快照"
+                })
+                .disabled(self.applying || self.closing)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    if !*rollback_armed_state.read(cx) {
+                        rollback_armed_state.update(cx, |armed, cx| {
+                            *armed = true;
+                            cx.notify();
+                        });
+                        cx.notify(view_id);
+                        return;
+                    }
+                    rollback_armed_state.update(cx, |armed, cx| {
+                        *armed = false;
+                        cx.notify();
+                    });
+                    let rolled_back = rollback_store.update(cx, |s, cx| {
+                        s.rollback_agent_sync(&rollback_plugin_id, None, cx)
+                    });
+                    if rolled_back {
+                        SyncDiffModal::dismiss(&rollback_store, &rollback_dismiss, window, cx);
+                    }
+                    cx.notify(view_id);
+                });
             maybe_test_target(
                 div()
-                    .id((render_modal_id.clone(), "rollback-slot"))
+                    .id((render_modal_id, "rollback-slot"))
                     .flex_shrink_0()
-                    .child(
-                        ZpButton::new((render_modal_id, "rollback"))
-                            .ghost()
-                            .label("还原接入前快照")
-                            .disabled(self.applying || self.closing)
-                            .on_click(move |_: &ClickEvent, window, cx| {
-                                let rolled_back = rollback_store.update(cx, |s, cx| {
-                                    s.rollback_agent_sync(&rollback_plugin_id, None, cx)
-                                });
-                                if rolled_back {
-                                    SyncDiffModal::dismiss(
-                                        &rollback_store,
-                                        &rollback_dismiss,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
-                    ),
+                    .child(rollback_btn),
                 !self.closing,
             )
         } else {

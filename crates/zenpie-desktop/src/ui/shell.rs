@@ -86,20 +86,32 @@ actions!(
 /// 注册 `AppShell` 全局快捷键（应在启动阶段、菜单构造前调用一次）。
 pub fn bind_shell_keys(cx: &mut App) {
     cx.bind_keys([
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-k", ToggleCommandPalette, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-k", ToggleCommandPalette, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-1", SwitchWorkbench, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-1", SwitchWorkbench, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-2", SwitchModels, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-2", SwitchModels, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-3", SwitchCapabilities, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-3", SwitchCapabilities, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-4", SwitchPlugins, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-4", SwitchPlugins, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-[", NavigateBack, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("alt-left", NavigateBack, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-shift-d", OpenStagingDiff, Some(SHELL_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-d", OpenStagingDiff, Some(SHELL_KEY_CONTEXT)),
     ]);
 }

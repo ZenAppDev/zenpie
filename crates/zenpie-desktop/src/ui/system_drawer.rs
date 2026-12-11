@@ -211,7 +211,7 @@ impl SystemDrawerView {
         let zone_envs =
             cx.new(|cx| InputState::new(window, cx).placeholder("环境标签，逗号分隔（可选）"));
         let net_proxy_url = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("http://127.0.0.1:7897 或 socks5://...")
+            InputState::new(window, cx).placeholder("http://127.0.0.1:7897 或 socks5://…")
         });
         let net_no_proxy =
             cx.new(|cx| InputState::new(window, cx).placeholder("localhost,127.0.0.1,.internal"));

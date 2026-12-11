@@ -7,7 +7,7 @@ use gpui_kit::{
 use super::*;
 use crate::agent_sync::AgentOwnershipMode;
 use crate::demo::DemoMode;
-use crate::diff_util::FileChangeKind;
+use crate::diff_util::{FileChangeKind, FileDiff};
 use crate::matrix::Capability;
 use crate::theme::{apply_theme, register_fonts};
 use crate::tokens::ThemeMode;
@@ -62,6 +62,39 @@ fn pure_helpers_format_labels_summary_and_semantic_changes() {
     assert_eq!(file_change_kind_label(FileChangeKind::Unchanged), "无变更");
 
     assert_eq!(format_diff_summary(2, 14, 3), "2 个文件变更，+14 / -3 行");
+    let make_diff = |path: &str| FileDiff {
+        path: path.to_string(),
+        kind: FileChangeKind::Modified,
+        hunks: Vec::new(),
+        lines_added: 1,
+        lines_removed: 0,
+    };
+    assert_eq!(detect_diff_format_label(&[]), "DIFF");
+    assert_eq!(
+        detect_diff_format_label(&[make_diff("~/.claude/settings.json")]),
+        "JSON"
+    );
+    assert_eq!(
+        detect_diff_format_label(&[
+            make_diff("~/.claude/settings.json"),
+            make_diff("~/.claude/mcp.jsonc"),
+        ]),
+        "JSON"
+    );
+    assert_eq!(
+        detect_diff_format_label(&[
+            make_diff("~/.claude/CLAUDE.md"),
+            make_diff("~/.claude/skills/docstrata/SKILL.md"),
+        ]),
+        "Markdown"
+    );
+    assert_eq!(
+        detect_diff_format_label(&[
+            make_diff("~/.claude/settings.json"),
+            make_diff("~/.claude/CLAUDE.md"),
+        ]),
+        "多格式"
+    );
     assert_eq!(
         short_file_label("~/.claude/skills/verify-test/SKILL.md"),
         "verify-test/SKILL.md"
@@ -354,10 +387,27 @@ async fn sync_proof_sheet_rollback_button_restores_snapshot(cx: &mut TestAppCont
                 .try_find((ElementId::from("sync-diff-modal"), "rollback-slot"))
                 .is_some()
         );
+        // 首次点击进入两段危险确认待命态，不立即回滚也不关闭模态
         window.click((ElementId::from("sync-diff-modal"), "rollback-slot"), cx);
         window.render_frame(cx);
     })
-    .expect("trigger rollback from proof sheet footer");
+    .expect("arm rollback confirmation from proof sheet footer");
+
+    cx.update(|cx| {
+        let model = store.read(cx).model();
+        assert!(
+            model.sync_diff_modal.is_some(),
+            "首次点击还原快照仅武装二次确认，不应立即关闭模态"
+        );
+        assert_eq!(model.agent_pending_count("pi"), 0);
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        // 第二次点击确认还原快照并关闭模态
+        window.click((ElementId::from("sync-diff-modal"), "rollback-slot"), cx);
+        window.render_frame(cx);
+    })
+    .expect("confirm rollback from proof sheet footer");
 
     cx.update(|cx| {
         let model = store.read(cx).model();

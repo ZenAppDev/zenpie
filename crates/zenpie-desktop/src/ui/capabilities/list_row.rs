@@ -462,6 +462,7 @@ impl CapabilitiesView {
         let weak_for_row = cx.weak_entity();
 
         let list_row = ListRow::new(list_row_id, display_name)
+            .title_width(px_to_rems(320.0))
             .subtitle(subtitle)
             .leading_icon_path(icon_path)
             .selected(is_selected)
@@ -655,6 +656,7 @@ impl CapabilitiesView {
         let focus_for_row = self.focus_handle.clone();
         let weak_for_row = cx.weak_entity();
         let list_row = ListRow::new("cap-list-row-rules-global-rules", "全局指令（AGENTS.md）")
+            .title_width(px_to_rems(320.0))
             .subtitle(subtitle)
             .leading_icon_path("icons/book-open.svg")
             .selected(is_selected)

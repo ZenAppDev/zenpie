@@ -183,17 +183,28 @@ impl AppShell {
         } else {
             progress
         };
-        let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
+        let has_drift = matches!(
+            &snapshot,
+            StagingBarSnapshot::Dirty {
+                has_drift: true,
+                ..
+            }
+        );
+        let mut base_shadows = tokens.shadow.overlay_shadows();
+        if has_drift && let Some(ring) = base_shadows.first_mut() {
+            ring.color = c.warn_line;
+        }
+        let shadows = scale_shadows(&base_shadows, opacity.powi(3));
 
-        let (bg, border, dot_color) = match &snapshot {
+        let (bg, dot_color) = match &snapshot {
             StagingBarSnapshot::Dirty {
                 has_drift: true, ..
-            } => (c.warn_soft, c.warn_line, c.warn),
+            } => (c.warn_soft, c.warn),
             StagingBarSnapshot::Dirty {
                 has_drift: false, ..
-            } => (c.slab, c.line_strong, c.warn),
-            StagingBarSnapshot::Applying => (c.slab, c.line_strong, c.ink_3),
-            StagingBarSnapshot::Applied(_) => (c.slab, c.line_strong, c.live),
+            } => (c.slab, c.warn),
+            StagingBarSnapshot::Applying => (c.slab, c.ink_3),
+            StagingBarSnapshot::Applied(_) => (c.slab, c.live),
         };
 
         let bar_id = if interactive {
@@ -211,8 +222,6 @@ impl AppShell {
             .px(tokens.spacing.md)
             .rounded(tokens.radius.lg)
             .bg(bg)
-            .border_1()
-            .border_color(border)
             .shadow(shadows)
             .items_center()
             .gap(tokens.spacing.sm)

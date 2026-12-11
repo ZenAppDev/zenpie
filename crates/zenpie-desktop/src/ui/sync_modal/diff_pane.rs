@@ -19,7 +19,7 @@ use super::helpers::{SemanticChangeRow, deduplicate_file_tab_labels, detect_diff
 use crate::diff_util::{FileDiff, PreviewDiff};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{OverflowTooltipText, StatusTone};
+use crate::ui::components::{OverflowTooltipText, StatusTone, ZpButton};
 use crate::ui::state::SyncDiffSession;
 
 /// 文件页签横向翻页按钮每次点击的滚动步长（像素）。
@@ -508,31 +508,32 @@ fn render_file_tabs(
     let next_handle = handle;
     let arrow_btn = |slot_name: &'static str,
                      icon: IconName,
+                     tooltip: &'static str,
                      enabled: bool,
                      scroll_handle: ScrollHandle,
                      delta_x: f32| {
         div()
             .id((modal_id.clone(), slot_name))
             .test_support()
-            .size(tokens.height.small_control)
             .flex_shrink_0()
-            .rounded(tokens.radius.md)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(if enabled { c.ink_2 } else { c.ink_4 })
-            .when(!enabled, |this| this.opacity(0.45))
-            .when(enabled, |this| {
-                this.hover(move |s| s.bg(c.hover_on(c.bench)).text_color(c.ink))
-                    .on_click(move |_, _, cx| {
-                        let cur = scroll_handle.offset().x;
-                        let min_x = -scroll_handle.max_offset().x;
-                        let next = (cur + px(delta_x)).clamp(min_x, px(0.0));
-                        scroll_handle.set_offset(point(next, px(0.0)));
-                        cx.notify(view_id);
-                    })
-            })
-            .child(Icon::new(icon).size(px_to_rems(13.0)))
+            .child(
+                ZpButton::new((
+                    modal_id.clone(),
+                    SharedString::from(format!("{slot_name}-btn")),
+                ))
+                .icon_only()
+                .small()
+                .icon(icon)
+                .disabled(!enabled)
+                .tooltip(tooltip)
+                .on_click(move |_, _, cx| {
+                    let cur = scroll_handle.offset().x;
+                    let min_x = -scroll_handle.max_offset().x;
+                    let next = (cur + px(delta_x)).clamp(min_x, px(0.0));
+                    scroll_handle.set_offset(point(next, px(0.0)));
+                    cx.notify(view_id);
+                }),
+            )
     };
 
     h_flex()
@@ -551,6 +552,7 @@ fn render_file_tabs(
             this.child(arrow_btn(
                 "file-tabs-prev",
                 IconName::ChevronLeft,
+                "向左滚动文件标签",
                 has_left,
                 prev_handle,
                 FILE_TABS_SCROLL_STEP_PX,
@@ -561,6 +563,7 @@ fn render_file_tabs(
             this.child(arrow_btn(
                 "file-tabs-next",
                 IconName::ChevronRight,
+                "向右滚动文件标签",
                 has_right,
                 next_handle,
                 -FILE_TABS_SCROLL_STEP_PX,

@@ -370,8 +370,15 @@ async fn workbench_renders_normal_toggles_tool_jumps_to_models_and_applies_diff(
         window.render_frame(cx);
         assert!(store.read(cx).model().sync_diff_modal.is_none());
 
-        // 通过详情头「还原快照」或 Sync Proof Sheet 还原接入前快照
+        // 通过详情头「还原快照」两段确认还原接入前快照（首次点击武装，二次点击执行）
         assert!(window.try_find("wb-rollback-snapshot-slot").is_some());
+        window.click("wb-rollback-snapshot-slot", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            store.read(cx).model().agent_pending_count("pi"),
+            0,
+            "首次点击「还原快照」应进入二次确认武装态，不得立即写回"
+        );
         window.click("wb-rollback-snapshot-slot", cx);
         window.render_frame(cx);
         assert_eq!(store.read(cx).model().agent_pending_count("pi"), 1);
@@ -530,11 +537,15 @@ async fn workbench_emits_cross_view_events_and_supports_picker_keyboard_and_fixe
     );
     events.borrow_mut().clear();
 
-    // 2. 路由条固定槽位宽度校验：在短模型名与长模型名之间切换时，双维度触发器宽度与右侧密钥池计量条零漂移
+    // 2. 路由条弹性槽位宽度校验：在短模型名与长模型名之间切换时，双维度触发器宽度在 [356px, 520px] 内稳定且与右侧密钥池计量条零漂移
     cx.update_window(handle, |_, window, cx| {
         let meter_x_initial = window.find("wb-pool-meter:anthropic").bounds().origin.x;
         let trigger_w_initial = window.find("wb-model-picker-trigger").bounds().size.width;
-        assert!((f32::from(trigger_w_initial) - 356.0).abs() < 1.0);
+        assert!(
+            f32::from(trigger_w_initial) >= 355.0 && f32::from(trigger_w_initial) <= 521.0,
+            "双维度触发器宽度应在 [356, 520]px 弹性范围内，实测 {:?}",
+            trigger_w_initial
+        );
 
         store.update(cx, |s, cx| {
             if let Some(cur) = s.model().find_agent("agent-opencode").cloned() {
@@ -547,7 +558,10 @@ async fn workbench_emits_cross_view_events_and_supports_picker_keyboard_and_fixe
         window.render_frame(cx);
         let trigger_w_short = window.find("wb-model-picker-trigger").bounds().size.width;
         let empty_pool_x = window.find("wb-pool-meter-empty").bounds().origin.x;
-        assert!((f32::from(trigger_w_short) - 356.0).abs() < 1.0);
+        assert!(
+            (f32::from(trigger_w_short) - f32::from(trigger_w_initial)).abs() < 1.0,
+            "切换短模型名后双维度触发器宽度不得漂移"
+        );
         assert!(
             (f32::from(empty_pool_x) - f32::from(meter_x_initial)).abs() < 1.0,
             "切换短模型名后主密钥池槽位左缘不得漂移"

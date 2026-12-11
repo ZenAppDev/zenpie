@@ -207,10 +207,12 @@ pub(super) fn responsive_agent_strip_cap(viewport_w: f32, drawer_open: bool) -> 
     };
     if eff >= 1320.0 {
         8
-    } else if eff >= 1120.0 {
+    } else if eff >= 760.0 {
         6
-    } else {
+    } else if eff >= 620.0 {
         4
+    } else {
+        3
     }
 }
 

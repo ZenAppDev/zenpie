@@ -286,9 +286,8 @@ impl CapabilitiesView {
             let test_btn = mcp_server.map(|server| {
                 let server_id = server.id.clone();
                 ZpButton::new(SharedString::from(format!("cap-meta-probe-{server_id}")))
-                    .ghost()
                     .small()
-                    .label("测活")
+                    .label("测试连通")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.trigger_mcp_test(&server_id, cx);

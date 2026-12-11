@@ -1,14 +1,15 @@
 //! 顶层插件页「核心内置与独占槽位 / 中间件管线 / 协议转换」分区渲染。
 
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled, div,
-    svg,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled, div, svg,
 };
 use zenpie_api::{ProtocolConfig, ProtocolLossyMode};
 
-use super::PluginsView;
+use super::{PluginsView, slot_display_label};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{SegmentItem, SegmentedUnderline, ZpButton};
@@ -34,12 +35,13 @@ impl PluginsView {
 
         let store_mcp = self.store.clone();
         let store_skills = self.store.clone();
+        let section_row_count = 2 + slots.len() + pipeline.middlewares.len() + 1;
         let mut root = v_flex()
             .id("plugins-slots-section")
             .w_full()
             .child(Self::render_group_header(
                 "核心内置与独占槽位",
-                2 + slots.len(),
+                section_row_count,
                 cx,
             ))
             .child(
@@ -152,10 +154,15 @@ impl PluginsView {
         for slot in slots {
             let slot_name = slot.slot.clone();
             let slot_host = slot.host;
-            let active_id = slot
+            let active_label = match slot.active_id.as_deref() {
+                Some(id) if !id.is_empty() && id != "builtin" => id.to_string(),
+                _ if slot_name == "protocol" => "内置四协议转换".to_string(),
+                _ => "内置默认".to_string(),
+            };
+            let active_is_builtin = slot
                 .active_id
-                .clone()
-                .unwrap_or_else(|| "内置默认".to_string());
+                .as_deref()
+                .is_none_or(|id| id.is_empty() || id == "builtin");
             let mut right_el = h_flex()
                 .flex_shrink_0()
                 .items_center()
@@ -190,8 +197,15 @@ impl PluginsView {
                 right_el = right_el.child(
                     div()
                         .text_color(c.ink_2)
-                        .zp_text(tokens.typography.mono, &fonts)
-                        .child(active_id),
+                        .zp_text(
+                            if active_is_builtin {
+                                tokens.typography.control
+                            } else {
+                                tokens.typography.mono
+                            },
+                            &fonts,
+                        )
+                        .child(active_label),
                 );
             }
 
@@ -214,8 +228,14 @@ impl PluginsView {
                             .child(
                                 div()
                                     .text_color(c.ink)
+                                    .zp_text(tokens.typography.name, &fonts)
+                                    .child(slot_display_label(&slot_name).to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.ink_3)
                                     .zp_text(tokens.typography.mono, &fonts)
-                                    .child(format!("slot:{slot_name}")),
+                                    .child(slot_name),
                             )
                             .child(
                                 div()
@@ -358,6 +378,14 @@ impl PluginsView {
         let cfg_lossy = cur_proto.clone();
         let store_hdr = self.store.clone();
         let cfg_hdr = cur_proto.clone();
+        let protocol_engine_is_builtin = protocol
+            .active_plugin
+            .as_deref()
+            .is_none_or(|id| id.is_empty() || id == "builtin");
+        let protocol_engine_label = match protocol.active_plugin.as_deref() {
+            Some(id) if !id.is_empty() && id != "builtin" => id.to_string(),
+            _ => "内置四协议转换".to_string(),
+        };
         root.child(
             h_flex()
                 .id("plugins-protocol-row")
@@ -383,12 +411,15 @@ impl PluginsView {
                         .child(
                             div()
                                 .text_color(c.ink)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(
-                                    protocol
-                                        .active_plugin
-                                        .unwrap_or_else(|| "内置四协议转换".to_string()),
-                                ),
+                                .zp_text(
+                                    if protocol_engine_is_builtin {
+                                        tokens.typography.name
+                                    } else {
+                                        tokens.typography.mono
+                                    },
+                                    &fonts,
+                                )
+                                .child(protocol_engine_label),
                         ),
                 )
                 .child(
@@ -415,13 +446,20 @@ impl PluginsView {
                         )
                         .child(
                             h_flex()
+                                .id("plugins-protocol-warn-header-group")
                                 .items_center()
-                                .gap(tokens.spacing.xs)
+                                .gap(tokens.spacing.sm)
+                                .tooltip(|window, cx| {
+                                    Tooltip::new(
+                                        "开启后，跨协议有损降级转换时将在 HTTP 响应头返回降级告警字段，便于排查参数差异",
+                                    )
+                                    .build(window, cx)
+                                })
                                 .child(
                                     div()
                                         .text_color(c.ink_3)
                                         .zp_text(tokens.typography.label, &fonts)
-                                        .child("告警头"),
+                                        .child("降级告警头"),
                                 )
                                 .child(
                                     Switch::new("plugins-protocol-warn-header")

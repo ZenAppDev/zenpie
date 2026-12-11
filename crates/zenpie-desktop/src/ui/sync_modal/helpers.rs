@@ -63,22 +63,31 @@ pub fn format_diff_summary(
     format!("{files_changed} 个文件变更，+{lines_added} / -{lines_removed} 行")
 }
 
-/// 按主目标文件扩展名推断折叠栏左侧格式标签（无边框纯等宽文本）。
+/// 按目标文件扩展名推断折叠栏左侧格式标签（多种格式混合时返回 `"多格式"`，无边框纯等宽文本）。
 pub fn detect_diff_format_label(files: &[FileDiff]) -> &'static str {
-    let Some(first) = files.first() else {
+    fn single_file_format(path: &str) -> &'static str {
+        let lower = path.trim().to_ascii_lowercase();
+        if lower.ends_with(".json") || lower.ends_with(".jsonc") {
+            "JSON"
+        } else if lower.ends_with(".toml") {
+            "TOML"
+        } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
+            "YAML"
+        } else if lower.ends_with(".md") {
+            "Markdown"
+        } else {
+            "DIFF"
+        }
+    }
+
+    let mut labels = files.iter().map(|f| single_file_format(&f.path));
+    let Some(first) = labels.next() else {
         return "DIFF";
     };
-    let lower = first.path.trim().to_ascii_lowercase();
-    if lower.ends_with(".json") || lower.ends_with(".jsonc") {
-        "JSON"
-    } else if lower.ends_with(".toml") {
-        "TOML"
-    } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
-        "YAML"
-    } else if lower.ends_with(".md") {
-        "Markdown"
+    if labels.all(|label| label == first) {
+        first
     } else {
-        "DIFF"
+        "多格式"
     }
 }
 

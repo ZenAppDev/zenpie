@@ -473,7 +473,15 @@ impl WorkbenchView {
                     }
                 }
             };
-            let row_count = ordered_items.len().div_ceil(cols);
+            let data_row_count = ordered_items.len().div_ceil(cols);
+            let has_staged_changes = !self
+                .store
+                .read(cx)
+                .model()
+                .dirty_agents_summary()
+                .is_empty();
+            let trailing_spacer_rows = if has_staged_changes { 2 } else { 0 };
+            let row_count = data_row_count + trailing_spacer_rows;
             let store = self.store.clone();
             let weak_view = cx.weak_entity();
             let agent_id = selected.header.agent_id.clone();
@@ -490,7 +498,7 @@ impl WorkbenchView {
                         WorkbenchToolsViewMode::Tiles => px_to_rems(40.0),
                     };
 
-                    let visible_rows: Vec<Vec<Option<ToolCellViewData>>> = {
+                    let visible_rows: Vec<Option<Vec<Option<ToolCellViewData>>>> = {
                         let store_ref = store.read(cx);
                         let model = store_ref.model();
                         let all_rows = model.matrix_rows();
@@ -506,66 +514,88 @@ impl WorkbenchView {
                         };
                         range
                             .map(|row_ix| {
-                                (0..cols)
-                                    .map(|col| {
-                                        ordered_items
-                                            .get(row_ix * cols + col)
-                                            .copied()
-                                            .and_then(resolve)
-                                    })
-                                    .collect()
+                                if row_ix >= data_row_count {
+                                    return None;
+                                }
+                                Some(
+                                    (0..cols)
+                                        .map(|col| {
+                                            ordered_items
+                                                .get(row_ix * cols + col)
+                                                .copied()
+                                                .and_then(resolve)
+                                        })
+                                        .collect(),
+                                )
                             })
                             .collect()
                     };
 
                     visible_rows
                         .into_iter()
-                        .map(|cells| match tools_view_mode {
-                            WorkbenchToolsViewMode::List => {
-                                if let Some(Some(data)) = cells.into_iter().next() {
-                                    build_tool_list_row(data, &store, &weak_view, is_demo, cx)
-                                        .into_any_element()
-                                } else {
-                                    div().w_full().h(row_height).into_any_element()
-                                }
-                            }
-                            WorkbenchToolsViewMode::Grid => {
-                                let total_cols = cells.len();
-                                h_flex()
+                        .map(|row_opt| {
+                            let Some(cells) = row_opt else {
+                                return div()
                                     .w_full()
                                     .h(row_height)
                                     .flex_shrink_0()
-                                    .items_stretch()
-                                    .children(cells.into_iter().enumerate().map(|(col_ix, opt)| {
-                                        let rb = (col_ix + 1 < total_cols).then_some(line_color);
-                                        if let Some(data) = opt {
-                                            build_tool_slot(data, &store, &weak_view, is_demo, rb)
-                                                .into_any_element()
-                                        } else {
-                                            div().flex_1().min_w_0().into_any_element()
-                                        }
-                                    }))
-                                    .into_any_element()
-                            }
-                            WorkbenchToolsViewMode::Tiles => {
-                                let total_cols = cells.len();
-                                h_flex()
-                                    .w_full()
-                                    .h(row_height)
-                                    .flex_shrink_0()
-                                    .items_stretch()
-                                    .children(cells.into_iter().enumerate().map(|(col_ix, opt)| {
-                                        let rb = (col_ix + 1 < total_cols).then_some(line_color);
-                                        if let Some(data) = opt {
-                                            build_tool_tile_slot(
-                                                data, &store, &weak_view, is_demo, rb, cx,
-                                            )
+                                    .into_any_element();
+                            };
+                            match tools_view_mode {
+                                WorkbenchToolsViewMode::List => {
+                                    if let Some(Some(data)) = cells.into_iter().next() {
+                                        build_tool_list_row(data, &store, &weak_view, is_demo, cx)
                                             .into_any_element()
-                                        } else {
-                                            div().flex_1().min_w_0().into_any_element()
-                                        }
-                                    }))
-                                    .into_any_element()
+                                    } else {
+                                        div().w_full().h(row_height).into_any_element()
+                                    }
+                                }
+                                WorkbenchToolsViewMode::Grid => {
+                                    let total_cols = cells.len();
+                                    h_flex()
+                                        .w_full()
+                                        .h(row_height)
+                                        .flex_shrink_0()
+                                        .items_stretch()
+                                        .children(cells.into_iter().enumerate().map(
+                                            |(col_ix, opt)| {
+                                                let rb =
+                                                    (col_ix + 1 < total_cols).then_some(line_color);
+                                                if let Some(data) = opt {
+                                                    build_tool_slot(
+                                                        data, &store, &weak_view, is_demo, rb,
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    div().flex_1().min_w_0().into_any_element()
+                                                }
+                                            },
+                                        ))
+                                        .into_any_element()
+                                }
+                                WorkbenchToolsViewMode::Tiles => {
+                                    let total_cols = cells.len();
+                                    h_flex()
+                                        .w_full()
+                                        .h(row_height)
+                                        .flex_shrink_0()
+                                        .items_stretch()
+                                        .children(cells.into_iter().enumerate().map(
+                                            |(col_ix, opt)| {
+                                                let rb =
+                                                    (col_ix + 1 < total_cols).then_some(line_color);
+                                                if let Some(data) = opt {
+                                                    build_tool_tile_slot(
+                                                        data, &store, &weak_view, is_demo, rb, cx,
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    div().flex_1().min_w_0().into_any_element()
+                                                }
+                                            },
+                                        ))
+                                        .into_any_element()
+                                }
                             }
                         })
                         .collect()

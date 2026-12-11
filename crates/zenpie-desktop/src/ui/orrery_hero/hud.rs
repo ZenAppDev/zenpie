@@ -105,14 +105,15 @@ pub(super) fn paint_tps_gauge(
         .key_counts
         .map_or_else(|| "—".to_owned(), |(ok, total)| format!("{ok} / {total}"));
 
-    // 展开态 KPI 行：首字延迟 & 可用密钥（4px 网格：游标中轴 +16px，行距 16px，列间距 72px；WCAG AA `warn_fg`）
+    // 展开态 KPI 行：首字延迟 & 可用密钥（4px 网格：游标中轴 +16px，行距 16px，列间距 72px；仅可用密钥在降级时染 WCAG AA `warn_fg`）
     let meta_fade = (1.0 - m / 0.45).clamp(0.0, 1.0) as f32;
     if meta_fade > 0.02 {
         let meta_y = vernier_center_y + 16.0;
-        let val_color = if gauge.is_degraded {
+        let ttft_val_color = c.ink.alpha(meta_fade);
+        let keys_val_color = if gauge.is_degraded {
             c.warn_fg.alpha(meta_fade)
         } else {
-            c.ink_2.alpha(meta_fade)
+            c.ink.alpha(meta_fade)
         };
         let key_label_color = c.ink_3.alpha(meta_fade);
         let kpi_label_style = CanvasTextStyle {
@@ -124,14 +125,18 @@ pub(super) fn paint_tps_gauge(
             max_width: 0.0,
             scale_factor: ctx.scale_factor,
         };
-        let kpi_val_style = CanvasTextStyle {
+        let ttft_val_style = CanvasTextStyle {
             family: ctx.fonts.mono.clone(),
             family_tag: 1,
             font_size_px: ctx.tokens.typography.mono.size_px,
             weight: FontWeight::MEDIUM,
-            color: val_color,
+            color: ttft_val_color,
             max_width: 0.0,
             scale_factor: ctx.scale_factor,
+        };
+        let keys_val_style = CanvasTextStyle {
+            color: keys_val_color,
+            ..ttft_val_style.clone()
         };
 
         // Col 1: 首字延迟
@@ -154,7 +159,7 @@ pub(super) fn paint_tps_gauge(
                 pos: Vec2::new(left_x, meta_y + 16.0),
                 text: &ttft_text,
                 align: TextAlign::Left,
-                style: kpi_val_style.clone(),
+                style: ttft_val_style,
             },
             window,
             cx,
@@ -181,21 +186,17 @@ pub(super) fn paint_tps_gauge(
                 pos: Vec2::new(col2_x, meta_y + 16.0),
                 text: &keys_text,
                 align: TextAlign::Left,
-                style: kpi_val_style,
+                style: keys_val_style,
             },
             window,
             cx,
         );
     }
 
-    // 操作态实面底板内：游标刻度尺下方 4px（中轴 +8px）展示紧凑首字延迟读数（WCAG AA `warn_fg`）
+    // 操作态实面底板内：游标刻度尺下方 4px（中轴 +8px）展示紧凑首字延迟读数（保持中性 ink_3）
     let compact_ms_fade = smoothstep_f64(0.35, 0.85, m) as f32;
     if compact_ms_fade > 0.02 {
-        let ms_color = if gauge.is_degraded {
-            c.warn_fg.alpha(compact_ms_fade)
-        } else {
-            c.ink_3.alpha(compact_ms_fade)
-        };
+        let ms_color = c.ink_3.alpha(compact_ms_fade);
         let compact_draw = TextDraw {
             pos: Vec2::new(left_x, vernier_center_y + 8.0),
             text: &ttft_text,

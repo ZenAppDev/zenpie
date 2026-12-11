@@ -2,9 +2,10 @@
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    BoxShadow, Context, HitboxBehavior, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, canvas, div, point, px,
+    BoxShadow, ClickEvent, Context, HitboxBehavior, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
+    canvas, div, point, px,
 };
 
 use crate::orrery::{CameraPose, HitRegion, HitTarget, NodeStatus, OrreryPalette, Vec2};
@@ -374,6 +375,7 @@ impl Render for OrreryHeroView {
             })
             .read(cx)
             .clone();
+        let focus_stroke_width = tokens.layout.focus_stroke_width;
 
         div()
             .id("orrery-hero")
@@ -414,7 +416,8 @@ impl Render for OrreryHeroView {
                                 s.shadow(vec![
                                     BoxShadow::new(px(0.0), px(0.0), c.ink)
                                         .blur_radius(px(0.0))
-                                        .spread_radius(px(1.5)),
+                                        .spread_radius(focus_stroke_width)
+                                        .inset(),
                                 ])
                             })
                             .hover(move |s| s.bg(c.hover).text_color(c.ink))
@@ -425,8 +428,19 @@ impl Render for OrreryHeroView {
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_pose(window, cx);
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                if !matches!(ev, ClickEvent::Keyboard(_)) {
+                                    this.toggle_pose(window, cx);
+                                }
+                            }))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                if !ev.is_held
+                                    && !ev.keystroke.modifiers.modified()
+                                    && matches!(ev.keystroke.key.as_str(), "enter" | "space" | " ")
+                                {
+                                    this.toggle_pose(window, cx);
+                                    cx.stop_propagation();
+                                }
                             }))
                             .child(chevron_canvas),
                     ),

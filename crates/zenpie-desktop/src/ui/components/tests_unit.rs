@@ -59,8 +59,10 @@ fn upgraded_builder_defaults_and_options_match_spec() {
 
     let row = ListRow::new("r1", "Anthropic")
         .leading_icon_path("icons/anthropic.svg")
+        .title_width(crate::tokens::px_to_rems(320.0))
         .subtitle_sans("Anthropic 协议");
     assert!(row.subtitle_is_sans);
+    assert_eq!(row.title_width, Some(crate::tokens::px_to_rems(320.0)));
     assert_eq!(
         row.leading_icon_path.as_deref(),
         Some("icons/anthropic.svg")

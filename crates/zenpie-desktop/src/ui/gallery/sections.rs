@@ -294,7 +294,8 @@ impl GalleryView {
                     .child(
                         ZpButton::new("btn-icon")
                             .icon_only()
-                            .icon(IconName::Settings),
+                            .icon(IconName::Settings)
+                            .tooltip("系统设置"),
                     )
                     .child(
                         ZpButton::new("btn-primary-disabled")

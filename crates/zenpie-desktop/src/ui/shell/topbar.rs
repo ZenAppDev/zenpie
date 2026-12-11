@@ -9,8 +9,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IconName, TitleBar, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Bounds, BoxShadow, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
+    Bounds, BoxShadow, ClickEvent, Context, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
     TestSupportExt as _, Window, div, px, svg,
 };
 
@@ -323,8 +323,20 @@ impl AppShell {
                 window.prevent_default();
                 zp_tooltip_suppress(cx);
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.store.update(cx, |s, cx| s.toggle_runtime_console(cx));
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                if !matches!(ev, ClickEvent::Keyboard(_)) {
+                    this.store.update(cx, |s, cx| s.toggle_runtime_console(cx));
+                }
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if !ev.is_held
+                    && !ev.keystroke.modifiers.modified()
+                    && matches!(ev.keystroke.key.as_str(), "enter" | "space" | " ")
+                {
+                    zp_tooltip_suppress(cx);
+                    this.store.update(cx, |s, cx| s.toggle_runtime_console(cx));
+                    cx.stop_propagation();
+                }
             }))
             .tooltip_show_delay(gw_tip_delay)
             .tooltip(move |window, cx| {
@@ -513,10 +525,28 @@ impl AppShell {
                                         window.prevent_default();
                                         zp_tooltip_suppress(cx);
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.tab_switch_from_keyboard = false;
-                                        this.set_active_tab(tab, cx);
+                                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                        if !matches!(ev, ClickEvent::Keyboard(_)) {
+                                            this.tab_switch_from_keyboard = false;
+                                            this.set_active_tab(tab, cx);
+                                        }
                                     }))
+                                    .on_key_down(cx.listener(
+                                        move |this, ev: &KeyDownEvent, _, cx| {
+                                            if !ev.is_held
+                                                && !ev.keystroke.modifiers.modified()
+                                                && matches!(
+                                                    ev.keystroke.key.as_str(),
+                                                    "enter" | "space" | " "
+                                                )
+                                            {
+                                                zp_tooltip_suppress(cx);
+                                                this.tab_switch_from_keyboard = true;
+                                                this.set_active_tab(tab, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    ))
                                     .when_some(badge_tip, |this, tip| {
                                         this.tooltip_show_delay(badge_tip_delay).tooltip(
                                             move |window, cx| {

@@ -13,7 +13,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, point, px, svg,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, linear_color_stop,
+    linear_gradient, point, px, svg,
 };
 
 use super::button_input::{ZpButton, ZpInput};
@@ -21,7 +22,7 @@ use super::motion::{
     ClickHandler, SelectHandler, StatusTone, concentric_inner_radius, crisp_exit_easing,
     opacity_leads_motion, responsive_drawer_width, scale_shadows,
 };
-use super::overflow_fade::{OverflowTooltipText, ScrollEdgeFade};
+use super::overflow_fade::{OverflowTooltipText, ScrollEdgeFade, scroll_edge_fade_visibility};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 
@@ -239,6 +240,21 @@ impl RenderOnce for DetailDrawer {
             0.15 + 0.85 * opacity_leads_motion(p)
         };
 
+        let (_, has_more_below) = scroll_edge_fade_visibility(
+            body_scroll_handle.offset().y,
+            body_scroll_handle.max_offset().y,
+        );
+        let bottom_cue_opacity = transition(
+            (drawer_id.clone(), "body-bottom-cue"),
+            if has_more_below { 1.0_f32 } else { 0.0_f32 },
+            Transition::new(m.hover).easing(m.gpui_ease_out()),
+            window,
+            cx,
+        );
+        let bottom_cue_tint = c
+            .ink
+            .opacity(if tokens.mode.is_dark() { 0.14 } else { 0.05 });
+
         v_flex()
             .id(self.id)
             .relative()
@@ -338,8 +354,25 @@ impl RenderOnce for DetailDrawer {
                     .child(
                         ScrollEdgeFade::vertical(c.slab)
                             .id((drawer_id, "body-fade"))
+                            .fade_size(px(28.0))
                             .from_scroll_handle(&body_scroll_handle),
                     )
+                    .when(bottom_cue_opacity > 0.005, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(28.0))
+                                .opacity(bottom_cue_opacity)
+                                .bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(bottom_cue_tint.opacity(0.0), 0.0),
+                                    linear_color_stop(bottom_cue_tint, 1.0),
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .absolute()

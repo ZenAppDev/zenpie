@@ -7,8 +7,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window,
-    div, px, svg,
+    ParentElement as _, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, px, svg,
 };
 
 use super::motion::{ClickHandler, use_smooth_hover};
@@ -31,6 +31,7 @@ use crate::tokens::px_to_rems;
 pub struct ListRow {
     id: ElementId,
     title: SharedString,
+    pub(super) title_width: Option<Rems>,
     subtitle: Option<SharedString>,
     pub(super) subtitle_is_sans: bool,
     selected: bool,
@@ -50,6 +51,7 @@ impl ListRow {
         Self {
             id: id.into(),
             title: title.into(),
+            title_width: None,
             subtitle: None,
             subtitle_is_sans: false,
             selected: false,
@@ -62,6 +64,12 @@ impl ListRow {
             stop_propagation: true,
             on_click: None,
         }
+    }
+
+    /// 设置标题与副标题列的固定宽度（默认 `220px`）。
+    pub fn title_width(mut self, width: Rems) -> Self {
+        self.title_width = Some(width);
+        self
     }
 
     /// 设置技术标识副标题（路径 / URL / 模型 ID，使用 12px `Mono` 字体）。
@@ -154,6 +162,7 @@ impl RenderOnce for ListRow {
         let selected = self.selected;
         let stop_propagation = self.stop_propagation;
         let row_id = self.id.clone();
+        let title_width = self.title_width.unwrap_or_else(|| px_to_rems(220.0));
         let subtitle_role = if self.subtitle_is_sans {
             tokens.typography.label
         } else {
@@ -163,6 +172,7 @@ impl RenderOnce for ListRow {
         h_flex()
             .id(self.id)
             .group("row")
+            .relative()
             .w_full()
             .h(tokens.height.list_row)
             .flex_shrink_0()
@@ -173,6 +183,17 @@ impl RenderOnce for ListRow {
             .items_center()
             .justify_between()
             .gap(tokens.spacing.lg)
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.0))
+                        .bg(c.ink),
+                )
+            })
             .when(!selected, |this| {
                 this.hover(move |s| s.bg(c.hover_on(bg)))
                     .active(move |s| s.bg(c.pressed_on(bg)))
@@ -203,7 +224,7 @@ impl RenderOnce for ListRow {
                     })
                     .child(
                         v_flex()
-                            .w(px_to_rems(220.0))
+                            .w(title_width)
                             .flex_shrink_0()
                             .overflow_hidden()
                             .gap(tokens.spacing.xxs)

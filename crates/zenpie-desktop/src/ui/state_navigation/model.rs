@@ -208,16 +208,23 @@ impl DesktopModel {
         self.focused_trace_request_id.take()
     }
 
-    /// 当前返回栈顶部来源页面标签（用于渲染 `← 返回工作台` 等具体文案）。
+    /// 当前返回栈顶部来源页面标签（用于渲染 `← 返回工作台` 等具体文案；永不指向当前所在页面）。
     pub fn nav_return_label(&self) -> Option<&str> {
-        self.nav_back_stack
-            .last()
-            .map(|entry| entry.source_label.as_str())
+        let top = self.nav_back_stack.last()?;
+        let same_surface = if self.runtime_console_open {
+            top.runtime_console_tab.is_some()
+        } else {
+            top.runtime_console_tab.is_none() && top.tab == self.active_tab
+        };
+        if same_surface {
+            return None;
+        }
+        Some(top.source_label.as_str())
     }
 
     /// 是否存在可原路返回的上下文记录。
     pub fn can_navigate_back(&self) -> bool {
-        !self.nav_back_stack.is_empty() || self.runtime_console_open
+        self.nav_return_label().is_some() || self.runtime_console_open
     }
 
     /// 将当前页面上下文压入返回栈（避免连续压入完全相同的顶层快照）。

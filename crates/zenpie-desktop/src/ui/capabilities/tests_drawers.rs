@@ -335,7 +335,17 @@ async fn capabilities_mcp_writable_loop_hub_toggles_and_monochrome_remote_node(
         window.click("cap-toggle-skills-hub", cx);
         assert!(store.read(cx).model().is_skills_enabled());
 
-        // 3. 点击 Web Search 行直接打开联网搜索 5 引擎配置抽屉
+        // 3. 联网搜索仅在分组头保留唯一「配置搜索源」入口（页头不再重复渲染），点击分组头入口或 Web Search 行均可打开配置抽屉
+        assert!(
+            window
+                .try_find("capabilities-open-search-config-wrap")
+                .is_none(),
+            "页头不得重复渲染「配置搜索源」按钮"
+        );
+        assert!(
+            window.try_find("cap-group-config-search").is_some(),
+            "联网搜索分组头应保留唯一「配置搜索源」入口"
+        );
         window.click_at("cap-row-mcp-web_search", point(px(80.0), px(28.0)), cx);
         assert!(
             store.read(cx).model().is_search_drawer_open(),

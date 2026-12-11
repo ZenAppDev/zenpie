@@ -9,7 +9,7 @@ use zenpie_api::{PoolKeyStatus, PoolStatus};
 use crate::demo::{DemoDataset, DemoMode, WORST_CASE_LONG_MODEL_ID};
 use crate::theme::{apply_theme, register_fonts};
 use crate::tokens::{MotionTokens, ThemeMode};
-use crate::ui::components::AgentChipState;
+use crate::ui::components::{AgentChipState, KeySegmentState};
 use crate::ui::shell::NavTab;
 use crate::ui::state::{DesktopModel, DesktopStore, QUOTA_WARN_REMAINING_PCT};
 
@@ -216,10 +216,46 @@ fn pool_row_column_budget_fits_960px_and_1400px_without_overflow() {
         Some("claude-opus-4-6, claude-sonnet-4-6")
     );
 
-    // 验证紧凑延迟与大请求数格式化永不截断
+    // 验证紧凑延迟、限流冷却时长与大请求数格式化永不截断
     assert_eq!(format_latency_compact(340), "340ms");
     assert_eq!(format_latency_compact(12_500), "12.5s");
     assert_eq!(format_request_count(9_999_999), "10.0M 次");
+    assert_eq!(
+        key_segment_cue(KeySegmentState::RateLimited, Some(45))
+            .0
+            .as_ref(),
+        "429 限流 45s"
+    );
+    assert_eq!(
+        key_segment_cue(KeySegmentState::RateLimited, Some(60))
+            .0
+            .as_ref(),
+        "429 限流 1m"
+    );
+    assert_eq!(
+        key_segment_cue(KeySegmentState::RateLimited, Some(95))
+            .0
+            .as_ref(),
+        "429 限流 1m35s"
+    );
+    assert_eq!(
+        key_segment_cue(KeySegmentState::RateLimited, Some(3600))
+            .0
+            .as_ref(),
+        "429 限流 1h"
+    );
+    assert_eq!(
+        key_segment_cue(KeySegmentState::RateLimited, Some(5400))
+            .0
+            .as_ref(),
+        "429 限流 1h30m"
+    );
+    assert_eq!(
+        key_segment_cue(KeySegmentState::RateLimited, None)
+            .0
+            .as_ref(),
+        "429 限流"
+    );
 }
 
 #[test]

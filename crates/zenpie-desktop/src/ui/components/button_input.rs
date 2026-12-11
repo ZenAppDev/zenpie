@@ -187,7 +187,7 @@ impl ZpButton {
         self
     }
 
-    /// 危险按钮第二次点击确认待命态（实心 `err` 底色提示即将执行不可逆操作）。
+    /// 危险按钮第二次点击确认待命态（实心 `err-fg` 底色配 `ink-inv` 满足 WCAG AA，提示即将执行不可逆操作）。
     pub fn confirm_pending(mut self, pending: bool) -> Self {
         self.confirm_pending = pending;
         self
@@ -277,7 +277,7 @@ impl RenderOnce for ZpButton {
             ),
             ZpButtonVariant::Danger => (
                 if self.confirm_pending {
-                    c.err
+                    c.err_fg
                 } else {
                     c.err_soft
                 },
@@ -287,12 +287,12 @@ impl RenderOnce for ZpButton {
                     c.err_fg
                 },
                 Some(if self.confirm_pending {
-                    c.err
+                    c.err_fg
                 } else {
                     c.err_line
                 }),
                 if self.confirm_pending {
-                    c.err.opacity(0.90)
+                    c.err_fg.opacity(0.90)
                 } else {
                     c.err.opacity(0.16)
                 },
@@ -302,7 +302,7 @@ impl RenderOnce for ZpButton {
                     c.err_fg
                 },
                 if self.confirm_pending {
-                    c.err.opacity(0.80)
+                    c.err_fg.opacity(0.80)
                 } else {
                     c.err_line
                 },
@@ -660,7 +660,7 @@ impl RenderOnce for ZpInput {
                     .px(tokens.spacing.lg)
                     .bg(c.slab)
                     .border_b_1()
-                    .border_color(c.line),
+                    .border_color(border_color),
             })
             .when(self.disabled, |this| this.opacity(0.45));
 

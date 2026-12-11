@@ -54,6 +54,50 @@ pub fn bind_plugins_keys(cx: &mut App) {
     ]);
 }
 
+/// 将内部槽位标识符映射为面向用户的正式中文名称。
+pub(super) fn slot_display_label(slot: &str) -> &str {
+    match slot {
+        "router" => "模型路由槽位",
+        "protocol" => "协议转换槽位",
+        "mcp" => "MCP 槽位",
+        "skills" => "技能槽位",
+        "provider" => "供应商槽位",
+        "middleware" => "中间件槽位",
+        "observer" => "观测槽位",
+        "agent" => "Agent 适配槽位",
+        other => other,
+    }
+}
+
+/// 将槽位标识列表格式化为顿号分隔的正式中文名称。
+pub(super) fn format_slots_label(slots: &[String]) -> String {
+    slots
+        .iter()
+        .map(|s| slot_display_label(s.as_str()))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// 将插件执行形态标识映射为正式中文名称。
+pub(super) fn plugin_kind_label(kind: &str) -> &str {
+    match kind {
+        "wasm" => "Wasm 沙箱",
+        "declarative" => "声明式插件",
+        "rust-dylib" => "原生动态库",
+        other => other,
+    }
+}
+
+/// 将插件来源标识映射为正式中文名称（自定义仓库源保留原值）。
+pub(super) fn plugin_source_label(source: &str) -> &str {
+    match source {
+        "official" => "官方目录",
+        "local" => "本机安装",
+        "builtin" => "核心内置",
+        other => other,
+    }
+}
+
 /// 顶层插件页分类筛选维度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PluginsFilter {
@@ -269,7 +313,7 @@ impl PluginsView {
             )
             .child(
                 div()
-                    .text_color(c.ink_4)
+                    .text_color(c.ink_3)
                     .zp_text(tokens.typography.mono, &fonts)
                     .zp_tabular_nums()
                     .child(count.to_string()),
@@ -308,10 +352,21 @@ impl Render for PluginsView {
 
         let enabled_count = installed_raw.iter().filter(|p| p.enabled).count();
         let total_installed = installed_raw.len();
+        let failed_installed_count = installed_raw
+            .iter()
+            .filter(|p| matches!(p.state_label.as_str(), "加载失败" | "已隔离" | "已拒绝"))
+            .count();
         let pending_trust_count = installed_raw
             .iter()
             .filter(|p| !p.pending_reasons.is_empty())
             .count();
+        let installed_readout_tone = if failed_installed_count > 0 {
+            StatusTone::Err
+        } else if pending_trust_count > 0 || enabled_count < total_installed {
+            StatusTone::Warn
+        } else {
+            StatusTone::Neutral
+        };
         let attention_count = update_count + pending_trust_count + usize::from(approval.is_some());
 
         // 确定性排序：待信任/可更新优先 -> 已启用 -> 名称字典序
@@ -429,11 +484,7 @@ impl Render for PluginsView {
         let head = PageHead::new(enabled_count.to_string())
             .readout_denominator(total_installed.to_string())
             .readout_unit("已启用插件")
-            .readout_tone(if attention_count > 0 {
-                StatusTone::Warn
-            } else {
-                StatusTone::Neutral
-            })
+            .readout_tone(installed_readout_tone)
             .kv(PageHeadKv::new("核心槽位", format!("{slots_count} 槽位")))
             .kv(PageHeadKv::new(
                 "待处理",
@@ -558,8 +609,8 @@ impl Render for PluginsView {
                         .child(
                             div()
                                 .text_color(c.ink_3)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(plugin.slots.join(", ")),
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(format_slots_label(&plugin.slots)),
                         )
                         .when_some(status_badge, |this, (text, color)| {
                             this.child(
@@ -593,7 +644,7 @@ impl Render for PluginsView {
                         .child(
                             Icon::new(IconName::ChevronRight)
                                 .size(px_to_rems(13.0))
-                                .text_color(c.ink_4),
+                                .text_color(c.ink_3),
                         );
 
                     list_body = list_body.child(
@@ -654,9 +705,9 @@ impl Render for PluginsView {
                         .entry
                         .slots
                         .iter()
-                        .map(|s| s.slot.as_str())
+                        .map(|s| slot_display_label(s.slot.as_str()))
                         .collect::<Vec<_>>()
-                        .join(", ");
+                        .join("、");
 
                     let middle = h_flex()
                         .items_center()
@@ -672,7 +723,7 @@ impl Render for PluginsView {
                             this.child(
                                 div()
                                     .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_text(tokens.typography.label, &fonts)
                                     .child(slots_text),
                             )
                         })
@@ -755,20 +806,20 @@ impl Render for PluginsView {
                     .w_full()
                     .overflow_hidden()
                     .child(list_body)
-                    .child(Scrollbar::vertical(&self.scroll_handle).viewport_from_layout()),
+                    .child(Scrollbar::vertical(&self.scroll_handle).viewport_from_layout())
+                    .when_some(drawer_el, |this, drawer| {
+                        this.child(
+                            div()
+                                .id("plugins-drawer-overlay")
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .bottom_0()
+                                .flex()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(drawer),
+                        )
+                    }),
             )
-            .when_some(drawer_el, |this, drawer| {
-                this.child(
-                    div()
-                        .id("plugins-drawer-overlay")
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .bottom_0()
-                        .flex()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(drawer),
-                )
-            })
     }
 }

@@ -81,23 +81,6 @@ impl CapabilitiesView {
                 &self.search_input,
             ));
 
-        let search_config_btn = register_test_target(
-            div()
-                .id("capabilities-open-search-config-wrap")
-                .flex_shrink_0()
-                .child(
-                    ZpButton::new("capabilities-open-search-config")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Settings2)
-                        .label("配置搜索源")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_search_drawer(cx);
-                        })),
-                ),
-        );
-
         PageHead::new(format!("{assigned_count}"))
             .readout_denominator(format!("{total_count}"))
             .readout_unit("已启用")
@@ -108,7 +91,6 @@ impl CapabilitiesView {
             .when_some(nav_back_btn, |ph, btn| ph.control(btn))
             .control(filter_segment)
             .control(filter_input)
-            .control(search_config_btn)
     }
 
     // ---------------------------------------------------------------- 2. 44px Borderless Inline Intake Bar

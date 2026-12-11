@@ -281,6 +281,10 @@ async fn keyboard_focus_and_click_activate_upgraded_primitives(cx: &mut gpui_kit
         window.press("tab", cx); // k-seg(high)
         window.press("space", cx);
         assert_eq!(view.read(cx).active_seg.as_ref(), "high");
+        window.press("left", cx);
+        assert_eq!(view.read(cx).active_seg.as_ref(), "low");
+        window.press("right", cx);
+        assert_eq!(view.read(cx).active_seg.as_ref(), "high");
 
         window.press("tab", cx); // k-cell
         window.press("space", cx);

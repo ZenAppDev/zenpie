@@ -48,8 +48,6 @@ impl Render for DraggedAgentGhost {
             .gap(tokens.spacing.sm)
             .rounded(tokens.radius.md)
             .bg(c.slab)
-            .border_1()
-            .border_color(c.line_strong)
             .shadow(tokens.shadow.overlay_shadows())
             .items_center()
             .child(
@@ -212,9 +210,9 @@ impl WorkbenchView {
                 } else if is_managed {
                     smooth_lerp_hsla(c.ink_2, c.ink, hover_t)
                 } else {
-                    c.ink_4
+                    c.ink_3
                 };
-                let sub_color = if is_managed { c.ink_3 } else { c.ink_4 };
+                let sub_color = c.ink_3;
 
                 let dot_color = match row.dot_kind {
                     SidebarDotKind::None => c.bench.opacity(0.0),
@@ -293,7 +291,6 @@ impl WorkbenchView {
                     .when(ix == 0 && is_selected, |this| {
                         this.border_t_1().border_color(c.line)
                     })
-                    .when(!is_managed && !is_selected, |this| this.opacity(0.66))
                     .when(!is_selected, |this| {
                         this.active(move |s| s.bg(c.pressed_on(c.bench)))
                     })
@@ -464,8 +461,10 @@ impl WorkbenchView {
             .child(
                 div().id("wb-rescan-slot").test_support().child(
                     ZpButton::new("wb-rescan")
-                        .icon_only()
+                        .ghost()
+                        .small()
                         .icon(IconName::RefreshCw)
+                        .label("检测本机 Agent")
                         .tooltip(if agents_probed {
                             "重新检测本机 Agent"
                         } else {

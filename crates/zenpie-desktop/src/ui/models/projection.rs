@@ -169,6 +169,28 @@ pub fn derive_global_strategy(
     }
 }
 
+fn format_cooldown_compact(secs: u64) -> String {
+    if secs >= 3600 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h{m}m")
+        }
+    } else if secs >= 60 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s == 0 {
+            format!("{m}m")
+        } else {
+            format!("{m}m{s}s")
+        }
+    } else {
+        format!("{secs}s")
+    }
+}
+
 /// 将单把 API Key 的计量段状态映射为非色彩文字线索与语义色调（零 `·` 拼接）。
 pub fn key_segment_cue(
     state: KeySegmentState,
@@ -180,7 +202,7 @@ pub fn key_segment_cue(
         KeySegmentState::Disabled => (SharedString::from("已停用"), StatusTone::Neutral),
         KeySegmentState::RateLimited => {
             let text = match cooldown_secs.filter(|&s| s > 0) {
-                Some(secs) => format!("429 限流 {secs}s"),
+                Some(secs) => format!("429 限流 {}", format_cooldown_compact(secs)),
                 None => "429 限流".to_string(),
             };
             (SharedString::from(text), StatusTone::Warn)

@@ -108,7 +108,7 @@ fn vernier_canvas_renders_single_node_and_zero_lit_ticks_when_inactive(
     let light = crate::tokens::DesignTokens::for_mode(ThemeMode::Light).colors;
     let live_bg: gpui_kit::Background = light.live.into();
     let lit_bg: gpui_kit::Background = light.ink_2.into();
-    let unlit_bg: gpui_kit::Background = light.line_strong.opacity(0.55).into();
+    let unlit_bg: gpui_kit::Background = light.line_strong.opacity(0.65).into();
 
     // 活跃态（0.5 -> tip = 10，10 格点亮 + 1 格 live 尖端 + 9 格未点亮）
     let (view, vcx) = cx.add_window_view(|_, _| VernierHarness { value: Some(0.5) });

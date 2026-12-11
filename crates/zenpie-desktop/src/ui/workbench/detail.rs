@@ -1,12 +1,14 @@
 //! 工作台右侧详情主面板与 56px 详情标题栏。
 
+use std::time::Duration;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
-    svg,
+    AsyncApp, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
+    div, px, svg,
 };
 
 use super::WorkbenchView;
@@ -30,11 +32,16 @@ impl WorkbenchView {
         &self,
         header: &DetailHeaderData,
         is_narrow: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
+        let rem_size = window.rem_size();
+        let rollback_armed_state =
+            window.use_keyed_state("wb-rollback-armed-plugin", cx, |_, _| None::<String>);
+        let rollback_armed =
+            rollback_armed_state.read(cx).as_deref() == Some(header.plugin_id.as_str());
 
         let mode_items = vec![
             SegmentItem::new(
@@ -61,7 +68,6 @@ impl WorkbenchView {
         let store_for_mode = self.store.clone();
         let plugin_id_for_mode = header.plugin_id.clone();
         let store_for_back = self.store.clone();
-        let store_for_rollback = self.store.clone();
         let plugin_id_for_rollback = header.plugin_id.clone();
 
         let icon_color = if header.is_managed { c.ink } else { c.ink_3 };
@@ -118,7 +124,7 @@ impl WorkbenchView {
                             .id("wb-agent-title")
                             .test_support()
                             .min_w_0()
-                            .max_w(px_to_rems(220.0))
+                            .max_w(px_to_rems(320.0))
                             .child(
                                 OverflowTooltipText::new(
                                     SharedString::from(format!(
@@ -248,23 +254,80 @@ impl WorkbenchView {
                             ),
                     )
                     .when(header.has_snapshot, |this| {
+                        let armed_state = rollback_armed_state.clone();
                         this.child(
+                            div()
+                                .w(px(1.0))
+                                .h(px_to_rems(14.0))
+                                .bg(c.line)
+                                .flex_shrink_0(),
+                        )
+                        .child(
                             div().id("wb-rollback-snapshot-slot").test_support().child(
                                 ZpButton::new("wb-rollback-snapshot")
-                                    .ghost()
+                                    .with_variant(if rollback_armed {
+                                        ZpButtonVariant::Danger
+                                    } else {
+                                        ZpButtonVariant::Ghost
+                                    })
+                                    .confirm_pending(rollback_armed)
                                     .small()
+                                    .fixed_width(px_to_rems(88.0).to_pixels(rem_size))
                                     .icon(IconName::Undo2)
-                                    .label("还原快照")
-                                    .tooltip("还原该 Agent 接入前的配置快照")
-                                    .on_click(move |_, _, cx| {
-                                        store_for_rollback.update(cx, |s, cx| {
-                                            let _ = s.rollback_agent_sync(
-                                                &plugin_id_for_rollback,
-                                                None,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                    .label(if rollback_armed {
+                                        "确认还原"
+                                    } else {
+                                        "还原快照"
+                                    })
+                                    .tooltip(if rollback_armed {
+                                        "再次点击确认还原该 Agent 接入前的配置快照"
+                                    } else {
+                                        "还原该 Agent 接入前的配置快照"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let is_armed = armed_state.read(cx).as_deref()
+                                            == Some(plugin_id_for_rollback.as_str());
+                                        if is_armed {
+                                            armed_state.update(cx, |s, cx| {
+                                                *s = None;
+                                                cx.notify();
+                                            });
+                                            this.store.update(cx, |s, cx| {
+                                                let _ = s.rollback_agent_sync(
+                                                    &plugin_id_for_rollback,
+                                                    None,
+                                                    cx,
+                                                );
+                                            });
+                                        } else {
+                                            let armed_plugin = plugin_id_for_rollback.clone();
+                                            armed_state.update(cx, |s, cx| {
+                                                *s = Some(armed_plugin.clone());
+                                                cx.notify();
+                                            });
+                                            let armed_weak = armed_state.downgrade();
+                                            cx.spawn(async move |view, cx: &mut AsyncApp| {
+                                                cx.background_executor()
+                                                    .timer(Duration::from_millis(4_000))
+                                                    .await;
+                                                let mut disarmed = false;
+                                                let _ = armed_weak.update(cx, |s, cx| {
+                                                    if s.as_deref() == Some(armed_plugin.as_str()) {
+                                                        *s = None;
+                                                        disarmed = true;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                                if disarmed {
+                                                    let _ = view.update(cx, |_, cx| {
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            })
+                                            .detach();
+                                        }
+                                        cx.notify();
+                                    })),
                             ),
                         )
                     }),

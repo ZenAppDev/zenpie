@@ -12,9 +12,9 @@ use gpui_kit::base::{
 use gpui_kit::component::{Icon, IconName, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    Toggled, Window, div, px, svg,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
+    KeyboardClickEvent, MouseButton, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, Toggled, Window, div, px, svg,
 };
 
 use super::motion::{ClickHandler, inset_focus_shadow, tactile_pop_easing};
@@ -479,7 +479,24 @@ impl RenderOnce for CheckboxGridCell {
                         });
                     })
                     .when_some(self.on_toggle, |this, cb| {
-                        this.on_click(move |ev, window, cx| cb(ev, window, cx))
+                        let cb_key = cb.clone();
+                        this.on_click(move |ev, window, cx| {
+                            if !matches!(ev, ClickEvent::Keyboard(_)) {
+                                cb(ev, window, cx);
+                            }
+                        })
+                        .on_key_down(
+                            move |ev: &KeyDownEvent, window, cx| {
+                                if !ev.is_held
+                                    && !ev.keystroke.modifiers.modified()
+                                    && matches!(ev.keystroke.key.as_str(), "enter" | "space" | " ")
+                                {
+                                    let click = ClickEvent::Keyboard(KeyboardClickEvent::default());
+                                    cb_key(&click, window, cx);
+                                    cx.stop_propagation();
+                                }
+                            },
+                        )
                     })
             })
             .child(

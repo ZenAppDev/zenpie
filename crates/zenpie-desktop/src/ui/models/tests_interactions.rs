@@ -337,7 +337,15 @@ async fn strategy_toggle_key_reorder_danger_remove_intake_probe_and_filter_clear
             assert_eq!(entry.enabled_count, 1);
         }
 
-        // 9. 刷新配额触发 1.4s live 亮起标记与平滑褪色强度
+        // 9. 无配额接口（anthropic）隐藏刷新按钮；切换至支持配额的 zenmux-builder 后刷新配额触发 1.4s live 亮起标记
+        assert!(
+            window
+                .try_find("models-drawer-refresh-quotas-wrap")
+                .is_none(),
+            "无配额接口的供应商抽屉不应显示无效的刷新按钮"
+        );
+        store.update(cx, |s, cx| s.open_pool_in_models("zenmux-builder", cx));
+        window.render_frame(cx);
         window.click("models-drawer-refresh-quotas-wrap", cx);
         {
             let model = store.read(cx).model();

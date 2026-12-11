@@ -6,8 +6,9 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div,
+    App, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
+    div,
 };
 use zenpie_api::RouterConfigDto;
 
@@ -56,7 +57,9 @@ impl RenderOnce for AdvancedRoutingDrawerView {
             .map(|target| {
                 let is_selected = self.current_default == *target;
                 let target_click = target.clone();
+                let target_key = target.clone();
                 let view_for_pick = self.view.clone();
+                let view_for_key = self.view.clone();
                 let remote = split_remote_node_model(target, &self.known_peers, None);
                 let display_text = match remote {
                     Some((_, m)) => m.to_string(),
@@ -89,6 +92,17 @@ impl RenderOnce for AdvancedRoutingDrawerView {
                     .track_focus(&chip_fh)
                     .focus_visible(move |s| s.shadow(inset_focus_shadow(c.ink, focus_stroke_width)))
                     .hover(move |s| s.bg(c.hover_on(c.slab)))
+                    .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | " ") {
+                            cx.stop_propagation();
+                            view_for_key.update(cx, |this, cx| {
+                                this.adv_default_route_input.update(cx, |input, cx| {
+                                    input.set_value(target_key.clone(), window, cx);
+                                });
+                                cx.notify();
+                            });
+                        }
+                    })
                     .on_click(move |_, window, cx| {
                         view_for_pick.update(cx, |this, cx| {
                             this.adv_default_route_input.update(cx, |input, cx| {
@@ -622,7 +636,7 @@ impl RenderOnce for AdvancedRoutingDrawerView {
                             ZpButton::new("models-adv-save")
                                 .small()
                                 .primary()
-                                .label("保存设置")
+                                .label("保存路由设置")
                                 .on_click(move |_, window, cx| {
                                     view_for_save.update(cx, |this, cx| {
                                         this.submit_advanced_routing(window, cx);

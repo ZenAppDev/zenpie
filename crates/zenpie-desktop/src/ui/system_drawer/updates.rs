@@ -12,7 +12,6 @@ use zenpie_x::ota::UpdateState;
 use super::SystemDrawerView;
 use super::helpers::{kv_row, rem_px, section_heading};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
-use crate::tokens::px_to_rems;
 use crate::ui::components::{StatusTone, ZpButton, format_storage_bytes};
 use crate::updater::UpdatePreferences;
 
@@ -401,35 +400,15 @@ impl SystemDrawerView {
                                     .child("开机自启"),
                             )
                             .child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap(tokens.spacing.sm)
-                                    .child(
-                                        div()
-                                            .w(px_to_rems(40.0))
-                                            .flex()
-                                            .justify_end()
-                                            .whitespace_nowrap()
-                                            .text_color(if autostart { c.ink_2 } else { c.ink_3 })
-                                            .zp_text(tokens.typography.label, &fonts)
-                                            .child(if autostart {
-                                                "已开启"
-                                            } else {
-                                                "未开启"
-                                            }),
-                                    )
-                                    .child(
-                                        Switch::new("system-autostart-toggle")
-                                            .small()
-                                            .checked(autostart)
-                                            .accessibility_label("开机自启")
-                                            .on_change(move |&next, _, cx| {
-                                                store_autostart.update(cx, |s, cx| {
-                                                    s.set_autostart(next, cx);
-                                                });
-                                            }),
-                                    ),
+                                Switch::new("system-autostart-toggle")
+                                    .small()
+                                    .checked(autostart)
+                                    .accessibility_label("开机自启")
+                                    .on_change(move |&next, _, cx| {
+                                        store_autostart.update(cx, |s, cx| {
+                                            s.set_autostart(next, cx);
+                                        });
+                                    }),
                             ),
                     )
                     .child(

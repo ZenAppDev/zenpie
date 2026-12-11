@@ -77,3 +77,34 @@ fn staging_summary_tracks_rules_and_discard_restores_baseline() {
     assert_eq!(model.total_staged_changes_count(), 0);
     assert!(model.dirty_agents_summary().is_empty());
 }
+
+#[test]
+fn nav_return_stack_guards_same_tab_drill_and_clears_on_direct_tab_switch() {
+    let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Models);
+    assert_eq!(model.nav_return_label(), None);
+
+    // 已在模型页打开密钥池抽屉时不得压入「模型」返回栈（杜绝出现「← 返回模型」）
+    model.open_pool_in_models("anthropic");
+    assert_eq!(model.active_tab, NavTab::Models);
+    assert_eq!(model.models_drawer_pool.as_deref(), Some("anthropic"));
+    assert_eq!(model.nav_return_label(), None);
+    assert!(!model.can_navigate_back());
+
+    // 即使手动压入当前页上下文，nav_return_label 也不得返回当前所在表面
+    model.push_nav_return();
+    assert_eq!(model.nav_return_label(), None);
+
+    // 跨页从工作台钻取至模型页应正常压入「工作台」返回标签
+    model.set_active_tab(NavTab::Workbench);
+    assert_eq!(model.nav_return_label(), None);
+    model.open_pool_in_models("anthropic");
+    assert_eq!(model.active_tab, NavTab::Models);
+    assert_eq!(model.nav_return_label(), Some("工作台"));
+    assert!(model.can_navigate_back());
+
+    // 直接切换顶层页签必须清空陈旧的跨页返回栈
+    model.set_active_tab(NavTab::Capabilities);
+    assert_eq!(model.active_tab, NavTab::Capabilities);
+    assert_eq!(model.nav_return_label(), None);
+    assert!(!model.can_navigate_back());
+}

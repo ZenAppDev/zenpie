@@ -8,7 +8,7 @@ use serde_json::Value;
 use zenpie_api::PluginUpdateStatus;
 use zenpie_decl::{ActionStyle, FieldKind, StatusTone as DeclStatusTone};
 
-use super::PluginsView;
+use super::{PluginsView, format_slots_label, plugin_kind_label, plugin_source_label};
 use crate::plugins::{ApprovalDialogModel, InstalledPluginRow};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::ui::components::{
@@ -66,7 +66,10 @@ impl PluginsView {
                     div()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.mono, &fonts)
-                        .child(format!("{version_transition} · {}", dialog.kind)),
+                        .child(format!(
+                            "{version_transition} · {}",
+                            plugin_kind_label(&dialog.kind)
+                        )),
                 )
                 .into_any_element(),
             v_flex()
@@ -233,9 +236,24 @@ impl PluginsView {
                     true,
                     cx,
                 ))
-                .child(detail_kv("执行形态", plugin.kind.clone(), true, cx))
-                .child(detail_kv("能力槽位", plugin.slots.join(", "), true, cx))
-                .child(detail_kv("来源", plugin.source.clone(), true, cx))
+                .child(detail_kv(
+                    "执行形态",
+                    plugin_kind_label(&plugin.kind).to_string(),
+                    false,
+                    cx,
+                ))
+                .child(detail_kv(
+                    "能力槽位",
+                    format_slots_label(&plugin.slots),
+                    false,
+                    cx,
+                ))
+                .child(detail_kv(
+                    "来源",
+                    plugin_source_label(&plugin.source).to_string(),
+                    !matches!(plugin.source.as_str(), "official" | "local" | "builtin"),
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .w_full()
@@ -679,9 +697,9 @@ impl PluginsView {
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.label, &fonts)
                     .child(if armed {
-                        "卸载将立即停止插件并移除安装包。"
+                        "卸载将立即停止插件并移除安装包"
                     } else {
-                        "停用或卸载均不留后台残留进程。"
+                        "停用或卸载均不留后台残留进程"
                     }),
             )
             .child(

@@ -120,6 +120,10 @@ impl WorkbenchView {
 
         // 1. 一体化主/备二维模型复合触发器 + 单个 408px 二维 Popover
         let model_picker_popover = BasePopover::new("wb-model-picker-popover")
+            .flex()
+            .flex_1()
+            .min_w(px_to_rems(356.0))
+            .max_w(px_to_rems(520.0))
             .anchor(picker_anchor)
             .offset(px(6.0))
             .boundary(safe_bounds)
@@ -155,9 +159,11 @@ impl WorkbenchView {
                                 .inset(),
                         ])
                     })
-                    .w(px_to_rems(356.0))
+                    .min_w(px_to_rems(356.0))
+                    .max_w(px_to_rems(520.0))
+                    .flex_1()
+                    .w_full()
                     .h(px_to_rems(32.0))
-                    .flex_shrink_0()
                     .bg(c.slab)
                     .rounded(tokens.radius.md)
                     .border_1()

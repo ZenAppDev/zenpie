@@ -65,6 +65,18 @@ async fn command_palette_includes_updated_terminology_and_navigation_commands(
                 "⌘K 命令面板不得出现禁用术语 `{forbidden}`：{labels:?}"
             );
         }
+        assert!(
+            !items.iter().any(|i| i.id.as_ref() == "system-plugins"),
+            "⌘K 命令面板不得保留重复的 system-plugins 项"
+        );
+        assert_eq!(
+            items
+                .iter()
+                .find(|i| i.id.as_ref() == "preview-diff")
+                .and_then(|i| i.shortcut.as_deref()),
+            Some("⌘⇧D"),
+            "preview-diff 应展示 ⌘⇧D 快捷键"
+        );
 
         let store = shell.read(cx).store().clone();
         shell.update(cx, |s, cx| s.run_command("open-traces", window, cx));
