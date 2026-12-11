@@ -1,5 +1,5 @@
 ---
-sources: ["crates/zenpie-abi/**", "crates/zenpie-host/**", "crates/zenpie-plugin/**", "crates/zenpie-plugin-test/**", docs/architecture/03-plugin-abi.md]
+sources: ["crates/zenpie-abi/**", "crates/zenpie-host/**", "crates/zenpie-plugin/**", docs/architecture/03-plugin-abi.md]
 recheck-when: a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
 created: 2026-12-08
 ---
@@ -15,7 +15,7 @@ M3 要求完成 `api` / `abi` / `decl` 定版 `1.0`，但 `03-plugin-abi.md §8.
 
 **将 Track B（`rust-dylib` / `abi_stable` + `async_ffi`）移出 `1.0` ABI 契约范围**，`1.0` 以 Track A（Core Wasm JSON ABI）与 `declarative` 为唯一基线：
 
-1. **`1.0` 冻结范围**：覆盖 `zenpie-abi`（`zenpie:plugin@1.0.0`）、`zenpie-decl`、`zenpie-api`、`zenpie-plugin`（Track A）与 `zenpie-plugin-test`；`zenpie-abi` 保持 `#![forbid(unsafe_code)]`，不固化 `abi_stable` / `async-ffi`。
+1. **`1.0` 冻结范围**：覆盖 `zenpie-abi`（`zenpie:plugin@1.0.0`）、`zenpie-decl`、`zenpie-api` 与 `zenpie-plugin`（Track A，含 `testing` 合规测试特性）；`zenpie-abi` 保持 `#![forbid(unsafe_code)]`，不固化 `abi_stable` / `async-ffi`。
 2. **Track B 降格为 Post-1.0 增量扩展**：保留 `plugin.toml` 的 `kind = "rust-dylib"` 与 Stage 2 无头拦截守门；未来按需以独立 crate（如 `zenpie-abi-sabi`）增量接入。
 3. **一致性与 E2E 口径对齐**：`03-plugin-abi.md §8.2` 第 7 项在 `1.0` 界定为 `FakeHost == zenpie-host` 双宿主同构回归；`E2E-LOADER-008` 移入 `06-e2e-testing.md §2.7` Post-1.0 目录。
 

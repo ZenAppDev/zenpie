@@ -2,8 +2,6 @@
 //!
 //! 依赖 `zenpie-api` 契约，并统一复用 `zenpie_x::tls::client_config` 注入纯 Rust `rustls-graviola` provider（ADR-0012）。
 
-#![forbid(unsafe_code)]
-
 mod discovery_sync;
 pub mod manager;
 mod sse;
@@ -26,7 +24,7 @@ use zenpie_api::{
     McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
     NetworkTestResultDto, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus,
     ProviderAuthorizeRequest, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
+    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolsResponse,
     RefreshProviderModelsRequest, RequestTrace, RouterConfigDto, Status, UpdateMcpServerRequest,
     UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
 };
@@ -64,15 +62,7 @@ fn json_body<B: Serialize + ?Sized>(
 
 /// 查询参数百分号编码（只保留 RFC 3986 非保留字符）。
 pub(crate) fn encode_query(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    zenpie_x::percent_encode(raw)
 }
 
 pub(crate) fn http_err(e: &reqwest::Error) -> ClientError {
@@ -604,6 +594,11 @@ impl AdminClient {
     /// 列出已接入的远程 MCP 服务及其脱敏鉴权头配置。
     pub async fn mcp_servers(&self) -> Result<Vec<McpServerInfo>, ClientError> {
         self.get(paths::MCP_SERVERS).await
+    }
+
+    /// 列出全部活跃 `Slot::Tools` 插件动态反射出的 MCP 工具元数据（`GET /api/v1/mcp/tools`）。
+    pub async fn mcp_tools(&self) -> Result<ReflectedToolsResponse, ClientError> {
+        self.get(paths::MCP_TOOLS).await
     }
 
     /// 手动添加远程 MCP 服务（凭据经宿主加密写入 KeyPool，主机自动加入授权白名单）。

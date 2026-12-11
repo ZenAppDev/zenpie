@@ -335,3 +335,23 @@ impl RegistryIndex {
         self.plugins.iter().find(|p| p.id == id)
     }
 }
+
+/// 从插件目录读取并解析 `plugin.toml` 清单（缺失或格式非法返回 `None`）。
+pub fn read_manifest(dir: &Path) -> Option<crate::Manifest> {
+    crate::Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
+}
+
+/// 清理 `<plugins_dir>/.staging/` 中属于指定插件 `id` 的遗留暂存目录（安全递归清只读 + 退避重试）。
+pub fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
+    let staging_root = plugins_dir.join(".staging");
+    for entry in std::fs::read_dir(&staging_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
+            let _ = zenpie_x::remove_dir_all_resilient(&path);
+        }
+    }
+}

@@ -37,6 +37,10 @@ unsafe extern "system" {
     fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
 }
 
+fn is_popup_window_class(class_name: &str) -> bool {
+    class_name == "Window Class" || is_gpui_window_class(class_name)
+}
+
 /// Grant our own process permission to call `SetForegroundWindow` right when a tray icon click
 /// arrives in `tray_proc`, while Windows' shell click privilege is active.
 pub(super) fn allow_foreground_for_self() {
@@ -175,7 +179,7 @@ fn configure_and_place_popup(
             return BOOL(1);
         }
         let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-        if !is_gpui_window_class(&class_name) {
+        if !is_popup_window_class(&class_name) {
             return BOOL(1);
         }
 
@@ -224,7 +228,7 @@ pub(super) fn hide_visible_popups() {
         }
         let mut class_buf = [0u16; 64];
         let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
-        if len > 0 && is_gpui_window_class(&String::from_utf16_lossy(&class_buf[..len as usize])) {
+        if len > 0 && is_popup_window_class(&String::from_utf16_lossy(&class_buf[..len as usize])) {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
         BOOL(1)
@@ -295,18 +299,6 @@ fn monitor_scale_for_point(
         1.0
     };
     Some((hmon, info, scale))
-}
-
-/// Query the real per-monitor DPI scale factor at a physical screen point via `GetDpiForMonitor`.
-pub(super) fn scale_for_physical_point(x: f64, y: f64) -> f32 {
-    if !x.is_finite() || !y.is_finite() {
-        return 1.0;
-    }
-    let pt = POINT {
-        x: x.round() as i32,
-        y: y.round() as i32,
-    };
-    monitor_scale_for_point(pt).map_or(1.0, |(_, _, scale)| scale)
 }
 
 pub(super) fn probe_anchor(raw_physical_rect: Option<(f64, f64, f64, f64)>) -> Option<TrayAnchor> {

@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::client::{AdminClient, InstanceConfig, InstanceManager};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     AgentPoliciesDto, AgentRulesDto, AgentSyncPolicyDto, LogFileInfo, ModelPolicyDto, PluginState,
     PluginUiDescribe, ProviderDescriptorInfo, ProviderModelsResponse, StatusView,
 };
-use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
 use zenpie_x::ota::UpdateState;
 
@@ -657,6 +657,9 @@ pub(super) async fn push_runtime_views(
     }
     if let Ok(servers) = admin.mcp_servers().await {
         let _ = tx.send(Update::McpServers(servers));
+    }
+    if let Ok(reflected) = admin.mcp_tools().await {
+        let _ = tx.send(Update::ReflectedTools(reflected.tools));
     }
     if let Some(active_mcp) = active_mcp_plugin_id(&plugins) {
         if let Ok(mcp_settings) = admin.settings(&active_mcp, "default").await {

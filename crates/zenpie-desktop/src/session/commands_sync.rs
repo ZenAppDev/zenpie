@@ -5,6 +5,9 @@ use std::path::Path;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{NetworkTestRequest, SyncGatewaySnapshot, WebSearchMode};
 
+use super::agent_autosync::{
+    AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
+};
 use super::commands::CommandFlow;
 use super::remote::probe_all_managed_servers;
 use super::views::{
@@ -69,6 +72,9 @@ pub(super) async fn dispatch_sync_and_io_command(
                     }
                     if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
                         let _ = tx.send(s);
+                    }
+                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
                     }
                 }
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
@@ -165,6 +171,9 @@ pub(super) async fn dispatch_sync_and_io_command(
                         }
                         push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
                             .await;
+                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
+                        }
                         let _ = tx.send(Update::Notice(msg.clone()));
                         Ok(msg)
                     }
@@ -177,6 +186,9 @@ pub(super) async fn dispatch_sync_and_io_command(
         Command::SaveRouterConfig(cfg) => match rt.admin.put_router_config(&cfg).await {
             Ok(_) => {
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
+                }
                 let _ = tx.send(Update::Notice("模型路线与默认模型已保存".into()));
             }
             Err(e) => {
@@ -188,6 +200,9 @@ pub(super) async fn dispatch_sync_and_io_command(
                 Ok(resp) => {
                     let _ = tx.send(Update::ProviderModels(resp));
                     push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
+                    }
                     let _ = tx.send(Update::Notice("已更新模型开关".into()));
                 }
                 Err(e) => {
@@ -198,73 +213,13 @@ pub(super) async fn dispatch_sync_and_io_command(
         Command::SaveModelPolicy(policy) => match rt.admin.put_model_policy(&policy).await {
             Ok(saved) => {
                 let _ = tx.send(Update::ModelPolicy(saved));
-                let mut synced_names: Vec<String> = Vec::new();
-                let mut failed_count = 0usize;
-                if rt.active_workspace.is_local() {
-                    let states = rt.host.agent_sync_states();
-                    let detections = rt.host.detect_agents();
-                    let policies = crate::agent_sync::load_agent_sync_policies(&rt.config_dir);
-                    let candidates: Vec<(String, String, crate::agent_sync::AgentSyncPolicy)> = rt
-                        .host
-                        .plugins()
-                        .into_iter()
-                        .filter(|p| {
-                            p.state == zenpie_agent::LocalState::Active
-                                && p.slots.iter().any(|s| s == "agent")
-                        })
-                        .filter(|p| detections.get(&p.id).is_some_and(|(det, _)| *det))
-                        .filter(|p| states.contains_key(&p.id))
-                        .filter_map(|p| {
-                            let agent_policy = policies.get(&p.id).cloned().unwrap_or_default();
-                            if agent_policy.mode == crate::agent_sync::AgentOwnershipMode::Private
-                                || !agent_policy.sync_models
-                            {
-                                return None;
-                            }
-                            Some((p.id, p.name, agent_policy))
-                        })
-                        .collect();
-                    for (plugin_id, plugin_name, agent_policy) in candidates {
-                        match crate::agent_sync::plan_agent_sync_with_policy(
-                            &rt.local_admin,
-                            &rt.host,
-                            &rt.config_dir,
-                            &rt.data_dir,
-                            &rt.local_inference_url,
-                            &plugin_id,
-                            &agent_policy,
-                        )
-                        .await
-                        {
-                            Ok(preview) => match rt.host.apply(&preview, &preview.digest) {
-                                Ok(_) => synced_names.push(plugin_name),
-                                Err(e) => {
-                                    failed_count += 1;
-                                    tracing::warn!(
-                                        plugin_id = %plugin_id,
-                                        error = %e,
-                                        "auto-sync agent after saving model policy failed on apply"
-                                    );
-                                }
-                            },
-                            Err(e) => {
-                                failed_count += 1;
-                                tracing::warn!(
-                                    plugin_id = %plugin_id,
-                                    error = %e,
-                                    "auto-sync agent after saving model policy failed on plan"
-                                );
-                            }
-                        }
-                    }
-                    if !synced_names.is_empty() {
-                        let _ = tx.send(Update::Agents(live_agent_rows(
-                            &rt.host,
-                            &rt.config_dir,
-                            &rt.data_dir,
-                        )));
-                    }
-                }
+                let report = if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                    auto_resync_local_agents(&ctx, AutoResyncScope::models(), None, None).await
+                } else {
+                    Default::default()
+                };
+                let synced_names = report.synced_names;
+                let failed_count = report.failed_count;
                 if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
                     let _ = tx.send(s);
                 }
@@ -437,80 +392,19 @@ pub(super) async fn dispatch_sync_and_io_command(
                     .and_then(|r| r.map_err(|e| e.to_string()));
                 match adopt_res {
                     Ok(res) => {
-                        let mut synced_agents = 0usize;
-                        let states = rt.host.agent_sync_states();
-                        let detections = rt.host.detect_agents();
-                        let policies = crate::agent_sync::load_agent_sync_policies(&rt.config_dir);
-                        let candidates: Vec<(String, crate::agent_sync::AgentSyncPolicy)> = rt
-                            .host
-                            .plugins()
-                            .into_iter()
-                            .filter(|p| {
-                                p.state == zenpie_agent::LocalState::Active
-                                    && p.slots.iter().any(|s| s == "agent")
-                            })
-                            .filter(|p| detections.get(&p.id).is_some_and(|(det, _)| *det))
-                            .filter(|p| states.contains_key(&p.id))
-                            .filter_map(|p| {
-                                let agent_policy = policies.get(&p.id).cloned().unwrap_or_default();
-                                if agent_policy.mode
-                                    == crate::agent_sync::AgentOwnershipMode::Private
-                                    || !agent_policy.sync_skills
-                                {
-                                    return None;
-                                }
-                                let norm = crate::matrix::canonical_agent_id(&p.id);
-                                let matches_target = match &targets_for_sync {
-                                    zenpie_decl::Targets::Specific { agents } => agents
-                                        .iter()
-                                        .any(|a| crate::matrix::canonical_agent_id(a) == norm),
-                                    zenpie_decl::Targets::Global | _ => true,
-                                };
-                                if !matches_target {
-                                    return None;
-                                }
-                                Some((p.id, agent_policy))
-                            })
-                            .collect();
-                        for (plugin_id, agent_policy) in candidates {
-                            match crate::agent_sync::plan_agent_sync_with_policy(
-                                &rt.local_admin,
-                                &rt.host,
-                                &rt.config_dir,
-                                &rt.data_dir,
-                                &rt.local_inference_url,
-                                &plugin_id,
-                                &agent_policy,
+                        let synced_agents = if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                            auto_resync_local_agents(
+                                &ctx,
+                                AutoResyncScope::skills(),
+                                None,
+                                Some(&targets_for_sync),
                             )
                             .await
-                            {
-                                Ok(preview) => {
-                                    if let Err(e) = rt.host.apply(&preview, &preview.digest) {
-                                        tracing::warn!(
-                                            plugin_id = %plugin_id,
-                                            error = %e,
-                                            "auto-resync agent skills after adopt failed on apply"
-                                        );
-                                    } else {
-                                        synced_agents += 1;
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        plugin_id = %plugin_id,
-                                        error = %e,
-                                        "auto-resync agent skills after adopt failed on plan"
-                                    );
-                                }
-                            }
-                        }
-                        if synced_agents > 0 {
-                            let _ = tx.send(Update::Agents(live_agent_rows(
-                                &rt.host,
-                                &rt.config_dir,
-                                &rt.data_dir,
-                            )));
-                        }
+                            .synced_names
+                            .len()
+                        } else {
+                            0
+                        };
                         if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
                         {
                             let _ = tx.send(s);

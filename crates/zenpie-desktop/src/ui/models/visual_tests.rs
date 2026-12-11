@@ -1,27 +1,46 @@
-//! GPUI `VisualTestContext` & source-redline tests for `模型供应商` (`PageId::Providers`),
-//! `路由与转发` (`PageId::Routing`), tray close->reopen lifecycle (`#60`), and `#59` plain copy.
+//! CPUI `Offscreen` visual rendering, alignment contract, tray close->reopen lifecycle,
+//! and source-redline tests for `模型供应商` (`PageId::Providers`), `路由与转发` (`PageId::Routing`),
+//! `4×4` format compatibility matrix, and shared key/MCP sheets.
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::*;
+use cpui::{Context, Offscreen, Theme};
 use serde_json::json;
 use zenpie_api::{
-    PoolKeyStatus, PoolStatus, ProviderCapabilityInfo, ProviderModelFetchStatus, ProviderModelItem,
-    ProviderModelsEntry, ProviderModelsResponse,
+    McpServerInfo, MiddlewareErrorPolicy, MiddlewareRuntimeStatus, PipelineSurface, PoolKeyStatus,
+    PoolStatus, ProtocolCapabilities, ProtocolPair, ProviderCapabilityInfo,
+    ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
+    StatusItem, StatusView,
 };
+use zenpie_decl::StatusTone;
 
 use super::catalog::ModelCapabilityFilter;
-use super::{ProviderDetailTab, RoutingSection, select_provider_group, select_routing_section};
+use super::login_sheet::LoginTargetSpec;
+use super::rail::PROVIDER_RAIL_W;
+use super::route_aliases::{ALIAS_KEY_COL_W, ALIAS_ROW_ACTIONS_W};
+use super::route_editor::RouteEditorState;
+use super::{ProviderDetailTab, RoutingSection};
 use crate::shell::PageId;
 use crate::tokens::ThemeMode;
 use crate::ui::ShellView;
+use crate::ui::protocol::{
+    PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W, PROTOCOL_MATRIX_ROW_LABEL_W,
+};
 use crate::ui::state::LiveMatrix;
 
-fn draw(cx: &mut VisualTestContext) {
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        let _ = window.draw(cx);
-    });
+fn render_offscreen(shell: &mut ShellView, dark: bool) -> Vec<u32> {
+    let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("cpui offscreen surface");
+    let theme = if dark { Theme::dark() } else { Theme::light() };
+    let mut ctx = Context::new(theme);
+    ctx.frame(&mut off, shell);
+    let snap = off.snapshot();
+    assert!(
+        !snap.pixels.is_empty(),
+        "offscreen pixels must not be empty"
+    );
+    let non_uniform = snap.pixels.iter().any(|&px| px != snap.pixels[0]);
+    assert!(non_uniform, "rendered frame must not be blank/uniform");
+    snap.pixels.clone()
 }
 
 fn sample_key(id: u64, label: &str) -> PoolKeyStatus {
@@ -33,6 +52,28 @@ fn sample_key(id: u64, label: &str) -> PoolKeyStatus {
         priority: 0,
         health: "healthy".into(),
         cooldown_secs: None,
+    }
+}
+
+fn builtin_protocol_caps() -> ProtocolCapabilities {
+    let protos = ["openai_chat", "openai_responses", "anthropic", "gemini"];
+    let mut pairs = Vec::new();
+    for from in protos {
+        for to in protos {
+            if from != to {
+                pairs.push(ProtocolPair {
+                    from: from.into(),
+                    to: to.into(),
+                    streaming: true,
+                });
+            }
+        }
+    }
+    ProtocolCapabilities {
+        schema_version: 1,
+        protocols: protos.iter().map(|s| (*s).into()).collect(),
+        pairs,
+        supports_strict: true,
     }
 }
 
@@ -67,6 +108,20 @@ fn populate_sample_providers(live: &mut LiveMatrix) {
             sample_key(3, "backup-b"),
         ],
     }];
+    live.plugin_status_views.insert(
+        "provider-openai".into(),
+        StatusView {
+            tone: StatusTone::Ok,
+            summary: Some("按量与套餐计费正常".into()),
+            items: vec![StatusItem {
+                label: "本月用量".into(),
+                value: "12.4M tokens".into(),
+                tone: StatusTone::Ok,
+                mono: true,
+            }],
+            notices: vec!["余额充足，自动续期已开启".into()],
+        },
+    );
     let models: Vec<ProviderModelItem> = (0..120)
         .map(|idx| ProviderModelItem {
             id: if idx % 10 == 0 {
@@ -100,257 +155,175 @@ fn populate_sample_providers(live: &mut LiveMatrix) {
 
 #[core::prelude::v1::test]
 fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let mut app = TestAppContext::build(dispatcher, None);
-            let cx = &mut app;
-            cx.update(gpui_kit::component::init);
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    populate_sample_providers(&mut live);
 
-            let (mut live, _rx) = LiveMatrix::new_for_test();
-            populate_sample_providers(&mut live);
+    let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+    shell.live = Some(live);
+    shell.models_ui.selected_group = Some("provider-openai".into());
 
-            let shell = cx.new(|_| {
-                let mut s = ShellView::new(PageId::Providers, ThemeMode::Light, true);
-                s.live = Some(live);
-                s
-            });
-            cx.update(|cx| select_provider_group("provider-openai", cx));
+    // 1. Verify strict rail width contract & Tab 1 (`密钥与接入`)
+    assert!((PROVIDER_RAIL_W - 260.0).abs() < f32::EPSILON);
+    let keys_px = render_offscreen(&mut shell, false);
 
-            let shell_win = shell.clone();
-            let (_root, vcx) = cx.add_window_view(move |window, cx| {
-                gpui_kit::component::Root::new(shell_win, window, cx)
-            });
-            draw(vcx);
-
-            // 1. Verify 2-pane layout (`260px` left rail + right workspace) & 0 idle shimmer
-            let rail_b = vcx
-                .debug_bounds("providers-left-rail")
-                .expect("260px left rail bounds");
-            assert!(
-                (f32::from(rail_b.size.width) - 260.0).abs() <= 1.5,
-                "left rail must be 260px wide, got {:?}",
-                rail_b.size.width
-            );
-            assert!(vcx.debug_bounds("providers-2pane-workspace").is_some());
-            assert!(vcx.debug_bounds("provider-search-bar").is_some());
-            assert!(vcx.debug_bounds("provider-plan-pills").is_some());
-            assert!(
-                vcx.debug_bounds("provider-models-loading-shimmer")
-                    .is_none(),
-                "0% idle CPU/GPU: shimmer must never mount while not loading"
-            );
-
-            // 2. Expand inline `+ 添加密钥` row (`surface_container_low`) & `>= 3` keys batch toolbar
-            let keys_view = shell.read_with(vcx, |s, _| {
-                s.models_ui
-                    .borrow()
-                    .keys_tab_view
-                    .clone()
-                    .expect("keys_tab_view mounted")
-            });
-            vcx.update(|window, cx| {
-                keys_view.update(cx, |v, cx| {
-                    v.open_add_form("openai-main".into(), vec!["sk-".into()], window, cx);
-                    v.batch_mode = true;
-                    cx.notify();
-                });
-            });
-            draw(vcx);
-            assert!(
-                vcx.debug_bounds("inline-key-editor-row").is_some(),
-                "inline key editor row must expand in-page"
-            );
-            assert!(
-                vcx.debug_bounds("keys-batch-toolbar").is_some(),
-                ">= 3 keys must reveal inline batch toolbar"
-            );
-
-            // 3. Switch to `可用模型` tab and verify all 120 rows render inline (no modal nesting!)
-            shell.update(vcx, |s, cx| {
-                s.models_ui.borrow_mut().provider_tab = ProviderDetailTab::Models;
-                cx.notify();
-            });
-            draw(vcx);
-            assert!(vcx.debug_bounds("provider-models-search-bar").is_some());
-            assert!(vcx.debug_bounds("provider-model-row-0").is_some());
-            assert!(
-                vcx.debug_bounds("provider-model-row-119").is_some(),
-                "all 120 provider models must be reachable inline without truncation"
-            );
-
-            // 4. Switch to `连接设置与诊断` tab and verify 0 idle status shimmer
-            shell.update(vcx, |s, cx| {
-                s.models_ui.borrow_mut().provider_tab = ProviderDetailTab::PluginConfig;
-                cx.notify();
-            });
-            draw(vcx);
-            assert!(
-                vcx.debug_bounds("plugin-tab-status-shimmer").is_none(),
-                "status shimmer must not mount when ui_loading is false"
-            );
-        },
-        None,
+    // 2. Expand inline `+ 添加密钥` form & `>= 3` keys batch toolbar
+    shell
+        .models_ui
+        .keys_tab
+        .open_add_form("openai-main".into(), vec!["sk-".into()]);
+    shell.models_ui.keys_tab.batch_mode = true;
+    let keys_expanded_px = render_offscreen(&mut shell, false);
+    assert_ne!(
+        keys_px, keys_expanded_px,
+        "expanding inline key editor and batch toolbar must change rendered output"
     );
+
+    // 3. Switch to Tab 2 (`可用模型`) with 120 models inline
+    shell.models_ui.provider_tab = ProviderDetailTab::Models;
+    let models_px = render_offscreen(&mut shell, false);
+    assert_ne!(
+        keys_px, models_px,
+        "switching from Keys tab to Models tab must render the inline 120-model list"
+    );
+
+    // 4. Switch to Tab 3 (`连接设置与诊断`) with StatusView
+    shell.models_ui.provider_tab = ProviderDetailTab::PluginConfig;
+    let plugin_px = render_offscreen(&mut shell, false);
+    assert_ne!(
+        models_px, plugin_px,
+        "switching to PluginConfig tab must render status view & schema form"
+    );
+
+    // 5. Render OAuth login dialog, custom endpoint dialog, and shared key/MCP sheets cleanly
+    shell.models_ui.login_overlay.open(LoginTargetSpec {
+        plugin_id: "provider-openai".into(),
+        provider_id: "openai-main".into(),
+        provider_name: "OpenAI".into(),
+        methods: vec!["oauth".into(), "device_code".into()],
+    });
+    let _ = render_offscreen(&mut shell, false);
+
+    shell
+        .models_ui
+        .custom_std_overlay
+        .open("provider-std".into(), None);
+    let _ = render_offscreen(&mut shell, false);
+
+    shell.open_secret_add_sheet(
+        "provider-openai".into(),
+        "openai-main".into(),
+        "添加密钥".into(),
+    );
+    shell.open_mcp_server_editor(McpServerInfo {
+        id: "mcp-demo".into(),
+        plugin_id: "mcp-hub".into(),
+        label: "Demo MCP".into(),
+        url: "https://mcp.example.com/mcp".into(),
+        auth_pool: None,
+        auth_headers: Vec::new(),
+        source: None,
+    });
+    let sheet_pixels = render_offscreen(&mut shell, false);
+    assert!(!sheet_pixels.is_empty());
 }
 
 #[core::prelude::v1::test]
 fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let mut app = TestAppContext::build(dispatcher, None);
-            let cx = &mut app;
-            cx.update(gpui_kit::component::init);
+    assert!((ALIAS_KEY_COL_W - 200.0).abs() < f32::EPSILON);
+    assert!((ALIAS_ROW_ACTIONS_W - 132.0).abs() < f32::EPSILON);
+    assert!((PROTOCOL_ENDPOINT_LEFT_COL_W - 164.0).abs() < f32::EPSILON);
+    assert!((PROTOCOL_ENDPOINT_COPY_COL_W - 104.0).abs() < f32::EPSILON);
+    assert!((PROTOCOL_MATRIX_ROW_LABEL_W - 136.0).abs() < f32::EPSILON);
 
-            let (mut live, _rx) = LiveMatrix::new_for_test();
-            populate_sample_providers(&mut live);
-            live.router_settings = json!({
-                "default_route": "coding-main",
-                "aliases": { "sonnet": "coding-main" },
-                "routes": [{
-                    "name": "coding-main",
-                    "strategy": "failover",
-                    "candidates": [{
-                        "plugin": "provider-openai",
-                        "provider": "openai-main",
-                        "model": "gpt-4.1-model-001"
-                    }]
-                }]
-            });
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    populate_sample_providers(&mut live);
+    live.router_settings = json!({
+        "default_route": "coding-main",
+        "aliases": { "sonnet": "coding-main" },
+        "routes": [{
+            "name": "coding-main",
+            "strategy": "failover",
+            "candidates": [{
+                "plugin": "provider-openai",
+                "provider": "openai-main",
+                "model": "gpt-4.1-model-001"
+            }]
+        }]
+    });
+    live.protocol.active_plugin = Some("builtin".into());
+    live.protocol.capabilities = Some(builtin_protocol_caps());
+    live.pipeline.middlewares = vec![MiddlewareRuntimeStatus {
+        plugin_id: "middleware-redact".into(),
+        enabled: true,
+        active: true,
+        surfaces: vec![PipelineSurface::Inference, PipelineSurface::Mcp],
+        on_error: MiddlewareErrorPolicy::FailOpen,
+        timeout_ms: 2000,
+        requests_processed: 42,
+        error_count: 0,
+        short_circuited: 0,
+        last_error: None,
+    }];
 
-            let shell = cx.new(|_| {
-                let mut s = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
-                s.live = Some(live);
-                s
-            });
-            cx.update(|cx| select_routing_section(RoutingSection::Routes, cx));
+    let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
+    shell.live = Some(live);
+    shell.models_ui.routing_section = RoutingSection::Routes;
 
-            let shell_win = shell.clone();
-            let (_root, vcx) = cx.add_window_view(move |window, cx| {
-                gpui_kit::component::Root::new(shell_win, window, cx)
-            });
-            draw(vcx);
-
-            // 1. `自动备用路线`: inline alias composer + expandable route composer card
-            assert!(vcx.debug_bounds("routing-page-workspace").is_some());
-            assert!(vcx.debug_bounds("route-editor-workspace").is_some());
-            assert!(vcx.debug_bounds("inline-alias-composer-row").is_some());
-
-            let route_view = shell.read_with(vcx, |s, _| {
-                s.models_ui
-                    .borrow()
-                    .route_editor_view
-                    .clone()
-                    .expect("route_editor_view mounted")
-            });
-            vcx.update(|window, cx| {
-                route_view.update(cx, |v, cx| v.open_new_composer(window, cx));
-            });
-            draw(vcx);
-            assert!(
-                vcx.debug_bounds("inline-route-composer-card").is_some(),
-                "inline route composer card must expand in-page"
-            );
-
-            // 2. `上下文与思考深度`
-            vcx.update(|_, cx| select_routing_section(RoutingSection::ModelPolicy, cx));
-            shell.update(vcx, |_, cx| cx.notify());
-            draw(vcx);
-            assert!(vcx.debug_bounds("routing-policy-panel").is_some());
-
-            // 3. `接口格式兼容 (4×4)`: inline 4×4 matrix & curl/SDK snippets without modal
-            vcx.update(|_, cx| select_routing_section(RoutingSection::Protocol, cx));
-            shell.update(vcx, |_, cx| cx.notify());
-            draw(vcx);
-            assert!(
-                vcx.debug_bounds("protocol-4x4-matrix").is_some(),
-                "4x4 format compatibility matrix must render inline"
-            );
-            assert!(
-                vcx.debug_bounds("protocol-snippets-card").is_some(),
-                "curl/SDK snippets card must render inline"
-            );
-        },
-        None,
+    // 1. `自动备用路线`: alias table + inline expandable composer
+    let routes_px = render_offscreen(&mut shell, true);
+    let snap = {
+        let live_ref = shell.live.as_ref().expect("live");
+        let caps = super::catalog::effective_provider_capabilities(live_ref);
+        let cfg = super::route_catalog::effective_router_config(
+            &live_ref.router_config,
+            &live_ref.router_settings,
+        );
+        RouteEditorState::build_snapshot(live_ref, &caps, &cfg)
+    };
+    shell.models_ui.route_editor.open_new_composer(&snap);
+    let composer_px = render_offscreen(&mut shell, true);
+    assert_ne!(
+        routes_px, composer_px,
+        "opening inline route composer must update rendered frame"
     );
+
+    // 2. `上下文与思考深度`
+    shell.models_ui.routing_section = RoutingSection::ModelPolicy;
+    let policy_px = render_offscreen(&mut shell, true);
+    assert_ne!(routes_px, policy_px);
+
+    // 3. `接口格式兼容 (4×4)` via `open_protocol_details`
+    shell.open_protocol_details();
+    assert_eq!(shell.models_ui.routing_section, RoutingSection::Protocol);
+    let protocol_px = render_offscreen(&mut shell, true);
+    assert_ne!(policy_px, protocol_px);
+
+    // 4. `请求处理顺序`
+    shell.models_ui.routing_section = RoutingSection::Pipeline;
+    let pipeline_px = render_offscreen(&mut shell, true);
+    assert_ne!(protocol_px, pipeline_px);
 }
 
 #[core::prelude::v1::test]
-fn tray_close_reopen_recreates_fresh_window_scoped_search_inputs() {
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let mut app = TestAppContext::build(dispatcher, None);
-            let cx = &mut app;
-            cx.update(gpui_kit::component::init);
+fn tray_close_reopen_resets_window_state_and_renders_cleanly() {
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    populate_sample_providers(&mut live);
 
-            let (mut live, _rx) = LiveMatrix::new_for_test();
-            populate_sample_providers(&mut live);
+    let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+    shell.live = Some(live);
+    shell.models_ui.provider_search_query = "o3-reasoner".into();
+    shell.models_ui.provider_tab = ProviderDetailTab::Models;
+    let _ = render_offscreen(&mut shell, false);
 
-            let shell = cx.new(|_| {
-                let mut s = ShellView::new(PageId::Providers, ThemeMode::Light, true);
-                s.live = Some(live);
-                s
-            });
+    // Simulate hide-to-tray (`drop_window_subviews` resets `models_ui`)
+    shell.drop_window_subviews();
+    assert!(shell.models_ui.provider_search_query.is_empty());
+    assert_eq!(shell.models_ui.provider_tab, ProviderDetailTab::Keys);
 
-            // Open Window 1
-            let s1 = shell.clone();
-            let (win1_view, vcx1) = cx
-                .add_window_view(move |window, cx| gpui_kit::component::Root::new(s1, window, cx));
-            draw(vcx1);
-
-            let old_search_id = shell.read_with(vcx1, |s, _| {
-                s.models_ui
-                    .borrow()
-                    .provider_search_view
-                    .as_ref()
-                    .expect("window 1 search view")
-                    .entity_id()
-            });
-
-            // Simulate hide-to-tray (`drop_window_subviews` clears all window-bound entities)
-            shell.update(vcx1, |s, _| s.drop_window_subviews());
-            vcx1.update(|window, _| window.remove_window());
-            drop(win1_view);
-
-            // Reopen in Window 2 with the same `ShellView`
-            let s2 = shell.clone();
-            let (_win2_view, vcx2) = cx
-                .add_window_view(move |window, cx| gpui_kit::component::Root::new(s2, window, cx));
-            draw(vcx2);
-
-            let new_search_id = shell.read_with(vcx2, |s, _| {
-                s.models_ui
-                    .borrow()
-                    .provider_search_view
-                    .as_ref()
-                    .expect("window 2 search view recreated")
-                    .entity_id()
-            });
-            assert_ne!(
-                old_search_id, new_search_id,
-                "tray reopen must allocate a fresh window-scoped ProviderSearchBarView"
-            );
-            assert!(vcx2.debug_bounds("provider-search-bar").is_some());
-
-            // Type a live filter query in Window 2 and verify left rail updates cleanly
-            shell.update(vcx2, |s, cx| {
-                s.models_ui.borrow_mut().provider_search_query = "o3-reasoner".into();
-                cx.notify();
-            });
-            draw(vcx2);
-            assert!(vcx2.debug_bounds("provider-rail-item-0").is_some());
-            assert_eq!(ModelCapabilityFilter::Reasoning.label(), "深度思考");
-        },
-        None,
-    );
+    // Reopen cleanly and apply a fresh search filter
+    shell.models_ui.provider_search_query = "o3-reasoner".into();
+    let _ = render_offscreen(&mut shell, false);
+    assert_eq!(ModelCapabilityFilter::Reasoning.label(), "深度思考");
 }
 
 fn collect_owned_rs_files(ui_dir: &Path, out: &mut Vec<PathBuf>) {

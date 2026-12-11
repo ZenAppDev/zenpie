@@ -2,7 +2,7 @@
 
 > 状态：ABI `1.1`（当前代 `1.1`，向下兼容 `1.0`；预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[06-e2e-testing.md](06-e2e-testing.md)、[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
-> 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的契约边界、9 类槽位、Core Wasm `1.1` 调用约定、打包分发格式与 7 阶段加载器生命周期。
+> 适用范围：定义 `zenpie-abi`、`zenpie-plugin`（含 `testing` 合规测试特性）、`zenpie-host` 与 `zenpie-agent` 的契约边界、9 类槽位、Core Wasm `1.1` 调用约定、打包分发格式与 7 阶段加载器生命周期。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）：宿主内置模型路由与四协议兜底转换，并保留多密钥轮换、权限校验、配置落盘执行器与技能安全审阅原语；`mcp` 与 `skills` 不保留宿主内置运行时回退，统一通过公开 ABI 运行独立插件。
 
-1. **核心、宿主与网关库零 C 编译**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；`zenpie-core`、`zenpie-host`、`zenpie-gateway` 与插件链路不引入 `cc` / `cmake` / NASM 依赖（由 `deny.toml`、`tests/deps` 与 `gateway-zero-c` 守门，见 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）。
+1. **核心、宿主与网关库零 C 编译**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；`zenpie-core`、`zenpie-host`、`zenpie-gateway` 与插件链路不引入 `cc` / `cmake` / NASM 依赖（由 `deny.toml`、`tests/deps` 与 `gateway-zero-c` 守门，见 [ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)）。
 2. **控制面与数据面分离**：元信息、声明式 UI（`zenpie-decl`）、配置、路由上下文、搜索参数、分配策略与 `SyncPlan` 一律以 UTF-8 JSON 字节过边界，字段演进不破坏二进制 ABI；流式 LLM 推理与大体积 HTTP 响应体经宿主 `BodyHandle`（`u32`）零拷贝直通。
 3. **官方与社区同权**：官方插件位于独立仓库 [`ZenAppDev/zenpie-plugins`](https://github.com/ZenAppDev/zenpie-plugins)，与社区插件一样只依赖公开的 `zenpie-plugin` 与 `zenpie-decl`，无内核特权通道。
 
@@ -196,7 +196,7 @@ WIT 中出现上表以外的类型（`variant`、`flags`、`resource`、`stream`
 
 ---
 
-## 5. 插件作者 SDK（`zenpie-plugin` `1.1.0`）
+## 5. 插件作者 SDK（`zenpie-plugin`）
 
 `zenpie-plugin` 封装全部线性内存分配、收件箱读取与提前返回细节，源码见 [`crates/zenpie-plugin/src/lib.rs`](../../crates/zenpie-plugin/src/lib.rs) 与 [`crates/zenpie-plugin/src/guest.rs`](../../crates/zenpie-plugin/src/guest.rs)：
 
@@ -220,7 +220,7 @@ cargo build --target wasm32-unknown-unknown --release
 `.zenpie-plugin` 为标准 `.tar.gz` 归档，由 `zenpie plugins pack <dir>` 使用纯 Rust `tar` + `flate2` 打包与校验（[`crates/zenpie-host/src/package.rs`](../../crates/zenpie-host/src/package.rs)）：
 
 - **解压安全守门**：拒绝含 `..`、绝对路径、盘符前缀或越界符号链接的条目；限制总文件数（默认 `<= 512`）与总解压体积（默认 `<= 64 MiB`）。
-- **平铺目录**：安装至 `<plugins-dir>/<id>/`，包含 `plugin.toml`（必选）、`plugin.wasm`（`wasm` 必选）、可选 `icon.svg`（`<= 32 KB`，经 `usvg` 清洗去脚本与外链）、可选 `assets/` 与运行期按需创建的 `data/`。
+- **平铺目录**：安装至 `<plugins-dir>/<id>/`，包含 `plugin.toml`（必选）、`plugin.wasm`（`wasm` 必选）、可选 `icon.svg`（`<= 32 KB`，校验不含脚本与外链）、可选 `assets/` 与运行期按需创建的 `data/`。
 - **`mem.*` 易失内存存储**：当 `capabilities.storage = true` 时，键名以 `mem.` 开头的 `storage-*` 调用直接读写宿主进程内该插件隔离的内存表（不落盘、同插件多实例共享、停用或重载时清空；`\x00ZPCAS01` + 8 字节小端版本号前缀支持原子 CAS，版本失配返回 `state-mismatch`）。
 
 ### 6.2 `registry.json` 分发与 `plugin.toml` 约束
@@ -259,11 +259,11 @@ cargo build --target wasm32-unknown-unknown --release
 | `LEGACY_1_0` | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `1.0` 稳定代插件免重编兼容 |
 
 - **严格同代一致性**：同一模块不得混用不同代的导入/导出命名；未登记的代（含已退役的 `0.1`）或与 `plugin.toml` `abi_version` 不一致的模块均以 `abi_incompatible` 拒绝。后续若引入本机识别模型宿主导入（如 `host-detect`，见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)），同样按 `1.x` 新代加法扩展。
-- **5 个公开契约 crate 独立 `1.x` 版本**：`zenpie-decl`（`1.0.0`，`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`（`1.1.0`）独立于宿主工作区版本号（`0.0.1`+），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
+- **4 个公开契约 crate 统一跟随工作区版本**：`zenpie-decl`（`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`（含可选 `testing` 合规测试特性）自 `0.0.3` 起与宿主工作区共享统一版本号（`version.workspace = true`），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 
-### 8.2 插件一致性测试套件（`zenpie-plugin-test`）
+### 8.2 插件一致性测试套件（`zenpie-plugin::testing`）
 
-[`crates/zenpie-plugin-test/src/lib.rs`](../../crates/zenpie-plugin-test/src/lib.rs) 提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规断言，供官方与社区插件仓在 CI 直接调用：
+[`crates/zenpie-plugin/src/testing.rs`](../../crates/zenpie-plugin/src/testing.rs)（经 `zenpie-plugin` 的 `testing` 特性启用）提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规断言，供官方与社区插件仓在 CI 直接调用：
 
 1. 清单 `[[modules]]`、基数、`nav_slot` 与实际导出一致性；
 2. 关闭单向权限时的 `CapabilityDenied` 错误处理；

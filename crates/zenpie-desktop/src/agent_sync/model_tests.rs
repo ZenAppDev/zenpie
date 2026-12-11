@@ -627,3 +627,155 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
     assert!(empty_ids.is_empty());
     assert!(merge_live_or_fallback_models(Some(&empty_ids), Some(&router), Some(&pm)).is_empty());
 }
+
+#[test]
+fn cap_model_limits_always_takes_minimum_never_inflates_and_clamps_output_to_context() {
+    let mut policy = ModelPolicyDto {
+        global_max_context_tokens: Some(524_288),
+        ..ModelPolicyDto::default()
+    };
+    policy
+        .per_agent_max_context_tokens
+        .insert("pi".into(), 262_144);
+    policy
+        .per_agent_max_context_tokens
+        .insert("tight".into(), 65_536);
+
+    // 1. User cap (262_144) smaller than both real context (1M) and real output (524_288):
+    //    BOTH context and output clamp down to 262_144 (never maxTokens > contextWindow).
+    assert_eq!(
+        cap_model_limits(Some(&policy), Some("pi"), Some(1_048_576), Some(524_288)),
+        (Some(262_144), Some(262_144))
+    );
+    assert_eq!(
+        cap_model_limits(Some(&policy), Some("pi"), Some(1_048_000), Some(328_000)),
+        (Some(262_144), Some(262_144))
+    );
+
+    // 2. Real output (131_072) smaller than user cap (262_144): preserves real smaller output.
+    assert_eq!(
+        cap_model_limits(Some(&policy), Some("pi"), Some(1_048_576), Some(131_072)),
+        (Some(262_144), Some(131_072))
+    );
+
+    // 3. User cap (524_288) LARGER than real context (128_000) and real output (32_768):
+    //    NEVER inflates either limit.
+    assert_eq!(
+        cap_model_limits(Some(&policy), None, Some(128_000), Some(32_768)),
+        (Some(128_000), Some(32_768))
+    );
+
+    // 4. Buggy upstream reporting output > real context under a larger cap: clamps output to real context.
+    assert_eq!(
+        cap_model_limits(Some(&policy), None, Some(128_000), Some(200_000)),
+        (Some(128_000), Some(128_000))
+    );
+
+    // 5. Tight cap below real output clamps BOTH context and output down to cap.
+    assert_eq!(
+        cap_model_limits(Some(&policy), Some("tight"), Some(1_048_576), Some(131_072)),
+        (Some(65_536), Some(65_536))
+    );
+
+    // 6. Unknown context stays None (never fabricated), while output still respects cap.
+    assert_eq!(
+        cap_model_limits(Some(&policy), Some("pi"), None, Some(328_000)),
+        (None, Some(262_144))
+    );
+}
+
+#[test]
+fn build_agent_model_details_clamps_live_and_catalog_limits_and_preserves_real_efforts() {
+    use zenpie_api::{ModelProviderOrigin, ProviderModelLimit};
+
+    let mut policy = ModelPolicyDto {
+        global_max_context_tokens: Some(524_288),
+        ..ModelPolicyDto::default()
+    };
+    policy
+        .per_agent_max_context_tokens
+        .insert("pi".into(), 262_144);
+
+    // Simulate live `/v1/models` returning uncapped `output: 524_288` on Muse and `output: 232_000`
+    // while provider catalog reports stricter real `output: 131_072` on MiMo, plus full 6-tier efforts.
+    let live_items = vec![
+        InferenceModelItem {
+            id: "meta/muse-ember-1.1".into(),
+            owned_by: "ZenMux".into(),
+            providers: vec![ModelProviderOrigin {
+                plugin: "provider-zenmux".into(),
+                provider: "zenmux-builder".into(),
+                label: "ZenMux Builder".into(),
+            }],
+            limit: Some(ProviderModelLimit {
+                context: Some(1_048_576),
+                output: Some(524_288),
+            }),
+            reasoning_efforts: vec![
+                "max".into(),
+                "low".into(),
+                "minimal".into(),
+                "xhigh".into(),
+                "medium".into(),
+                "high".into(),
+            ],
+            ..InferenceModelItem::default()
+        },
+        InferenceModelItem {
+            id: "mimo-v2.6-pro".into(),
+            owned_by: "MiMo".into(),
+            providers: vec![ModelProviderOrigin {
+                plugin: "provider-mimo".into(),
+                provider: "mimo".into(),
+                label: "MiMo".into(),
+            }],
+            limit: Some(ProviderModelLimit {
+                context: Some(1_048_576),
+                output: Some(232_000),
+            }),
+            reasoning_efforts: vec!["none".into(), "high".into()],
+            ..InferenceModelItem::default()
+        },
+    ];
+    let pm = ProviderModelsResponse {
+        providers: vec![ProviderModelsEntry {
+            plugin_id: "provider-mimo".into(),
+            provider_id: "mimo".into(),
+            label: "MiMo".into(),
+            pool: "mimo".into(),
+            status: ProviderModelFetchStatus::Ok,
+            models: vec![ProviderModelItem {
+                id: "mimo-v2.6-pro".into(),
+                enabled: true,
+                limit: Some(ProviderModelLimit {
+                    context: Some(1_048_576),
+                    output: Some(131_072),
+                }),
+                reasoning_efforts: vec!["none".into(), "high".into()],
+                ..ProviderModelItem::default()
+            }],
+            ..ProviderModelsEntry::default()
+        }],
+        ..ProviderModelsResponse::default()
+    };
+
+    let details = build_agent_model_details(
+        &["meta/muse-ember-1.1".into(), "mimo-v2.6-pro".into()],
+        &live_items,
+        Some(&pm),
+        None,
+        Some(&policy),
+        Some("pi"),
+    );
+    assert_eq!(details.len(), 2);
+    assert_eq!(details[0].max_tokens, Some(262_144));
+    assert_eq!(details[0].max_output_tokens, Some(262_144));
+    assert_eq!(
+        details[0].reasoning_efforts,
+        vec!["minimal", "low", "medium", "high", "xhigh", "max"]
+    );
+    // Cross-checked against catalog's stricter `output: 131_072` (smaller wins!).
+    assert_eq!(details[1].max_tokens, Some(262_144));
+    assert_eq!(details[1].max_output_tokens, Some(131_072));
+    assert_eq!(details[1].reasoning_efforts, vec!["none", "high"]);
+}

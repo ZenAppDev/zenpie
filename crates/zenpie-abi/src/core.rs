@@ -323,10 +323,15 @@ pub const PROTOCOL: ExportInterface = ExportInterface {
     name: "protocol",
     functions: &["capabilities", "translate-request", "translate-response"],
 };
+/// `tools`（多例工具槽位，经宿主反射为标准 `/mcp` 工具）
+pub const TOOLS: ExportInterface = ExportInterface {
+    name: "tools",
+    functions: &["discover-tools", "load-tool-schema", "call-tool"],
+};
 
 /// 全部可导出接口。
 pub const EXPORT_INTERFACES: &[ExportInterface] = &[
-    UI_DECL, PROVIDER, ROUTER, MCP_HUB, SKILLS_HUB, AGENT, MIDDLEWARE, OBSERVER, PROTOCOL,
+    UI_DECL, PROVIDER, ROUTER, MCP_HUB, SKILLS_HUB, AGENT, MIDDLEWARE, OBSERVER, PROTOCOL, TOOLS,
 ];
 
 /// 一个 world：导入哪些宿主接口、导出哪些槽位接口。
@@ -342,7 +347,7 @@ pub struct World {
     pub exports: &'static [ExportInterface],
 }
 
-/// 8 个槽位 world（WIT 末尾的 `world *-plugin` 声明）。
+/// 9 个槽位 world（WIT 末尾的 `world *-plugin` 声明）。
 pub const WORLDS: &[World] = &[
     World {
         name: "provider-plugin",
@@ -379,6 +384,12 @@ pub const WORLDS: &[World] = &[
         slot: "protocol",
         local: false,
         exports: &[UI_DECL, PROTOCOL],
+    },
+    World {
+        name: "tools-plugin",
+        slot: "tools",
+        local: false,
+        exports: &[UI_DECL, TOOLS],
     },
     World {
         name: "skills-hub-plugin",
@@ -496,6 +507,7 @@ mod tests {
             "agent",
             "middleware",
             "observer",
+            "tools",
         ] {
             assert_eq!(
                 WORLDS.iter().filter(|w| w.slot == slot).count(),

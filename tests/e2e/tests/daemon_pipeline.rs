@@ -10,13 +10,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use zenpie_api::{
     AddPoolKeyRequest, MiddlewareBinding, MiddlewareErrorPolicy, NewKeyRequest, ObserverBinding,
     ObserverCircuitState, PipelineConfig, PipelineSurface,
 };
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_ADMIN_KEY, http_client};
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_e2e::{GuestVariant, guest_wasm};
@@ -486,15 +485,14 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
     assert_eq!(redacted_text.matches("[REDACTED]").count(), 40);
 
     // 阶段 3：中途取消慢流连接，验证 BodyHandle 及时清理归零
-    let resp3 = post_chat(&daemon.inference_url(), &api_key, "gpt-test", &[]).await;
+    let mut resp3 = post_chat(&daemon.inference_url(), &api_key, "gpt-test", &[]).await;
     assert_eq!(resp3.status().as_u16(), 200);
-    let mut stream = resp3.bytes_stream();
-    let first = stream.next().await.expect("first chunk").expect("ok");
+    let first = resp3.chunk().await.expect("ok").expect("first chunk");
     assert!(
         String::from_utf8_lossy(&first).contains("[REDACTED]"),
         "首批到达块即已完成脱敏"
     );
-    drop(stream); // 模拟客户端中途断开
+    drop(resp3); // 模拟客户端中途断开
 
     // 等待服务端感知下游关闭并退出后台泵送任务
     let mut handles_zero = false;

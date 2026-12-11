@@ -396,7 +396,7 @@ impl Loader {
         })
     }
 
-    /// 为独占槽位登记路由；返回被换下的旧代。
+    /// 为独占槽位与可总线寻址的多例槽位登记路由；返回被换下的旧代。
     fn install_routes(
         &self,
         dir: &Path,
@@ -410,10 +410,11 @@ impl Loader {
             return Ok(retired);
         }
         for module in &manifest.modules {
-            if module.slot.cardinality() != Cardinality::Exclusive {
+            let slot = module.slot;
+            let is_exclusive = slot.cardinality() == Cardinality::Exclusive;
+            if !is_exclusive && zenpie_abi::core::slot_interface(slot.as_str()).is_none() {
                 continue;
             }
-            let slot = module.slot;
             let old = match cell.get() {
                 Some(plugin) => {
                     let handler =
@@ -422,7 +423,11 @@ impl Loader {
                             .ok_or_else(|| LoadError::AbiWorldMissing {
                                 slot: slot.as_str().to_string(),
                             })?;
-                    self.shared.bus.activate(slot, &manifest.id, handler)
+                    if is_exclusive {
+                        self.shared.bus.activate(slot, &manifest.id, handler)
+                    } else {
+                        self.shared.bus.activate_multi(slot, &manifest.id, handler)
+                    }
                 }
                 None => {
                     let shared = Arc::clone(&self.shared);
@@ -457,7 +462,13 @@ impl Loader {
                             })
                         })
                     });
-                    self.shared.bus.activate_lazy(slot, &manifest.id, factory)
+                    if is_exclusive {
+                        self.shared.bus.activate_lazy(slot, &manifest.id, factory)
+                    } else {
+                        self.shared
+                            .bus
+                            .activate_multi_lazy(slot, &manifest.id, factory)
+                    }
                 }
             };
             retired.extend(old.map_err(|e: BusError| LoadError::Instantiate(e.to_string()))?);
@@ -507,7 +518,7 @@ impl Loader {
                 self.shared
                     .build(dir, &manifest, &candidate.sha256, Arc::clone(&new_active))?;
             for module in &manifest.modules {
-                if module.slot.cardinality() == Cardinality::Exclusive
+                if zenpie_abi::core::slot_interface(module.slot.as_str()).is_some()
                     && plugin.handler(module.slot).is_none()
                 {
                     return Err(LoadError::AbiWorldMissing {
@@ -570,14 +581,17 @@ impl Loader {
             .unwrap_or_else(PoisonError::into_inner) = false;
         let mut retired = Vec::new();
         for module in &loaded.manifest.modules {
-            if module.slot.cardinality() == Cardinality::Exclusive
-                && self
+            if module.slot.cardinality() == Cardinality::Exclusive {
+                if self
                     .shared
                     .bus
                     .active(module.slot)
                     .is_some_and(|r| r.plugin_id == plugin_id)
-                && let Ok(Some(r)) = self.shared.bus.deactivate(module.slot)
-            {
+                    && let Ok(Some(r)) = self.shared.bus.deactivate(module.slot)
+                {
+                    retired.push(r);
+                }
+            } else if let Ok(Some(r)) = self.shared.bus.deactivate_multi(module.slot, plugin_id) {
                 retired.push(r);
             }
         }

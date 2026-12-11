@@ -8,30 +8,30 @@
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
-- [ADR-0005](adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md) Keep node admin keys in the OS keyring with a 0600 file fallback · 重查：keyring switches its Linux backend to libdbus, zbus or secret-service gains a C build dependency, or gpui drops zbus
+- [ADR-0005](adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md) Keep node admin keys in the OS keyring with a 0600 file fallback · 重查：keyring switches its Linux backend to libdbus, zbus or secret-service gains a C build dependency, or cpui drops zbus
 - [ADR-0006](adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) Defer Track B rust-dylib out of 1.0 ABI scope · 重查：a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
 - [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
 - [ADR-0008](adr/0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
 - [ADR-0010](adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md) Add exclusive protocol slot with ABI 1.1 for MxN translation · 重查：wasmi streaming SSE translation hits a throughput ceiling on new workloads, or the host ships ABI 2.0
-- [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, or a contract crate must release in lockstep with the host
-- [ADR-0012](adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
+- [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, or contract crates split out into an independent repository
 - [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0017](adr/0017-Redact-then-restore-with-host-local-detection.md) Redact then restore with host local detection · 重查：the host adds a random-number import, a pure Rust ONNX runtime passes CC=/bin/false, or PRODUCT.md admits GB-scale local inference
 - [ADR-0019](adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md) Remove built-in hubs and yellow-pages fetchers with hybrid WebSearch · 重查：local stdio MCP subprocess pool requires new host RPC primitives, protocol_codec.rs is retired once core/protocol-bridge ships by default, or Windows adopts MSI/MSIX signing
 - [ADR-0020](adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) Unify desktop and gateway into a single zenpie binary · 重查：macOS or Windows packaging requires separate executable signatures, or desktop and gateway release cadences diverge
+- [ADR-0021](adr/0021-Use-CPUI-with-zero-C-guard.md) Use CPUI with zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, cpui adds new desktop C sources, or core/host requires a C dependency
 
 ## 按代码位置
 
 修改这些文件之前，先打开对应的 ADR。
 
-- `.github/workflows/ci.yml`：ADR-0012、ADR-0020
+- `.github/workflows/ci.yml`：ADR-0020、ADR-0021
 - `assets/brand/**`：ADR-0008
 - ``
-  - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0012、ADR-0020
-  - `deny.toml`：ADR-0012
-  - `Dockerfile`：ADR-0012、ADR-0020
+  - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0020、ADR-0021
+  - `deny.toml`：ADR-0021
+  - `Dockerfile`：ADR-0020、ADR-0021
   - `PRODUCT.md`：ADR-0019
-- `crates/**`：ADR-0012
+- `crates/**`：ADR-0021
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011
 - `crates/zenpie-agent/src/`
   - `host.rs`：ADR-0019
@@ -61,7 +61,6 @@
 - `crates/zenpie-host/src/wasm/`
   - `**`：ADR-0011
   - `services.rs`：ADR-0019
-- `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
 - `crates/zenpie-x/src/ota/**`：ADR-0020
@@ -80,7 +79,7 @@
   - `make_dmg.sh`：ADR-0008、ADR-0020
   - `package.py`：ADR-0008、ADR-0020
   - `releaselib.py`：ADR-0011
-- `tests/deps/**`：ADR-0012
+- `tests/deps/**`：ADR-0021
 - `tests/deps/src/layers.rs`：ADR-0020
 - `wit/`
   - `**`：ADR-0003、ADR-0010

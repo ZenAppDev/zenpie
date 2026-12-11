@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::client::AdminClient;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::LocalHost;
-use zenpie_client::AdminClient;
 
 use super::Update;
 use super::views::{live_agent_rows, push_runtime_views, snapshot};

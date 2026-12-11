@@ -2,7 +2,7 @@
 
 use zenpie_api::{ADMIN_HEADER, Event, paths};
 
-use crate::{AdminClient, ClientError, build_http, http_err};
+use super::{AdminClient, ClientError, build_http, http_err};
 
 impl AdminClient {
     /// 订阅事件流（SSE）。

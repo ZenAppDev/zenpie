@@ -1,28 +1,163 @@
-use std::cell::Cell;
-use std::rc::Rc;
+//! 设置 -> 远程服务器列表卡片（工作区受管节点切换/断开/测试/移除 + 联邦上游 Peer 增删改查表单抽屉）。
 
-use gpui_kit::component::IconName;
-use gpui_kit::component::WindowExt;
-use gpui_kit::component::input::{Input, InputState};
+use cpui::Ui;
+use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest};
 
 use super::network_zone_text;
+use crate::pages::Status;
 use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
+use crate::tokens::{Palette, type_scale};
+use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, mask_account, mono_chip, section_heading, subtle_pill, text, tonal_section,
+    c, dot, hairline_h, label, mask_account, mono_chip, mono_text, section_heading, subtle_pill,
+    tonal_section,
 };
-use crate::ui::state::LiveMatrix;
-use crate::ui::*;
+
+pub(super) const PEER_SHEET_KEY: &str = "settings-peer-form-sheet";
+
+#[derive(Debug)]
+pub(super) struct PeerFormState {
+    pub(super) editing_id: Option<String>,
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) zone_idx: usize,
+    pub(super) env: String,
+    pub(super) inference_url: String,
+    pub(super) admin_url: String,
+    pub(super) api_key: String,
+    pub(super) proxy: String,
+    pub(super) enabled: bool,
+    pub(super) allow_insecure_http: bool,
+    pub(super) error: Option<String>,
+}
+
+impl Default for PeerFormState {
+    fn default() -> Self {
+        Self {
+            editing_id: None,
+            id: String::new(),
+            name: String::new(),
+            zone_idx: 0,
+            env: String::new(),
+            inference_url: String::new(),
+            admin_url: String::new(),
+            api_key: String::new(),
+            proxy: String::new(),
+            enabled: true,
+            allow_insecure_http: false,
+            error: None,
+        }
+    }
+}
+
+impl PeerFormState {
+    pub(super) fn open(&mut self, ui: &mut Ui<'_>, existing: Option<&PeerInfo>) {
+        *self = match existing {
+            Some(peer) => {
+                let zone_idx = match peer.zone {
+                    NetworkZone::Local => 1,
+                    NetworkZone::Intranet => 2,
+                    _ => 3,
+                };
+                Self {
+                    editing_id: Some(peer.id.clone()),
+                    id: peer.id.clone(),
+                    name: peer.name.clone(),
+                    zone_idx,
+                    env: peer.env.clone().unwrap_or_default(),
+                    inference_url: peer.inference_url.clone(),
+                    admin_url: peer.admin_url.clone().unwrap_or_default(),
+                    api_key: String::new(),
+                    proxy: peer.proxy.clone().unwrap_or_default(),
+                    enabled: peer.enabled,
+                    allow_insecure_http: peer.allow_insecure_http,
+                    error: None,
+                }
+            }
+            None => Self::default(),
+        };
+        ui.open_dialog(PEER_SHEET_KEY);
+    }
+
+    fn build_command(&self) -> Result<Command, String> {
+        let name = self.name.trim().to_string();
+        let inference_url = self.inference_url.trim().to_string();
+        if inference_url.is_empty() {
+            return Err("请填写远程服务器的 AI 接口地址".into());
+        }
+        let env_str = self.env.trim().to_string();
+        let env = (!env_str.is_empty()).then_some(env_str);
+        let admin_str = self.admin_url.trim().to_string();
+        let admin_url = (!admin_str.is_empty()).then_some(admin_str);
+        let proxy_str = self.proxy.trim().to_string();
+        let proxy = (!proxy_str.is_empty()).then_some(proxy_str);
+        let api_key_str = self.api_key.trim().to_string();
+        let zone = match self.zone_idx {
+            1 => Some(NetworkZone::Local),
+            2 => Some(NetworkZone::Intranet),
+            3 => Some(NetworkZone::External),
+            _ => None,
+        };
+
+        if let Some(existing_id) = &self.editing_id {
+            let req = UpdatePeerRequest {
+                name: (!name.is_empty()).then_some(name),
+                zone,
+                env,
+                inference_url: Some(inference_url),
+                admin_url,
+                api_key: (!api_key_str.is_empty()).then_some(api_key_str),
+                proxy,
+                enabled: Some(self.enabled),
+                allow_insecure_http: Some(self.allow_insecure_http),
+            };
+            return Ok(Command::UpdatePeer {
+                id: existing_id.clone(),
+                req,
+            });
+        }
+
+        let id = self.id.trim().to_string();
+        let valid_id = !id.is_empty()
+            && id
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_');
+        if !valid_id {
+            return Err("服务器标识必填，且仅限小写字母、数字、- 与 _".into());
+        }
+        if api_key_str.is_empty() {
+            return Err("请填写该远程服务器的 AI 调用密钥".into());
+        }
+        Ok(Command::AddPeer(AddPeerRequest {
+            id: id.clone(),
+            name: if name.is_empty() { id } else { name },
+            zone,
+            env,
+            inference_url,
+            admin_url,
+            api_key: api_key_str,
+            proxy,
+            extra_roots: Vec::new(),
+            allow_insecure_http: self.allow_insecure_http,
+            enabled: self.enabled,
+        }))
+    }
+}
 
 impl ShellView {
-    #[inline(never)]
+    /// 渲染「远程服务器」列表卡片（支持一键粘贴配对、连接远程、手动添加上游与逐项管理）。
     pub(super) fn settings_federation_card(
-        &self,
-        live: &LiveMatrix,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
+        &mut self,
+        ui: &mut Ui<'_>,
+        peer_sheet: &mut PeerFormState,
+    ) {
+        let p = self.palette;
+        let hide = self.hide_accounts();
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
         let (instance_id_val, local_zone_val) = live
             .overview
             .as_ref()
@@ -30,88 +165,110 @@ impl ShellView {
                 let iid = if o.status.instance_id.is_empty() {
                     "—".to_string()
                 } else {
-                    mask_account(&o.status.instance_id, self.hide_accounts())
+                    mask_account(&o.status.instance_id, hide)
                 };
                 (iid, network_zone_text(o.status.zone).to_string())
             })
             .unwrap_or_else(|| ("—".into(), "本机".into()));
-        let header_right = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(mono_chip(
-                p,
-                format!("{instance_id_val} · {local_zone_val}"),
-                cx,
-            ))
-            .child(
-                Button::new("settings-peer-paste-connect")
-                    .label("粘贴配对串连接")
+        let active_workspace = live.active_workspace.clone();
+        let workspace_servers = live.workspace_servers.clone();
+        let peers = live.peers.clone();
+
+        let mut paste_connect = false;
+        let mut open_remote_add = false;
+        let mut open_peer_form: Option<Option<PeerInfo>> = None;
+        let mut cmd_to_send: Option<Command> = None;
+
+        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+            section_heading(ui, &p, IconName::Globe, "远程服务器", |ui| {
+                mono_chip(ui, &p, format!("{instance_id_val} · {local_zone_val}"));
+                if ui
+                    .button("粘贴配对串连接")
                     .icon(IconName::Copy)
                     .primary()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let clip = cx.read_from_clipboard().and_then(|item| item.text());
-                        this.open_remote_pairing_sheet(clip, cx);
-                    })),
-            )
-            .child(
-                Button::new("settings-peer-add")
-                    .label("连接远程服务器")
+                    .small()
+                    .clicked()
+                {
+                    paste_connect = true;
+                }
+                if ui
+                    .button("连接远程服务器")
                     .icon(IconName::Plus)
                     .outline()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_remote_pairing_sheet(None, cx);
-                    })),
-            )
-            .into_any_element();
+                    .small()
+                    .clicked()
+                {
+                    open_remote_add = true;
+                }
+                if ui.button("手动配置上游").ghost().small().clicked() {
+                    open_peer_form = Some(None);
+                }
+            });
 
-        let mut card = tonal_section(p)
-            .p(px(20.))
-            .gap(px(12.))
-            .child(section_heading(
-                p,
-                IconName::Globe,
-                "远程服务器",
-                Some(header_right),
-            ));
-
-        if live.workspace_servers.is_empty() && live.peers.is_empty() {
-            card = card.child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                "当前仅使用本机服务。连接部署在云服务器或局域网 Docker 上的 ZenPie 远程服务器后，可直接使用服务器上的模型与工具，也可粘贴服务器启动时输出的一键配对串快速连接。",
-            ));
-        } else {
-            for srv in &live.workspace_servers {
-                let matched_peer = live.peers.iter().find(|pr| pr.id == srv.id);
-                card = card.child(self.settings_workspace_server_row(
-                    srv,
-                    matched_peer,
-                    live.tx.clone(),
-                    cx,
-                ));
-            }
-            for peer in &live.peers {
-                if !live.workspace_servers.iter().any(|s| s.id == peer.id) {
-                    card = card.child(self.settings_peer_row(peer, live.tx.clone(), cx));
+            if workspace_servers.is_empty() && peers.is_empty() {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "当前仅使用本机服务。连接部署在云服务器或局域网 Docker 上的 ZenPie 远程服务器后，可直接使用服务器上的模型与工具，也可粘贴服务器启动时输出的一键配对串快速连接。",
+                );
+            } else {
+                for srv in &workspace_servers {
+                    let matched_peer = peers.iter().find(|pr| pr.id == srv.id);
+                    let is_active = active_workspace == WorkspaceTarget::Remote(srv.id.clone());
+                    let (edit_opt, cmd_opt) = self.render_workspace_server_row(
+                        ui,
+                        srv,
+                        matched_peer,
+                        is_active,
+                        hide,
+                    );
+                    if let Some(peer) = edit_opt {
+                        open_peer_form = Some(Some(peer));
+                    }
+                    if let Some(cmd) = cmd_opt {
+                        cmd_to_send = Some(cmd);
+                    }
+                }
+                for peer in &peers {
+                    if !workspace_servers.iter().any(|s| s.id == peer.id) {
+                        let (edit_opt, cmd_opt) = self.render_peer_row(ui, peer, hide);
+                        if let Some(pe) = edit_opt {
+                            open_peer_form = Some(Some(pe));
+                        }
+                        if let Some(cmd) = cmd_opt {
+                            cmd_to_send = Some(cmd);
+                        }
+                    }
                 }
             }
+        });
+
+        if paste_connect {
+            let clip = ui.clipboard_text();
+            self.open_remote_pairing_sheet(clip);
+        } else if open_remote_add {
+            self.open_remote_pairing_sheet(None);
         }
-        card.into_any_element()
+        if let Some(existing) = open_peer_form {
+            peer_sheet.open(ui, existing.as_ref());
+        }
+        if let Some(cmd) = cmd_to_send
+            && let Some(live) = &self.live
+        {
+            let _ = live.tx.send(cmd);
+        }
     }
 
-    #[inline(never)]
-    fn settings_workspace_server_row(
+    fn render_workspace_server_row(
         &self,
+        ui: &mut Ui<'_>,
         srv: &WorkspaceServerSummary,
         matched_peer: Option<&PeerInfo>,
-        tx_edit: UnboundedSender<Command>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
-        let hide = self.hide_accounts();
+        is_active: bool,
+        hide: bool,
+    ) -> (Option<PeerInfo>, Option<Command>) {
+        let p = self.palette;
         let st = match srv.online {
             Some(true) => Status::Ok,
             Some(false) => Status::Error,
@@ -140,135 +297,94 @@ impl ShellView {
             meta_parts.push(err.clone());
         }
 
-        let sid_switch = srv.id.clone();
-        let sid_test = srv.id.clone();
-        let sid_rm = srv.id.clone();
-        let manageable = srv.manageable;
-        let peer_edit = matched_peer.cloned();
-        let has_peer = matched_peer.is_some();
+        let mut edit_peer: Option<PeerInfo> = None;
+        let mut cmd: Option<Command> = None;
 
-        let mut actions = div().flex_none().flex().items_center().gap(px(6.));
-        if manageable {
-            actions = actions.child(
-                Button::new(SharedString::from(format!("set-switch-srv-{}", srv.id)))
-                    .label("切换并管理")
-                    .primary()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::SelectWorkspaceScope(
-                                WorkspaceTarget::Remote(sid_switch.clone()),
-                            ));
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        if let Some(pe) = peer_edit {
-            actions = actions.child(
-                Button::new(SharedString::from(format!("set-edit-srv-{}", srv.id)))
-                    .label("编辑")
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        open_peer_sheet(window, cx, tx_edit.clone(), Some(pe.clone()));
-                    })),
-            );
-        }
-        actions = actions
-            .child(
-                Button::new(SharedString::from(format!("set-test-srv-{}", srv.id)))
-                    .label("测试")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            if has_peer {
-                                let _ = live.tx.send(Command::ProbePeer {
-                                    id: sid_test.clone(),
-                                });
-                            } else {
-                                let _ = live.tx.send(Command::RefreshWorkspaceServers);
-                            }
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("set-rm-srv-{}", srv.id)))
-                    .label("移除")
-                    .danger()
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live
-                                .tx
-                                .send(Command::RemoveRemoteServer { id: sid_rm.clone() });
-                        }
-                        cx.notify();
-                    })),
-            );
-
-        div()
-            .pt(px(12.))
-            .border_t_1()
-            .border_color(c(p.outline_variant()))
-            .flex()
-            .justify_between()
+        hairline_h(ui, &p);
+        ui.row()
+            .w_fill()
             .items_center()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(dot(p, st))
-                            .child(text(
-                                type_scale::BODY,
-                                p.text_primary,
-                                format!("{}（{}）", srv.name, network_zone_text(srv.zone)),
-                            ))
-                            .child(mono_chip(p, srv.id.clone(), cx))
-                            .child(subtle_pill(p, if manageable { "可管理" } else { "仅调用" })),
+            .justify_between()
+            .gap(16.0)
+            .children(|ui| {
+                ui.column().w_fill().gap(3.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).children(|ui| {
+                        dot(ui, &p, st);
+                        label(
+                            ui,
+                            type_scale::BODY,
+                            p.text_primary,
+                            format!("{}（{}）", srv.name, network_zone_text(srv.zone)),
+                        );
+                        mono_chip(ui, &p, &srv.id);
+                        subtle_pill(
+                            ui,
+                            &p,
+                            if srv.manageable {
+                                "可管理"
+                            } else {
+                                "仅调用"
+                            },
+                        );
+                        if is_active {
+                            subtle_pill(ui, &p, "当前工作区");
+                        }
+                    });
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        meta_parts.join(" · "),
                     )
-                    .child(
-                        text(type_scale::SUB, p.text_secondary, meta_parts.join(" · "))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    ),
-            )
-            .child(actions)
-            .into_any_element()
+                    .truncate();
+                });
+
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    if is_active {
+                        if ui.button("切回本机").outline().small().clicked() {
+                            cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
+                        }
+                    } else if srv.manageable && ui.button("切换并管理").primary().small().clicked()
+                    {
+                        cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Remote(
+                            srv.id.clone(),
+                        )));
+                    }
+                    if let Some(pe) = matched_peer
+                        && ui.button("编辑").ghost().small().clicked()
+                    {
+                        edit_peer = Some(pe.clone());
+                    }
+                    if ui.button("测试").outline().small().clicked() {
+                        cmd = Some(if matched_peer.is_some() {
+                            Command::ProbePeer { id: srv.id.clone() }
+                        } else {
+                            Command::RefreshWorkspaceServers
+                        });
+                    }
+                    if ui.button("移除").danger().small().clicked() {
+                        cmd = Some(Command::RemoveRemoteServer { id: srv.id.clone() });
+                    }
+                });
+            });
+
+        (edit_peer, cmd)
     }
 
-    #[inline(never)]
-    fn settings_peer_row(
+    fn render_peer_row(
         &self,
+        ui: &mut Ui<'_>,
         peer: &PeerInfo,
-        tx_edit: UnboundedSender<Command>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
-        let hide = self.hide_accounts();
-        let peer_edit = peer.clone();
-        let pid_probe = peer.id.clone();
-        let pid_rm = peer.id.clone();
+        hide: bool,
+    ) -> (Option<PeerInfo>, Option<Command>) {
+        let p = self.palette;
         let st = if !peer.enabled {
             Status::Idle
         } else {
             match peer.health {
                 PeerHealth::Online => Status::Ok,
                 PeerHealth::Degraded => Status::Warn,
-                PeerHealth::Unreachable | _ => Status::Error,
+                _ => Status::Error,
             }
         };
 
@@ -290,475 +406,233 @@ impl ShellView {
             meta_parts.push(format!("{ms} ms"));
         }
 
-        div()
-            .pt(px(12.))
-            .border_t_1()
-            .border_color(c(p.outline_variant()))
-            .flex()
-            .justify_between()
+        let mut edit_peer: Option<PeerInfo> = None;
+        let mut cmd: Option<Command> = None;
+
+        hairline_h(ui, &p);
+        ui.row()
+            .w_fill()
             .items_center()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(dot(p, st))
-                            .child(text(
-                                type_scale::BODY,
-                                p.text_primary,
-                                format!("{}（{}）", peer.name, network_zone_text(peer.zone)),
-                            ))
-                            .child(mono_chip(p, peer.id.clone(), cx)),
+            .justify_between()
+            .gap(16.0)
+            .children(|ui| {
+                ui.column().w_fill().gap(3.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).children(|ui| {
+                        dot(ui, &p, st);
+                        label(
+                            ui,
+                            type_scale::BODY,
+                            p.text_primary,
+                            format!("{}（{}）", peer.name, network_zone_text(peer.zone)),
+                        );
+                        mono_chip(ui, &p, &peer.id);
+                    });
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        meta_parts.join(" · "),
                     )
-                    .child(
-                        text(type_scale::SUB, p.text_secondary, meta_parts.join(" · "))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        Button::new(SharedString::from(format!("set-edit-peer-{}", peer.id)))
-                            .label("编辑")
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                open_peer_sheet(
-                                    window,
-                                    cx,
-                                    tx_edit.clone(),
-                                    Some(peer_edit.clone()),
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("set-probe-{}", peer.id)))
-                            .label("测试连接")
-                            .outline()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::ProbePeer {
-                                        id: pid_probe.clone(),
-                                    });
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("set-rm-peer-{}", peer.id)))
-                            .label("移除")
-                            .danger()
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ =
-                                        live.tx.send(Command::RemovePeer { id: pid_rm.clone() });
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
+                    .truncate();
+                });
+
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    if ui.button("编辑").ghost().small().clicked() {
+                        edit_peer = Some(peer.clone());
+                    }
+                    if ui.button("测试连接").outline().small().clicked() {
+                        cmd = Some(Command::ProbePeer {
+                            id: peer.id.clone(),
+                        });
+                    }
+                    if ui.button("移除").danger().small().clicked() {
+                        cmd = Some(Command::RemovePeer {
+                            id: peer.id.clone(),
+                        });
+                    }
+                });
+            });
+
+        (edit_peer, cmd)
     }
 }
 
-struct PeerFormSheet {
-    tx: UnboundedSender<Command>,
-    editing_id: Option<String>,
-    id: Entity<InputState>,
-    name: Entity<InputState>,
-    zone_idx: usize,
-    env: Entity<InputState>,
-    inference_url: Entity<InputState>,
-    admin_url: Entity<InputState>,
-    api_key: Entity<InputState>,
-    proxy: Entity<InputState>,
-    enabled: bool,
-    allow_insecure_http: bool,
-    error: Option<String>,
-}
-
-fn open_peer_sheet(
-    window: &mut Window,
-    cx: &mut App,
-    tx: UnboundedSender<Command>,
-    existing: Option<PeerInfo>,
+pub(super) fn render_peer_sheet(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    state: &mut PeerFormState,
+    tx: Option<&UnboundedSender<Command>>,
 ) {
-    let editing_id = existing.as_ref().map(|p| p.id.clone());
-    let zone_idx = match existing.as_ref().map(|p| p.zone) {
-        None => 0,
-        Some(NetworkZone::Local) => 1,
-        Some(NetworkZone::Intranet) => 2,
-        Some(NetworkZone::External) | Some(_) => 3,
-    };
-    let id = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(existing.as_ref().map_or(String::new(), |p| p.id.clone()))
-            .placeholder("小写字母、数字或连字符，如 office-gpu")
-    });
-    let name = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(existing.as_ref().map_or(String::new(), |p| p.name.clone()))
-            .placeholder("显示名称，如 公司服务器")
-    });
-    let env = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(
-                existing
-                    .as_ref()
-                    .and_then(|p| p.env.clone())
-                    .unwrap_or_default(),
-            )
-            .placeholder("选填：环境备注，如 公司 / 家里 / 云服务器")
-    });
-    let inference_url = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(
-                existing
-                    .as_ref()
-                    .map_or(String::new(), |p| p.inference_url.clone()),
-            )
-            .placeholder("https://zp.example.com 或 http://10.0.0.5:3625")
-    });
-    let admin_url = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(
-                existing
-                    .as_ref()
-                    .and_then(|p| p.admin_url.clone())
-                    .unwrap_or_default(),
-            )
-            .placeholder("选填：远程服务器管理接口地址，如 http://10.0.0.5:3626")
-    });
-    let api_key = cx.new(|cx| {
-        InputState::new(window, cx)
-            .masked(true)
-            .placeholder(if existing.is_some() {
-                "留空保持原 AI 调用密钥不变"
-            } else {
-                "必填：该远程服务器的 AI 调用密钥（自动加密保存）"
-            })
-    });
-    let proxy = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value(
-                existing
-                    .as_ref()
-                    .and_then(|p| p.proxy.clone())
-                    .unwrap_or_default(),
-            )
-            .placeholder("留空跟随全局代理，或填写 direct / http://127.0.0.1:7897")
-    });
-    let enabled = existing.as_ref().is_none_or(|p| p.enabled);
-    let allow_insecure_http = existing.as_ref().is_some_and(|p| p.allow_insecure_http);
-    let title = if editing_id.is_some() {
+    let is_edit = state.editing_id.is_some();
+    let title = if is_edit {
         "编辑远程服务器"
     } else {
         "连接远程服务器"
     };
-    let focus_target = if editing_id.is_some() {
-        name.clone()
+    let zone_opts: &[(usize, &str)] = if is_edit {
+        &[(1, "本机"), (2, "局域网"), (3, "公网")]
     } else {
-        id.clone()
+        &[(0, "自动识别"), (1, "本机"), (2, "局域网"), (3, "公网")]
     };
-    let view = cx.new(|_| PeerFormSheet {
-        tx,
-        editing_id,
-        id,
-        name,
-        zone_idx,
-        env,
-        inference_url,
-        admin_url,
-        api_key,
-        proxy,
-        enabled,
-        allow_insecure_http,
-        error: None,
-    });
-    let first = Rc::new(Cell::new(true));
-    window.open_sheet(cx, move |sheet, window, cx| {
-        if first.replace(false) {
-            focus_target.focus_handle(cx).focus(window, cx);
-        }
-        sheet
-            .size(px(520.))
-            .overlay_closable(true)
-            .title(title)
-            .child(view.clone())
-    });
-}
 
-impl PeerFormSheet {
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).value().trim().to_string();
-        let inference_url = self.inference_url.read(cx).value().trim().to_string();
-        if inference_url.is_empty() {
-            self.error = Some("请填写远程服务器的 AI 接口地址".into());
-            cx.notify();
-            return;
-        }
-        let env_str = self.env.read(cx).value().trim().to_string();
-        let env = (!env_str.is_empty()).then_some(env_str);
-        let admin_str = self.admin_url.read(cx).value().trim().to_string();
-        let admin_url = (!admin_str.is_empty()).then_some(admin_str);
-        let proxy_str = self.proxy.read(cx).value().trim().to_string();
-        let proxy = (!proxy_str.is_empty()).then_some(proxy_str);
-        let api_key_str = self.api_key.read(cx).value().trim().to_string();
-        let zone = match self.zone_idx {
-            1 => Some(NetworkZone::Local),
-            2 => Some(NetworkZone::Intranet),
-            3 => Some(NetworkZone::External),
-            _ => None,
-        };
+    let mut close_now = false;
+    let mut submit_cmd: Option<Command> = None;
 
-        if let Some(existing_id) = &self.editing_id {
-            let req = UpdatePeerRequest {
-                name: (!name.is_empty()).then_some(name),
-                zone,
-                env,
-                inference_url: Some(inference_url),
-                admin_url,
-                api_key: (!api_key_str.is_empty()).then_some(api_key_str),
-                proxy,
-                enabled: Some(self.enabled),
-                allow_insecure_http: Some(self.allow_insecure_http),
-            };
-            let _ = self.tx.send(Command::UpdatePeer {
-                id: existing_id.clone(),
-                req,
-            });
-            window.close_sheet(cx);
-            return;
-        }
+    ui.sheet(PEER_SHEET_KEY)
+        .title(title)
+        .size(520.0)
+        .children(|ui| {
+            ui.scroll().fill().children(|ui| {
+                ui.column().w_fill().gap(12.0).p(4.0).children(|ui| {
+                    if let Some(err) = &state.error {
+                        label(ui, type_scale::SUB, p.error, err);
+                    }
 
-        let id = self.id.read(cx).value().trim().to_string();
-        if id.is_empty()
-            || !id
-                .chars()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
-        {
-            self.error = Some("服务器标识必填，且仅限小写字母、数字、- 与 _".into());
-            cx.notify();
-            return;
-        }
-        if api_key_str.is_empty() {
-            self.error = Some("请填写该远程服务器的 AI 调用密钥".into());
-            cx.notify();
-            return;
-        }
-        let req = AddPeerRequest {
-            id: id.clone(),
-            name: if name.is_empty() { id } else { name },
-            zone,
-            env,
-            inference_url,
-            admin_url,
-            api_key: api_key_str,
-            proxy,
-            extra_roots: Vec::new(),
-            allow_insecure_http: self.allow_insecure_http,
-            enabled: self.enabled,
-        };
-        let _ = self.tx.send(Command::AddPeer(req));
-        window.close_sheet(cx);
-    }
-}
-
-impl Render for PeerFormSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fg = cx.theme().foreground;
-        let muted = cx.theme().muted_foreground;
-        let danger = cx.theme().danger;
-        let is_edit = self.editing_id.is_some();
-        let zone_opts: &[(usize, &str)] = if is_edit {
-            &[(1, "本机"), (2, "局域网"), (3, "公网")]
-        } else {
-            &[(0, "自动识别"), (1, "本机"), (2, "局域网"), (3, "公网")]
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(4.))
-            .when_some(self.error.clone(), |d, err| {
-                d.child(div().text_sm().text_color(danger).child(err))
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().text_sm().text_color(fg).child("服务器标识"))
-                            .child(if let Some(eid) = &self.editing_id {
-                                div()
-                                    .px(px(10.))
-                                    .py(px(7.))
-                                    .rounded(px(6.))
-                                    .bg(cx.theme().muted)
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(eid.clone())
-                                    .into_any_element()
+                    ui.row().w_fill().gap(10.0).children(|ui| {
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "服务器标识");
+                            if let Some(eid) = &state.editing_id {
+                                ui.row()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(7.0)
+                                    .rounded(6.0)
+                                    .bg(c(p.surface_container_high))
+                                    .children(|ui| {
+                                        mono_text(ui, p.text_secondary, eid);
+                                    });
                             } else {
-                                Input::new(&self.id).into_any_element()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().text_sm().text_color(fg).child("显示名称"))
-                            .child(Input::new(&self.name)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_sm().text_color(fg).child("AI 接口地址"))
-                    .child(Input::new(&self.inference_url)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_sm().text_color(fg).child("AI 调用密钥"))
-                    .child(Input::new(&self.api_key)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(div().text_sm().text_color(fg).child("所属网络范围"))
-                    .child(div().flex().gap(px(6.)).children(zone_opts.iter().map(
-                        |(idx, label)| {
-                            let idx = *idx;
-                            let active = self.zone_idx == idx;
-                            Button::new(SharedString::from(format!("peer-zone-{idx}")))
-                                .label(*label)
-                                .compact()
-                                .when(active, |b| b.primary())
-                                .when(!active, |b| b.outline())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.zone_idx = idx;
-                                    cx.notify();
-                                }))
-                        },
-                    ))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().text_sm().text_color(fg).child("环境备注（选填）"))
-                            .child(Input::new(&self.env)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().text_sm().text_color(fg).child("独立代理（选填）"))
-                            .child(Input::new(&self.proxy)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_sm().text_color(fg).child("管理接口地址（选填）"))
-                    .child(Input::new(&self.admin_url)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(16.))
-                    .child(
-                        Checkbox::new("peer-form-enabled")
-                            .label("启用该远程服务器")
-                            .checked(self.enabled)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.enabled = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Checkbox::new("peer-form-insecure-http")
-                            .label("允许局域网 HTTP 连接")
-                            .checked(self.allow_insecure_http)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.allow_insecure_http = *checked;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .pt(px(8.))
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("peer-form-cancel")
-                            .label("取消")
-                            .ghost()
-                            .on_click(|_, window, cx| {
-                                window.close_sheet(cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("peer-form-save")
-                            .label(if is_edit {
-                                "保存修改"
+                                ui.text_input(&mut state.id)
+                                    .placeholder("小写字母、数字或连字符，如 office-gpu")
+                                    .autofocus()
+                                    .w_fill();
+                            }
+                        });
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "显示名称");
+                            let mut input = ui
+                                .text_input(&mut state.name)
+                                .placeholder("显示名称，如 公司服务器")
+                                .w_fill();
+                            if is_edit {
+                                input = input.autofocus();
+                            }
+                            drop(input);
+                        });
+                    });
+
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "AI 接口地址");
+                        ui.text_input(&mut state.inference_url)
+                            .placeholder("https://zp.example.com 或 http://10.0.0.5:3625")
+                            .mono()
+                            .w_fill();
+                    });
+
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "AI 调用密钥");
+                        ui.text_input(&mut state.api_key)
+                            .password()
+                            .revealable()
+                            .placeholder(if is_edit {
+                                "留空保持原 AI 调用密钥不变"
                             } else {
-                                "保存并连接"
+                                "必填：该远程服务器的 AI 调用密钥（自动加密保存）"
                             })
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit(window, cx);
-                            })),
-                    ),
-            )
+                            .w_fill();
+                    });
+
+                    ui.column().w_fill().gap(6.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "所属网络范围");
+                        ui.row().gap(6.0).items_center().children(|ui| {
+                            for &(idx, lbl) in zone_opts {
+                                let active = state.zone_idx == idx;
+                                let btn = ui.button(lbl).small();
+                                let clicked = if active {
+                                    btn.primary().clicked()
+                                } else {
+                                    btn.outline().clicked()
+                                };
+                                if clicked {
+                                    state.zone_idx = idx;
+                                }
+                            }
+                        });
+                    });
+
+                    ui.row().w_fill().gap(10.0).children(|ui| {
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "环境备注（选填）");
+                            ui.text_input(&mut state.env)
+                                .placeholder("选填：环境备注，如 公司 / 家里 / 云服务器")
+                                .w_fill();
+                        });
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "独立代理（选填）");
+                            ui.text_input(&mut state.proxy)
+                                .placeholder(
+                                    "留空跟随全局代理，或填写 direct / http://127.0.0.1:7897",
+                                )
+                                .mono()
+                                .w_fill();
+                        });
+                    });
+
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "管理接口地址（选填）");
+                        ui.text_input(&mut state.admin_url)
+                            .placeholder("选填：远程服务器管理接口地址，如 http://10.0.0.5:3626")
+                            .mono()
+                            .w_fill();
+                    });
+
+                    ui.flow().w_fill().gap(16.0).children(|ui| {
+                        ui.checkbox(&mut state.enabled, "启用该远程服务器");
+                        ui.checkbox(&mut state.allow_insecure_http, "允许局域网 HTTP 连接");
+                    });
+                });
+            });
+
+            ui.row()
+                .w_fill()
+                .pt(8.0)
+                .justify_end()
+                .gap(8.0)
+                .children(|ui| {
+                    if ui.button("取消").ghost().clicked() {
+                        close_now = true;
+                    }
+                    if ui
+                        .button(if is_edit {
+                            "保存修改"
+                        } else {
+                            "保存并连接"
+                        })
+                        .primary()
+                        .clicked()
+                    {
+                        match state.build_command() {
+                            Ok(cmd) => {
+                                submit_cmd = Some(cmd);
+                                close_now = true;
+                            }
+                            Err(err) => {
+                                state.error = Some(err);
+                            }
+                        }
+                    }
+                });
+        });
+
+    if let Some(cmd) = submit_cmd
+        && let Some(sender) = tx
+    {
+        let _ = sender.send(cmd);
+    }
+    if close_now {
+        ui.close_dialog(PEER_SHEET_KEY);
+    }
+    if ui.dialog_dismissed(PEER_SHEET_KEY) {
+        state.error = None;
     }
 }

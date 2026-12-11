@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use zenpie_api::{AddPoolKeyRequest, NewKeyRequest};
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client, install_plugin_dir};
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};

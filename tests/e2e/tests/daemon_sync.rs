@@ -22,7 +22,7 @@ use zenpie_api::{
     PipelineConfig, PipelineSurface, PluginState, SyncConfigDto, SyncConflictPolicy,
     SyncResolutionChoice, ZoneProfile,
 };
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_ADMIN_KEY};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};
 use zenpie_host::{Activation, Slot};

@@ -6,8 +6,8 @@
 # - tests/deps 面向「本平台实际编译树 + 工作区分层」，两者互补。
 
 [graph]
-# 只检查我们真正发布的三平台目标。不限定时 cargo-deny 会把 wasm 等目标专属依赖也算进来
-# （例如 gpui-kit 资源包只在 wasm 上用 reqwest + rustls/ring），产生假阳性。
+# 只检查我们真正发布的三平台目标。不限定时 cargo-deny 会把 wasm/android 等目标专属可选依赖也算进来
+# （例如 rustls-webpki 的弱可选依赖 ring?/alloc），产生假阳性。
 targets = [
   "x86_64-apple-darwin",
   "aarch64-apple-darwin",
@@ -30,22 +30,17 @@ version = 2
 allow = [
   "MIT",
   "MIT-0",
-  # 零条款 BSD（OSI 认证，比 MIT 更宽松）；gpui-component → enum-iterator 使用
-  "0BSD",
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause",
   "BSD-3-Clause",
   "ISC",
   "Unicode-3.0",
-  "Unicode-DFS-2016",
   "Zlib",
-  "MPL-2.0",
-  # Eclipse Public License 2.0（弱著佐权文件级许可）；仅 Windows MSVC 构建引入 vc-ltl 共享系统 CRT（ADR-0012）
+  # Eclipse Public License 2.0（弱著佐权文件级许可）；仅 Windows MSVC 构建引入 vc-ltl 共享系统 CRT（ADR-0021）
   "EPL-2.0",
   "CC0-1.0",
   "BSL-1.0",
-  "OpenSSL",
   "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
@@ -76,9 +71,8 @@ deny = [
   { name = "bzip2-sys" },
   # 自带 C 源码的数据库驱动
   { name = "libsqlite3-sys" },
-  # 自带 C 源码的字体栈：ADR-0012 只允许 gpui 在 Linux 桌面经 zed-font-kit 引入；
-  # 核心与网关树由 tests/deps 的 gateway-zero-c 规则另行拦截，不受这里的 wrappers 影响。
-  { name = "freetype-sys", wrappers = ["zed-font-kit"] },
+  # 自带 C 源码的字体栈：迁移至纯 Rust CPUI（harfrust + skrifa + zeno）后全仓零例外封禁
+  { name = "freetype-sys" },
 ]
 
 skip-tree = []
@@ -87,4 +81,4 @@ skip-tree = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/DEEIX-AI/cpui"]

@@ -308,9 +308,9 @@ fn search(args: Value) -> Option<Value> {
                 Ok(json!({"key-id": key_id, "upstream": v}))
             }
             429 => {
-                host::keypool_report(pool, &key_id, "rate-limited", Some(30_000));
+                host::keypool_report(pool, &key_id, "quota-exhausted", Some(30_000));
                 Err(PluginError::quota_exhausted(
-                    "upstream rate limited",
+                    "upstream quota exhausted",
                     Some(30_000),
                 ))
             }

@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:zenpie-desktop", "dep:gpui-kit", "dep:tray-icon", "dep:windows"]
+gui = ["dep:zenpie-desktop", "dep:cpui", "dep:cpui-desktop", "dep:windows"]
 
 [dependencies]
 clap.workspace = true
@@ -32,19 +32,16 @@ zenpie-host.workspace = true
 zenpie-x.workspace = true
 
 zenpie-desktop = { workspace = true, optional = true }
-gpui-kit = { workspace = true, optional = true }
+cpui = { workspace = true, optional = true }
+cpui-desktop = { workspace = true, optional = true }
 
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 vc-ltl.workspace = true
 
-[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-# Windows / macOS 常驻系统托盘图标（右键快捷菜单与左键小窗均由 GPUI 自绘 Material 3 磨砂玻璃窗口；
-# Linux 遵循 PRODUCT.md 无托盘直接关闭退出且避免引入 gtk/cc）
-tray-icon = { version = "0.28", default-features = false, optional = true }
-
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",

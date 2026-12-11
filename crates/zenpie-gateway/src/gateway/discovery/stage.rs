@@ -385,6 +385,22 @@ impl Shared {
             lock(&self.ledger).confirm(&candidate);
         }
         self.save_ledger()?;
+        // 首次安装多例 Provider / Tools 插件时默认加入 active_plugins，使 CLI / API / 桌面端一致即装即用
+        if !was_installed
+            && staged.manifest.modules.iter().any(|m| {
+                matches!(
+                    m.slot,
+                    zenpie_host::Slot::Provider | zenpie_host::Slot::Tools
+                )
+            })
+        {
+            self.mutate_config("plugin.auto_enable", |cfg| {
+                if !cfg.active_plugins.iter().any(|p| p == id) {
+                    cfg.active_plugins.push(id.to_string());
+                }
+                Ok(())
+            })?;
+        }
         self.refresh_plugins().await?;
         let state = lock(&self.plugins).get(id).map(|r| r.state.clone());
         if let Some(zenpie_api::PluginState::Failed { reason }) = &state

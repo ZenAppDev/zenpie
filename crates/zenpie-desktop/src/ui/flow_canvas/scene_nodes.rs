@@ -1,24 +1,23 @@
 //! Orbital canvas scene painting (Layers 4–5): Center ZenPie Hub medallion, rotating compass bezel,
-//! directional sockets, left-arc Agent nodes, and right-arc Provider nodes.
+//! directional sockets, left-arc Agent nodes, and right-arc Provider nodes via CPUI [`Painter`].
 
 use std::f32::consts::TAU;
 
-use gpui_kit::*;
+use cpui::{Color, Painter};
 
 use super::engine::{
     RippleKind, agent_state_from_flights, hub_charge_from_flights, provider_state_from_flights,
     socket_flashes_from_flights,
 };
 use super::paint::{
-    CanvasLabelStyle, NeonPalette, paint_canvas_label, paint_circle_stroke, paint_disc,
-    paint_zenpie_symbol,
+    CanvasAlign, CanvasLabelStyle, NeonPalette, paint_canvas_label, paint_circle_stroke,
+    paint_disc, paint_radial_glow, paint_zenpie_symbol,
 };
 use super::scene::FlowSceneArgs;
 use super::{HoverTarget, Vec2};
 use crate::ui::components::{c, weight};
 
-pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window, cx: &mut App) {
-    let origin = scene.bounds.origin;
+pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
     let p = scene.palette;
     let dark = p.is_dark();
     let ink = c(p.text_primary);
@@ -27,6 +26,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
     let accent = c(p.accent);
     let ok_col = c(p.ok);
     let err_col = c(p.error);
+    let clear = Color::hex(0).alpha(0.0);
     let neon = NeonPalette::for_theme(p);
     let layout = scene.layout;
     let snapshot = scene.snapshot;
@@ -54,8 +54,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 RippleKind::Error => (neon.error_bloom, neon.error_tube),
             };
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 layout.hub_center,
                 r,
                 4.5,
@@ -63,8 +62,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 None,
             );
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 layout.hub_center,
                 r,
                 1.55,
@@ -82,22 +80,21 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         0.14
     };
     paint_circle_stroke(
-        window,
-        origin,
+        painter,
         layout.hub_center,
         layout.bezel_radius,
         1.0,
         ink.alpha(bezel_alpha),
         None,
     );
+    let inner_dash = [2.0_f32, 3.5];
     paint_circle_stroke(
-        window,
-        origin,
+        painter,
         layout.hub_center,
         layout.bezel_radius - 7.5,
         0.9,
         ink.alpha(bezel_alpha * 0.65),
-        Some(&[px(2.0), px(3.5)]),
+        Some(&inner_dash),
     );
 
     let rot_rad = scene.bezel_angle_deg.to_radians();
@@ -121,89 +118,57 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         } else {
             bezel_alpha * 0.72
         };
-        let p0 = Vec2::new(
+        let p0 = (
             layout.hub_center.x + inner_r * angle.cos(),
             layout.hub_center.y + inner_r * angle.sin(),
         );
-        let p1 = Vec2::new(
+        let p1 = (
             layout.hub_center.x + outer_r * angle.cos(),
             layout.hub_center.y + outer_r * angle.sin(),
         );
-        let mut pb = PathBuilder::stroke(px(tick_w));
-        pb.move_to(p0.to_gpui(origin));
-        pb.line_to(p1.to_gpui(origin));
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, ink.alpha(tick_alpha));
-        }
+        painter.line(p0, p1, tick_w, ink.alpha(tick_alpha));
     }
 
-    let med_d = layout.hub_radius * 2.0;
-    let med_bounds = Bounds::new(
-        point(
-            origin.x + px(layout.hub_center.x - layout.hub_radius),
-            origin.y + px(layout.hub_center.y - layout.hub_radius),
-        ),
-        gpui_kit::size(px(med_d), px(med_d)),
-    );
     let hub_glow_strength = hub_out_charge.max(hub_ret_charge);
     let (hub_glow_bloom, hub_glow_tube) = if hub_ret_charge >= hub_out_charge {
         (neon.return_bloom, neon.return_tube)
     } else {
         (neon.outbound_bloom, neon.outbound_tube)
     };
-    let med_shadows = if dark {
-        [
-            BoxShadow {
-                color: Hsla::black().alpha(0.42),
-                offset: point(px(0.0), px(8.0)),
-                blur_radius: px(22.0),
-                spread_radius: px(1.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: if hub_glow_strength > 0.05 {
-                    hub_glow_bloom.alpha(0.14 + 0.28 * hub_glow_strength)
-                } else {
-                    accent.alpha(if hub_hovered { 0.22 } else { 0.08 })
-                },
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(16.0 + 10.0 * hub_glow_strength),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+
+    // Soft radial drop shadow + ambient charge halo around the center medallion
+    let drop_center = Vec2::new(layout.hub_center.x, layout.hub_center.y + 6.0);
+    paint_radial_glow(
+        painter,
+        drop_center,
+        layout.hub_radius + 18.0,
+        if dark {
+            Color::hex(0x000000).alpha(0.36)
+        } else {
+            c(0x0F172A).alpha(0.11)
+        },
+    );
+    let halo_color = if hub_glow_strength > 0.05 {
+        hub_glow_bloom.alpha(if dark {
+            0.14 + 0.28 * hub_glow_strength
+        } else {
+            0.12 + 0.20 * hub_glow_strength
+        })
+    } else if dark {
+        accent.alpha(if hub_hovered { 0.22 } else { 0.08 })
     } else {
-        [
-            BoxShadow {
-                color: c(0x0F172A).alpha(0.11),
-                offset: point(px(0.0), px(8.0)),
-                blur_radius: px(20.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: if hub_glow_strength > 0.05 {
-                    hub_glow_bloom.alpha(0.12 + 0.20 * hub_glow_strength)
-                } else {
-                    c(0x0F172A).alpha(0.05)
-                },
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(8.0 + 12.0 * hub_glow_strength),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+        c(0x0F172A).alpha(0.05)
     };
-    window.paint_drop_shadows(
-        med_bounds,
-        Corners::all(px(layout.hub_radius)),
-        &med_shadows,
+    paint_radial_glow(
+        painter,
+        layout.hub_center,
+        layout.hub_radius + 14.0 + 10.0 * hub_glow_strength,
+        halo_color,
     );
 
     if hub_glow_strength > 0.04 {
         paint_circle_stroke(
-            window,
-            origin,
+            painter,
             layout.hub_center,
             layout.hub_radius + 2.4,
             5.0,
@@ -211,8 +176,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
             None,
         );
         paint_circle_stroke(
-            window,
-            origin,
+            painter,
             layout.hub_center,
             layout.hub_radius + 1.4,
             1.6,
@@ -222,8 +186,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
     }
 
     paint_disc(
-        window,
-        origin,
+        painter,
         layout.hub_center,
         layout.hub_radius,
         medallion_fill,
@@ -235,8 +198,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         },
     );
     paint_circle_stroke(
-        window,
-        origin,
+        painter,
         layout.hub_center,
         layout.hub_radius - 3.5,
         0.85,
@@ -246,8 +208,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
 
     let symbol_h = (layout.hub_radius * 0.64).clamp(23.0, 30.0);
     paint_zenpie_symbol(
-        window,
-        origin,
+        painter,
         Vec2::new(
             layout.hub_center.x,
             layout.hub_center.y - layout.hub_radius * 0.16,
@@ -262,16 +223,14 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         "ZENPIE"
     };
     paint_canvas_label(
-        window,
-        cx,
-        origin,
+        painter,
         Vec2::new(
             layout.hub_center.x,
             layout.hub_center.y + layout.hub_radius * 0.45,
         ),
         hub_caption,
         CanvasLabelStyle {
-            font_family: scene.mono_font.clone(),
+            mono: true,
             size_px: 9.5,
             weight: weight(600),
             color: if !snapshot.gateway_online {
@@ -281,7 +240,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
             } else {
                 muted_ink.alpha(if dark { 0.86 } else { 0.82 })
             },
-            align: TextAlign::Center,
+            align: CanvasAlign::Center,
             tabular: false,
         },
     );
@@ -309,19 +268,15 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 (neon.outbound_bloom, neon.outbound_tube)
             };
             if flash > 0.05 {
-                paint_disc(
-                    window,
-                    origin,
+                paint_radial_glow(
+                    painter,
                     socket_pt,
                     8.5 + 4.0 * flash,
                     s_bloom.alpha((if dark { 0.34 } else { 0.24 }) * flash),
-                    0.0,
-                    transparent_black(),
                 );
             }
             paint_disc(
-                window,
-                origin,
+                painter,
                 socket_pt,
                 5.2,
                 medallion_fill,
@@ -333,8 +288,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 },
             );
             paint_disc(
-                window,
-                origin,
+                painter,
                 socket_pt,
                 2.4,
                 if flash > 0.20 {
@@ -343,7 +297,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                     ink.alpha(0.78)
                 },
                 0.0,
-                transparent_black(),
+                clear,
             );
         }
     }
@@ -383,8 +337,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 neon.outbound_tube
             };
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 pr,
                 1.4,
@@ -396,8 +349,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         if let Some(rprog) = state.return_pulse_progress {
             let pr = 9.0 + 18.0 * rprog;
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 pr,
                 3.2,
@@ -405,8 +357,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 None,
             );
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 pr,
                 1.5,
@@ -416,68 +367,43 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         }
 
         if active_int > 0.12 {
-            paint_disc(
-                window,
-                origin,
+            paint_radial_glow(
+                painter,
                 pos.center,
                 10.5,
-                node_bloom.alpha((if dark { 0.26 } else { 0.18 }) * active_int),
-                0.0,
-                transparent_black(),
+                node_bloom.alpha((if dark { 0.32 } else { 0.22 }) * active_int),
             );
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 8.4,
                 1.35,
                 node_tube.alpha(0.40 + 0.50 * active_int),
                 None,
             );
-            paint_disc(
-                window,
-                origin,
-                pos.center,
-                4.4,
-                node_tube,
-                0.0,
-                transparent_black(),
-            );
+            paint_disc(painter, pos.center, 4.4, node_tube, 0.0, clear);
         } else if error_int > 0.12 {
-            paint_disc(
-                window,
-                origin,
+            paint_radial_glow(
+                painter,
                 pos.center,
                 8.5,
-                neon.error_bloom.alpha(0.20 * error_int),
-                0.0,
-                transparent_black(),
+                neon.error_bloom.alpha(0.24 * error_int),
             );
-            paint_disc(
-                window,
-                origin,
-                pos.center,
-                4.0,
-                node_surface,
-                1.7,
-                neon.error_tube,
-            );
+            paint_disc(painter, pos.center, 4.0, node_surface, 1.7, neon.error_tube);
         } else if is_hov {
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 8.0,
                 1.0,
                 neon.outbound_tube.alpha(0.50),
                 None,
             );
-            paint_disc(window, origin, pos.center, 4.2, node_surface, 1.7, ink);
+            paint_disc(painter, pos.center, 4.2, node_surface, 1.7, ink);
         } else {
             let stroke_a = if agent.detected { 0.34 } else { 0.20 };
             paint_disc(
-                window,
-                origin,
+                painter,
                 pos.center,
                 3.6,
                 node_surface,
@@ -501,17 +427,15 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
             weight(400)
         };
         paint_canvas_label(
-            window,
-            cx,
-            origin,
+            painter,
             Vec2::new(pos.center.x - 14.0, pos.center.y),
-            agent.label.clone(),
+            &agent.label,
             CanvasLabelStyle {
-                font_family: scene.ui_font.clone(),
+                mono: false,
                 size_px: 12.5,
                 weight: label_weight,
                 color: label_col,
-                align: TextAlign::Right,
+                align: CanvasAlign::Right,
                 tabular: false,
             },
         );
@@ -536,8 +460,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         if let Some(prog) = state.pulse_progress {
             let pr = 9.0 + 16.0 * prog;
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 pr,
                 3.0,
@@ -545,8 +468,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 None,
             );
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 pr,
                 1.4,
@@ -556,49 +478,35 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         }
 
         if active_int > 0.12 {
-            paint_disc(
-                window,
-                origin,
+            paint_radial_glow(
+                painter,
                 pos.center,
                 10.5,
-                node_bloom.alpha((if dark { 0.26 } else { 0.18 }) * active_int),
-                0.0,
-                transparent_black(),
+                node_bloom.alpha((if dark { 0.32 } else { 0.22 }) * active_int),
             );
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 8.4,
                 1.35,
                 node_tube.alpha(0.40 + 0.50 * active_int),
                 None,
             );
-            paint_disc(
-                window,
-                origin,
-                pos.center,
-                4.4,
-                node_tube,
-                0.0,
-                transparent_black(),
-            );
+            paint_disc(painter, pos.center, 4.4, node_tube, 0.0, clear);
         } else if is_hov {
             paint_circle_stroke(
-                window,
-                origin,
+                painter,
                 pos.center,
                 8.0,
                 1.0,
                 neon.return_tube.alpha(0.50),
                 None,
             );
-            paint_disc(window, origin, pos.center, 4.2, node_surface, 1.7, ink);
+            paint_disc(painter, pos.center, 4.2, node_surface, 1.7, ink);
         } else {
             let stroke_a = if prov.total_keys > 0 { 0.34 } else { 0.20 };
             paint_disc(
-                window,
-                origin,
+                painter,
                 pos.center,
                 3.6,
                 node_surface,
@@ -628,17 +536,15 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
         };
         let label_anchor = Vec2::new(pos.center.x + 14.0, title_y);
         let label_w = paint_canvas_label(
-            window,
-            cx,
-            origin,
+            painter,
             label_anchor,
-            prov.label.clone(),
+            &prov.label,
             CanvasLabelStyle {
-                font_family: scene.ui_font.clone(),
+                mono: false,
                 size_px: 12.5,
                 weight: label_weight,
                 color: label_col,
-                align: TextAlign::Left,
+                align: CanvasAlign::Left,
                 tabular: false,
             },
         );
@@ -655,17 +561,15 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
                 muted_ink.alpha(0.78)
             };
             paint_canvas_label(
-                window,
-                cx,
-                origin,
-                Vec2::new(pos.center.x + 14.0 + f32::from(label_w) + 9.0, title_y),
-                ratio_str,
+                painter,
+                Vec2::new(pos.center.x + 14.0 + label_w + 9.0, title_y),
+                &ratio_str,
                 CanvasLabelStyle {
-                    font_family: scene.mono_font.clone(),
+                    mono: true,
                     size_px: 11.0,
                     weight: weight(400),
                     color: ratio_col,
-                    align: TextAlign::Left,
+                    align: CanvasAlign::Left,
                     tabular: true,
                 },
             );
@@ -679,18 +583,28 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, window: &mut Window
             } else {
                 muted_ink.alpha(0.78)
             };
+            let avail_w = (layout.width - (pos.center.x + 14.0) - 12.0).max(32.0);
+            let max_chars = ((avail_w / 6.1).floor() as usize).max(6);
+            let display_model: String = if model_name.chars().count() > max_chars {
+                let mut s: String = model_name
+                    .chars()
+                    .take(max_chars.saturating_sub(1))
+                    .collect();
+                s.push('…');
+                s
+            } else {
+                model_name.to_string()
+            };
             paint_canvas_label(
-                window,
-                cx,
-                origin,
+                painter,
                 Vec2::new(pos.center.x + 14.0, pos.center.y + 8.5),
-                model_name.to_string(),
+                &display_model,
                 CanvasLabelStyle {
-                    font_family: scene.mono_font.clone(),
+                    mono: true,
                     size_px: 10.0,
                     weight: weight(400),
                     color: model_col,
-                    align: TextAlign::Left,
+                    align: CanvasAlign::Left,
                     tabular: false,
                 },
             );

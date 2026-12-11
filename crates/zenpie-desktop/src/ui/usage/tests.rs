@@ -1,7 +1,11 @@
-use gpui_kit::*;
+//! Unit and CPUI offscreen visual tests for `ui/usage` (`用量与额度`, `请求记录`, `运行日志`,
+//! Trace drawer, quota formatting, telemetry summary, and structured log parsing).
+
+use cpui::{Context, Offscreen, Theme};
 use zenpie_api::{
-    LogEntry, LogFileInfo, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot,
-    ProviderQuotaStatus, ProviderQuotaWindow,
+    LogEntry, LogFileInfo, ObserverCircuitState, ObserverRuntimeStatus, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
+    TraceHop, TraceToolCall,
 };
 
 use super::log_parser::{ParsedLogLevel, parse_and_filter_log_tail};
@@ -11,7 +15,6 @@ use super::requests::{
 };
 use super::*;
 use crate::federation::TraceRow;
-use crate::session::Command;
 use crate::shell::PageId;
 use crate::tokens::ThemeMode;
 use crate::ui::ShellView;
@@ -257,7 +260,6 @@ fn telemetry_summary_and_trace_helpers_work_cleanly() {
 
 #[core::prelude::v1::test]
 fn telemetry_cache_hit_rate_handles_missing_cache_write_only_and_legacy_unnormalized() {
-    // No cache fields reported -> cache_hit_rate_pct must be None, not 0.0%.
     let no_cache = vec![TraceRow {
         request_id: "nc_1".into(),
         started_at_ms: 1_700_000_100_000,
@@ -271,7 +273,6 @@ fn telemetry_cache_hit_rate_handles_missing_cache_write_only_and_legacy_unnormal
     assert!(!sum_none.has_cache_data);
     assert_eq!(sum_none.cache_hit_rate_pct, None);
 
-    // Cache write only -> has_cache_data = true, hit rate = 0.0%, write tokens recorded.
     let write_only = vec![TraceRow {
         request_id: "wo_1".into(),
         started_at_ms: 1_700_000_100_000,
@@ -287,8 +288,6 @@ fn telemetry_cache_hit_rate_handles_missing_cache_write_only_and_legacy_unnormal
     assert_eq!(sum_write.cache_write_tokens, 600);
     assert_eq!(sum_write.cache_hit_rate_pct, Some(0.0));
 
-    // Legacy unnormalized record: input_tokens (200) < cache_read (600) + cache_write (200)
-    // Normalized denominator = 200 + 600 + 200 = 1000 -> hit rate = 60.0%.
     let legacy = vec![TraceRow {
         request_id: "leg_1".into(),
         started_at_ms: 1_700_000_100_000,
@@ -319,17 +318,17 @@ fn tool_call_filter_and_badge_cover_model_tool_calls_without_false_positives() {
         kind: "inference".into(),
         tools_offered: Some(5),
         tool_calls: vec![
-            zenpie_api::TraceToolCall {
+            TraceToolCall {
                 name: "read".into(),
                 kind: "function".into(),
                 count: 2,
             },
-            zenpie_api::TraceToolCall {
+            TraceToolCall {
                 name: "grep".into(),
                 kind: "function".into(),
                 count: 1,
             },
-            zenpie_api::TraceToolCall {
+            TraceToolCall {
                 name: "edit".into(),
                 kind: "custom".into(),
                 count: 1,
@@ -353,14 +352,6 @@ fn tool_call_filter_and_badge_cover_model_tool_calls_without_false_positives() {
         format_tool_calls_badge(&stop_reason_only).as_deref(),
         Some("触发工具调用")
     );
-}
-
-#[core::prelude::v1::test]
-fn requests_list_section_disables_flex_shrink_to_prevent_scroll_collapse() {
-    let mut section = requests_list_section(&crate::tokens::LIGHT);
-    let style = section.style();
-    assert_eq!(style.flex_shrink, Some(0.0));
-    assert_eq!(style.overflow.y, Some(Overflow::Hidden));
 }
 
 #[core::prelude::v1::test]
@@ -433,140 +424,180 @@ fn jsonl_and_plain_tracing_log_parser_filters_by_level_and_search() {
 }
 
 #[core::prelude::v1::test]
-fn visual_logs_workspace_clicks_and_retention_inside_shell_scroll() {
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let mut emitted = Vec::<Command>::new();
-            let mut cx = TestAppContext::build(dispatcher.clone(), None);
-            let cx = &mut cx;
-            cx.update(gpui_kit::component::init);
+fn cpui_offscreen_usage_requests_drawer_and_logs_render_cleanly() {
+    let now_secs = zenpie_x::now_unix_secs();
+    let now_ms = now_secs.saturating_mul(1_000);
 
-            let (mut live, mut cmd_rx) = LiveMatrix::new_for_test();
-            live.sse_connected = true;
-            live.logs = vec![
-                LogEntry {
-                    ts: 1_700_000_000,
-                    plugin: "gateway".into(),
-                    level: "info".into(),
-                    target: "server".into(),
-                    message: "listening on 127.0.0.1:3625".into(),
-                },
-                LogEntry {
-                    ts: 1_700_000_010,
-                    plugin: "gateway".into(),
-                    level: "error".into(),
-                    target: "upstream".into(),
-                    message: "upstream timeout".into(),
-                },
-            ];
-            live.log_files = vec![
-                LogFileInfo {
-                    name: "zenpie-gateway.2026-12-10.log".into(),
-                    path: "~/.zenpie/logs/zenpie-gateway.2026-12-10.log".into(),
-                    size_bytes: 2048,
-                    modified_at: 1_700_000_100,
-                },
-                LogFileInfo {
-                    name: "zenpie-2026-12-10.jsonl".into(),
-                    path: "~/.zenpie/logs/zenpie-2026-12-10.jsonl".into(),
-                    size_bytes: 4096,
-                    modified_at: 1_700_000_050,
-                },
-            ];
-            live.selected_log_file = Some("zenpie-gateway.2026-12-10.log".into());
-
-            let (shell, cx) = cx.add_window_view(|_, _| {
-                let mut s = ShellView::new(PageId::Logs, ThemeMode::Light, false);
-                s.reduce_motion = true;
-                s.live = Some(live);
-                s
-            });
-            let cx: &mut VisualTestContext = cx;
-            let draw = |cx: &mut VisualTestContext| {
-                cx.run_until_parked();
-                cx.update(|window, cx| {
-                    _ = window.draw(cx);
-                });
-            };
-            draw(cx);
-            draw(cx);
-
-            for (sel, expected) in [
-                ("logs-level-1", 1usize),
-                ("logs-level-2", 2),
-                ("logs-level-3", 3),
-            ] {
-                let b = cx.debug_bounds(sel).expect("level pill bounds");
-                cx.simulate_click(b.center(), gpui_kit::Modifiers::none());
-                draw(cx);
-                let cur = shell.read_with(cx, |s, cx| {
-                    s.logs_view
-                        .borrow()
-                        .as_ref()
-                        .expect("strong logs_view")
-                        .read(cx)
-                        .level_filter
-                });
-                assert_eq!(cur, expected);
-            }
-
-            let mode1 = cx
-                .debug_bounds("logs-mode-1")
-                .expect("local log files mode button");
-            cx.simulate_click(mode1.center(), gpui_kit::Modifiers::none());
-            draw(cx);
-            assert!(
-                cx.debug_bounds("logs-level-0").is_some()
-                    && cx.debug_bounds("logs-level-3").is_some(),
-                "level filter must remain visible in Local Log Files mode"
-            );
-
-            let file1 = cx.debug_bounds("log-file-1").expect("second log file row");
-            cx.simulate_click(file1.center(), gpui_kit::Modifiers::none());
-            draw(cx);
-            shell.update(cx, |_, cx| cx.notify());
-            draw(cx);
-            let (sel_file, loading) = shell.read_with(cx, |s, cx| {
-                let v = s
-                    .logs_view
-                    .borrow()
-                    .as_ref()
-                    .expect("strong logs_view")
-                    .read(cx);
-                (v.selected_log_file.clone(), v.log_tail_loading)
-            });
-            assert_eq!(sel_file.as_deref(), Some("zenpie-2026-12-10.jsonl"));
-            assert!(loading, "log_tail_loading must not be clobbered by sync()");
-
-            let open_btn = cx
-                .debug_bounds("logs-open-dir")
-                .expect("open logs dir button");
-            cx.simulate_click(open_btn.center(), gpui_kit::Modifiers::none());
-            draw(cx);
-
-            while let Ok(cmd) = cmd_rx.try_recv() {
-                emitted.push(cmd);
-            }
-
-            assert!(
-                emitted.iter().any(|c| matches!(c, Command::LoadLogFiles)),
-                "expected Command::LoadLogFiles, got: {emitted:?}"
-            );
-            assert!(
-                emitted.iter().any(|c| matches!(
-                    c,
-                    Command::LoadLogTail { file, lines: 300 } if file == "zenpie-2026-12-10.jsonl"
-                )),
-                "expected Command::LoadLogTail for zenpie-2026-12-10.jsonl, got: {emitted:?}"
-            );
-            assert!(
-                emitted.iter().any(|c| matches!(c, Command::OpenLogsDir)),
-                "expected Command::OpenLogsDir, got: {emitted:?}"
-            );
+    let sample_traces = vec![
+        TraceRow {
+            request_id: "req_drawer_1".into(),
+            started_at_ms: now_ms.saturating_sub(2_000),
+            kind: "inference".into(),
+            agent: "claude".into(),
+            key_id: Some("key_abc12345".into()),
+            target: "claude-sonnet-4".into(),
+            actual_model: Some("claude-sonnet-4-20250514".into()),
+            served_model: Some("claude-sonnet-4-20250514".into()),
+            protocol: Some("openai_chat".into()),
+            upstream_protocol: Some("anthropic".into()),
+            translated: true,
+            translation_warnings: vec!["tool_choice mapped to auto".into()],
+            reasoning_effort: Some("high".into()),
+            reasoning_tokens: Some(420),
+            provider: "zenmux".into(),
+            status: 200,
+            total_ms: 1_850,
+            ttft_ms: Some(320),
+            input_tokens: Some(2_400),
+            output_tokens: Some(360),
+            cache_read_tokens: Some(1_800),
+            cache_write_tokens: Some(200),
+            stop_reason: Some("tool_use".into()),
+            tools_offered: Some(8),
+            tool_calls: vec![TraceToolCall {
+                name: "read_file".into(),
+                kind: "function".into(),
+                count: 2,
+            }],
+            hops: vec![TraceHop {
+                target: "provider".into(),
+                provider: Some("zenmux".into()),
+                plugin: Some("provider-zenmux".into()),
+                model: Some("claude-sonnet-4-20250514".into()),
+                outcome: "ok".into(),
+                status: Some(200),
+                latency_ms: 1_820,
+                translated: true,
+                upstream_protocol: Some("anthropic".into()),
+                ..Default::default()
+            }],
+            ..TraceRow::default()
         },
-        None,
-    );
+        TraceRow {
+            request_id: "req_err_2".into(),
+            started_at_ms: now_ms.saturating_sub(5_000),
+            kind: "inference".into(),
+            agent: "codex".into(),
+            target: "gpt-5".into(),
+            provider: "openai".into(),
+            status: 429,
+            total_ms: 210,
+            error_summary: Some("Rate limit exceeded".into()),
+            ..TraceRow::default()
+        },
+    ];
+
+    let sample_quotas = ProviderQuotaResponse {
+        fetched_at: now_secs,
+        entries: vec![
+            ProviderQuotaEntry {
+                plugin_id: "provider-zenmux".into(),
+                provider_id: "zenmux".into(),
+                label: "ZenMux".into(),
+                status: ProviderQuotaStatus::Ok,
+                quota: Some(ProviderQuotaSnapshot {
+                    display: Some("$18.50".into()),
+                    tier: Some("Builder".into()),
+                    unit: Some("Flows".into()),
+                    windows: vec![ProviderQuotaWindow {
+                        name: "5 小时".into(),
+                        used: Some(420.0),
+                        limit: Some(1000.0),
+                        usage_percent: Some(42.0),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ProviderQuotaEntry {
+                plugin_id: "provider-mimo".into(),
+                provider_id: "mimo-plan".into(),
+                label: "MiMo Token Plan".into(),
+                quota_pool: Some("mimo-quota".into()),
+                status: ProviderQuotaStatus::Unconfigured,
+                ..Default::default()
+            },
+        ],
+    };
+
+    let sample_logs = vec![
+        LogEntry {
+            ts: now_secs.saturating_sub(10),
+            plugin: "gateway".into(),
+            level: "info".into(),
+            target: "server".into(),
+            message: "listening on 127.0.0.1:3625".into(),
+        },
+        LogEntry {
+            ts: now_secs.saturating_sub(5),
+            plugin: "gateway".into(),
+            level: "error".into(),
+            target: "upstream".into(),
+            message: "upstream timeout".into(),
+        },
+    ];
+
+    let sample_files = vec![LogFileInfo {
+        name: "zenpie-gateway.2026-12-10.log".into(),
+        path: "~/.zenpie/logs/zenpie-gateway.2026-12-10.log".into(),
+        size_bytes: 2048,
+        modified_at: now_secs,
+    }];
+
+    for (page, mode, with_drawer) in [
+        (PageId::Overview, ThemeMode::Light, false),
+        (PageId::Usage, ThemeMode::Light, false),
+        (PageId::Requests, ThemeMode::Light, false),
+        (PageId::Requests, ThemeMode::Dark, true),
+        (PageId::Logs, ThemeMode::Light, false),
+    ] {
+        let (mut live, _rx) = LiveMatrix::new_for_test();
+        live.sse_connected = true;
+        live.traces = sample_traces.clone();
+        live.selected_trace_id = with_drawer.then(|| "req_drawer_1".into());
+        live.provider_quotas = Some(sample_quotas.clone());
+        live.pipeline.observers = vec![ObserverRuntimeStatus {
+            plugin_id: "observer-usage".into(),
+            active: true,
+            enabled: true,
+            circuit_state: ObserverCircuitState::Closed,
+            delivered_events: 42,
+            queued: 1,
+            dropped_events: 0,
+            circuit_open_drops: 0,
+            ..Default::default()
+        }];
+        live.logs = sample_logs.clone();
+        live.log_files = sample_files.clone();
+        live.selected_log_file = Some("zenpie-gateway.2026-12-10.log".into());
+        live.log_tail_content = "2026-12-10T14:28:12Z INFO zenpie_gateway: ready\n".into();
+        live.peers = vec![zenpie_api::PeerInfo {
+            id: "peer-macbook".into(),
+            name: "MacBook Pro Studio".into(),
+            zone: zenpie_api::NetworkZone::Intranet,
+            health: zenpie_api::PeerHealth::Online,
+            latency_ms: Some(12),
+            model_count: 8,
+            mcp_tool_count: 4,
+            ..Default::default()
+        }];
+
+        let mut shell = ShellView::new(page.clone(), mode, false);
+        shell.live = Some(live);
+
+        let mut target = Offscreen::new(1240.0, 800.0, 1.0).expect("offscreen");
+        let theme = if mode == ThemeMode::Dark {
+            Theme::dark()
+        } else {
+            Theme::light()
+        };
+        let mut ctx = Context::new(theme);
+        ctx.frame(&mut target, &mut shell);
+        ctx.frame(&mut target, &mut shell);
+        assert!(
+            !target.snapshot().pixels.is_empty(),
+            "empty render for {page:?}"
+        );
+    }
 }

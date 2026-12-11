@@ -18,10 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use zenpie_api::NewKeyRequest;
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_e2e::{GuestVariant, guest_wasm};
@@ -734,7 +733,7 @@ async fn e2e_proto_002_4x4_non_streaming_and_streaming_sse_matrix() {
 
     // 流式首包提前到达验证：首块应显著早于整条流完成（至少提前 200ms）
     let t0 = Instant::now();
-    let slow_resp = send_protocol_request(
+    let mut slow_resp = send_protocol_request(
         &d.inference_url(),
         &key,
         "openai_chat",
@@ -744,11 +743,9 @@ async fn e2e_proto_002_4x4_non_streaming_and_streaming_sse_matrix() {
     )
     .await;
     assert_eq!(slow_resp.status(), 200);
-    let mut stream = slow_resp.bytes_stream();
     let mut saw_first_at: Option<Duration> = None;
     let mut all = String::new();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.expect("chunk");
+    while let Some(bytes) = slow_resp.chunk().await.expect("chunk") {
         all.push_str(&String::from_utf8_lossy(&bytes));
         if saw_first_at.is_none() && all.contains("FIRST_CHUNK") {
             saw_first_at = Some(t0.elapsed());

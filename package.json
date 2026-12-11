@@ -13,6 +13,6 @@
     "context:index": "docstrata index"
   },
   "devDependencies": {
-    "docstrata": "https://github.com/linhai0872/docstrata/tarball/main"
+    "docstrata": "https://github.com/linhai0872/docstrata/tarball/cbe5824dafd359cad69ab43723c111044df4dcf4"
   }
 }

@@ -11,10 +11,10 @@
 
 | 层级 | 承载位置 | 驱动与隔离边界 |
 | --- | --- | --- |
-| **Layer A（进程内宿主 `inproc`）** | [`tests/e2e/tests/`](../../tests/e2e/tests/)（`inproc_*.rs`） | 在独立 `TempDir` 上直接驱动 `zenpie-host` Stage 0–7（`wasmi` 实例化、Fuel/内存沙箱、懒加载回收、热重载）、权限账本、`SlotBus`、`zenpie-agent` 与 `zenpie-edit`，时间由 `ManualClock` 或 `tokio::time::pause()` 控制 |
+| **Layer A（进程内宿主 `inproc`）** | [`tests/e2e/tests/`](../../tests/e2e/tests/)（`inproc_*.rs`） | 在独立 `TempDir` 上直接驱动 `zenpie-host` Stage 0–7（`wasmi` 实例化、Fuel/内存沙箱、懒加载回收、热重载）、权限账本、`SlotBus`、`zenpie-agent`（含 `edit` 保格式编辑），时间由 `ManualClock` 或 `tokio::time::pause()` 控制 |
 | **Layer B（后台服务进程 `daemon`）** | [`tests/e2e/tests/`](../../tests/e2e/tests/)（`daemon_*.rs`、`persist_caching.rs`） | 拉起真实 `zenpie serve` 子进程（绑定 `127.0.0.1:0` 随机双端口、隔离 `ZENPIE_HOME` 与短路径 IPC、`ZENPIE_NO_UPDATE=1`），上游模型、搜索、MCP、远程服务器与 `registry.json` 全部由进程内 `axum` Fake 服务承载 |
 | **Layer C（桌面工作台 `desktop`）** | [`crates/zenpie-desktop/tests/`](../../crates/zenpie-desktop/tests/)、[`tests/e2e/tests/`](../../tests/e2e/tests/)（`desktop_*.rs`） | 重定向虚拟 `HOME` / `USERPROFILE`、注入内存测试钥匙串与 `ZENPIE_NO_INSTALL=1`，验证 WCAG AA 对比度、7 类插件分类与侧栏防膨胀、二维分配矩阵同步及 6 款 AI 工具 `SyncPlan` 保格式落盘与回滚，严禁触碰宿主机真实用户目录或注册表 |
-| **Layer D（插件合规 `plugin-conformance`）** | [`crates/zenpie-plugin-test/`](../../crates/zenpie-plugin-test/)、[`tests/e2e/tests/conformance_plugin.rs`](../../tests/e2e/tests/conformance_plugin.rs) | 公开契约 crate `zenpie-plugin-test`（零 `zenpie-host` 反向依赖）提供 `FakeHost` 与 7 项标准合规断言，在主仓交叉比对 `FakeHost` 与真实 `zenpie-host` 语义一致，并供 `ZenAppDev/zenpie-plugins` 与社区插件仓直接复用 |
+| **Layer D（插件合规 `plugin-conformance`）** | [`crates/zenpie-plugin/src/testing.rs`](../../crates/zenpie-plugin/src/testing.rs)、[`tests/e2e/tests/conformance_plugin.rs`](../../tests/e2e/tests/conformance_plugin.rs) | 公开契约 crate `zenpie-plugin`（`testing` 特性，零 `zenpie-host` 反向依赖）提供 `FakeHost` 与 7 项标准合规断言，在主仓交叉比对 `FakeHost` 与真实 `zenpie-host` 语义一致，并供 `ZenAppDev/zenpie-plugins` 与社区插件仓直接复用 |
 | **Layer E（发版与单二进制 OTA `ota-release`）** | [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)、[`tests/e2e/tests/ota_updater.rs`](../../tests/e2e/tests/ota_updater.rs) | 在临时裸 Git 仓运行全部发版脚本 `--self-test` 并打包核验归档与 `.sha256`；通过本地 Fake Releases 驱动真实单二进制 `zenpie` 排空停止、跨进程原子替换、重拉起与 3 次失败熔断 |
 
 ---

@@ -1,142 +1,63 @@
-//! Shell 浮层：顶栏快捷外观浮层（14 套主题零滚动紧凑排列）、工作区切换浮层、命令面板与视觉几何测试。
+//! Shell 浮层：右上角 3 秒自动消失悬浮 Toast、顶栏快捷外观浮层（14 套主题一屏无滚动）、
+//! 工作区切换浮层与 `Ctrl/Cmd+K` 命令面板。
 
 mod palette;
 #[cfg(test)]
 mod visual_tests;
 mod workspace_popover;
 
-use gpui_kit::component::{Icon, IconName};
+use cpui::{Align, Edges, Response, Side, ToastPosition, Ui};
+use cpui_icons::IconName;
 
-use super::components::{c, hairline_h, mono, scaled_rem, shadow_overlay, text, weight};
-use super::motion::{TopbarPopoverSpec, presence_topbar_popover, state_layer_hover};
-use super::*;
+use super::components::{
+    c, c_alpha, gradient_from_spec, hairline_h, label, mono_text, pointer_on_hover,
+    segmented_control, state_layer_hover, weight,
+};
+use super::theme_sync::font_scheme_preview_kind;
+use super::{ShellView, TOAST_AUTO_DISMISS, font_store};
+use crate::shell::{PageId, SettingsSection};
 use crate::tokens::{
     AccentPreset, AppearanceMode, MAX_TEXT_SCALE, MIN_TEXT_SCALE, ThemePreset, fonts,
     format_text_scale, size, type_scale,
 };
 
-#[cfg(test)]
-pub(in crate::ui) fn with_test_selector<E: InteractiveElement>(
-    el: E,
-    selector: impl Fn() -> String + 'static,
-) -> E {
-    el.debug_selector(selector)
-}
-
-#[cfg(not(test))]
-pub(in crate::ui) fn with_test_selector<E>(el: E, _selector: impl Fn() -> String + 'static) -> E {
-    el
-}
-
 impl ShellView {
-    /// Floating centered Bubble Toast below the top bar (`TOAST_AUTO_DISMISS` = 3s).
-    /// Outer wrapper leaves background clicks unobstructed; inner bubble card occludes hits.
-    pub(in crate::ui) fn toast_bubble_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let live = self.live.as_ref()?;
-        let msg = live
-            .message
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let p = *self.palette();
-        let is_err = live.status == Status::Error;
-        let dot_color = if is_err { p.error } else { p.ok };
-        let border_color = if is_err { p.error } else { p.hairline };
-        let fg = if is_err { p.error } else { p.text_primary };
-        let hover_bg = state_layer_hover(&p, false);
-
-        let bubble = with_test_selector(
-            div()
-                .occlude()
-                .max_w(px(520.))
-                .px(px(14.))
-                .py(px(8.))
-                .rounded_full()
-                .bg(c(p.elevated).opacity(0.96))
-                .border_1()
-                .border_color(c(border_color))
-                .shadow(shadow_overlay(&p))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .size(px(7.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(c(dot_color)),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(
-                        text(type_scale::SUB, fg, msg.to_string())
-                            .font_weight(weight(500))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    ),
-                )
-                .child(with_test_selector(
-                    div()
-                        .id("shell-toast-close")
-                        .size(px(20.))
-                        .flex_none()
-                        .rounded_full()
-                        .cursor_pointer()
-                        .hover(move |d| d.bg(hover_bg))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Icon::new(IconName::Close)
-                                .size(px(12.))
-                                .text_color(c(p.text_secondary)),
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                live.message = None;
-                            }
-                            this.toast_seq = this.toast_seq.wrapping_add(1);
-                            this.toast_last_text = None;
-                            this.toast_dismiss_task = None;
-                            cx.notify();
-                        })),
-                    || "shell-toast-close".to_string(),
-                )),
-            || "shell-toast-bubble".to_string(),
-        );
-
-        Some(
-            div()
-                .absolute()
-                .top(px(size::TOPBAR_H + 10.))
-                .left_0()
-                .right_0()
-                .px(px(16.))
-                .flex()
-                .justify_center()
-                .child(bubble)
-                .into_any_element(),
-        )
+    /// Configure CPUI's floating toast slot at top-right (below TopBar) and flush queued toasts
+    /// with 3s auto-dismiss (`TOAST_AUTO_DISMISS`).
+    pub(in crate::ui) fn flush_toasts(&mut self, ui: &mut Ui<'_>) {
+        ui.set_toast_position(ToastPosition::TopRight);
+        ui.set_toast_insets(Edges {
+            top: size::TOPBAR_H,
+            ..Edges::default()
+        });
+        for (msg, is_error) in self.pending_toasts.drain(..) {
+            let toast = ui.toast(msg).duration(TOAST_AUTO_DISMISS);
+            if is_error {
+                let _ = toast.danger();
+            } else {
+                let _ = toast.success();
+            }
+        }
     }
 
-    /// TopBar Quick Appearance Popover: zero-scroll 5×3 compact swatch grid (all 14 themes visible
-    /// inside `960×640` minimum window), 10 circular accent dots, 7 font schemes, polarity & zoom.
-    pub(in crate::ui) fn appearance_popover_overlay(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// TopBar Quick Appearance Popover anchored to `trigger`: zero-scroll 5×3 compact swatch grid
+    /// showing all 14 themes in one view, 10 circular accent dots, 7 font schemes, polarity & zoom.
+    pub(in crate::ui) fn appearance_popover_for(&mut self, ui: &mut Ui<'_>, trigger: &Response) {
         let p = *self.palette();
         let dark_preview = p.is_dark();
-
-        let mode_options: Vec<String> = AppearanceMode::ALL
-            .iter()
-            .map(|m| m.label().to_string())
-            .collect();
+        let mode_options: Vec<&str> = AppearanceMode::ALL.iter().map(|m| m.label()).collect();
         let mode_idx = AppearanceMode::ALL
             .iter()
             .position(|&m| m == self.appearance_mode)
             .unwrap_or(1);
+
+        let mut picked_mode: Option<AppearanceMode> = None;
+        let mut picked_preset: Option<ThemePreset> = None;
+        let mut picked_accent: Option<AccentPreset> = None;
+        let mut picked_scheme: Option<fonts::FontScheme> = None;
+        let mut zoom_delta: Option<i8> = None;
+        let mut zoom_reset = false;
+        let mut goto_appearance = false;
 
         let installed_fonts = self.installed_fonts.clone();
         let ui_font = self.ui_font.clone();
@@ -149,379 +70,319 @@ impl ShellView {
             .map(|&s| self.is_scheme_downloading(s))
             .collect();
 
-        presence_topbar_popover(
-            TopbarPopoverSpec {
-                presence_id: "appearance-popover-presence",
-                backdrop_id: "appearance-popover-backdrop",
-                is_open: self.appearance_menu_open,
-                align_end: true,
-                horizontal_pad: 14.,
-            },
-            window,
-            cx,
-            |this, _: &ClickEvent, _, cx| {
-                this.appearance_menu_open = false;
-                cx.notify();
-            },
-            |_window, cx| {
-                let mut theme_grid = div()
-                    .id("quick-theme-grid")
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.));
-
-                for row_presets in ThemePreset::ALL.chunks(5) {
-                    let mut row = div().w_full().flex().gap(px(5.));
-                    for &preset in row_presets {
-                        let active = active_preset == preset;
-                        let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
-                        let preview_grad = preset.preview_gradient(dark_preview);
-                        let hover_bg = state_layer_hover(&p, active);
-                        let mut swatch = div()
-                            .h(px(15.))
-                            .w_full()
-                            .rounded(px(4.))
-                            .p(px(2.))
-                            .border_1()
-                            .border_color(c(p.hairline).opacity(0.55))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.));
-                        if let Some(grad) = preview_grad {
-                            swatch = swatch.bg(linear_gradient(
-                                grad.angle_deg,
-                                linear_color_stop(c(grad.start_rgb), 0.0),
-                                linear_color_stop(c(grad.end_rgb), 1.0),
-                            ));
-                        } else {
-                            swatch = swatch.bg(c(shell_rgb));
-                        }
-                        swatch = swatch
-                            .child(div().w(px(9.)).h(px(5.)).rounded_full().bg(c(pill_rgb)))
-                            .child(div().flex_1().h_full().rounded(px(3.)).bg(c(canvas_rgb)));
-
-                        let theme_key = preset.as_key();
-                        let theme_card = div()
-                            .id(SharedString::from(format!("quick-theme-{theme_key}")))
-                            .flex_1()
-                            .min_w_0()
-                            .p(px(4.))
-                            .rounded(px(size::COMPACT_TRACK_RADIUS))
-                            .cursor_pointer()
-                            .bg(if active {
-                                c(p.primary_container)
-                            } else {
-                                c(p.surface_container)
-                            })
-                            .border_1()
-                            .border_color(if active { c(p.accent) } else { c(p.hairline) })
-                            .hover(move |d| d.bg(hover_bg))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(swatch)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(scaled_rem(10.5))
-                                            .font_weight(weight(if active { 600 } else { 500 }))
-                                            .line_height(scaled_rem(13.5))
-                                            .text_color(c(if active {
-                                                p.on_primary_container
-                                            } else {
-                                                p.text_primary
-                                            }))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(preset.label()),
-                                    )
-                                    .when(active, |d| {
-                                        d.child(
-                                            Icon::new(IconName::Check)
-                                                .size(px(9.5))
-                                                .text_color(c(p.on_primary_container)),
-                                        )
-                                    }),
-                            )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.set_theme_preset(preset, window, cx);
-                            }));
-                        row = row.child(with_test_selector(theme_card, move || {
-                            format!("quick-theme-{theme_key}")
-                        }));
-                    }
-                    for _ in row_presets.len()..5 {
-                        row = row.child(div().flex_1().min_w_0());
-                    }
-                    theme_grid = theme_grid.child(row);
-                }
-
-                let mut accent_row = div().flex().items_center().gap(px(5.));
-                for &acc in AccentPreset::ALL {
-                    let active = active_accent == acc;
-                    accent_row = accent_row.child(
-                        div()
-                            .id(SharedString::from(format!("quick-accent-{}", acc.as_key())))
-                            .size(px(20.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(c(acc.swatch()))
-                            .when(active, |d| d.border_2().border_color(c(p.text_primary)))
-                            .when(active, |d| {
-                                d.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(10.))
-                                        .text_color(c(0xFFFFFF)),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.set_accent(acc, window, cx);
-                            })),
-                    );
-                }
-
-                let mut font_scheme_row = div().flex().flex_wrap().items_center().gap(px(5.));
-                for (s_idx, &scheme) in fonts::FontScheme::ALL.iter().enumerate() {
-                    let active = scheme.matches(ui_font.as_deref(), mono_font.as_deref());
-                    let downloading = downloading_schemes.get(s_idx).copied().unwrap_or(false);
-                    let needs_download = super::font_store::missing_downloadables_for_scheme(
-                        scheme,
-                        &installed_fonts,
-                    )
-                    .is_ok_and(|list| !list.is_empty());
-                    let hover_bg = state_layer_hover(&p, active);
-                    let pill_family: SharedString = if super::font_store::is_font_installed(
-                        &installed_fonts,
-                        scheme.resolved_ui_font(),
-                    ) {
-                        scheme.resolved_ui_font().into()
-                    } else {
-                        fonts::default_ui_font().into()
-                    };
-                    font_scheme_row = font_scheme_row.child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "quick-font-scheme-{}",
-                                scheme.as_key()
-                            )))
-                            .h(px(22.))
-                            .px(px(8.))
-                            .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                            .cursor_pointer()
-                            .bg(if active {
-                                c(p.primary_container)
-                            } else {
-                                c(p.surface_container_high)
-                            })
-                            .hover(move |d| d.bg(hover_bg))
-                            .flex()
-                            .items_center()
-                            .gap(px(3.))
-                            .when(downloading, |d| {
-                                d.child(Icon::new(IconName::Loader).size(px(10.)).text_color(c(
-                                    if active {
-                                        p.on_primary_container
-                                    } else {
-                                        p.accent_text
-                                    },
-                                )))
-                            })
-                            .when(!downloading && needs_download && !active, |d| {
-                                d.child(
-                                    Icon::new(IconName::ArrowDown)
-                                        .size(px(10.))
-                                        .text_color(c(p.accent_text)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .font_family(pill_family)
-                                    .text_size(scaled_rem(11.5))
-                                    .font_weight(weight(if active { 600 } else { 500 }))
-                                    .line_height(scaled_rem(15.))
-                                    .text_color(c(if active {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_primary
-                                    }))
-                                    .whitespace_nowrap()
-                                    .child(if downloading {
-                                        "下载中…"
-                                    } else {
-                                        scheme.label()
-                                    }),
-                            )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.select_font_scheme(scheme, window, cx);
-                            })),
-                    );
-                }
-
-                let can_zoom_out = text_scale > MIN_TEXT_SCALE + 0.001;
-                let can_zoom_in = text_scale < MAX_TEXT_SCALE - 0.001;
-                with_test_selector(div(), || "appearance-popover-card".to_string())
-                    .w(px(416.))
-                    .p(px(12.))
-                    .rounded(px(size::SHEET_RADIUS))
-                    .bg(c(p.elevated).opacity(p.elevated_alpha))
-                    .border_1()
-                    .border_color(c(p.border_strong))
-                    .shadow(shadow_overlay(&p))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(text(type_scale::GROUP, p.text_primary, "外观与配色"))
-                            .child(
-                                div()
-                                    .id("quick-appearance-more")
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(state_layer_hover(&p, false)))
-                                    .child(text(type_scale::SUB, p.accent_text(), "全部设置 →"))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.appearance_menu_open = false;
-                                        this.goto(PageId::Settings(SettingsSection::Appearance));
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(self.segmented(
-                        "quick-appearance-mode",
-                        &mode_options,
-                        mode_idx,
-                        |this, idx, window, cx| {
-                            if let Some(&mode) = AppearanceMode::ALL.get(idx) {
-                                this.set_appearance_mode(mode, window, cx);
+        ui.popover(trigger)
+            .side(Side::Bottom)
+            .align(Align::End)
+            .w(416.0)
+            .children(|ui| {
+                ui.column().w_fill().gap(8.0).children(|ui| {
+                    // Header row
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
+                            let hover_bg = state_layer_hover(&p, false);
+                            let (_, more_resp) = ui
+                                .row()
+                                .px(8.0)
+                                .py(2.0)
+                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                .hover(|s| s.bg(hover_bg))
+                                .children_with_response(|ui| {
+                                    label(ui, type_scale::SUB, p.accent_text(), "全部设置 →");
+                                });
+                            pointer_on_hover(ui, &more_resp);
+                            if more_resp.clicked() {
+                                goto_appearance = true;
+                                ui.close_popover();
                             }
-                        },
-                        cx,
-                    ))
-                    .child(theme_grid)
-                    .child(hairline_h(&p))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(text(type_scale::SUB, p.text_secondary, "强调色"))
-                            .child(accent_row),
-                    )
-                    .child(hairline_h(&p))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.))
-                            .child(text(type_scale::SUB, p.text_secondary, "字体方案"))
-                            .child(font_scheme_row),
-                    )
-                    .child(hairline_h(&p))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(text(type_scale::SUB, p.text_secondary, "文字缩放"))
-                            .child(
-                                div()
-                                    .flex()
+                        });
+
+                    // Polarity segmented toggle
+                    if let Some(idx) = segmented_control(ui, &p, &mode_options, mode_idx)
+                        && let Some(&mode) = AppearanceMode::ALL.get(idx)
+                    {
+                        picked_mode = Some(mode);
+                    }
+
+                    // 5x3 compact zero-scroll grid displaying all 14 themes in one view
+                    ui.grid_cols(5).w_fill().gap(5.0).children(|ui| {
+                        for &preset in ThemePreset::ALL {
+                            let active = active_preset == preset;
+                            let (shell_rgb, canvas_rgb, pill_rgb) =
+                                preset.preview_colors(dark_preview);
+                            let preview_grad = preset.preview_gradient(dark_preview);
+                            let hover_bg = state_layer_hover(&p, active);
+
+                            let (_, resp) = ui
+                                .column()
+                                .w_fill()
+                                .p(4.0)
+                                .gap(3.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .bg(c(if active {
+                                    p.primary_container
+                                } else {
+                                    p.surface_container
+                                }))
+                                .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                .hover(|s| s.bg(hover_bg))
+                                .children_with_response(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .h(15.0)
+                                        .p(2.0)
+                                        .gap(2.0)
+                                        .rounded(4.0)
+                                        .items_center()
+                                        .border(1.0, c_alpha(p.hairline, 0.55))
+                                        .when_some(preview_grad, |r, grad| {
+                                            r.bg_gradient(gradient_from_spec(grad))
+                                        })
+                                        .when(preview_grad.is_none(), |r| r.bg(c(shell_rgb)))
+                                        .children(|ui| {
+                                            ui.row().size(9.0, 5.0).rounded_full().bg(c(pill_rgb));
+                                            ui.row()
+                                                .w_fill()
+                                                .h_fill()
+                                                .rounded(3.0)
+                                                .bg(c(canvas_rgb));
+                                        });
+
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(2.0)
+                                        .children(|ui| {
+                                            ui.text(preset.label())
+                                                .w_fill()
+                                                .text_size(10.5)
+                                                .font_weight(weight(if active { 600 } else { 500 }))
+                                                .line_height(13.5)
+                                                .text_color(c(if active {
+                                                    p.on_primary_container
+                                                } else {
+                                                    p.text_primary
+                                                }))
+                                                .truncate();
+                                            if active {
+                                                ui.icon(IconName::Check)
+                                                    .size(9.5)
+                                                    .text_color(c(p.on_primary_container));
+                                            }
+                                        });
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                picked_preset = Some(preset);
+                            }
+                        }
+                    });
+
+                    hairline_h(ui, &p);
+
+                    // 10 circular accent dots
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, "强调色");
+                            ui.row().items_center().gap(5.0).children(|ui| {
+                                for &acc in AccentPreset::ALL {
+                                    let active = active_accent == acc;
+                                    let (_, resp) = ui
+                                        .row()
+                                        .size(20.0, 20.0)
+                                        .rounded_full()
+                                        .bg(c(acc.swatch()))
+                                        .when(active, |r| r.border(2.0, c(p.text_primary)))
+                                        .center()
+                                        .children_with_response(|ui| {
+                                            if active {
+                                                ui.icon(IconName::Check)
+                                                    .size(10.0)
+                                                    .text_color(c(0xFFFFFF));
+                                            }
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        picked_accent = Some(acc);
+                                    }
+                                }
+                            });
+                        });
+
+                    hairline_h(ui, &p);
+
+                    // 7 FontScheme quick pills
+                    ui.column().w_fill().gap(5.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "字体方案");
+                        ui.flow().w_fill().gap(5.0).children(|ui| {
+                            for (s_idx, &scheme) in fonts::FontScheme::ALL.iter().enumerate() {
+                                let active =
+                                    scheme.matches(ui_font.as_deref(), mono_font.as_deref());
+                                let downloading =
+                                    downloading_schemes.get(s_idx).copied().unwrap_or(false);
+                                let needs_download = font_store::missing_downloadables_for_scheme(
+                                    scheme,
+                                    &installed_fonts,
+                                )
+                                .is_ok_and(|list| !list.is_empty());
+                                let hover_bg = state_layer_hover(&p, active);
+
+                                let (_, resp) = ui
+                                    .row()
+                                    .h(22.0)
+                                    .px(8.0)
+                                    .gap(3.0)
                                     .items_center()
-                                    .gap(px(5.))
-                                    .child(
-                                        div()
-                                            .id("quick-zoom-out")
-                                            .size(px(24.))
-                                            .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                                            .bg(c(p.surface_container_high))
-                                            .when(can_zoom_out, |d| {
-                                                d.cursor_pointer()
-                                                    .hover(|h| h.bg(state_layer_hover(&p, false)))
-                                            })
-                                            .when(!can_zoom_out, |d| d.opacity(0.45))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                Icon::new(IconName::Minus)
-                                                    .size(px(12.))
-                                                    .text_color(c(p.text_primary)),
-                                            )
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, window, cx| {
-                                                    this.step_zoom(-1, window, cx);
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .bg(c(if active {
+                                        p.primary_container
+                                    } else {
+                                        p.surface_container_high
+                                    }))
+                                    .hover(|s| s.bg(hover_bg))
+                                    .children_with_response(|ui| {
+                                        if downloading {
+                                            ui.icon(IconName::Loader).size(10.0).text_color(c(
+                                                if active {
+                                                    p.on_primary_container
+                                                } else {
+                                                    p.accent_text
                                                 },
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("quick-zoom-reset")
-                                            .px(px(9.))
-                                            .h(px(24.))
-                                            .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                                            .bg(c(p.surface_container))
-                                            .cursor_pointer()
-                                            .hover(|h| h.bg(state_layer_hover(&p, false)))
-                                            .flex()
-                                            .items_center()
-                                            .child(mono(
-                                                p.text_primary,
-                                                format_text_scale(text_scale),
-                                                cx,
-                                            ))
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, window, cx| {
-                                                    this.set_text_scale(1.0, window, cx);
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("quick-zoom-in")
-                                            .size(px(24.))
-                                            .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                                            .bg(c(p.surface_container_high))
-                                            .when(can_zoom_in, |d| {
-                                                d.cursor_pointer()
-                                                    .hover(|h| h.bg(state_layer_hover(&p, false)))
-                                            })
-                                            .when(!can_zoom_in, |d| d.opacity(0.45))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                Icon::new(IconName::Plus)
-                                                    .size(px(12.))
-                                                    .text_color(c(p.text_primary)),
-                                            )
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, window, cx| {
-                                                    this.step_zoom(1, window, cx);
-                                                },
-                                            )),
-                                    ),
-                            ),
-                    )
-            },
-        )
+                                            ));
+                                        } else if needs_download && !active {
+                                            ui.icon(IconName::ArrowDown)
+                                                .size(10.0)
+                                                .text_color(c(p.accent_text));
+                                        }
+                                        ui.text(if downloading {
+                                            "下载中…"
+                                        } else {
+                                            scheme.label()
+                                        })
+                                        .font(font_scheme_preview_kind(scheme))
+                                        .text_size(11.5)
+                                        .font_weight(weight(if active { 600 } else { 500 }))
+                                        .line_height(15.0)
+                                        .text_color(c(if active {
+                                            p.on_primary_container
+                                        } else {
+                                            p.text_primary
+                                        }))
+                                        .truncate();
+                                    });
+                                pointer_on_hover(ui, &resp);
+                                if resp.clicked() {
+                                    picked_scheme = Some(scheme);
+                                }
+                            }
+                        });
+                    });
+
+                    hairline_h(ui, &p);
+
+                    // Text scale - / 100% / +
+                    let can_zoom_out = text_scale > MIN_TEXT_SCALE + 0.001;
+                    let can_zoom_in = text_scale < MAX_TEXT_SCALE - 0.001;
+                    let hover_bg = state_layer_hover(&p, false);
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, "文字缩放");
+                            ui.row().items_center().gap(5.0).children(|ui| {
+                                let (_, out_resp) = ui
+                                    .row()
+                                    .size(24.0, 24.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .bg(c(p.surface_container_high))
+                                    .when(can_zoom_out, |r| r.hover(|s| s.bg(hover_bg)))
+                                    .when(!can_zoom_out, |r| r.opacity(0.45))
+                                    .center()
+                                    .children_with_response(|ui| {
+                                        ui.icon(IconName::Minus)
+                                            .size(12.0)
+                                            .text_color(c(p.text_primary));
+                                    });
+                                if can_zoom_out {
+                                    pointer_on_hover(ui, &out_resp);
+                                    if out_resp.clicked() {
+                                        zoom_delta = Some(-1);
+                                    }
+                                }
+
+                                let (_, reset_resp) = ui
+                                    .row()
+                                    .h(24.0)
+                                    .px(9.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .bg(c(p.surface_container))
+                                    .hover(|s| s.bg(hover_bg))
+                                    .center()
+                                    .children_with_response(|ui| {
+                                        mono_text(
+                                            ui,
+                                            p.text_primary,
+                                            format_text_scale(text_scale),
+                                        );
+                                    });
+                                pointer_on_hover(ui, &reset_resp);
+                                if reset_resp.clicked() {
+                                    zoom_reset = true;
+                                }
+
+                                let (_, in_resp) = ui
+                                    .row()
+                                    .size(24.0, 24.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .bg(c(p.surface_container_high))
+                                    .when(can_zoom_in, |r| r.hover(|s| s.bg(hover_bg)))
+                                    .when(!can_zoom_in, |r| r.opacity(0.45))
+                                    .center()
+                                    .children_with_response(|ui| {
+                                        ui.icon(IconName::Plus)
+                                            .size(12.0)
+                                            .text_color(c(p.text_primary));
+                                    });
+                                if can_zoom_in {
+                                    pointer_on_hover(ui, &in_resp);
+                                    if in_resp.clicked() {
+                                        zoom_delta = Some(1);
+                                    }
+                                }
+                            });
+                        });
+                });
+            });
+
+        if goto_appearance {
+            self.goto(PageId::Settings(SettingsSection::Appearance));
+        }
+        if let Some(mode) = picked_mode {
+            self.set_appearance_mode(mode, ui);
+        }
+        if let Some(preset) = picked_preset {
+            self.set_theme_preset(preset, ui);
+        }
+        if let Some(acc) = picked_accent {
+            self.set_accent(acc, ui);
+        }
+        if let Some(scheme) = picked_scheme {
+            self.select_font_scheme(scheme, ui);
+        }
+        if let Some(delta) = zoom_delta {
+            self.step_zoom(delta, ui);
+        }
+        if zoom_reset {
+            self.set_text_scale(1.0, ui);
+        }
     }
 }

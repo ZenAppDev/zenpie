@@ -1,8 +1,8 @@
 //! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0012）。
 //!
 //! 为什么不用 `cargo metadata`：metadata 的特性是**跨全部目标平台统一**计算的，即使加了
-//! `--filter-platform` 也一样。gpui-kit 资源包只在 wasm 上依赖 `reqwest + rustls/ring`，
-//! 却会让 macOS / Linux / Windows 的元数据里 `rustls` 也带上 `ring` 特性，产生假阳性。
+//! `--filter-platform` 也一样。若某个依赖在 wasm 等非构建目标上引入了 `ring` 等特性，
+//! 会让 macOS / Linux / Windows 的元数据产生假阳性。
 //! `cargo tree --target` 走 resolver v2，和该平台真实构建一致。
 //!
 //! 输入是 `cargo tree --prefix depth -f "{p}"` 的输出：每行 `<深度><包名> v<版本> [(路径)] [(*)]`。
@@ -157,9 +157,9 @@ mod tests {
 
     const SAMPLE: &str = "\
 0zenpie-desktop v0.0.1 (/w/crates/zenpie-desktop)
-1gpui-kit v0.13.0
-2zed-font-kit v0.14.1
-3freetype-sys v0.20.1
+1cpui v0.2.1
+2winit v0.30.12
+3wayland-backend v0.3.11
 4cc v1.13.0
 2embed-resource v3.0.12
 3cc v1.13.0 (*)
@@ -171,12 +171,15 @@ mod tests {
     #[test]
     fn parses_depth_prefixed_output() {
         let g = parse(SAMPLE);
-        assert!(g.nodes.contains("freetype-sys") && g.nodes.contains("zenpie-gateway"));
+        assert!(g.nodes.contains("wayland-backend") && g.nodes.contains("zenpie-gateway"));
         assert_eq!(
-            g.children["gpui-kit"],
-            ["embed-resource", "zed-font-kit"].map(String::from).into()
+            g.children["cpui"],
+            ["embed-resource", "winit"].map(String::from).into()
         );
-        assert_eq!(g.cc_consumers(), ["embed-resource", "freetype-sys"].into());
+        assert_eq!(
+            g.cc_consumers(),
+            ["embed-resource", "wayland-backend"].into()
+        );
         assert!(!g.children.contains_key("zenpie-decl"));
     }
 
@@ -191,8 +194,17 @@ mod tests {
         let mac = check_zero_c(&g, "macos", false);
         assert!(
             mac.iter()
-                .any(|v| v.rule == "banned-crate" && v.detail.contains("freetype-sys")),
+                .any(|v| v.rule == "unaudited-cc-consumer" && v.detail.contains("wayland-backend")),
             "{mac:?}"
+        );
+
+        let freetype_tree = parse("0zenpie-desktop v0.0.1\n1freetype-sys v0.20.1\n2cc v1.13.0\n");
+        let linux_ft = check_zero_c(&freetype_tree, "linux", false);
+        assert!(
+            linux_ft
+                .iter()
+                .any(|v| v.rule == "banned-crate" && v.detail.contains("freetype-sys")),
+            "{linux_ft:?}"
         );
     }
 
@@ -201,8 +213,8 @@ mod tests {
         let g = parse(SAMPLE);
         let v = check_zero_c(&g, "linux", true);
         assert!(v.iter().all(|v| v.rule == "gateway-zero-c"));
-        assert_eq!(v.len(), 3, "{v:?}"); // freetype-sys 本身 + 两个构建工具使用者
-        assert_eq!(check_headless(&g, "linux", "zenpie").len(), 1);
+        assert_eq!(v.len(), 2, "{v:?}"); // embed-resource + wayland-backend
+        assert_eq!(check_headless(&g, "linux", "zenpie").len(), 2); // cpui + winit
 
         let audited_gateway_tree = parse(
             "\

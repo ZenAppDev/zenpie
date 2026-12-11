@@ -4,91 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
-use zenpie_host::discovery::{self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources};
+use zenpie_host::discovery::{
+    self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources, cleanup_staging_dirs, read_manifest,
+};
 use zenpie_host::{Candidate, Manifest, TrustRecord, Version, digest_dir};
+use zenpie_x::remove_dir_all_resilient;
 
 use super::{
     ACTIVE_FILE, HostError, LEDGER_FILE, LocalApplyOutcome, LocalHost, LocalState, host_version,
-    io, lock, read_manifest,
+    io, lock,
 };
-
-fn clear_readonly_flag(path: &Path, meta: &std::fs::Metadata) {
-    let mut perms = meta.permissions();
-    if !perms.readonly() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(perms.mode() | 0o200);
-    }
-    #[cfg(windows)]
-    {
-        #[expect(
-            clippy::permissions_set_readonly_false,
-            reason = "Windows-only FILE_ATTRIBUTE_READONLY clear; Unix uses PermissionsExt 0o200"
-        )]
-        perms.set_readonly(false);
-    }
-    let _ = std::fs::set_permissions(path, perms);
-}
-
-fn clear_readonly_recursive(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    clear_readonly_flag(path, &meta);
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            clear_readonly_recursive(&entry.path());
-        }
-    }
-}
-
-/// 跨平台清理目录：删除前清除只读属性，Windows 遇到短暂文件占用时按指数退避重试。
-fn remove_dir_all_resilient(path: &Path) -> std::io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    clear_readonly_recursive(path);
-    let mut attempt = 0u32;
-    loop {
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if attempt < 5 => {
-                let retryable = matches!(
-                    e.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
-                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
-                if !retryable {
-                    return Err(e);
-                }
-                attempt += 1;
-                clear_readonly_recursive(path);
-                std::thread::sleep(std::time::Duration::from_millis(20u64 << (attempt - 1)));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
-    let staging_root = plugins_dir.join(".staging");
-    for entry in std::fs::read_dir(&staging_root)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
-            let _ = remove_dir_all_resilient(&path);
-        }
-    }
-}
 
 impl LocalHost {
     /// 纯本地只读检查本机插件更新：直接读取与网关共享的 `cache/discovery/<src>.json`，**零外网请求**（11 规范 §4.3）。

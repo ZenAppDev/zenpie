@@ -1,604 +1,435 @@
 //! `260px` Left Rail for `模型供应商` (`PageId::Providers`):
-//! - Window-scoped `ProviderSearchBarView` (`#60` tray-reopen safe)
+//! - Live search input (`搜索供应商或模型…`) with instant clear button
 //! - Location filter (`全部 | 本机 | 远程服务器`)
-//! - Brand list with colorblind-safe status pills & `已启用/总数` model counters
+//! - Brand list with colorblind-safe status dots & `已启用/总数` model counters
+//! - Remote servers list (`远程服务器（N）`)
 //! - Folded `未启用的供应商` quick-enable section
-//! - Footer `+ 自定义接口` button
+//! - Footer `+ 自定义接口` & `插件市场` buttons
 
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName};
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use cpui::Ui;
+use cpui_icons::IconName;
 use zenpie_api::{PeerHealth, PeerInfo};
 
 use super::catalog::ProviderBrandGroup;
-use super::select_provider_group;
 use crate::federation::zone_label;
 use crate::pages::Status;
-use crate::plugins::InstalledPluginRow;
-use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::{size, type_scale};
-use crate::ui::ShellView;
+use crate::plugins::{InstalledPluginRow, PluginHost};
+use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, dot, hairline_h, info_pill, scaled_rem, scroll_column, subtle_pill, text, weight,
+    c, c_alpha, dot, hairline_h, hairline_v, info_pill, label, pointer_on_hover, scroll_column,
+    segmented_control, state_layer_hover, subtle_pill, weight,
 };
-use crate::ui::motion::{state_layer_hover, themed_segmented_tab_bar};
 
-pub(in crate::ui) struct ProviderSearchBarView {
-    shell: WeakEntity<ShellView>,
-    input: Option<Entity<InputState>>,
-    _sub: Option<Subscription>,
-}
-
-impl ProviderSearchBarView {
-    pub(super) fn new(shell: WeakEntity<ShellView>) -> Self {
-        Self {
-            shell,
-            input: None,
-            _sub: None,
-        }
-    }
-}
-
-impl Render for ProviderSearchBarView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.input.is_none() {
-            let existing = self
-                .shell
-                .upgrade()
-                .map(|shell| {
-                    shell
-                        .read(cx)
-                        .models_ui
-                        .borrow()
-                        .provider_search_query
-                        .clone()
-                })
-                .unwrap_or_default();
-            let input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("搜索供应商或模型…")
-                    .default_value(existing)
-            });
-            let sub = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let val = state.read(cx).value().to_string();
-                    if let Some(shell) = this.shell.upgrade() {
-                        shell.update(cx, |shell, cx| {
-                            shell.models_ui.borrow_mut().provider_search_query = val;
-                            cx.notify();
-                        });
-                    }
-                }
-            });
-            self.input = Some(input);
-            self._sub = Some(sub);
-        }
-
-        let has_query = self
-            .input
-            .as_ref()
-            .is_some_and(|i| !i.read(cx).value().trim().is_empty());
-
-        div()
-            .debug_selector(|| "provider-search-bar".to_string())
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .when_some(self.input.as_ref(), |d, input| {
-                d.child(div().flex_1().min_w_0().child(Input::new(input)))
-            })
-            .when(has_query, |d| {
-                d.child(
-                    Button::new("models-clear-search")
-                        .icon(IconName::Close)
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(input) = &this.input {
-                                input.update(cx, |s, cx| {
-                                    s.set_value(String::new(), window, cx);
-                                });
-                            }
-                            if let Some(shell) = this.shell.upgrade() {
-                                shell.update(cx, |shell, cx| {
-                                    shell.models_ui.borrow_mut().provider_search_query.clear();
-                                    cx.notify();
-                                });
-                            }
-                            cx.notify();
-                        })),
-                )
-            })
-    }
-}
+/// Fixed width of the `模型供应商` left master rail.
+pub(super) const PROVIDER_RAIL_W: f32 = 260.0;
 
 pub(super) struct ProviderRailParams<'a> {
     pub(super) groups: &'a [ProviderBrandGroup],
     pub(super) peers: &'a [&'a PeerInfo],
     pub(super) inactive_plugins: &'a [&'a InstalledPluginRow],
     pub(super) active_key: &'a str,
-    pub(super) search_query: &'a str,
-    pub(super) location_filter: usize,
-    pub(super) inactive_open: bool,
     pub(super) custom_plugin_id: Option<String>,
 }
 
-impl ShellView {
-    pub(super) fn provider_search_bar(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Entity<ProviderSearchBarView> {
-        if let Some(existing) = self.models_ui.borrow().provider_search_view.clone() {
-            return existing;
-        }
-        let shell = cx.entity().downgrade();
-        let created = cx.new(|_| ProviderSearchBarView::new(shell));
-        self.models_ui.borrow_mut().provider_search_view = Some(created.clone());
-        created
-    }
+pub(super) enum RailAction {
+    SelectKey(String),
+    ConfirmPlugin {
+        id: String,
+        host: PluginHost,
+        expected_sha256: String,
+    },
+    EnablePlugin {
+        id: String,
+        host: PluginHost,
+    },
+    OpenCustomStd(Option<String>),
+    OpenMarketplace,
+}
 
-    /// Render the `260px` left master rail on `模型供应商`.
-    pub(super) fn provider_left_rail(
-        &self,
-        params: ProviderRailParams<'_>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette();
-        let hover_bg = state_layer_hover(p, false);
-        let is_searching = !params.search_query.trim().is_empty();
-        let search_bar = self.provider_search_bar(cx);
+/// Render the `260px` left master rail on `模型供应商`.
+pub(super) fn render_provider_left_rail(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    search_query: &mut String,
+    location_filter: &mut usize,
+    inactive_open: &mut bool,
+    params: ProviderRailParams<'_>,
+) -> Option<RailAction> {
+    let hover_bg = state_layer_hover(p, false);
+    let is_searching = !search_query.trim().is_empty();
+    let show_local = *location_filter != 2;
+    let show_remote = *location_filter != 1;
+    let mut action: Option<RailAction> = None;
 
-        let shell_weak = cx.entity().downgrade();
-        let loc_tabs = themed_segmented_tab_bar(
-            "providers-location-filter",
-            ["全部", "本机", "远程服务器"],
-            params.location_filter,
-            true,
-            p,
-            move |&idx, _window, cx| {
-                if let Some(shell) = shell_weak.upgrade() {
-                    shell.update(cx, |this, cx| {
-                        this.zone_filter = idx;
-                        cx.notify();
-                    });
-                }
-            },
-        );
-
-        let show_local = params.location_filter != 2;
-        let show_remote = params.location_filter != 1;
-
-        let mut scroll = scroll_column("providers-left-rail-scroll")
-            .px(px(8.))
-            .py(px(8.))
-            .gap(px(4.));
-
-        // 1. Local provider brands
-        if show_local {
-            for (idx, group) in params.groups.iter().enumerate() {
-                let selected = group.key == params.active_key;
-                let key_click = group.key.clone();
-                let title_fg = if selected {
-                    p.on_primary_container
-                } else {
-                    p.text_primary
-                };
-                let sub_fg = if selected {
-                    p.on_primary_container
-                } else {
-                    p.text_secondary
-                };
-
-                let counter_text = if group.total_models > 0 {
-                    format!("{}/{}", group.enabled_models, group.total_models)
-                } else if group.connected_variants > 0 {
-                    format!("{} 密钥", group.total_keys)
-                } else {
-                    "未配置".to_string()
-                };
-
-                let sub_line = match group.status {
-                    Status::Ok if group.total_variants > 1 => {
-                        format!(
-                            "已接入 {}/{} 方案 · {} 把密钥",
-                            group.connected_variants, group.total_variants, group.total_keys
-                        )
+    ui.row().w(PROVIDER_RAIL_W + 1.0).h_fill().children(|ui| {
+        ui.column()
+            .w(PROVIDER_RAIL_W)
+            .h_fill()
+            .bg(c(p.surface_container))
+            .children(|ui| {
+                // Top search & location filter
+                ui.column().w_fill().p(10.0).gap(8.0).children(|ui| {
+                    ui.text_input(search_query)
+                        .placeholder("搜索供应商或模型…")
+                        .icon(IconName::Search)
+                        .clearable()
+                        .small()
+                        .w_fill();
+                    if let Some(next_loc) =
+                        segmented_control(ui, p, &["全部", "本机", "远程服务器"], *location_filter)
+                    {
+                        *location_filter = next_loc;
                     }
-                    Status::Ok => format!("运行正常 · {} 把密钥", group.total_keys),
-                    Status::Warn => "限流恢复中".to_string(),
-                    Status::Error => "密钥异常".to_string(),
-                    Status::Idle => {
-                        if group.total_variants > 1 {
-                            format!("尚未添加密钥 · {} 个方案", group.total_variants)
-                        } else {
-                            "尚未添加密钥".to_string()
+                });
+                hairline_h(ui, p);
+
+                // Scrollable brand / remote / inactive list
+                scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
+                    if show_local {
+                        for group in params.groups {
+                            let selected = group.key == params.active_key;
+                            let title_fg = if selected {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            };
+                            let sub_fg = if selected {
+                                p.on_primary_container
+                            } else {
+                                p.text_secondary
+                            };
+                            let counter_text = if group.total_models > 0 {
+                                format!("{}/{}", group.enabled_models, group.total_models)
+                            } else if group.connected_variants > 0 {
+                                format!("{} 密钥", group.total_keys)
+                            } else {
+                                "未配置".to_string()
+                            };
+                            let sub_line = match group.status {
+                                Status::Ok if group.total_variants > 1 => {
+                                    format!(
+                                        "已接入 {}/{} 方案 · {} 把密钥",
+                                        group.connected_variants,
+                                        group.total_variants,
+                                        group.total_keys
+                                    )
+                                }
+                                Status::Ok => format!("运行正常 · {} 把密钥", group.total_keys),
+                                Status::Warn => "限流恢复中".to_string(),
+                                Status::Error => "密钥异常".to_string(),
+                                Status::Idle => {
+                                    if group.total_variants > 1 {
+                                        format!("尚未添加密钥 · {} 个方案", group.total_variants)
+                                    } else {
+                                        "尚未添加密钥".to_string()
+                                    }
+                                }
+                            };
+                            let search_note = (is_searching && group.matched_model_count > 0)
+                                .then(|| format!("匹配 {} 个模型", group.matched_model_count));
+
+                            ui.key(&group.key, |ui| {
+                                let (_, resp) = ui
+                                    .column()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(9.0)
+                                    .gap(3.0)
+                                    .rounded(size::COMPACT_TRACK_RADIUS)
+                                    .when(selected, |d| d.bg(c(p.primary_container)))
+                                    .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
+                                    .children_with_response(|ui| {
+                                        ui.row()
+                                            .w_fill()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(6.0)
+                                            .children(|ui| {
+                                                ui.row().w_fill().items_center().gap(7.0).children(
+                                                    |ui| {
+                                                        dot(ui, p, group.status);
+                                                        label(
+                                                            ui,
+                                                            type_scale::BODY,
+                                                            title_fg,
+                                                            &group.title,
+                                                        )
+                                                        .font_weight(weight(if selected {
+                                                            600
+                                                        } else {
+                                                            500
+                                                        }))
+                                                        .truncate();
+                                                        if group.is_custom_endpoint {
+                                                            subtle_pill(ui, p, "自定义");
+                                                        }
+                                                    },
+                                                );
+
+                                                ui.row()
+                                                    .px(6.0)
+                                                    .py(1.0)
+                                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                    .bg(if selected {
+                                                        c_alpha(p.on_primary_container, 0.14)
+                                                    } else {
+                                                        c(p.surface_container_high)
+                                                    })
+                                                    .children(|ui| {
+                                                        ui.text(&counter_text)
+                                                            .text_size(11.5)
+                                                            .font_weight(weight(600))
+                                                            .line_height(15.0)
+                                                            .text_color(c(if selected {
+                                                                p.on_primary_container
+                                                            } else {
+                                                                p.text_secondary
+                                                            }))
+                                                            .truncate();
+                                                    });
+                                            });
+
+                                        ui.row().w_fill().pl(14.0).children(|ui| {
+                                            label(ui, type_scale::CAPTION, sub_fg, &sub_line)
+                                                .truncate();
+                                        });
+
+                                        if let Some(note) = &search_note {
+                                            ui.row().w_fill().pl(14.0).children(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::CAPTION,
+                                                    if selected {
+                                                        p.on_primary_container
+                                                    } else {
+                                                        p.accent_text()
+                                                    },
+                                                    note,
+                                                )
+                                                .font_weight(weight(500));
+                                            });
+                                        }
+                                    });
+                                pointer_on_hover(ui, &resp);
+                                if resp.clicked() {
+                                    action = Some(RailAction::SelectKey(group.key.clone()));
+                                }
+                            });
                         }
                     }
-                };
 
-                let search_note = (is_searching && group.matched_model_count > 0)
-                    .then(|| format!("匹配 {} 个模型", group.matched_model_count));
-
-                scroll = scroll.child(
-                    div()
-                        .id(SharedString::from(format!("prov-brand-{idx}")))
-                        .debug_selector(move || format!("provider-rail-item-{idx}"))
-                        .px(px(10.))
-                        .py(px(9.))
-                        .rounded(px(size::COMPACT_TRACK_RADIUS))
-                        .cursor_pointer()
-                        .when(selected, |d| d.bg(c(p.primary_container)))
-                        .when(!selected, move |d| d.hover(move |h| h.bg(hover_bg)))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(7.))
-                                        .child(dot(p, group.status))
-                                        .child(
-                                            text(type_scale::BODY, title_fg, group.title.clone())
-                                                .font_weight(weight(if selected {
-                                                    600
-                                                } else {
-                                                    500
-                                                }))
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis(),
-                                        )
-                                        .when(group.is_custom_endpoint, |d| {
-                                            d.child(subtle_pill(p, "自定义"))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                                        .bg(if selected {
-                                            c(p.on_primary_container).opacity(0.14)
-                                        } else {
-                                            c(p.surface_container_high)
-                                        })
-                                        .child(
-                                            div()
-                                                .text_size(scaled_rem(11.5))
-                                                .font_weight(weight(600))
-                                                .line_height(scaled_rem(15.))
-                                                .text_color(c(if selected {
-                                                    p.on_primary_container
-                                                } else {
-                                                    p.text_secondary
-                                                }))
-                                                .whitespace_nowrap()
-                                                .child(counter_text),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div().pl(px(14.)).child(
-                                text(type_scale::CAPTION, sub_fg, sub_line)
-                                    .when(selected, |d| d.opacity(0.86))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis(),
-                            ),
-                        )
-                        .when_some(search_note, |d, note| {
-                            d.child(
-                                div().pl(px(14.)).child(
-                                    text(
-                                        type_scale::CAPTION,
-                                        if selected {
-                                            p.on_primary_container
-                                        } else {
-                                            p.accent_text
-                                        },
-                                        note,
-                                    )
-                                    .font_weight(weight(500)),
-                                ),
+                    // Remote servers section
+                    if show_remote && !params.peers.is_empty() {
+                        if show_local && !params.groups.is_empty() {
+                            ui.column()
+                                .w_fill()
+                                .py(4.0)
+                                .children(|ui| hairline_h(ui, p));
+                        }
+                        ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                format!("远程服务器（{}）", params.peers.len()),
                             )
-                        })
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            select_provider_group(key_click.clone(), cx);
-                            cx.notify();
-                        })),
-                );
-            }
-        }
+                            .font_weight(weight(600));
+                        });
+                        for pr in params.peers {
+                            let peer_key = format!("peer::{}", pr.id);
+                            let selected = params.active_key == peer_key;
+                            let st = match pr.health {
+                                PeerHealth::Online => Status::Ok,
+                                PeerHealth::Degraded => Status::Warn,
+                                PeerHealth::Unreachable | _ => Status::Error,
+                            };
+                            let title_fg = if selected {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            };
+                            let sub_fg = if selected {
+                                p.on_primary_container
+                            } else {
+                                p.text_secondary
+                            };
+                            ui.key(&peer_key, |ui| {
+                                let (_, resp) = ui
+                                    .column()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(8.0)
+                                    .gap(2.0)
+                                    .rounded(size::COMPACT_TRACK_RADIUS)
+                                    .when(selected, |d| d.bg(c(p.primary_container)))
+                                    .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
+                                    .children_with_response(|ui| {
+                                        ui.row()
+                                            .w_fill()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(6.0)
+                                            .children(|ui| {
+                                                ui.row().w_fill().items_center().gap(7.0).children(
+                                                    |ui| {
+                                                        dot(ui, p, st);
+                                                        label(
+                                                            ui,
+                                                            type_scale::BODY,
+                                                            title_fg,
+                                                            &pr.name,
+                                                        )
+                                                        .font_weight(weight(if selected {
+                                                            600
+                                                        } else {
+                                                            500
+                                                        }))
+                                                        .truncate();
+                                                    },
+                                                );
+                                                info_pill(
+                                                    ui,
+                                                    p,
+                                                    format!("{} 模型", pr.model_count),
+                                                );
+                                            });
+                                        ui.row().w_fill().pl(14.0).children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                sub_fg,
+                                                format!("远程服务器 · {}", zone_label(pr.zone)),
+                                            )
+                                            .truncate();
+                                        });
+                                    });
+                                pointer_on_hover(ui, &resp);
+                                if resp.clicked() {
+                                    action = Some(RailAction::SelectKey(peer_key.clone()));
+                                }
+                            });
+                        }
+                    }
 
-        // 2. Remote servers section when present
-        if show_remote && !params.peers.is_empty() {
-            if show_local && !params.groups.is_empty() {
-                scroll = scroll.child(div().py(px(4.)).child(hairline_h(p)));
-            }
-            scroll = scroll.child(
-                div().px(px(8.)).py(px(4.)).child(
-                    text(
-                        type_scale::CAPTION,
-                        p.text_tertiary,
-                        format!("远程服务器（{}）", params.peers.len()),
-                    )
-                    .font_weight(weight(600)),
-                ),
-            );
-            for (p_idx, pr) in params.peers.iter().enumerate() {
-                let peer_key = format!("peer::{}", pr.id);
-                let selected = params.active_key == peer_key;
-                let st = match pr.health {
-                    PeerHealth::Online => Status::Ok,
-                    PeerHealth::Degraded => Status::Warn,
-                    PeerHealth::Unreachable | _ => Status::Error,
-                };
-                let title_fg = if selected {
-                    p.on_primary_container
-                } else {
-                    p.text_primary
-                };
-                let sub_fg = if selected {
-                    p.on_primary_container
-                } else {
-                    p.text_secondary
-                };
-                scroll = scroll.child(
-                    div()
-                        .id(SharedString::from(format!("prov-peer-{p_idx}")))
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(size::COMPACT_TRACK_RADIUS))
-                        .cursor_pointer()
-                        .when(selected, |d| d.bg(c(p.primary_container)))
-                        .when(!selected, move |d| d.hover(move |h| h.bg(hover_bg)))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(7.))
-                                        .child(dot(p, st))
-                                        .child(
-                                            text(type_scale::BODY, title_fg, pr.name.clone())
-                                                .font_weight(weight(if selected {
-                                                    600
-                                                } else {
-                                                    500
-                                                }))
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis(),
-                                        ),
-                                )
-                                .child(info_pill(p, format!("{} 模型", pr.model_count))),
-                        )
-                        .child(div().pl(px(14.)).child(text(
-                            type_scale::CAPTION,
-                            sub_fg,
-                            format!("远程服务器 · {}", zone_label(pr.zone)),
-                        )))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            select_provider_group(peer_key.clone(), cx);
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-
-        // 3. Folded `未启用的供应商` quick-enable section
-        if show_local && !params.inactive_plugins.is_empty() {
-            let count = params.inactive_plugins.len();
-            scroll = scroll.child(div().py(px(4.)).child(hairline_h(p))).child(
-                div()
-                    .id("rail-inactive-providers-toggle")
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(hover_bg))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut m = this.models_ui.borrow_mut();
-                        m.inactive_folded_open = !m.inactive_folded_open;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
+                    // Folded inactive providers
+                    if show_local && !params.inactive_plugins.is_empty() {
+                        let count = params.inactive_plugins.len();
+                        ui.column()
+                            .w_fill()
+                            .py(4.0)
+                            .children(|ui| hairline_h(ui, p));
+                        let (_, toggle_resp) = ui
+                            .row()
+                            .w_fill()
+                            .px(8.0)
+                            .py(6.0)
+                            .rounded(size::COMPACT_CONTROL_RADIUS)
+                            .hover(|h| h.bg(hover_bg))
                             .items_center()
-                            .gap(px(6.))
-                            .child(
-                                Icon::new(if params.inactive_open {
+                            .gap(6.0)
+                            .children_with_response(|ui| {
+                                ui.icon(if *inactive_open {
                                     IconName::ChevronDown
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .size(px(13.))
-                                .text_color(c(p.text_secondary)),
-                            )
-                            .child(
-                                text(
+                                .size(13.0)
+                                .text_color(c(p.text_secondary));
+                                label(
+                                    ui,
                                     type_scale::CAPTION,
                                     p.text_secondary,
                                     format!("未启用的供应商（{count}）"),
                                 )
-                                .font_weight(weight(600)),
-                            ),
-                    ),
-            );
-
-            if params.inactive_open {
-                for pl in params.inactive_plugins {
-                    let needs_confirm = !pl.pending_reasons.is_empty();
-                    let pid = pl.id.clone();
-                    let host = pl.host;
-                    let sha = pl.sha256.clone();
-                    let display = if pl.name.trim().is_empty() {
-                        pl.id.clone()
-                    } else {
-                        pl.name.clone()
-                    };
-                    let btn = if needs_confirm && let Some(expected_sha256) = sha {
-                        Button::new(SharedString::from(format!("rail-confirm-prov-{}", pl.id)))
-                            .label("确认权限")
-                            .primary()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(live) = &this.live {
-                                    let _ = live.tx.send(Command::ConfirmPlugin {
-                                        id: pid.clone(),
-                                        host,
-                                        expected_sha256: expected_sha256.clone(),
-                                    });
-                                }
-                                cx.notify();
-                            }))
-                    } else {
-                        Button::new(SharedString::from(format!("rail-enable-prov-{}", pl.id)))
-                            .label("启用")
-                            .outline()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(live) = &this.live {
-                                    let _ = live.tx.send(Command::SetPluginEnabled {
-                                        id: pid.clone(),
-                                        host,
-                                        enabled: true,
-                                    });
-                                }
-                                cx.notify();
-                            }))
-                    };
-                    scroll = scroll.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(7.))
-                            .rounded(px(size::COMPACT_CONTROL_RADIUS))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        text(type_scale::SUB, p.text_primary, display)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis(),
-                                    )
-                                    .child(text(
-                                        type_scale::CAPTION,
-                                        if needs_confirm {
-                                            p.warn
-                                        } else {
-                                            p.text_tertiary
-                                        },
-                                        if needs_confirm {
-                                            "待确认权限"
-                                        } else {
-                                            "已停用"
-                                        },
-                                    )),
-                            )
-                            .child(btn),
-                    );
-                }
-            }
-        }
-
-        // 4. Footer `+ 自定义接口` CTA
-        let custom_pid = params.custom_plugin_id;
-        let footer = div()
-            .flex_none()
-            .p(px(10.))
-            .border_t_1()
-            .border_color(c(p.hairline))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.))
-            .child(
-                Button::new("rail-add-custom-endpoint")
-                    .label("+ 自定义接口")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(pid) = custom_pid.clone() {
-                            this.open_custom_std_modal(pid, None, cx);
-                        } else {
-                            this.open_plugins(
-                                PluginSection::Marketplace,
-                                PluginCategory::Provider,
-                                cx,
-                            );
+                                .font_weight(weight(600));
+                            });
+                        pointer_on_hover(ui, &toggle_resp);
+                        if toggle_resp.clicked() {
+                            *inactive_open = !*inactive_open;
                         }
-                    })),
-            )
-            .child(
-                Button::new("rail-open-provider-market")
-                    .label("插件市场")
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_plugins(PluginSection::Marketplace, PluginCategory::Provider, cx);
-                    })),
-            );
 
-        div()
-            .debug_selector(|| "providers-left-rail".to_string())
-            .w(px(260.))
-            .flex_none()
-            .h_full()
-            .min_h_0()
-            .bg(c(p.surface_container))
-            .border_r_1()
-            .border_color(c(p.hairline))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .p(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .border_b_1()
-                    .border_color(c(p.hairline))
-                    .child(search_bar)
-                    .child(loc_tabs),
-            )
-            .child(scroll)
-            .child(footer)
-    }
+                        if *inactive_open {
+                            for pl in params.inactive_plugins {
+                                let needs_confirm = !pl.pending_reasons.is_empty();
+                                let display = if pl.name.trim().is_empty() {
+                                    pl.id.as_str()
+                                } else {
+                                    pl.name.as_str()
+                                };
+                                ui.key(&pl.id, |ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .px(10.0)
+                                        .py(7.0)
+                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(6.0)
+                                        .children(|ui| {
+                                            ui.column().w_fill().children(|ui| {
+                                                label(ui, type_scale::SUB, p.text_primary, display)
+                                                    .truncate();
+                                                label(
+                                                    ui,
+                                                    type_scale::CAPTION,
+                                                    if needs_confirm {
+                                                        p.warn
+                                                    } else {
+                                                        p.text_tertiary
+                                                    },
+                                                    if needs_confirm {
+                                                        "待确认权限"
+                                                    } else {
+                                                        "已停用"
+                                                    },
+                                                );
+                                            });
+                                            if needs_confirm
+                                                && let Some(expected_sha256) = pl.sha256.clone()
+                                            {
+                                                if ui.button("确认权限").primary().small().clicked()
+                                                {
+                                                    action = Some(RailAction::ConfirmPlugin {
+                                                        id: pl.id.clone(),
+                                                        host: pl.host,
+                                                        expected_sha256,
+                                                    });
+                                                }
+                                            } else if ui.button("启用").outline().small().clicked()
+                                            {
+                                                action = Some(RailAction::EnablePlugin {
+                                                    id: pl.id.clone(),
+                                                    host: pl.host,
+                                                });
+                                            }
+                                        });
+                                });
+                            }
+                        }
+                    }
+                });
+
+                // Footer actions
+                hairline_h(ui, p);
+                ui.row()
+                    .w_fill()
+                    .p(10.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(6.0)
+                    .children(|ui| {
+                        if ui.button("+ 自定义接口").outline().small().clicked() {
+                            action =
+                                Some(RailAction::OpenCustomStd(params.custom_plugin_id.clone()));
+                        }
+                        if ui.button("插件市场").ghost().small().clicked() {
+                            action = Some(RailAction::OpenMarketplace);
+                        }
+                    });
+            });
+
+        hairline_v(ui, p);
+    });
+
+    action
 }

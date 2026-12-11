@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod edit;
 mod host;
 pub mod skills_discovery;
 pub mod skills_external;

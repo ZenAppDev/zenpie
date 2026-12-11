@@ -2,22 +2,19 @@
 
 use std::collections::BTreeSet;
 
-use gpui_kit::component::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::*;
+use cpui::Ui;
+use cpui_icons::IconName;
 
-use super::{
-    AgentColumnSpec, MatrixWorkbenchView, WorkbenchProps, friendly_tool_label,
-    short_tool_column_label,
-};
+use super::skill_meta::{friendly_tool_label, short_tool_column_label};
+use super::{AgentColumnSpec, INSPECTOR_SHEET_KEY, MatrixSideEffect, WorkbenchProps};
 use crate::agent_sync::AgentOwnershipMode;
 use crate::matrix::{Capability, MatrixRow, canonical_agent_id};
 use crate::session::{Command, LiveAgentRow};
 use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{c, empty_state_card, text};
-use crate::ui::state::{ExternalSkillsState, LiveMatrix, row_key};
+use crate::ui::components::{empty_state_card, hairline_h, label, padded_page, tonal_section};
+use crate::ui::state::{LiveMatrix, row_key};
 
 fn slot_for_plugin_in_live(
     capabilities: &[CapabilityPlugin],
@@ -47,7 +44,7 @@ fn slot_for_plugin_in_live(
         .map(|r| r.capability)
 }
 
-fn build_agent_columns(
+pub(super) fn build_agent_columns(
     capability: Capability,
     agents: &[String],
     agent_rows: &[LiveAgentRow],
@@ -125,22 +122,18 @@ fn build_agent_columns(
 }
 
 impl ShellView {
-    pub(in crate::ui) fn matrix_search_query(&self, cap: Capability) -> String {
-        let store = self.matrix_search.borrow();
-        match cap {
-            Capability::Mcp => store.mcp_query.clone(),
-            Capability::Skills => store.skills_query.clone(),
-        }
-    }
-
     /// Live `MCP 服务` / `技能库` workbench (and `zenpie-decl 1.1` 3rd-party capability fallback).
-    pub(in crate::ui) fn live_matrix(
-        &self,
-        live: &LiveMatrix,
-        plugin: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
+    pub(in crate::ui) fn live_matrix(&mut self, ui: &mut Ui<'_>, plugin: &str) {
+        let p = *self.palette();
+        let Some(live) = self.live.as_ref() else {
+            padded_page(ui).children(|ui| {
+                tonal_section(ui, &p).p(20.0).children(|ui| {
+                    label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                });
+            });
+            return;
+        };
+
         let capability =
             slot_for_plugin_in_live(&self.capabilities, live, plugin).or(match &self.page {
                 PageId::Mcp => Some(Capability::Mcp),
@@ -149,11 +142,13 @@ impl ShellView {
             });
 
         if capability.is_none() && !live.rows.iter().any(|r| r.plugin_id == plugin) {
-            return self.live_third_party_capability(live, plugin, cx);
+            self.live_third_party_capability(ui, plugin);
+            return;
         }
 
         let Some(cap) = capability else {
-            return self.live_third_party_capability(live, plugin, cx);
+            self.live_third_party_capability(ui, plugin);
+            return;
         };
 
         let active_slot_plugin = self
@@ -169,7 +164,7 @@ impl ShellView {
                         .map(|r| r.id.as_str())
                 })
             });
-        let plugin_id = active_slot_plugin.unwrap_or(plugin);
+        let plugin_id = active_slot_plugin.unwrap_or(plugin).to_string();
         let hub_active = match cap {
             Capability::Mcp => live.mcp_enabled || active_slot_plugin.is_some(),
             Capability::Skills => live.skills_enabled || active_slot_plugin.is_some(),
@@ -177,47 +172,20 @@ impl ShellView {
 
         if !hub_active {
             let is_skills = cap == Capability::Skills;
-            let cta_sel = match cap {
-                Capability::Mcp => "install-mcp-hub-cta",
-                Capability::Skills => "install-skills-hub-cta",
-            };
-            let install_cta = div().debug_selector(move || cta_sel.to_string()).child(
-                Button::new(cta_sel)
-                    .label("前往插件管理安装")
-                    .icon(IconName::Plus)
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(live) = &this.live {
-                            let _ = live.tx.send(Command::SyncPlugins {
-                                force: false,
-                                mark_seen: false,
-                            });
-                        }
-                        this.open_plugins(PluginSection::Marketplace, PluginCategory::Core, cx);
-                    })),
-            );
-
-            return div()
-                .debug_selector(|| "matrix-missing-core-module".to_string())
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .px(px(24.))
-                        .py(px(16.))
-                        .border_b_1()
-                        .border_color(c(p.hairline))
-                        .child(text(type_scale::H1, p.text_primary, cap.page_title())),
-                )
-                .child(
-                    self.padded().child(empty_state_card(
-                        p,
+            let mut open_marketplace = false;
+            ui.column().fill().children(|ui| {
+                ui.row().w_fill().px(24.0).py(16.0).children(|ui| {
+                    label(ui, type_scale::H1, p.text_primary, cap.page_title());
+                });
+                hairline_h(ui, &p);
+                padded_page(ui).children(|ui| {
+                    empty_state_card(
+                        ui,
+                        &p,
                         if is_skills {
-                            IconName::BookOpen
+                            IconName::FileText
                         } else {
-                            IconName::Network
+                            IconName::Server
                         },
                         if is_skills {
                             "尚未启用技能库核心组件"
@@ -229,10 +197,29 @@ impl ShellView {
                         } else {
                             "在「插件管理 · 插件市场」一键安装官方「MCP 工具与联网搜索（mcp-hub）」核心组件后，即可浏览在线黄页、接入远程 MCP 服务并开启内置网页搜索。"
                         },
-                        Some(install_cta.into_any_element()),
-                    )),
-                )
-                .into_any_element();
+                        |ui| {
+                            if ui
+                                .button("前往插件管理安装")
+                                .icon(IconName::Plus)
+                                .primary()
+                                .clicked()
+                            {
+                                open_marketplace = true;
+                            }
+                        },
+                    );
+                });
+            });
+            if open_marketplace {
+                if let Some(live) = &self.live {
+                    let _ = live.tx.send(Command::SyncPlugins {
+                        force: false,
+                        mark_seen: false,
+                    });
+                }
+                self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
+            }
+            return;
         }
 
         let effective_rows: Vec<MatrixRow> = live
@@ -240,60 +227,104 @@ impl ShellView {
             .iter()
             .filter(|r| r.plugin_id == plugin_id)
             .map(|r| {
-                if live.is_dirty(r) {
-                    live.drafts.get(&row_key(r)).unwrap_or(r).clone()
-                } else {
-                    r.clone()
-                }
+                let key = row_key(r);
+                live.drafts.get(&key).unwrap_or(r).clone()
             })
             .collect();
         let agent_columns =
             build_agent_columns(cap, &live.agents, &live.agent_rows, &effective_rows);
-
-        let (external_skills, external_skills_loading) = cx
-            .try_global::<ExternalSkillsState>()
-            .map(|s| (s.external_skills.clone(), s.external_skills_loading))
-            .unwrap_or_default();
+        let current_entry_id = live
+            .selected
+            .get(&plugin_id)
+            .cloned()
+            .or_else(|| effective_rows.first().map(|r| r.assignment.id.clone()));
+        let tx = live.tx.clone();
 
         let props = WorkbenchProps {
-            palette: *p,
-            reduce_motion: self.reduce_motion(),
+            palette: p,
             hide_accounts: self.hide_accounts(),
             workspace_is_local: live.active_workspace.is_local(),
             capability: cap,
-            plugin_id: plugin_id.to_string(),
-            tx: live.tx.clone(),
+            plugin_id,
+            tx: tx.clone(),
             rows: effective_rows,
             agent_columns,
-            raw_agents: live.agents.clone(),
             mcp_servers: live.mcp_servers.clone(),
-            mcp_settings: live.mcp_settings.clone(),
+            reflected_tools: live.reflected_tools.clone(),
             mcp_test_results: live.mcp_test_results.clone(),
             keypools: live.keypools.clone(),
             peers: live.peers.clone(),
             skills_checked: live.skills_checked.clone(),
-            external_skills,
-            external_skills_loading,
-            current_entry_id: live.current(plugin_id).map(|r| r.assignment.id.clone()),
+            external_skills: self.external_skills.clone(),
+            external_skills_loading: self.external_skills_loading,
+            current_entry_id,
             live_status: live.status,
             live_message: live.message.clone(),
         };
 
-        let workbench = {
-            let existing = self.matrix_search.borrow().workbench.clone();
-            if let Some(wb) = existing {
-                wb
-            } else {
-                let shell_weak = cx.entity().downgrade();
-                let init_mcp_q = self.matrix_search_query(Capability::Mcp);
-                let init_sk_q = self.matrix_search_query(Capability::Skills);
-                let created =
-                    cx.new(|_| MatrixWorkbenchView::new(shell_weak, init_mcp_q, init_sk_q));
-                self.matrix_search.borrow_mut().workbench = Some(created.clone());
-                created
+        let effects = self.matrix_search.workbench.render(ui, &props);
+        for effect in effects {
+            self.apply_matrix_side_effect(ui, effect);
+        }
+
+        if let Some(toast) = self.matrix_search.modal_sheets.render(ui, &p, &tx) {
+            self.push_toast(toast, false);
+        }
+    }
+
+    fn apply_matrix_side_effect(&mut self, ui: &mut Ui<'_>, effect: MatrixSideEffect) {
+        match effect {
+            MatrixSideEffect::MutateRows { cell_key, batch } => {
+                if batch.is_empty() {
+                    return;
+                }
+                let mut send_ok = false;
+                if let Some(live) = &mut self.live {
+                    for updated in &batch {
+                        live.selected
+                            .insert(updated.plugin_id.clone(), updated.assignment.id.clone());
+                        let rk = row_key(updated);
+                        live.drafts.remove(&rk);
+                        if let Some(saved) = live.rows.iter_mut().find(|r| row_key(r) == rk) {
+                            *saved = updated.clone();
+                        }
+                    }
+                    send_ok = if batch.len() == 1 {
+                        live.tx.send(Command::SaveMatrix(batch[0].clone())).is_ok()
+                    } else {
+                        live.tx
+                            .send(Command::SaveMatrixBatch(batch.clone()))
+                            .is_ok()
+                    };
+                }
+                self.matrix_search
+                    .workbench
+                    .record_cell_dispatch(cell_key, &batch, send_ok);
             }
-        };
-        workbench.update(cx, |view, cx| view.sync(props, cx));
-        workbench.into_any_element()
+            MatrixSideEffect::OpenAddKey {
+                plugin,
+                pool,
+                title,
+            } => {
+                self.matrix_search
+                    .modal_sheets
+                    .open_add_key(ui, plugin, pool, title);
+            }
+            MatrixSideEffect::OpenEditKey { plugin, pool, key } => {
+                self.matrix_search
+                    .modal_sheets
+                    .open_edit_key(ui, plugin, pool, key);
+            }
+            MatrixSideEffect::OpenEditMcpServer(server) => {
+                self.matrix_search
+                    .modal_sheets
+                    .open_edit_mcp_server(ui, server);
+            }
+            MatrixSideEffect::OpenPluginConfig { plugin_id } => {
+                ui.close_dialog(INSPECTOR_SHEET_KEY);
+                self.open_plugins(PluginSection::Installed, PluginCategory::All);
+                self.open_plugin_inspector(plugin_id);
+            }
+        }
     }
 }

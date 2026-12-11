@@ -1,9 +1,10 @@
 //! Google Material 3 Insights pages (`用量与额度`, `请求记录`, and `运行日志`).
 //!
 //! Shared telemetry, local-timezone timestamp, and provider quota helpers live here; page
-//! renderers and the stateful log browser live in child modules under `ui/usage/`.
+//! renderers, the stateful log browser, and the 520px trace detail drawer live in child modules
+//! under `ui/usage/`.
 
-mod log_parser;
+pub(super) mod log_parser;
 mod logs;
 mod overview;
 mod requests;
@@ -13,20 +14,15 @@ mod trace_drawer;
 
 use std::collections::BTreeSet;
 
-use gpui_kit::*;
+use cpui::Ui;
 use zenpie_api::{
     PoolStatus, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot,
     ProviderQuotaStatus, ProviderQuotaWindow,
 };
 
-pub(super) use logs::LogsWorkspaceView;
-
 use super::ShellView;
-use super::components::{CleanScrollColumn, scroll_column, tonal_section};
-use super::state::LiveMatrix;
 use crate::federation::TraceRow;
 use crate::shell::PageId;
-use crate::tokens::Palette;
 
 /// Pure telemetry summary aggregated from live request traces.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -262,6 +258,7 @@ pub(super) fn parse_iso8601_unix_secs(raw: &str) -> Option<u64> {
     u64::try_from(utc_secs).ok()
 }
 
+/// Format millisecond Unix timestamp into local `HH:MM:SS`.
 pub(super) fn format_timestamp_hms(ms: u64) -> Option<String> {
     if ms == 0 {
         return None;
@@ -270,6 +267,7 @@ pub(super) fn format_timestamp_hms(ms: u64) -> Option<String> {
     Some(format!("{h:02}:{m:02}:{s:02}"))
 }
 
+/// Format millisecond Unix timestamp into full local `YYYY-MM-DD HH:MM:SS (UTC±HH:MM)`.
 pub(super) fn format_timestamp_full(ms: u64) -> Option<String> {
     if ms == 0 {
         return None;
@@ -285,6 +283,7 @@ pub(super) fn format_timestamp_full(ms: u64) -> Option<String> {
     ))
 }
 
+/// Format Unix seconds into short local `MM-DD HH:MM`.
 pub(super) fn format_unix_secs_short(secs: u64) -> String {
     if secs == 0 {
         return "—".into();
@@ -536,23 +535,20 @@ pub(super) fn format_quota_reset_countdown(
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Rounded tonal list container with `flex_shrink_0()` so Flexbox never collapses an `overflow_hidden()` child.
-pub(super) fn requests_list_section(p: &Palette) -> Div {
-    tonal_section(p).flex_shrink_0().overflow_hidden()
-}
-
-/// Vertical wheel-only scrollable column with zero scrollbar chrome.
-pub(super) fn requests_scroll_column(id: impl Into<ElementId>) -> CleanScrollColumn {
-    scroll_column(id)
-}
-
 impl ShellView {
-    /// Entry dispatcher called by `ui.rs` for `PageId::Usage`, `PageId::Requests`, and `PageId::Logs`.
-    pub(super) fn live_usage(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+    /// Select or clear the currently inspected request trace for the right-side detail drawer.
+    pub(in crate::ui) fn select_trace(&mut self, trace_id: Option<String>) {
+        if let Some(live) = &mut self.live {
+            live.selected_trace_id = trace_id;
+        }
+    }
+
+    /// Entry dispatcher called by `ui/router.rs` for `PageId::Usage`, `PageId::Requests`, and `PageId::Logs`.
+    pub(super) fn live_usage(&mut self, ui: &mut Ui<'_>) {
         match self.page {
-            PageId::Requests => self.live_requests_page(live, cx),
-            PageId::Logs => self.live_logs_page(live, cx),
-            _ => self.live_usage_overview_page(live, cx),
+            PageId::Requests => self.live_requests_page(ui),
+            PageId::Logs => self.live_logs_page(ui),
+            _ => self.live_usage_overview_page(ui),
         }
     }
 }

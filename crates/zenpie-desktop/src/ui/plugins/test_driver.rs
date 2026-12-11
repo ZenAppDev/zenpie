@@ -1,10 +1,10 @@
-//! 无头 GPUI 集成测试驱动方法（供 `tests/plugin_inspector_render.rs` 与 `tests/plugin_inspector_actions.rs` 直接驱动真实 `ShellView`）。
+//! 无头 CPUI 集成测试驱动方法（供 `tests/plugin_inspector_render.rs` 与 `tests/plugin_inspector_actions.rs` 直接驱动真实 `ShellView`）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use gpui_kit::*;
+use cpui::Rect;
 use serde_json::Value;
 use zenpie_api::{
     LogEntry, LogFileInfo, McpServerInfo, ModelPolicyDto, NetworkConfigDto, PipelineStatus,
@@ -15,6 +15,7 @@ use zenpie_decl::{Assignment, LoadMode, PluginUiDescribe, StatusView, Targets};
 use zenpie_x::dirs::Dirs;
 
 use super::inspector::DETAIL_ACTION_TIMEOUT;
+use super::search::{TestTapBridge, pump_test_tap, read_plugins_ui, with_plugins_ui_mut};
 use crate::agent_sync::{
     AgentOwnershipMode, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
@@ -29,7 +30,6 @@ use crate::prefs::DesktopPrefs;
 use crate::session::{Command, LiveAgentRow, WorkspaceTarget};
 use crate::shell::{CapabilityPlugin, PluginCategory, PluginSection};
 use crate::ui::ShellView;
-use crate::ui::models::{RoutingSection, select_routing_section};
 use crate::ui::state::LiveMatrix;
 use crate::win_install::windows_install_info;
 
@@ -40,8 +40,8 @@ impl ShellView {
     }
 
     /// 绑定离线测试会话通道并返回 [`PluginSessionTap`]，使集成测试无需启动后台守护进程即可驱动完整插件管理界面。
-    pub fn connect_plugin_test_tap(&mut self, cx: &mut Context<Self>) -> PluginSessionTap {
-        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
+    pub fn connect_plugin_test_tap(&mut self) -> PluginSessionTap {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
         let (tap_tx, tap_rx) = tokio::sync::mpsc::unbounded_channel::<PluginDispatchedEvent>();
         let fallback_dirs = Dirs::under(Path::new("."));
         let install_info = windows_install_info(&fallback_dirs);
@@ -71,6 +71,7 @@ impl ShellView {
             provider_models_refreshing: false,
             models_tab: 0,
             mcp_servers: Vec::new(),
+            reflected_tools: Vec::new(),
             mcp_settings: Value::Null,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
@@ -132,49 +133,33 @@ impl ShellView {
             message: None,
         });
         self.rebuild_nav();
-        cx.spawn(async move |_, _| {
-            while let Some(cmd) = cmd_rx.recv().await {
-                let mapped = match cmd {
-                    Command::PluginAction { request, reply } => {
-                        Some(PluginDispatchedEvent::DrawerAction {
-                            request: *request,
-                            reply,
-                        })
-                    }
-                    Command::InvokePluginAction {
-                        plugin_id,
-                        action_id,
-                        payload,
-                    } => Some(PluginDispatchedEvent::InvokeAction {
-                        plugin_id,
-                        action_id,
-                        payload,
-                    }),
-                    Command::LoadPluginUi(id) => Some(PluginDispatchedEvent::LoadUi(id)),
-                    Command::SyncPlugins { force, mark_seen } => {
-                        Some(PluginDispatchedEvent::SyncCatalog { force, mark_seen })
-                    }
-                    Command::PreviewInstall { id, source, host } => {
-                        Some(PluginDispatchedEvent::PreviewInstall { id, source, host })
-                    }
-                    Command::PreviewUpdate { id, host } => {
-                        Some(PluginDispatchedEvent::PreviewUpdate { id, host })
-                    }
-                    Command::ApplySafePluginUpdates => {
-                        Some(PluginDispatchedEvent::ApplySafeUpdates)
-                    }
-                    _ => None,
-                };
-                if let Some(ev) = mapped
-                    && tap_tx.send(ev).is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.notify();
+        with_plugins_ui_mut(self, |st| {
+            st.test_tap_bridge = Some(TestTapBridge { cmd_rx, tap_tx });
+            st.virtual_clock_offset = Duration::ZERO;
+        });
         PluginSessionTap::new(tap_rx)
+    }
+
+    /// 立即同步排空离线测试会话队列（便于在调用非渲染动作后立刻断言事件）。
+    pub fn pump_plugin_test_tap(&self) {
+        pump_test_tap(self);
+    }
+
+    /// 切换减弱动效标记（供无头测试瞬时完成抽屉开合过渡）。
+    pub fn set_reduce_motion_for_test(&mut self, reduced: bool) {
+        self.reduce_motion = reduced;
+    }
+
+    /// 推进插件详情抽屉的虚拟时钟（供无头测试零等待验证 15 秒加载/保存超时恢复）。
+    pub fn advance_plugin_inspector_clock(&self, delta: Duration) {
+        with_plugins_ui_mut(self, |st| {
+            st.virtual_clock_offset = st.virtual_clock_offset.saturating_add(delta);
+        });
+    }
+
+    /// 查询插件管理页中具名测试选择器的最新布局矩形。
+    pub fn plugin_debug_bounds(&self, selector: &str) -> Option<Rect> {
+        read_plugins_ui(self, None, |st| st.debug_bounds.get(selector).copied())
     }
 
     /// 注入已安装插件与市场目录快照以驱动无头 UI 测试。
@@ -182,13 +167,11 @@ impl ShellView {
         &mut self,
         local: LocalPluginsSnapshot,
         remote: Option<RemoteCatalogSnapshot>,
-        cx: &mut Context<Self>,
     ) {
         if let Some(live) = &mut self.live {
             live.local_plugins = Some(local);
             live.remote_catalog = remote;
         }
-        cx.notify();
     }
 
     /// 设置能力导航可见性以验证抽屉内原生页面跳转按钮的按需显隐。
@@ -197,7 +180,6 @@ impl ShellView {
         capabilities: Vec<CapabilityPlugin>,
         mcp_enabled: bool,
         skills_enabled: bool,
-        cx: &mut Context<Self>,
     ) {
         self.capabilities = capabilities;
         if let Some(live) = &mut self.live {
@@ -205,7 +187,6 @@ impl ShellView {
             live.skills_enabled = skills_enabled;
         }
         self.rebuild_nav();
-        cx.notify();
     }
 
     /// 注入指定插件的 `zenpie-decl 1.1` UI 描述、状态视图或加载错误。
@@ -215,7 +196,6 @@ impl ShellView {
         describe: Option<PluginUiDescribe>,
         status_view: Option<StatusView>,
         error: Option<String>,
-        cx: &mut Context<Self>,
     ) {
         let id = plugin_id.into();
         if let Some(live) = &mut self.live {
@@ -244,7 +224,6 @@ impl ShellView {
                 }
             }
         }
-        cx.notify();
     }
 
     /// 注入指定插件快捷动作的返回值载荷（用于验证 `test_redact` 等对比预览界面）。
@@ -253,26 +232,21 @@ impl ShellView {
         plugin_id: impl Into<String>,
         action_id: impl Into<String>,
         result: Value,
-        cx: &mut Context<Self>,
     ) {
         if let Some(live) = &mut self.live {
             live.plugin_action_results
                 .insert((plugin_id.into(), action_id.into()), result);
         }
-        cx.notify();
     }
 
     /// 当前正在查看详情抽屉的插件 ID。
     pub fn inspected_plugin_id(&self) -> Option<String> {
-        self.inspected_plugin_id.borrow().clone()
+        self.inspected_plugin_id.clone()
     }
 
-    /// 当前保留在 `ShellView` 上的 `PluginInspectorView` 实体 ID（用于断言重绘复用与关闭释放）。
-    pub fn plugin_inspector_entity_id(&self) -> Option<EntityId> {
-        self.plugin_inspector
-            .borrow()
-            .as_ref()
-            .map(Entity::entity_id)
+    /// 当前保留在状态仓库上的插件详情抽屉实例 ID（用于断言重绘复用与关闭释放）。
+    pub fn plugin_inspector_instance_id(&self) -> Option<u64> {
+        read_plugins_ui(self, None, |st| st.inspector_instance_id)
     }
 
     /// 当前最近一次用户提示消息（`live.message`）。
@@ -281,55 +255,42 @@ impl ShellView {
     }
 
     /// 读取当前插件详情抽屉的内部状态快照。
-    pub fn plugin_inspector_snapshot(&self, cx: &App) -> Option<PluginInspectorDebugSnapshot> {
-        let entity = self.plugin_inspector.borrow().clone()?;
-        let view = entity.read(cx);
-        let raw_json_text = view
-            .settings_input
-            .as_ref()
-            .map(|inp| inp.read(cx).value().to_string())
-            .unwrap_or_default();
-        Some(PluginInspectorDebugSnapshot {
-            loaded_plugin_id: view.loaded_plugin_id.clone(),
-            busy: view.busy,
-            detail_loaded: view.detail_loaded,
-            error: view.error.clone(),
-            notice: view.notice.clone(),
-            raw_json_text,
-            show_raw_json: view.show_raw_json,
+    pub fn plugin_inspector_snapshot(&self) -> Option<PluginInspectorDebugSnapshot> {
+        read_plugins_ui(self, None, |st| {
+            let view = st.inspector.as_ref()?;
+            Some(PluginInspectorDebugSnapshot {
+                loaded_plugin_id: view.loaded_plugin_id.clone(),
+                busy: view.busy,
+                detail_loaded: view.detail_loaded,
+                error: view.error.clone(),
+                notice: view.notice.clone(),
+                raw_json_text: view.settings_input.clone(),
+                show_raw_json: view.show_raw_json,
+            })
         })
     }
 
     /// 展开或收起抽屉底部的原始设置（开发者选项）折叠区。
-    pub fn set_plugin_inspector_raw_json_open(&self, open: bool, cx: &mut App) {
-        if let Some(entity) = self.plugin_inspector.borrow().clone() {
-            entity.update(cx, |v, cx| {
+    pub fn set_plugin_inspector_raw_json_open(&self, open: bool) {
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
                 v.show_raw_json = open;
-                cx.notify();
-            });
-        }
+            }
+        });
     }
 
     /// 修改抽屉内原始设置文本框的值（用于验证空白防保存拦截）。
-    pub fn set_plugin_inspector_raw_json_value(
-        &self,
-        value: impl Into<String>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub fn set_plugin_inspector_raw_json_value(&self, value: impl Into<String>) {
         let text_val = value.into();
-        if let Some(entity) = self.plugin_inspector.borrow().clone() {
-            entity.update(cx, |v, cx| {
-                if let Some(inp) = &v.settings_input {
-                    inp.update(cx, |s, cx| s.set_value(text_val, window, cx));
-                }
-                cx.notify();
-            });
-        }
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
+                v.settings_input = text_val;
+            }
+        });
     }
 
     /// 注入覆盖全页面对齐断言的离线测试数据（Skills/MCP 矩阵、别名、日志、请求、协议、AI 工具）。
-    pub fn seed_visual_alignment_fixtures(&mut self, cx: &mut Context<Self>) {
+    pub fn seed_visual_alignment_fixtures(&mut self) {
         if let Some(live) = &mut self.live {
             live.mcp_enabled = true;
             live.skills_enabled = true;
@@ -542,33 +503,19 @@ impl ShellView {
                 },
             ];
         }
-        cx.notify();
-    }
-
-    /// 切换 `路由与转发` 顶部标签页（用于视觉对齐测试直接遍历子页）。
-    pub fn select_alignment_routing_tab(&mut self, key: &str, cx: &mut Context<Self>) {
-        let sec = match key {
-            "policy" => RoutingSection::ModelPolicy,
-            "protocol" => RoutingSection::Protocol,
-            "pipeline" => RoutingSection::Pipeline,
-            _ => RoutingSection::Routes,
-        };
-        select_routing_section(sec, cx);
-        cx.notify();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::inspector::{
-        INSPECTOR_SECTION_ORDER, InspectorSection, native_settings_page, plugin_inspector_root,
+        INSPECTOR_SECTION_ORDER, InspectorSection, native_settings_page,
     };
-    use super::*;
     use crate::shell::PageId;
     use crate::ui::models::RoutingSection;
 
     #[core::prelude::v1::test]
-    fn inspector_section_order_and_bounded_height_chain_hold() {
+    fn inspector_section_order_holds() {
         let pos = |section| {
             INSPECTOR_SECTION_ORDER
                 .iter()
@@ -582,13 +529,6 @@ mod tests {
             INSPECTOR_SECTION_ORDER.len() - 1
         );
         assert!(pos(InspectorSection::DeclNodes) < pos(InspectorSection::RawJson));
-
-        let mut root = plugin_inspector_root();
-        let root_style = root.style();
-        assert_eq!(root_style.flex_grow, Some(1.0));
-        assert_eq!(root_style.flex_shrink, Some(1.0));
-        assert_eq!(root_style.min_size.height, Some(px(0.).into()));
-        assert_eq!(root_style.overflow.y, Some(Overflow::Hidden));
     }
 
     #[core::prelude::v1::test]

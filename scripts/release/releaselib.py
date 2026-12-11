@@ -163,11 +163,7 @@ def workspace_version(cargo_toml: str) -> str:
 
 
 def rewrite_cargo_toml(text: str, new: str) -> str:
-    """只改 [workspace.package].version 与跟随它的工作区内部依赖版本，第三方依赖一律不动。
-
-    契约 crate（`zenpie-abi` 等，03-plugin-abi.md §8.1）按自己的 SemVer 独立发版，版本号与宿主不同：
-    内部依赖只有在版本号等于旧工作区版本时才跟着改，独立版本的条目保持原样。
-    """
+    """改写 [workspace.package].version 与全部工作区内部 path 依赖版本，第三方依赖一律不动。"""
     old = workspace_version(text)
     out, section = [], ""
     for line in text.splitlines(keepends=True):
@@ -176,7 +172,7 @@ def rewrite_cargo_toml(text: str, new: str) -> str:
             section = m.group(1)
         elif section == "workspace.package" and re.match(r'^version\s*=\s*"', line):
             line = re.sub(r'"[^"]+"', f'"{new}"', line, count=1)
-        elif section == "workspace.dependencies" and "path =" in line and re.search(rf'version\s*=\s*"{re.escape(old)}"', line):
+        elif section == "workspace.dependencies" and "path =" in line and re.search(r'version\s*=\s*"[^"]+"', line):
             line = re.sub(r'version\s*=\s*"[^"]+"', f'version = "{new}"', line, count=1)
         out.append(line)
     result = "".join(out)
@@ -186,16 +182,13 @@ def rewrite_cargo_toml(text: str, new: str) -> str:
 
 
 def rewrite_cargo_lock(text: str, new: str, old: Optional[str] = None) -> str:
-    """只改没有 `source` 的包（即工作区内部 crate）的 version。
-
-    给了 `old` 时只改版本号等于 `old` 的包，独立发版的契约 crate 保持原样。
-    """
+    """改写全部没有 `source` 的工作区内部 crate 版本（第三方包不动）。"""
+    _ = old
     blocks = re.split(r"(?m)^(?=\[\[package\]\]\s*$)", text)
     out = []
     for b in blocks:
         if b.startswith("[[package]]") and not re.search(r"(?m)^source\s*=", b):
-            pattern = rf'(?m)^version = "{re.escape(old)}"' if old else r'(?m)^version = "[^"]+"'
-            b = re.sub(pattern, f'version = "{new}"', b, count=1)
+            b = re.sub(r'(?m)^version = "[^"]+"', f'version = "{new}"', b, count=1)
         out.append(b)
     return "".join(out)
 

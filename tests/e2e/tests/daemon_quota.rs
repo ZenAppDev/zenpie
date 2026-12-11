@@ -14,7 +14,7 @@ use std::path::Path;
 
 use serde_json::json;
 use zenpie_api::{AddPoolKeyRequest, ProviderQuotaStatus, UpdatePoolKeyRequest, paths};
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::{GuestVariant, guest_wasm};
 

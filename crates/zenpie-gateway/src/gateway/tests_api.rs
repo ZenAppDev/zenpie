@@ -1,5 +1,18 @@
 use super::*;
 
+pub(super) async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+    let bytes = resp.bytes().await.expect("resp bytes");
+    serde_json::from_slice(&bytes).expect("resp json")
+}
+
+pub(super) fn with_json<T: serde::Serialize>(
+    req: reqwest::RequestBuilder,
+    body: &T,
+) -> reqwest::RequestBuilder {
+    req.header("content-type", "application/json")
+        .body(serde_json::to_vec(body).expect("ser json"))
+}
+
 #[tokio::test]
 async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -85,19 +98,6 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
         ..zenpie_core::net::NetConfig::default()
     })
     .expect("http client");
-
-    async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
-        let bytes = resp.bytes().await.expect("resp bytes");
-        serde_json::from_slice(&bytes).expect("resp json")
-    }
-
-    fn with_json<T: serde::Serialize>(
-        req: reqwest::RequestBuilder,
-        body: &T,
-    ) -> reqwest::RequestBuilder {
-        req.header("content-type", "application/json")
-            .body(serde_json::to_vec(body).expect("ser json"))
-    }
 
     // 1. Fresh zero-plugin install reports MCP and Skills inactive and WebSearchMode::Auto.
     let status: Status = read_json(
@@ -276,19 +276,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         NetworkTestRequest, NetworkTestResultDto, NewKeyRequest, NewKeyResponse, ProviderModelItem,
         ProviderModelLimit, ProviderModelsResponse, UpdateProviderModelsSelectionRequest, paths,
     };
-
-    async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
-        let bytes = resp.bytes().await.expect("resp bytes");
-        serde_json::from_slice(&bytes).expect("resp json")
-    }
-
-    fn with_json<T: serde::Serialize>(
-        req: reqwest::RequestBuilder,
-        body: &T,
-    ) -> reqwest::RequestBuilder {
-        req.header("content-type", "application/json")
-            .body(serde_json::to_vec(body).expect("ser json"))
-    }
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(tmp.path());

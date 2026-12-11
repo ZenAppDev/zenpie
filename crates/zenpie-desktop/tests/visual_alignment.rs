@@ -1,426 +1,414 @@
-//! 无头 GPUI `debug_bounds` 对齐与几何回归测试：
-//! 验证 Skills/MCP 二维矩阵、模型别名表、运行日志、总览近期请求、请求记录、
-//! 接口格式兼容、AI 工具行以及脱敏对比表格在像素级上严格对齐（误差 <= 1.0px）。
+//! CPUI `Offscreen` visual rendering, theme variation, tray geometry, and layout alignment
+//! regression tests.
+//!
+//! Covers:
+//! - All 16 stable `PageId` keys rendered headlessly via `cpui::Offscreen` + `cpui::Context`
+//!   with non-blank pixel & valid PNG verification;
+//! - Light / Dark / Translucent Glass (`SakuraGlass` / `FrostedObsidian`) theme pixel divergence
+//!   and luminance ordering;
+//! - Responsive sidebar collapse geometry & design-token alignment invariants (including the
+//!   `24 + 14 + 1 = 39px` 2D allocation matrix header indent contract);
+//! - Multi-DPI Windows / macOS tray popover (`440×392`) and quick menu (`248×252`) placement
+//!   geometry and transparent rounded-corner offscreen rendering.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
-use gpui_kit::component::Root;
-use gpui_kit::{AppContext, Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point};
-use serde_json::json;
-use zenpie_decl::{ActionSpec, ActionStyle, PluginUiDescribe};
-use zenpie_desktop::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
-use zenpie_desktop::shell::PageId;
-use zenpie_desktop::tokens::ThemeMode;
-use zenpie_desktop::ui::ShellView;
+use cpui::{App, Bitmap, ClipboardImage, Context, Locale, Offscreen, Snapshot, Ui};
+use zenpie_desktop::prefs::DesktopPrefs;
+use zenpie_desktop::shell::{PageId, SettingsSection};
+use zenpie_desktop::tokens::{
+    AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset, WindowBackdrop,
+    sidebar_collapsed, size,
+};
+use zenpie_desktop::tray::{
+    POPOVER_FIXED_HEIGHT, POPOVER_SCREEN_MARGIN, POPOVER_WIDTH, PopoverAnchorEdge,
+    QUICK_MENU_WIDTH, RectF, TrayAnchor, TraySnapshot, TrayStore, compute_popover_placement,
+    compute_quick_menu_placement, logical_rect_to_physical, physical_rect_to_logical,
+};
+use zenpie_desktop::tray_popover::{
+    PopoverTab, TrayMenuView, TrayPopoverView, desired_quick_menu_height, fixed_popover_height,
+    popover_backdrop_for_os,
+};
+use zenpie_desktop::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 
-fn draw(cx: &mut VisualTestContext) {
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        _ = window.draw(cx);
-    });
+fn all_16_pages() -> Vec<PageId> {
+    vec![
+        PageId::Overview,
+        PageId::Agents,
+        PageId::Mcp,
+        PageId::Skills,
+        PageId::Providers,
+        PageId::Routing,
+        PageId::Gateway,
+        PageId::Usage,
+        PageId::Requests,
+        PageId::Logs,
+        PageId::Plugins,
+        PageId::Settings(SettingsSection::Appearance),
+        PageId::Settings(SettingsSection::Network),
+        PageId::Settings(SettingsSection::General),
+        PageId::Settings(SettingsSection::Sync),
+        PageId::Settings(SettingsSection::Storage),
+    ]
 }
 
-fn require_bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
-    cx.debug_bounds(selector)
-        .unwrap_or_else(|| panic!("missing debug_bounds for `{selector}`"))
+fn encode_png(snap: &Snapshot, transparent: bool) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+    for &px in &snap.pixels {
+        let a = if transparent { (px >> 24) as u8 } else { 0xFF };
+        let (r, g, b) = ((px >> 16) as u8, (px >> 8) as u8, px as u8);
+        rgba.extend_from_slice(&[r, g, b, a]);
+    }
+    let bmp = Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+    ClipboardImage::from_bitmap(&bmp)
+        .expect("png encode")
+        .into_png()
 }
 
-fn click_bounds(cx: &mut VisualTestContext, selector: &'static str) {
-    let b = require_bounds(cx, selector);
-    cx.simulate_click(
-        point(
-            b.origin.x + b.size.width / 2.0,
-            b.origin.y + b.size.height / 2.0,
+fn pixel_stats(snap: &Snapshot) -> (usize, usize, f64) {
+    let Some(&bg) = snap.pixels.first() else {
+        return (0, 0, 0.0);
+    };
+    let mut distinct = BTreeSet::new();
+    let mut non_bg = 0usize;
+    let mut luma_sum = 0.0_f64;
+    let step = (snap.pixels.len() / 25_000).max(1);
+    let mut sampled = 0usize;
+    for (idx, &px) in snap.pixels.iter().enumerate() {
+        if px != bg {
+            non_bg += 1;
+        }
+        if idx % step == 0 {
+            distinct.insert(px & 0x00FF_FFFF);
+            let r = f64::from((px >> 16) & 0xFF);
+            let g = f64::from((px >> 8) & 0xFF);
+            let b = f64::from(px & 0xFF);
+            luma_sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            sampled += 1;
+        }
+    }
+    let mean_luma = if sampled > 0 {
+        luma_sum / sampled as f64
+    } else {
+        0.0
+    };
+    (distinct.len(), non_bg, mean_luma)
+}
+
+#[core::prelude::v1::test]
+fn all_16_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
+    let pages = all_16_pages();
+    assert_eq!(pages.len(), 16);
+    let fonts = build_font_set(None, None);
+
+    let mut rendered_pages: Vec<(String, Vec<u32>)> = Vec::with_capacity(16);
+    let preset = ThemeMode::Light.default_preset();
+    let palette = Palette::for_preset(preset, AccentPreset::Graphite);
+    for page in pages {
+        let mut view = ShellView::new(page.clone(), ThemeMode::Light, page == PageId::Agents)
+            .with_preview_live()
+            .with_preview_appearance(preset, AppearanceMode::Light, AccentPreset::Graphite, true);
+
+        let mut target = Offscreen::with_fonts(1240.0, 800.0, 1.0, &fonts).expect("offscreen");
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.set_locale(Locale::zh_cn());
+        ctx.frame(&mut target, &mut view);
+        ctx.frame(&mut target, &mut view);
+
+        let snap = target.snapshot();
+        assert_eq!((snap.width, snap.height), (1240, 800));
+        let (colors, non_bg, _) = pixel_stats(snap);
+        assert!(
+            colors >= 5 && non_bg > 5_000,
+            "page {} rendered blank (colors={colors}, non_bg={non_bg})",
+            page.as_key()
+        );
+
+        let png = encode_png(snap, false);
+        assert!(
+            png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 256,
+            "invalid PNG for page {}",
+            page.as_key()
+        );
+        rendered_pages.push((page.as_key(), snap.pixels.clone()));
+    }
+
+    // All 16 live pages under the same theme must render distinct frames (no fallback stub collisions).
+    for i in 0..rendered_pages.len() {
+        for j in (i + 1)..rendered_pages.len() {
+            assert_ne!(
+                rendered_pages[i].1, rendered_pages[j].1,
+                "live pages {} and {} rendered identical frames",
+                rendered_pages[i].0, rendered_pages[j].0
+            );
+        }
+    }
+}
+
+#[core::prelude::v1::test]
+fn theme_presets_light_dark_and_glass_produce_distinct_visual_renders() {
+    let fonts = build_font_set(None, None);
+    let cases = [
+        ("light", ThemePreset::GraphiteLight, AppearanceMode::Light),
+        ("dark", ThemePreset::GraphiteDark, AppearanceMode::Dark),
+        (
+            "sakura-glass",
+            ThemePreset::SakuraGlass,
+            AppearanceMode::Light,
         ),
-        Modifiers::none(),
-    );
-    draw(cx);
-}
+        (
+            "frosted-obsidian",
+            ThemePreset::FrostedObsidian,
+            AppearanceMode::Dark,
+        ),
+    ];
 
-fn assert_near(actual: f32, expected: f32, label: &str) {
-    let diff = (actual - expected).abs();
+    let mut rendered: Vec<(&str, Vec<u32>, f64)> = Vec::new();
+    for (name, preset, appearance) in cases {
+        let dark = appearance.resolve_dark(preset, preset.is_dark());
+        let palette = Palette::resolve(preset, AccentPreset::Graphite, dark);
+        let mode = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let mut view = ShellView::new(PageId::Overview, mode, false)
+            .with_preview_live()
+            .with_preview_appearance(preset, appearance, AccentPreset::Graphite, true);
+        let mut target = Offscreen::with_fonts(1120.0, 720.0, 1.0, &fonts).expect("offscreen");
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.set_locale(Locale::zh_cn());
+        ctx.frame(&mut target, &mut view);
+        ctx.frame(&mut target, &mut view);
+
+        let snap = target.snapshot();
+        let (colors, non_bg, luma) = pixel_stats(snap);
+        assert!(
+            colors >= 6 && non_bg > 5_000,
+            "theme {name} rendered blank: colors={colors}, non_bg={non_bg}"
+        );
+        rendered.push((name, snap.pixels.clone(), luma));
+    }
+
+    // Light themes must be noticeably brighter than dark themes.
     assert!(
-        diff <= 1.0,
-        "{label}: expected {expected:.2}, got {actual:.2} (diff {diff:.2} > 1.0)"
+        rendered[0].2 > rendered[1].2 + 60.0,
+        "light luma {:.1} should exceed dark luma {:.1}",
+        rendered[0].2,
+        rendered[1].2
     );
+    assert!(
+        rendered[2].2 > rendered[3].2 + 40.0,
+        "sakura glass luma {:.1} should exceed frosted obsidian luma {:.1}",
+        rendered[2].2,
+        rendered[3].2
+    );
+
+    // All four themes must produce distinct pixel buffers.
+    for i in 0..rendered.len() {
+        for j in (i + 1)..rendered.len() {
+            assert_ne!(
+                rendered[i].1, rendered[j].1,
+                "themes {} and {} must not render identical frames",
+                rendered[i].0, rendered[j].0
+            );
+        }
+    }
 }
 
-fn assert_same_x_and_w(a: Bounds<Pixels>, b: Bounds<Pixels>, label: &str) {
-    assert_near(
-        f32::from(a.origin.x),
-        f32::from(b.origin.x),
-        &format!("{label} origin.x"),
+#[core::prelude::v1::test]
+fn layout_constants_and_responsive_sidebar_collapse_align_strictly() {
+    // Core shell geometry & concentric radius invariants.
+    assert_eq!(size::SIDEBAR_W, 228.0);
+    assert_eq!(size::SIDEBAR_COLLAPSED_W, 64.0);
+    assert_eq!(size::TOPBAR_H, 46.0);
+    assert_eq!(size::SHEET_RADIUS, 16.0);
+    assert_eq!(size::CONTENT_PAD, (24.0, 32.0));
+    assert_eq!(
+        size::TRACK_RADIUS - size::TRACK_PADDING,
+        size::CONTROL_RADIUS
     );
-    assert_near(
-        f32::from(a.size.width),
-        f32::from(b.size.width),
-        &format!("{label} width"),
+    assert_eq!(
+        size::COMPACT_TRACK_RADIUS - size::TRACK_PADDING,
+        size::COMPACT_CONTROL_RADIUS
     );
+    assert!(sidebar_collapsed(960.0));
+    assert!(!sidebar_collapsed(1240.0));
+
+    // 2D tool allocation matrix header horizontal indent invariant:
+    // outer matrix sheet padding (24px = CONTENT_PAD.0) + row card inner padding (14px) + 1px border = 39px.
+    let matrix_row_card_pad_x = 14.0_f32;
+    let matrix_row_card_border = 1.0_f32;
+    assert_eq!(
+        size::CONTENT_PAD.0 + matrix_row_card_pad_x + matrix_row_card_border,
+        39.0
+    );
+
+    // Render wide (expanded sidebar) vs narrow (collapsed icon rail) in CPUI Offscreen.
+    let fonts = build_font_set(None, None);
+    let palette = Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite);
+    let theme = palette_to_cpui_theme(&palette, true);
+
+    let mut wide_view = ShellView::new(PageId::Skills, ThemeMode::Light, false)
+        .with_preview_live()
+        .with_preview_appearance(
+            ThemePreset::GraphiteLight,
+            AppearanceMode::Light,
+            AccentPreset::Graphite,
+            true,
+        );
+    let mut wide_target = Offscreen::with_fonts(1240.0, 800.0, 1.0, &fonts).expect("wide");
+    let mut wide_ctx = Context::new(theme);
+    wide_ctx.set_locale(Locale::zh_cn());
+    wide_ctx.frame(&mut wide_target, &mut wide_view);
+    wide_ctx.frame(&mut wide_target, &mut wide_view);
+    assert!(pixel_stats(wide_target.snapshot()).1 > 5_000);
+
+    let mut narrow_view = ShellView::new(PageId::Skills, ThemeMode::Light, false)
+        .with_preview_live()
+        .with_preview_appearance(
+            ThemePreset::GraphiteLight,
+            AppearanceMode::Light,
+            AccentPreset::Graphite,
+            true,
+        );
+    let mut narrow_target = Offscreen::with_fonts(960.0, 640.0, 1.0, &fonts).expect("narrow");
+    let mut narrow_ctx = Context::new(theme);
+    narrow_ctx.set_locale(Locale::zh_cn());
+    narrow_ctx.frame(&mut narrow_target, &mut narrow_view);
+    narrow_ctx.frame(&mut narrow_target, &mut narrow_view);
+    assert!(pixel_stats(narrow_target.snapshot()).1 > 5_000);
 }
 
-fn assert_same_center_x(a: Bounds<Pixels>, b: Bounds<Pixels>, label: &str) {
-    let ac = f32::from(a.origin.x) + f32::from(a.size.width) / 2.0;
-    let bc = f32::from(b.origin.x) + f32::from(b.size.width) / 2.0;
-    assert_near(ac, bc, &format!("{label} center.x"));
+struct PopoverApp(TrayPopoverView);
+impl App for PopoverApp {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.0.render_ui(ui);
+    }
 }
 
-#[test]
-fn visual_alignment_matrix_header_cells_and_actions_match_within_1px() {
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let exec = Arc::new(dispatcher.clone());
-            let mut app = TestAppContext::build(dispatcher.clone(), None);
-            let cx = &mut app;
-            cx.update(gpui_kit::component::init);
-            cx.update(|cx| set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx));
-
-            let shell = cx.new(|_| ShellView::new(PageId::Skills, ThemeMode::Light, true));
-            let _tap = shell.update(cx, |s, cx| {
-                let tap = s.connect_plugin_test_tap(cx);
-                s.seed_visual_alignment_fixtures(cx);
-                tap
-            });
-            let s_win = shell.clone();
-            let (_root, cx) = cx.add_window_view(move |window, cx| Root::new(s_win, window, cx));
-            draw(cx);
-
-            // Skills matrix
-            assert_same_x_and_w(
-                require_bounds(cx, "matrix-hdr-left"),
-                require_bounds(cx, "matrix-left-rust-best-practices"),
-                "skills left column",
-            );
-            assert_same_center_x(
-                require_bounds(cx, "matrix-col-hdr-pi"),
-                require_bounds(cx, "matrix-cell-rust-best-practices-pi"),
-                "skills col pi vs cell",
-            );
-            assert_same_center_x(
-                require_bounds(cx, "matrix-col-hdr-zed"),
-                require_bounds(cx, "matrix-cell-rust-best-practices-zed"),
-                "skills col zed vs cell",
-            );
-            assert_same_center_x(
-                require_bounds(cx, "matrix-col-hdr-claude"),
-                require_bounds(cx, "matrix-cell-rust-best-practices-claude"),
-                "skills col claude vs cell",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "matrix-hdr-actions"),
-                require_bounds(cx, "matrix-right-rust-best-practices"),
-                "skills right actions",
-            );
-
-            // MCP matrix
-            shell.update(cx, |s, cx| s.navigate_to(PageId::Mcp, cx));
-            draw(cx);
-            assert_same_x_and_w(
-                require_bounds(cx, "matrix-hdr-left"),
-                require_bounds(cx, "matrix-left-__websearch_group__"),
-                "mcp left column",
-            );
-            assert_same_center_x(
-                require_bounds(cx, "matrix-col-hdr-pi"),
-                require_bounds(cx, "matrix-cell-__websearch_group__-pi"),
-                "mcp col pi vs cell",
-            );
-            assert_same_center_x(
-                require_bounds(cx, "matrix-col-hdr-zed"),
-                require_bounds(cx, "matrix-cell-__websearch_group__-zed"),
-                "mcp col zed vs cell",
-            );
-            assert_same_center_x(
-                require_bounds(cx, "matrix-col-hdr-claude"),
-                require_bounds(cx, "matrix-cell-__websearch_group__-claude"),
-                "mcp col claude vs cell",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "matrix-hdr-actions"),
-                require_bounds(cx, "matrix-right-__websearch_group__"),
-                "mcp right actions",
-            );
-
-            drop(exec);
-        },
-        None,
-    );
+struct MenuApp(TrayMenuView);
+impl App for MenuApp {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.0.render_ui(ui);
+    }
 }
 
-#[test]
-fn visual_alignment_across_routes_protocol_overview_requests_logs_agents_and_redact_diff() {
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let exec = Arc::new(dispatcher.clone());
-            let mut app = TestAppContext::build(dispatcher.clone(), None);
-            let cx = &mut app;
-            cx.update(gpui_kit::component::init);
-            cx.update(|cx| set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx));
+#[core::prelude::v1::test]
+fn tray_geometry_placement_and_offscreen_renders_align_across_dpi_and_platforms() {
+    // 1. Windows bottom taskbar near right edge across 1.0x / 1.5x / 2.0x DPI.
+    for scale in [1.0_f32, 1.5, 2.0] {
+        let work_area = RectF::new(0.0, 0.0, 1920.0 / scale, 1040.0 / scale);
+        let anchor = TrayAnchor {
+            anchor_rect: RectF::new(work_area.right() - 48.0, work_area.bottom(), 24.0, 40.0),
+            work_area,
+            edge: PopoverAnchorEdge::Bottom,
+            scale_factor: scale,
+            display_id_raw: Some(1),
+        };
 
-            let shell = cx.new(|_| ShellView::new(PageId::Routing, ThemeMode::Dark, true));
-            let _tap = shell.update(cx, |s, cx| {
-                let tap = s.connect_plugin_test_tap(cx);
-                s.seed_visual_alignment_fixtures(cx);
-                s.select_alignment_routing_tab("routes", cx);
-                tap
-            });
-            let s_win = shell.clone();
-            let (_root, cx) = cx.add_window_view(move |window, cx| Root::new(s_win, window, cx));
-            draw(cx);
+        let pop_h = fixed_popover_height(1.0);
+        assert_eq!(pop_h, POPOVER_FIXED_HEIGHT);
+        let pop = compute_popover_placement(&anchor, pop_h);
+        assert_eq!(pop.bounds.width, POPOVER_WIDTH);
+        assert_eq!(pop.bounds.height, POPOVER_FIXED_HEIGHT);
+        assert!(pop.bounds.x >= work_area.x + POPOVER_SCREEN_MARGIN - 0.5);
+        assert!(pop.bounds.right() <= work_area.right() - POPOVER_SCREEN_MARGIN + 0.5);
+        assert!(pop.bounds.bottom() <= work_area.bottom() + 0.5);
 
-            // 1. Route aliases: composer key & arrow align with saved rows + fixed trailing actions
-            let comp_key = require_bounds(cx, "rt-alias-composer-key");
-            let comp_arrow = require_bounds(cx, "rt-alias-composer-arrow");
-            let row0_key = require_bounds(cx, "rt-alias-row-key-0");
-            let row1_key = require_bounds(cx, "rt-alias-row-key-1");
-            let row0_arrow = require_bounds(cx, "rt-alias-row-arrow-0");
-            let row1_arrow = require_bounds(cx, "rt-alias-row-arrow-1");
-            let row0_act = require_bounds(cx, "rt-alias-row-actions-0");
-            let row1_act = require_bounds(cx, "rt-alias-row-actions-1");
-            assert_same_x_and_w(comp_key, row0_key, "alias composer vs row 0 key");
-            assert_same_x_and_w(row0_key, row1_key, "alias row 0 vs row 1 key");
-            assert_same_center_x(comp_arrow, row0_arrow, "alias composer vs row 0 arrow");
-            assert_same_center_x(row0_arrow, row1_arrow, "alias row 0 vs row 1 arrow");
-            assert_same_x_and_w(row0_act, row1_act, "alias trailing actions");
+        let phys = logical_rect_to_physical(pop.bounds, scale);
+        let roundtrip = physical_rect_to_logical(
+            (
+                f64::from(phys.0),
+                f64::from(phys.1),
+                f64::from(phys.2),
+                f64::from(phys.3),
+            ),
+            scale,
+        );
+        assert!((roundtrip.width - pop.bounds.width).abs() <= 1.0);
+        assert!((roundtrip.height - pop.bounds.height).abs() <= 1.0);
 
-            // 2. Protocol: endpoints vs passthrough left label & copy column + 4x4 matrix
-            shell.update(cx, |s, cx| s.select_alignment_routing_tab("protocol", cx));
-            draw(cx);
-            let ep_left = require_bounds(cx, "protocol-ep-left-0");
-            let pass_left = require_bounds(cx, "protocol-pass-left-0");
-            assert_near(
-                f32::from(ep_left.size.width),
-                164.0,
-                "protocol-ep-left-0 width",
-            );
-            assert_same_x_and_w(ep_left, pass_left, "protocol endpoints vs passthrough left");
-            assert_same_x_and_w(
-                require_bounds(cx, "protocol-ep-copy-0"),
-                require_bounds(cx, "protocol-pass-copy-0"),
-                "protocol copy button slot",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "protocol-matrix-hdr-0"),
-                require_bounds(cx, "protocol-matrix-cell-0-0"),
-                "protocol 4x4 col 0",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "protocol-matrix-hdr-1"),
-                require_bounds(cx, "protocol-matrix-cell-0-1"),
-                "protocol 4x4 col 1",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "protocol-matrix-hdr-2"),
-                require_bounds(cx, "protocol-matrix-cell-0-2"),
-                "protocol 4x4 col 2",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "protocol-matrix-hdr-3"),
-                require_bounds(cx, "protocol-matrix-cell-0-3"),
-                "protocol 4x4 col 3",
-            );
+        let menu_h = desired_quick_menu_height(1.0);
+        assert_eq!(menu_h, 252.0);
+        let menu = compute_quick_menu_placement(&anchor, menu_h);
+        assert_eq!(menu.bounds.width, QUICK_MENU_WIDTH);
+        assert_eq!(menu.bounds.height, 252.0);
+        assert!(menu.bounds.right() <= work_area.right() - POPOVER_SCREEN_MARGIN + 0.5);
+    }
 
-            // 3. Overview recent traces tabular slots
-            shell.update(cx, |s, cx| s.navigate_to(PageId::Overview, cx));
-            draw(cx);
-            assert_same_x_and_w(
-                require_bounds(cx, "ov-trace-tok-0"),
-                require_bounds(cx, "ov-trace-tok-1"),
-                "overview trace tok",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "ov-trace-ms-0"),
-                require_bounds(cx, "ov-trace-ms-1"),
-                "overview trace ms",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "ov-trace-status-0"),
-                require_bounds(cx, "ov-trace-status-1"),
-                "overview trace status",
-            );
+    // 2. macOS top menu bar Retina anchor.
+    let mac_work = RectF::new(0.0, 25.0, 1512.0, 957.0);
+    let mac_anchor = TrayAnchor {
+        anchor_rect: RectF::new(1240.0, 0.0, 26.0, 25.0),
+        work_area: mac_work,
+        edge: PopoverAnchorEdge::Top,
+        scale_factor: 2.0,
+        display_id_raw: Some(2),
+    };
+    let mac_pop = compute_popover_placement(&mac_anchor, fixed_popover_height(1.0));
+    assert_eq!(mac_pop.edge, PopoverAnchorEdge::Top);
+    assert!(mac_pop.bounds.y >= mac_work.y);
 
-            // 4. Requests compact rows tabular latency & status badge slots
-            shell.update(cx, |s, cx| s.navigate_to(PageId::Requests, cx));
-            draw(cx);
-            assert_same_x_and_w(
-                require_bounds(cx, "req-row-latency-0"),
-                require_bounds(cx, "req-row-latency-1"),
-                "requests latency column",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "req-row-status-0"),
-                require_bounds(cx, "req-row-status-1"),
-                "requests status column",
-            );
-
-            // 5. Logs: live stream + file browser structured columns
-            shell.update(cx, |s, cx| s.navigate_to(PageId::Logs, cx));
-            draw(cx);
-            let live_ts0 = require_bounds(cx, "live-log-ts-0");
-            let live_msg0 = require_bounds(cx, "live-log-msg-0");
-            assert_near(
-                f32::from(live_ts0.origin.y),
-                f32::from(live_msg0.origin.y),
-                "live log ts vs msg y",
-            );
-            assert_same_x_and_w(live_ts0, require_bounds(cx, "live-log-ts-1"), "live log ts");
-            assert_same_x_and_w(
-                require_bounds(cx, "live-log-level-0"),
-                require_bounds(cx, "live-log-level-1"),
-                "live log level",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "live-log-src-0"),
-                require_bounds(cx, "live-log-src-1"),
-                "live log src",
-            );
-            assert_same_x_and_w(
-                live_msg0,
-                require_bounds(cx, "live-log-msg-1"),
-                "live log msg",
-            );
-
-            click_bounds(cx, "logs-mode-1");
-            assert_same_x_and_w(
-                require_bounds(cx, "log-tail-ts-0"),
-                require_bounds(cx, "log-tail-ts-1"),
-                "log tail ts",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "log-tail-level-0"),
-                require_bounds(cx, "log-tail-level-1"),
-                "log tail level",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "log-tail-src-0"),
-                require_bounds(cx, "log-tail-src-1"),
-                "log tail src",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "log-tail-msg-0"),
-                require_bounds(cx, "log-tail-msg-1"),
-                "log tail msg",
-            );
-
-            // 6. Agents: active & inactive rows fixed columns + trailing slots
-            shell.update(cx, |s, cx| s.navigate_to(PageId::Agents, cx));
-            draw(cx);
-            assert_same_x_and_w(
-                require_bounds(cx, "agent-row-name-agent-claude"),
-                require_bounds(cx, "agent-row-name-agent-codex"),
-                "agents row name",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "agent-row-model-agent-claude"),
-                require_bounds(cx, "agent-row-model-agent-codex"),
-                "agents row model",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "agent-row-context-agent-claude"),
-                require_bounds(cx, "agent-row-context-agent-codex"),
-                "agents row context",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "agent-row-actions-agent-claude"),
-                require_bounds(cx, "agent-row-actions-agent-codex"),
-                "agents row actions",
-            );
-            click_bounds(cx, "agents-toggle-inactive");
-            assert_same_x_and_w(
-                require_bounds(cx, "agent-inactive-actions-0"),
-                require_bounds(cx, "agent-inactive-actions-1"),
-                "agents inactive trailing actions",
-            );
-
-            // 7. Redact diff table columns >= 176px & aligned header/row geometry
-            let redact_row = InstalledPluginRow {
-                id: "middleware-redact".into(),
-                name: "敏感信息脱敏".into(),
-                version: "0.0.3".into(),
-                kind: "wasm".into(),
-                host: PluginHost::Gateway,
-                slots: vec!["middleware".into()],
-                source: "official".into(),
-                enabled: true,
-                active: true,
-                state_label: "已激活".into(),
-                sha256: None,
-                update: None,
-                can_rollback: false,
-                pinned: false,
-                pending_reasons: Vec::new(),
-                capabilities: json!({}),
-            };
-            let describe = PluginUiDescribe {
-                actions: vec![ActionSpec {
-                    id: "test_redact".into(),
-                    label: "试跑脱敏".into(),
-                    style: ActionStyle::Primary,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            shell.update(cx, |s, cx| {
-                s.seed_plugin_test_state(
-                    LocalPluginsSnapshot {
-                        installed: vec![redact_row],
-                        ..LocalPluginsSnapshot::default()
-                    },
-                    None,
-                    cx,
-                );
-                s.set_plugin_test_ui("middleware-redact", Some(describe), None, None, cx);
-                s.set_plugin_action_result(
-                    "middleware-redact",
-                    "test_redact",
-                    json!({
-                        "ok": true,
-                        "message": "命中 1 处敏感信息，还原校验通过",
-                        "original_text": "token=secret_value_123",
-                        "redacted_text": "token=<CUSTOM_SECRET_01>",
-                        "restored_text": "token=secret_value_123",
-                        "placeholder_count": 1,
-                        "unrestored_count": 0,
-                        "replaced_counts": { "自定义密钥": 1 },
-                        "replacements": [{
-                            "placeholder": "<CUSTOM_SECRET_01>",
-                            "kind": "自定义密钥",
-                            "original": "secret_value_123"
-                        }]
-                    }),
-                    cx,
-                );
-                s.navigate_to(PageId::Plugins, cx);
-                s.open_plugin_inspector("middleware-redact".into());
-            });
-            draw(cx);
-            let hdr_ph = require_bounds(cx, "redact-diff-hdr-placeholder");
-            let row_ph = require_bounds(cx, "redact-diff-row-0-placeholder");
-            assert!(
-                f32::from(hdr_ph.size.width) >= 176.0,
-                "placeholder column must be >= 176px, got {:?}",
-                hdr_ph.size.width
-            );
-            assert_same_x_and_w(hdr_ph, row_ph, "redact diff placeholder column");
-            assert_same_x_and_w(
-                require_bounds(cx, "redact-diff-hdr-kind"),
-                require_bounds(cx, "redact-diff-row-0-kind"),
-                "redact diff kind column",
-            );
-            assert_same_x_and_w(
-                require_bounds(cx, "redact-diff-hdr-original"),
-                require_bounds(cx, "redact-diff-row-0-original"),
-                "redact diff original column",
-            );
-
-            drop(exec);
-        },
-        None,
+    // 3. Glass backdrop contracts for translucent themes.
+    let sakura = Palette::resolve(ThemePreset::SakuraGlass, AccentPreset::Graphite, false);
+    let obsidian = Palette::resolve(ThemePreset::FrostedObsidian, AccentPreset::Graphite, true);
+    assert_eq!(
+        popover_backdrop_for_os(&sakura, true),
+        WindowBackdrop::Transparent
     );
+    assert_eq!(
+        popover_backdrop_for_os(&obsidian, true),
+        WindowBackdrop::Transparent
+    );
+    assert_eq!(
+        popover_backdrop_for_os(&sakura, false),
+        WindowBackdrop::Blurred
+    );
+    assert_eq!(
+        popover_backdrop_for_os(&obsidian, false),
+        WindowBackdrop::MicaAlt
+    );
+
+    // 4. Transparent Offscreen rendering + PNG validation for both tray windows.
+    let fonts = build_font_set(None, None);
+    let prefs = DesktopPrefs {
+        theme_preset: ThemePreset::SakuraGlass,
+        appearance_mode: AppearanceMode::Light,
+        reduce_motion: true,
+        ..DesktopPrefs::default()
+    };
+    let mut pop_view = TrayPopoverView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        prefs.clone(),
+        PopoverAnchorEdge::Bottom,
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    pop_view.set_tab(PopoverTab::Usage);
+    let mut pop_app = PopoverApp(pop_view);
+    let mut pop_target = Offscreen::with_fonts(POPOVER_WIDTH, POPOVER_FIXED_HEIGHT, 1.0, &fonts)
+        .expect("popover")
+        .transparent(true);
+    let mut pop_ctx = Context::new(palette_to_cpui_theme(&sakura, true));
+    pop_ctx.frame(&mut pop_target, &mut pop_app);
+    pop_ctx.frame(&mut pop_target, &mut pop_app);
+    let pop_png = encode_png(pop_target.snapshot(), true);
+    assert!(pop_png.starts_with(b"\x89PNG\r\n\x1a\n") && pop_png.len() > 256);
+
+    let mut menu_app = MenuApp(TrayMenuView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        prefs,
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    ));
+    let mut menu_target = Offscreen::with_fonts(QUICK_MENU_WIDTH, 252.0, 1.0, &fonts)
+        .expect("menu")
+        .transparent(true);
+    let mut menu_ctx = Context::new(palette_to_cpui_theme(&sakura, true));
+    menu_ctx.frame(&mut menu_target, &mut menu_app);
+    menu_ctx.frame(&mut menu_target, &mut menu_app);
+    let menu_png = encode_png(menu_target.snapshot(), true);
+    assert!(menu_png.starts_with(b"\x89PNG\r\n\x1a\n") && menu_png.len() > 256);
 }

@@ -2,109 +2,101 @@
 
 use std::sync::Arc;
 
-use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::*;
+use cpui::Ui;
 use zenpie_agent::skills_discovery as skills;
 
-use super::paste_import::{PasteImportView, SheetStep};
+use super::paste_import::{PasteImportState, SheetStep};
 use crate::hub::Request;
 use crate::matrix::Capability;
 use crate::pages::Status;
-use crate::tokens::type_scale;
+use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, mono, mono_chip, status_pill, text, tonal_section, weight,
+    bounded_scroll_box, c, hairline_h, label, mono_chip, mono_text, status_pill, tonal_section,
+    weight,
 };
 
-impl PasteImportView {
+impl PasteImportState {
     pub(super) fn render_skill_candidates(
-        &self,
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
         repo: &Arc<skills::RepositorySkills>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = &self.palette;
+    ) -> Option<Request> {
         let short_sha: String = repo.commit().chars().take(10).collect();
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                text(type_scale::BODY, p.text_primary, repo.repository()).font_weight(weight(600)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .child(mono_chip(p, format!("锁定提交 {short_sha}"), cx)),
-            );
+        let mut chosen_req = None;
+        let mut go_back = false;
 
-        for (i, path) in repo.candidates().iter().enumerate() {
-            let repo_arc = repo.clone();
-            let sel = path.clone();
-            let display = if path.is_empty() {
-                "仓库根目录 (SKILL.md)".to_string()
-            } else {
-                path.clone()
-            };
-            list = list.child(
-                tonal_section(p)
-                    .p(px(10.))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(text(type_scale::SUB, p.text_primary, display))
-                    .child(
-                        Button::new(SharedString::from(format!("paste-cand-{i}")))
-                            .label("安全审阅")
-                            .outline()
-                            .compact()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.send_hub(
-                                    Request::SkillsReview {
-                                        repository: repo_arc.clone(),
-                                        path: sel.clone(),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
+        ui.column().w_fill().gap(8.0).children(|ui| {
+            label(ui, type_scale::BODY, p.text_primary, repo.repository()).font_weight(weight(600));
+            ui.row().children(|ui| {
+                mono_chip(ui, p, format!("锁定提交 {short_sha}"));
+            });
+
+            for path in repo.candidates() {
+                let display = if path.is_empty() {
+                    "仓库根目录 (SKILL.md)".to_string()
+                } else {
+                    path.clone()
+                };
+                tonal_section(ui, p).p(10.0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, &display)
+                                .w_fill()
+                                .truncate();
+                            if ui
+                                .button("安全审阅")
+                                .outline()
+                                .small()
+                                .disabled(self.busy)
+                                .clicked()
+                            {
+                                chosen_req = Some(Request::SkillsReview {
+                                    repository: repo.clone(),
+                                    path: path.clone(),
+                                });
+                            }
+                        });
+                });
+            }
+
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button("返回").ghost().clicked() {
+                    go_back = true;
+                }
+            });
+        });
+
+        if go_back {
+            self.step = SheetStep::Compose;
         }
-        list.child(
-            div().flex().justify_end().child(
-                Button::new("paste-cand-back")
-                    .label("返回")
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.step = SheetStep::Compose;
-                        cx.notify();
-                    })),
-            ),
-        )
+        chosen_req
     }
 
     pub(super) fn render_skill_review(
-        &self,
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
         review: &Arc<skills::Review>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = &self.palette;
+    ) -> Option<Request> {
         let clean = review.findings().is_empty();
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        text(type_scale::BODY, p.text_primary, review.name().to_string())
-                            .font_weight(weight(600)),
-                    )
-                    .child(status_pill(
+        let mut confirm_req = None;
+        let mut go_back = false;
+
+        ui.column().w_fill().gap(10.0).children(|ui| {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    label(ui, type_scale::BODY, p.text_primary, review.name())
+                        .font_weight(weight(600));
+                    status_pill(
+                        ui,
                         p,
                         if clean { Status::Ok } else { Status::Warn },
                         if clean {
@@ -112,77 +104,84 @@ impl PasteImportView {
                         } else {
                             format!("发现 {} 项提示", review.findings().len())
                         },
-                    )),
-            )
-            .child(mono(
+                    );
+                });
+
+            mono_text(
+                ui,
                 p.text_tertiary,
                 format!(
                     "提交 {} · SHA-256 {}",
                     &review.commit()[..10.min(review.commit().len())],
                     &review.sha256()[..12.min(review.sha256().len())]
                 ),
-                cx,
-            ));
-
-        for f in review.findings().iter().take(6) {
-            let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
-            col = col.child(text(
-                type_scale::SUB,
-                p.warn,
-                format!("• {}{line} — {}", f.path, f.reason),
-            ));
-        }
-
-        if let Some(body) = review.file(&self.active_file) {
-            let preview_slice: String = skills::review_text(body).chars().take(6000).collect();
-            col = col.child(
-                bounded_scroll_box("paste-skill-md-preview", 200.0)
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(c(p.surface_container_low))
-                    .border_1()
-                    .border_color(c(p.hairline))
-                    .child(mono(p.text_primary, preview_slice, cx)),
             );
-        }
 
-        let rev_confirm = review.clone();
-        let skills_plugin = if self.capability == Capability::Skills {
-            self.plugin.clone()
-        } else {
-            "skills-hub".to_string()
-        };
-        col.child(hairline_h(p)).child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    Button::new("paste-rev-back")
-                        .label("返回")
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.step = SheetStep::Compose;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("paste-rev-confirm")
-                        .label("确认并添加技能")
-                        .primary()
-                        .disabled(self.busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.send_hub(
-                                Request::SkillsConfirm {
-                                    plugin: skills_plugin.clone(),
-                                    review: rev_confirm.clone(),
-                                    agents: this.selected_agents.iter().cloned().collect(),
-                                },
-                                window,
-                                cx,
-                            );
-                        })),
-                ),
-        )
+            for f in review.findings().iter().take(6) {
+                let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.warn,
+                    format!("• {}{line} — {}", f.path, f.reason),
+                );
+            }
+
+            ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                for path in review.paths() {
+                    let active = self.active_file == path;
+                    let btn = ui.button(path).small();
+                    let clicked = if active {
+                        btn.primary().clicked()
+                    } else {
+                        btn.outline().clicked()
+                    };
+                    if clicked {
+                        self.active_file = path.to_string();
+                    }
+                }
+            });
+
+            if let Some(body) = review.file(&self.active_file) {
+                let preview_slice: String = skills::review_text(body).chars().take(6_000).collect();
+                bounded_scroll_box(ui, 200.0)
+                    .p(10.0)
+                    .rounded(8.0)
+                    .bg(c(p.surface_container_low))
+                    .border(1.0, c(p.hairline))
+                    .children(|ui| {
+                        mono_text(ui, p.text_primary, &preview_slice);
+                    });
+            }
+
+            hairline_h(ui, p);
+            let skills_plugin = if self.capability == Capability::Skills {
+                self.plugin.clone()
+            } else {
+                "skills-hub".to_string()
+            };
+            ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                if ui.button("返回").ghost().clicked() {
+                    go_back = true;
+                }
+                if ui
+                    .button("确认并添加技能")
+                    .primary()
+                    .disabled(self.busy)
+                    .clicked()
+                {
+                    confirm_req = Some(Request::SkillsConfirm {
+                        plugin: skills_plugin.clone(),
+                        review: review.clone(),
+                        agents: self.selected_agents.iter().cloned().collect(),
+                    });
+                }
+            });
+        });
+
+        if go_back {
+            self.step = SheetStep::Compose;
+        }
+        confirm_req
     }
 }

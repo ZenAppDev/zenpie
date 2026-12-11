@@ -19,7 +19,7 @@ ZenPie 桌面端启动即进入实时工作台，不设欢迎横幅或营销卡�
 
 - **多主题 × WCAG AA 强调色矩阵**：内置石墨中性、Material 3 实体双色、系统原生磨砂与半透明渐变等 12 套以上主题及 10 种以上强调色，全量组合均由 [`crates/zenpie-desktop/tests/layout.rs`](../../crates/zenpie-desktop/tests/layout.rs) 强制校验正文与交互控件满足 WCAG AA（`>= 4.5:1`，主正文 `> 12:1`）。
 - **精选字体与 `90–125%` 缩放**：提供 7 套字体方案（实时检测系统已装字体，支持按需一键下载开源字体至 `~/.zenpie/data/fonts/` 热加载生效）与 5 档全局文本缩放（`90%–125%`），持久化于 `~/.zenpie/config/desktop.json`（[`crates/zenpie-desktop/src/prefs.rs`](../../crates/zenpie-desktop/src/prefs.rs)）。数值列开启 `tabular-nums`，等宽字体仅用于路径、模型 ID、密钥掩码、接口地址、Diff 与日志。
-- **布局绑定动效与零空闲占用**：分段标签采用临界阻尼弹簧过渡位置与宽度（首次挂载直接到位不飞入），右侧滑出详情面板与顶栏浮层统一经 `Presence` 完成入场与退场并在退场后彻底卸载，加载骨架仅在首次拉取且列表为空时挂载；**静止与悬停后绝不持续请求动画帧，保持 `0.0%` 空闲 CPU/GPU 占用**，并完整遵循 `reduce_motion` 无障碍开关。
+- **布局绑定动效与零空闲占用**：基于纯 Rust CPU 即时模式渲染（`cpui`），分段标签采用临界阻尼弹簧过渡位置与宽度（首次挂载直接到位不飞入），右侧滑出详情面板与顶栏浮层在退场后彻底停止渲染并释放帧缓冲，加载骨架仅在首次拉取且列表为空时展示；**静止与悬停后绝不持续请求重绘帧，保持 `0.0%` 空闲 CPU/GPU 占用**，并完整遵循 `reduce_motion` 无障碍开关。
 
 ---
 
@@ -54,7 +54,7 @@ ZenPie 桌面端启动即进入实时工作台，不设欢迎横幅或营销卡�
 
 实现真源见 [`crates/zenpie-desktop/src/tray.rs`](../../crates/zenpie-desktop/src/tray.rs) 与 [`crates/zenpie-desktop/src/tray_popover.rs`](../../crates/zenpie-desktop/src/tray_popover.rs)：
 
-- **Windows / macOS 常驻托盘（零原生灰色菜单）**：仅使用 `tray-icon` 接收图标点击事件，左键 `440px` 固定高度零滚动快捷浮层（分页展示 `AI 工具` / `用量` / `请求记录` 及按需显示的 `工具与技能`，技能计数与主界面真实登记数据同源）与右键 `248px` 快捷菜单均由 GPUI 按当前主题自绘渲染，点击外部或按 `Esc` 自动收起。
+- **Windows / macOS 常驻托盘（零原生灰色菜单）**：通过 `cpui-desktop` 接收托盘图标点击事件并结合原生锚点定位，左键 `440px` 固定高度零滚动快捷浮层（分页展示 `AI 工具` / `用量` / `请求记录` 及按需显示的 `工具与技能`，技能计数与主界面真实登记数据同源）与右键 `248px` 快捷菜单均由 CPUI 按当前主题自绘渲染，点击外部或按 `Esc` 自动收起。
 - **清晰区分两种退出**：右键菜单明确区分 **`仅退出界面（保持本地服务运行）`** 与 **`全部退出（含本地服务）`**。
 - **关闭到托盘低内存回收与静默自启**：默认关闭主窗口时销毁窗口并脱离 GPU/VSync 进入低内存驻留，保持后台 `zenpie serve` 运行；登录自启传入 `--gui --minimized` 静默驻留托盘（[`crates/zenpie-desktop/src/win_install.rs`](../../crates/zenpie-desktop/src/win_install.rs)）。
 

@@ -16,7 +16,8 @@ use crate::gateway::Shared;
 use crate::gateway::inference::CONTROL_BUDGET;
 use crate::gateway::protocol::normalize_protocol;
 
-/// Invoke `Slot::Mcp::call-tool("web_search", ...)` via the host SlotBus (zero search engine code in host!).
+/// Invoke the reflected `web_search` tool (preferring an active `Slot::Tools` plugin exporting
+/// `web_search`, falling back to `Slot::Mcp::call-tool("web_search", ...)` — zero search engine code in host!).
 pub(in crate::gateway::inference) async fn run_mcp_web_search(
     shared: &Shared,
     agent: Option<&str>,
@@ -35,12 +36,34 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
     } else if !blocked_domains.is_empty() {
         args.insert("blocked_domains".into(), json!(blocked_domains));
     }
+    let ctx_val = json!({
+        "agent": agent,
+        "now_unix_secs": zenpie_x::now_unix_secs(),
+        "from_inference": true,
+    });
+    if let Some((plugin_id, tool_name)) =
+        crate::gateway::tools_reflect::find_plugin_tool_by_name(shared, "web_search").await
+    {
+        let args_val = Value::Object(args);
+        let payload = json!({
+            "ctx": ctx_val,
+            "tool": tool_name,
+            "name": tool_name,
+            "arguments": args_val.clone(),
+            "args": args_val,
+        });
+        let val = crate::gateway::tools_reflect::invoke_tools_plugin(
+            shared,
+            &plugin_id,
+            "call-tool",
+            payload,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        return parse_mcp_search_hits(&val);
+    }
     let payload = json!({
-        "ctx": {
-            "agent": agent,
-            "now_unix_secs": zenpie_x::now_unix_secs(),
-            "from_inference": true,
-        },
+        "ctx": ctx_val,
         "tool-id": "web_search",
         "args": Value::Object(args),
     });

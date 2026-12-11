@@ -12,7 +12,7 @@ created: 2026-12-10
 
 ## 结论
 
-将全仓收敛为唯一二进制 `zenpie`，彻底移除 `zenpied` 和 `zenpie-desktop`（不保留兼容垫片），并从 `0.0.1` 重新起步（5 个 `1.x` 契约 crate 保持不变）：
+将全仓收敛为唯一二进制 `zenpie`，彻底移除 `zenpied` 和 `zenpie-desktop`（不保留兼容垫片），并从 `0.0.1` 重新起步（独立 `1.x` 契约 crate 保持不变）：
 
 1. **三 crate 分层**：`crates/zenpie-gateway`（零 C 纯库，并入 `CORE_ZERO_C_ROOTS`）、`crates/zenpie-desktop`（`#![forbid(unsafe_code)]` 纯库，守住 §8 边界）与 `crates/zenpie`（唯一 `[[bin]] name = "zenpie"`，默认启用 `gui`，支持 `--no-default-features` 无头构建）。
 2. **默认 CLI、`--gui` 启动桌面并拉起自身 `serve`**：命令行默认运行无头网关与 CLI 子命令；传入 `--gui`（或由 macOS `ZenPie.app` `ZENPIE_GUI=1`、Windows 快捷方式与资源管理器无参双击触发）打开桌面界面并调用 `std::env::current_exe()` 启动 `serve` 子进程。

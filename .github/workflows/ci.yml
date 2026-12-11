@@ -65,7 +65,7 @@ jobs:
 
   gateway-zero-c:
     if: *pr-checks
-    # ADR-0012：核心、宿主与网关库（zenpie-gateway / zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
+    # ADR-0021（原 ADR-0012）：核心、宿主与网关库（zenpie-gateway / zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
     # 仅 zenpie 可执行入口经白名单审计启用 mimalloc（libmimalloc-sys），其余 C 依赖由 deps 守门严禁。
     name: Core, Host & Gateway Build (no C compiler)
     runs-on: ubuntu-latest
@@ -83,7 +83,7 @@ jobs:
 
   publishable:
     if: *pr-checks
-    # §8：五个「独立发版」的 1.0 契约 crate 必须能干净打包。
+    # §8：四个「独立发版」的 1.x 契约 crate 必须能干净打包。
     # 一旦它们顺手 path 依赖了宿主实现，cargo package 会在 crates.io 索引里找不到包而失败。
     name: Contract Crates Package
     runs-on: ubuntu-latest
@@ -93,8 +93,8 @@ jobs:
         with:
           toolchain: nightly
       - uses: Swatinem/rust-cache@v2
-      # zenpie-plugin 依赖 zenpie-abi：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
-      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin -p zenpie-plugin-test
+      # zenpie-plugin 依赖 zenpie-abi / zenpie-decl：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
+      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
 
   test:
     if: github.event_name == 'workflow_dispatch'
@@ -109,12 +109,12 @@ jobs:
           toolchain: nightly
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux desktop build dependencies
-        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0012）
+      - name: Install Linux fonts for CPUI tests
+        # cpui 在 Linux 上通过纯 Rust x11rb 与运行时 dlopen（fontconfig / xkbcommon）工作，无需图形 -dev 头文件或 Vulkan；
+        # 仅安装基础字体包供桌面端文本排版与离线渲染单测使用（ADR-0021）。
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev \
-            libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
       - name: Lint workspace
         run: cargo clippy --workspace --all-targets
       - name: Unit and contract tests
@@ -144,12 +144,11 @@ jobs:
           # e2e 夹具插件现场编译成 Core Wasm（tests/e2e/fixtures/guest）
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux desktop build dependencies
+      - name: Install Linux fonts for CPUI tests
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev \
-            libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
       - name: Checkout official plugins (e2e fixtures)
         # E2E-GATEWAY-002~005 现场编译官方插件
         uses: actions/checkout@v4

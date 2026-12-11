@@ -12,7 +12,6 @@ mod tests;
 pub(crate) use self::stage::admin_routes;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -22,9 +21,10 @@ use zenpie_api::{
 use zenpie_host::Manifest;
 use zenpie_host::discovery::{
     self, DEFAULT_FRESH_TTL_SECS, Discovered, FetchOutcome, InstallState, RegistryIndex, Source,
-    Sources, UpdateStatus, UpdateSummaryCache,
+    Sources, UpdateStatus, UpdateSummaryCache, cleanup_staging_dirs, read_manifest,
 };
 use zenpie_x::dirs::Dirs;
+use zenpie_x::remove_dir_all_resilient;
 
 use super::state::host_version;
 use super::{GatewayError, Shared};
@@ -98,93 +98,6 @@ fn outcome_label(o: FetchOutcome) -> &'static str {
         FetchOutcome::Cached => "cached",
         FetchOutcome::Offline => "offline",
         _ => "fetched",
-    }
-}
-
-fn read_manifest(dir: &Path) -> Option<Manifest> {
-    Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
-}
-
-fn clear_readonly_recursive(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    #[cfg(windows)]
-    {
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[expect(
-                clippy::permissions_set_readonly_false,
-                reason = "Windows Permissions lacks Unix mode bits; Unix uses PermissionsExt below"
-            )]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = meta.permissions();
-        let mode = perms.mode();
-        let writable = if meta.is_dir() {
-            mode | 0o700
-        } else {
-            mode | 0o600
-        };
-        if writable != mode {
-            perms.set_mode(writable);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            clear_readonly_recursive(&entry.path());
-        }
-    }
-}
-
-/// 跨平台清理目录：删除前清除只读属性，Windows 上遇到短暂文件占用（错误 5/32/145）按指数退避重试。
-fn remove_dir_all_resilient(path: &Path) -> std::io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    clear_readonly_recursive(path);
-    let mut attempt = 0u32;
-    loop {
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if attempt < 5 => {
-                let retryable = matches!(
-                    e.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
-                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
-                if !retryable {
-                    return Err(e);
-                }
-                attempt += 1;
-                clear_readonly_recursive(path);
-                std::thread::sleep(std::time::Duration::from_millis(20u64 << (attempt - 1)));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
-    let staging_root = plugins_dir.join(".staging");
-    for entry in std::fs::read_dir(&staging_root)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
-            let _ = remove_dir_all_resilient(&path);
-        }
     }
 }
 

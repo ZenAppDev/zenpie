@@ -93,16 +93,16 @@ zenpie key add --api --label laptop
 | 运行模式 | 核心职责 |
 | --- | --- |
 | **`zenpie --gui`**（`zenpie-desktop`） | 内嵌 `zenpie-agent` 运行本机 `skills` 与 `agent.*` 插件（只读 `$ZENPIE_SKILLS/**`、固定提交安全审阅与保格式 `SyncExecutor`），渲染 `zenpie-decl 1.1` 插件设置面板，支持顶栏在「本机」与「远程服务器」工作区间即时切换，并自动通过同份程序拉起本地 `zenpie serve`。 |
-| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 接口与 `/mcp`，在 `:3626` 提供需密钥鉴权的管理接口。内置模型路由、四格式兜底转换、多密钥加密轮换与有界联网搜索模拟循环，承载网关侧 7 类插件槽位（`router`、`mcp`、`protocol`、`provider`、`tools`、`middleware`、`observer`）。`zenpie-core`、`zenpie-host`、`zenpie-gateway` 保持严格 100% 零 C 编译；`zenpie` 入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），并支持 `--no-default-features` 无头构建。[零 C 依赖决策](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [单二进制决策](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
+| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 接口与 `/mcp`，在 `:3626` 提供需密钥鉴权的管理接口。内置模型路由、四格式兜底转换、多密钥加密轮换与有界联网搜索模拟循环，承载网关侧 7 类插件槽位（`router`、`mcp`、`protocol`、`provider`、`tools`、`middleware`、`observer`）。`zenpie-core`、`zenpie-host`、`zenpie-gateway` 保持严格 100% 零 C 编译；`zenpie` 入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），并支持 `--no-default-features` 无头构建。[零 C 依赖决策](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [单二进制决策](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## 插件生态（9 类槽位 · 7 类管理分类）
 
 - **「已安装 / 插件市场」双视图管理。** 按 **全部**、**核心组件**（`router`、`mcp`、`skills`、`protocol`）、**模型供应商**（`provider`）、**AI 工具**（`agent`）、**实用工具**（`tools`）、**请求处理**（`middleware`）与 **用量统计**（`observer`）7 大分类浏览与管理插件。每次安装或新增权限均基于来源绑定的 SHA-256 摘要要求用户明确确认；无需新增权限的常规更新可一键完成。[官方插件仓库](https://github.com/ZenAppDev/zenpie-plugins) · [插件发现与更新决策](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
-- **用纯 Rust 开发插件。** ZenPie 运行 `wasmi` Core WebAssembly 沙箱插件（当前 ABI `1.1`，向下兼容 `1.0`）与纯声明包，配套提供 `zenpie-plugin` SDK、`zenpie-plugin-test` 合规套件与 `zenpie-preview` 离线界面预览工具。[插件 ABI 与 Core Wasm 规范](docs/architecture/03-plugin-abi.md) · [变更日志](CHANGELOG.md)
+- **用纯 Rust 开发插件。** ZenPie 运行 `wasmi` Core WebAssembly 沙箱插件（当前 ABI `1.1`，向下兼容 `1.0`）与纯声明包，配套提供 `zenpie-plugin` SDK（含 `testing` 合规测试特性）与 `zenpie-preview` 离线界面预览工具。[插件 ABI 与 Core Wasm 规范](docs/architecture/03-plugin-abi.md) · [变更日志](CHANGELOG.md)
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust（仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 固定 `nightly` 渠道与 `wasm32-unknown-unknown` 目标）。各系统图形开发包安装步骤见[开发环境搭建](docs/guides/dev-environment.md)。
+通过 `rustup` 安装 Rust（仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 固定 `nightly` 渠道与 `wasm32-unknown-unknown` 目标）。各平台开发配置与测试命令见[开发环境搭建](docs/guides/dev-environment.md)。
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git
@@ -120,7 +120,7 @@ cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway 
 <summary><strong>贡献者检查命令与代码目录</strong></summary>
 
 ```bash
-npm install --allow-remote=all
+npm install
 npm run context:check
 
 cargo fmt --all -- --check
@@ -131,9 +131,9 @@ cargo test --locked --workspace --exclude zenpie-e2e
 | 模块方向 | 代码位置 |
 | --- | --- |
 | 统一 `zenpie` 入口（默认 CLI，`--gui` 桌面） | [`crates/zenpie`](crates/zenpie) |
-| 桌面工作台界面与本机 AI 工具配置同步 | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) · [`crates/zenpie-edit`](crates/zenpie-edit) |
-| 零 C 网关、路由原语与 Wasm 插件加载器 | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) |
-| 公开 `1.x` 契约与插件 SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) · [`crates/zenpie-plugin-test`](crates/zenpie-plugin-test) |
+| 桌面工作台界面与本机 AI 工具配置同步 | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) |
+| 零 C 网关、路由原语与 Wasm 插件加载器 | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) · [`crates/zenpie-x`](crates/zenpie-x) |
+| 公开契约与插件 SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
 | 端到端测试与依赖架构守门 | [`tests/e2e`](tests/e2e) · [`tests/deps`](tests/deps) · [贡献指南](CONTRIBUTING.md) · [文档索引](docs/INDEX.md) |
 
 </details>

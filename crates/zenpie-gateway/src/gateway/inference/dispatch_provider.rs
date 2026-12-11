@@ -1,7 +1,7 @@
 //! 本节点 `provider.*` 候选的 Wasm 调用执行、WebSearch 模拟循环、HTTP 400 强度自适应重试与响应转换。
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use base64::Engine as _;
@@ -13,7 +13,10 @@ use super::auth::pipeline_error_for;
 use super::catalog::plugin_error_pipeline;
 use super::dispatch::{CandidateStep, DispatchMeta, DispatchState};
 use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate};
-use super::reasoning::{effort_clamp_put, inject_reasoning_effort, parse_effort_refusal_accepted};
+use super::reasoning::{
+    clamp_request_token_limits, effort_clamp_put, inject_reasoning_effort,
+    parse_effort_refusal_accepted,
+};
 use super::route_resolve::{
     OutcomeArgs, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
 };
@@ -22,6 +25,63 @@ use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::attach_warning_header;
 use crate::gateway::provider_models::clamp_effort;
 use crate::gateway::routing::should_break_affinity;
+
+const MAX_TRANSIENT_RETRIES: usize = 2;
+
+/// Detect whether an upstream HTTP 429 error body explicitly signals account quota / billing /
+/// balance exhaustion (as opposed to transient RPM/TPM rate limiting). Only confirmed quota
+/// exhaustion triggers KeyPool cooldown so a transient 429 never locks out a healthy key.
+pub(super) fn is_confirmed_quota_exhaustion(body: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    const QUOTA_MARKERS: &[&str] = &[
+        "insufficient_quota",
+        "insufficient_balance",
+        "insufficient balance",
+        "quota_exceeded",
+        "quota exceeded",
+        "exceeded your current quota",
+        "billing_hard_limit",
+        "billing limit",
+        "out of credits",
+        "credit balance is too low",
+        "balance is insufficient",
+        "account balance",
+        "payment_required",
+        "余额不足",
+        "额度不足",
+        "额度已用尽",
+        "配额已用尽",
+        "欠费",
+    ];
+    QUOTA_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
+    for h in headers {
+        let Some(name) = h.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("retry-after") {
+            continue;
+        }
+        let Some(val_b64) = h.get("value").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(val_b64) else {
+            continue;
+        };
+        let Ok(s) = std::str::from_utf8(&raw) else {
+            continue;
+        };
+        if let Ok(secs) = s.trim().parse::<u64>() {
+            return Some(Duration::from_secs(secs.clamp(1, 300)));
+        }
+    }
+    None
+}
 
 pub(super) async fn dispatch_provider_candidate(
     state: &mut DispatchState<'_>,
@@ -38,6 +98,7 @@ pub(super) async fn dispatch_provider_candidate(
         needs_translation,
         is_private_local,
         model_max_output,
+        effective_context_cap,
         mut sent_effort,
         upstream_path,
         req_headers,
@@ -230,103 +291,168 @@ pub(super) async fn dispatch_provider_candidate(
     let headers_json = req_headers;
     let provider = candidate.provider.clone();
     let t0 = Instant::now();
-    let call_upstream_path = upstream_path.clone();
-    let call_headers_json = headers_json.clone();
-    let call_provider = provider.clone();
-    let call_pool = pool.clone();
-    let call = plugin
-        .call_with_bodies(ctx, "provider", "call", vec![req_body], move |h| {
-            serde_json::to_vec(&json!({
-                "provider-id": call_provider,
-                "cred": {"pool": call_pool},
-                "req": {"method": "POST", "url": call_upstream_path, "headers": call_headers_json, "body": h[0], "timeout-ms": 600_000},
-            }))
-            .unwrap_or_default()
-        })
-        .await;
-    let mut out = match call {
-        Ok(out) => out,
-        Err(e) => {
-            let detail = e.to_string();
-            let pe = e.into_plugin_error();
-            let aff_break = should_break_affinity(None, Some(pe.code));
-            *had_target_failure = true;
-            *had_affinity_breaking_failure |= aff_break;
-            let clear = !has_next && aff_break;
-            if clear {
-                *cleared_affinity = true;
-            }
-            if is_private_local {
-                *attempted_private_zone = true;
-            }
-            tb.hop(TraceHop {
-                latency_ms: ms_since(t0),
-                upstream_protocol: needs_translation.then(|| target_protocol.clone()),
-                translated: needs_translation,
-                ..provider_hop(candidate, "failed", Some(detail.clone()))
-            });
-            report_outcome(
-                s,
-                candidate,
-                outcome_session,
-                OutcomeArgs {
-                    ok: false,
-                    detail: &detail,
-                    status: None,
-                    error_code: Some(pe.code.as_wit()),
-                    affinity_break: aff_break,
-                    failover_rebind: false,
-                    clear_affinity: clear,
-                },
-            )
+    let mut initial_body = Some(req_body);
+    let mut transient_retries = 0usize;
+    let mut quota_rotations = 0usize;
+    let mut rate_limit_retries = 0usize;
+    let (mut out, mut status, mut upstream, mut upstream_headers_wire) = loop {
+        let attempt_body = match initial_body.take() {
+            Some(b) => b,
+            None => Body::from_bytes(
+                wire_body_for_retry
+                    .clone()
+                    .expect("retry loop requires buffered body"),
+            ),
+        };
+        let call_upstream_path = upstream_path.clone();
+        let call_headers_json = headers_json.clone();
+        let call_provider = provider.clone();
+        let call_pool = pool.clone();
+        let call = plugin
+            .call_with_bodies(ctx, "provider", "call", vec![attempt_body], move |h| {
+                serde_json::to_vec(&json!({
+                    "provider-id": call_provider,
+                    "cred": {"pool": call_pool},
+                    "req": {"method": "POST", "url": call_upstream_path, "headers": call_headers_json, "body": h[0], "timeout-ms": 600_000},
+                }))
+                .unwrap_or_default()
+            })
             .await;
-            *last = Some(plugin_error_pipeline(protocol, &pe));
-            return CandidateStep::Next;
-        }
-    };
-    let mut resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
-        Ok(r) => r,
-        Err(e) => {
-            let aff_break = should_break_affinity(None, Some(e.code));
-            let retry = retryable(e.code);
-            *had_target_failure = true;
-            *had_affinity_breaking_failure |= aff_break;
-            let clear = (!retry || !has_next) && aff_break;
-            if clear {
-                *cleared_affinity = true;
-            }
-            if is_private_local {
-                *attempted_private_zone = true;
-            }
-            tb.hop(TraceHop {
-                latency_ms: ms_since(t0),
-                upstream_protocol: needs_translation.then(|| target_protocol.clone()),
-                translated: needs_translation,
-                ..provider_hop(candidate, "failed", Some(e.code.as_wit().to_string()))
-            });
-            report_outcome(
-                s,
-                candidate,
-                outcome_session,
-                OutcomeArgs {
-                    ok: false,
-                    detail: e.code.as_wit(),
-                    status: None,
-                    error_code: Some(e.code.as_wit()),
-                    affinity_break: aff_break,
-                    failover_rebind: false,
-                    clear_affinity: clear,
-                },
-            )
-            .await;
-            *last = Some(plugin_error_pipeline(protocol, &e));
-            if retry {
+        let out = match call {
+            Ok(out) => out,
+            Err(e) => {
+                let detail = e.to_string();
+                let pe = e.into_plugin_error();
+                let aff_break = should_break_affinity(None, Some(pe.code));
+                *had_target_failure = true;
+                *had_affinity_breaking_failure |= aff_break;
+                let clear = !has_next && aff_break;
+                if clear {
+                    *cleared_affinity = true;
+                }
+                if is_private_local {
+                    *attempted_private_zone = true;
+                }
+                tb.hop(TraceHop {
+                    latency_ms: ms_since(t0),
+                    upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                    translated: needs_translation,
+                    ..provider_hop(candidate, "failed", Some(detail.clone()))
+                });
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: &detail,
+                        status: None,
+                        error_code: Some(pe.code.as_wit()),
+                        affinity_break: aff_break,
+                        failover_rebind: false,
+                        clear_affinity: clear,
+                    },
+                )
+                .await;
+                *last = Some(plugin_error_pipeline(protocol, &pe));
                 return CandidateStep::Next;
             }
-            return CandidateStep::Stop;
+        };
+        let resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+            Ok(r) => r,
+            Err(e) => {
+                let aff_break = should_break_affinity(None, Some(e.code));
+                let retry = retryable(e.code);
+                *had_target_failure = true;
+                *had_affinity_breaking_failure |= aff_break;
+                let clear = (!retry || !has_next) && aff_break;
+                if clear {
+                    *cleared_affinity = true;
+                }
+                if is_private_local {
+                    *attempted_private_zone = true;
+                }
+                tb.hop(TraceHop {
+                    latency_ms: ms_since(t0),
+                    upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                    translated: needs_translation,
+                    ..provider_hop(candidate, "failed", Some(e.code.as_wit().to_string()))
+                });
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: e.code.as_wit(),
+                        status: None,
+                        error_code: Some(e.code.as_wit()),
+                        affinity_break: aff_break,
+                        failover_rebind: false,
+                        clear_affinity: clear,
+                    },
+                )
+                .await;
+                *last = Some(plugin_error_pipeline(protocol, &e));
+                if retry {
+                    return CandidateStep::Next;
+                }
+                return CandidateStep::Stop;
+            }
+        };
+        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
+        let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let upstream = out.take_body(handle).unwrap_or_else(Body::empty);
+        let upstream_headers_wire = resp
+            .get("headers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        // Transient 502/503/504 gateway glitches: retry cleanly without blacklisting the key.
+        if matches!(status, 502..=504)
+            && transient_retries < MAX_TRANSIENT_RETRIES
+            && wire_body_for_retry.is_some()
+        {
+            transient_retries += 1;
+            let delay = Duration::from_millis(if transient_retries == 1 { 200 } else { 500 });
+            tokio::time::sleep(delay).await;
+            continue;
         }
+
+        // HTTP 429: inspect body before touching KeyPool cooldown. Only confirmed quota/balance
+        // exhaustion cools the key; transient RPM/TPM 429 never locks out a healthy key.
+        if status == 429 {
+            let err_bytes = upstream.collect().await.unwrap_or_default();
+            let retry_after = parse_retry_after_header(&upstream_headers_wire);
+            if is_confirmed_quota_exhaustion(&err_bytes) {
+                s.keypools
+                    .report_last_quota_exhausted(&candidate.plugin, &pool, retry_after);
+                if quota_rotations == 0
+                    && s.keypools.has_available_key(&candidate.plugin, &pool)
+                    && wire_body_for_retry.is_some()
+                {
+                    quota_rotations += 1;
+                    continue;
+                }
+            } else if !has_next && rate_limit_retries == 0 && wire_body_for_retry.is_some() {
+                rate_limit_retries += 1;
+                let delay = retry_after
+                    .unwrap_or(Duration::from_millis(300))
+                    .min(Duration::from_secs(2));
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            break (
+                out,
+                status,
+                Body::from_bytes(err_bytes),
+                upstream_headers_wire,
+            );
+        }
+
+        break (out, status, upstream, upstream_headers_wire);
     };
-    let mut status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
     // 429 / 5xx / 凭证失效（401、403）都是「这个候选现在不可用」，换下一个候选；
     // 其余 4xx 是请求本身的问题，原样返回给客户端
     if (status == 429 || status == 401 || status == 403 || status >= 500) && has_next {
@@ -359,13 +485,6 @@ pub(super) async fn dispatch_provider_candidate(
         .await;
         return CandidateStep::Next;
     }
-    let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let mut upstream = out.take_body(handle).unwrap_or_else(Body::empty);
-    let mut upstream_headers_wire = resp
-        .get("headers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
     // Tier 4: HTTP 400 effort-refusal clamp cache & single retry (Magpie effort_clamp pattern).
     if !is_passthrough
         && status == 400
@@ -386,6 +505,12 @@ pub(super) async fn dispatch_provider_candidate(
                         eff_model,
                         model_max_output,
                         &clamped,
+                    );
+                    clamp_request_token_limits(
+                        &target_protocol,
+                        &mut retry_json,
+                        model_max_output,
+                        effective_context_cap,
                     );
                     if let Ok(retry_bytes) = serde_json::to_vec(&retry_json) {
                         sent_effort = Some(clamped.clone());
@@ -414,13 +539,16 @@ pub(super) async fn dispatch_provider_candidate(
                                 unwrap_result(retry_out.value.clone().unwrap_or(Value::Null))
                         {
                             out = retry_out;
-                            resp = retry_resp;
-                            status = resp.get("status").and_then(Value::as_u64).unwrap_or(502)
-                                as u16;
-                            let h2 =
-                                resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+                            status = retry_resp
+                                .get("status")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(502) as u16;
+                            let h2 = retry_resp
+                                .get("body")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0) as u32;
                             upstream = out.take_body(h2).unwrap_or_else(Body::empty);
-                            upstream_headers_wire = resp
+                            upstream_headers_wire = retry_resp
                                 .get("headers")
                                 .and_then(Value::as_array)
                                 .cloned()

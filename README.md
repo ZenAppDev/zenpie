@@ -93,16 +93,16 @@ zenpie key add --api --label laptop
 | Runtime mode | Responsibility |
 | --- | --- |
 | **`zenpie --gui`** (`zenpie-desktop`) | Hosts `zenpie-agent` for local `skills` and `agent.*` plugins (read-only `$ZENPIE_SKILLS/**`, pinned-commit safety review, format-preserving `SyncExecutor`), renders `zenpie-decl 1.1` plugin views, switches seamlessly between Local and Remote Server workspaces, and spawns local `zenpie serve` from the same binary. |
-| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. Ships built-in routing, 4-format fallback translation, encrypted multi-key pools, and bounded WebSearch emulation, and runs 7 gateway plugin slots (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Zero-C ADR](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
+| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. Ships built-in routing, 4-format fallback translation, encrypted multi-key pools, and bounded WebSearch emulation, and runs 7 gateway plugin slots (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Zero-C ADR](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## Plugin ecosystem (9 slots · 7 categories)
 
 - **Two-axis Plugin Management.** Browse **Installed** plugins and the **Plugin Marketplace** across **7 categories**: **All**, **Core Components** (`router`, `mcp`, `skills`, `protocol`), **Model Providers** (`provider`), **AI Tools** (`agent`), **Utilities** (`tools`), **Request Processing** (`middleware`), and **Usage & Analytics** (`observer`). Every install or permission change requires explicit confirmation against source-bound SHA-256 digests. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery ADR](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
-- **Build plugins in pure Rust.** ZenPie runs sandboxed Core Wasm plugins (`wasm32-unknown-unknown` on `wasmi`, ABI `1.1` backward-compatible with `1.0`) and declarative packages with `zenpie-decl 1.1` schemas. Use `zenpie-plugin`, `zenpie-plugin-test`, and `zenpie-preview` to build and test offline. [Plugin ABI & Core Wasm spec](docs/architecture/03-plugin-abi.md) · [Changelog](CHANGELOG.md)
+- **Build plugins in pure Rust.** ZenPie runs sandboxed Core Wasm plugins (`wasm32-unknown-unknown` on `wasmi`, ABI `1.1` backward-compatible with `1.0`) and declarative packages with `zenpie-decl 1.1` schemas. Use `zenpie-plugin` (with optional `testing` conformance feature) and `zenpie-preview` to build and test offline. [Plugin ABI & Core Wasm spec](docs/architecture/03-plugin-abi.md) · [Changelog](CHANGELOG.md)
 
 ## Development guide
 
-Install Rust via `rustup` (uses the pinned `nightly` channel and `wasm32-unknown-unknown` target in [`rust-toolchain.toml`](rust-toolchain.toml)). See [Development environment](docs/guides/dev-environment.md) for OS graphics dependencies.
+Install Rust via `rustup` (uses the pinned `nightly` channel and `wasm32-unknown-unknown` target in [`rust-toolchain.toml`](rust-toolchain.toml)). See [Development environment](docs/guides/dev-environment.md) for platform setup and test commands.
 
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git
@@ -120,7 +120,7 @@ cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway 
 <summary><strong>Contributor checks and repository map</strong></summary>
 
 ```bash
-npm install --allow-remote=all
+npm install
 npm run context:check
 
 cargo fmt --all -- --check
@@ -131,9 +131,9 @@ cargo test --locked --workspace --exclude zenpie-e2e
 | Area | Entry point |
 | --- | --- |
 | Unified `zenpie` binary (CLI default, `--gui` desktop) | [`crates/zenpie`](crates/zenpie) |
-| Desktop workspace UI and local AI tool sync | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) · [`crates/zenpie-edit`](crates/zenpie-edit) |
-| Zero-C gateway, routing, and Wasm plugin host | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) |
-| Public `1.x` contracts and SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) · [`crates/zenpie-plugin-test`](crates/zenpie-plugin-test) |
+| Desktop workspace UI and local AI tool sync | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) |
+| Zero-C gateway, routing, and Wasm plugin host | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) · [`crates/zenpie-x`](crates/zenpie-x) |
+| Public contracts and SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
 | E2E verification and architecture guards | [`tests/e2e`](tests/e2e) · [`tests/deps`](tests/deps) · [Contributing](CONTRIBUTING.md) · [Docs index](docs/INDEX.md) |
 
 </details>

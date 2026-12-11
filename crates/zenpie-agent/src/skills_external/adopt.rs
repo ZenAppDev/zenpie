@@ -2,9 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use zenpie_decl::Assignment;
@@ -189,69 +188,6 @@ pub(crate) fn collect_external_skill_files(
     })
 }
 
-fn clear_readonly_flag(path: &Path, meta: &fs::Metadata) {
-    let mut perms = meta.permissions();
-    if !perms.readonly() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(perms.mode() | 0o200);
-    }
-    #[cfg(windows)]
-    {
-        #[expect(
-            clippy::permissions_set_readonly_false,
-            reason = "Windows-only FILE_ATTRIBUTE_READONLY clear; Unix uses PermissionsExt 0o200"
-        )]
-        perms.set_readonly(false);
-    }
-    let _ = fs::set_permissions(path, perms);
-}
-
-fn clear_readonly_recursive(path: &Path) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || fs::read_link(path).is_ok() {
-        return;
-    }
-    clear_readonly_flag(path, &meta);
-    if meta.is_dir() {
-        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-            clear_readonly_recursive(&entry.path());
-        }
-    }
-}
-
-pub(super) fn remove_dir_all_resilient(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path).is_err() {
-        return Ok(());
-    }
-    clear_readonly_recursive(path);
-    let mut attempt = 0u32;
-    loop {
-        match fs::remove_dir_all(path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if attempt < 5 => {
-                let retryable = matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::DirectoryNotEmpty
-                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
-                if !retryable {
-                    return Err(e);
-                }
-                attempt += 1;
-                clear_readonly_recursive(path);
-                std::thread::sleep(Duration::from_millis(20u64 << (attempt - 1)));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
-
 pub(super) fn is_direct_child_of_any_root(path: &Path, roots: &[ExternalSkillRoot]) -> bool {
     let Some(parent) = path.parent() else {
         return false;
@@ -351,9 +287,7 @@ fn backup_and_remove_origins(
 
     let snapshots_root = data_dir.join(SNAPSHOT_DIR);
     fs::create_dir_all(&snapshots_root).map_err(io_err)?;
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
+    let millis = zenpie_x::now_unix_ms();
     let mut seq = 0u32;
     let (snapshot_id, snap_dir) = loop {
         let candidate_id = format!("{millis:013}-{seq:03}-adopt-{skill_id}");
@@ -400,7 +334,7 @@ fn backup_and_remove_origins(
                 .or_else(|_| fs::remove_file(&orig_path))
                 .map_err(|e| err(format!("清理原链接 {} 失败: {e}", orig_path.display())))?;
         } else {
-            remove_dir_all_resilient(&orig_path)
+            zenpie_x::remove_dir_all_resilient(&orig_path)
                 .map_err(|e| err(format!("清理原目录 {} 失败: {e}", orig_path.display())))?;
         }
         migrated.push(orig_path);
@@ -459,7 +393,7 @@ fn write_staged_skill_dir(
     let _ = staged.keep();
     if let Some((holder, _prev)) = old_backup {
         let backup_root = holder.keep();
-        let _ = remove_dir_all_resilient(&backup_root);
+        let _ = zenpie_x::remove_dir_all_resilient(&backup_root);
     }
     Ok(())
 }

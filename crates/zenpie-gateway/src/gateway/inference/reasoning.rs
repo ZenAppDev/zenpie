@@ -610,6 +610,129 @@ pub(super) fn inject_reasoning_effort(
     }
 }
 
+/// Clamp outbound token limit fields (`max_tokens`, `max_completion_tokens`, `max_output_tokens`,
+/// `generationConfig.maxOutputTokens`) via `min(requested, real_limit)` ("谁小为准"), and enforce
+/// thinking budget invariants (`budget_tokens < max_tokens`, `thinkingBudget < maxOutputTokens`)
+/// universally across all providers and models. Returns `true` if `body` was modified.
+pub(super) fn clamp_request_token_limits(
+    target_protocol: &str,
+    body: &mut Value,
+    model_max_output: Option<u64>,
+    effective_context_cap: Option<u64>,
+) -> bool {
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
+    let effective_output_cap = match (model_max_output, effective_context_cap) {
+        (Some(o), Some(c)) if o > 0 && c > 0 => Some(o.min(c)),
+        (Some(o), _) if o > 0 => Some(o),
+        (_, Some(c)) if c > 0 => Some(c),
+        _ => None,
+    };
+    let mut changed = false;
+    let clamp_u64 =
+        |map: &mut serde_json::Map<String, Value>, key: &str, cap: u64, changed: &mut bool| {
+            if let Some(cur) = map.get(key).and_then(Value::as_u64)
+                && cur > cap
+            {
+                map.insert(key.to_string(), json!(cap));
+                *changed = true;
+            }
+        };
+    let proto = normalize_protocol(target_protocol);
+    match proto.as_str() {
+        "openai_chat" => {
+            if let Some(cap) = effective_output_cap {
+                clamp_u64(obj, "max_tokens", cap, &mut changed);
+                clamp_u64(obj, "max_completion_tokens", cap, &mut changed);
+            }
+            let body_max = obj
+                .get("max_completion_tokens")
+                .or_else(|| obj.get("max_tokens"))
+                .and_then(Value::as_u64);
+            if let Some(mt) = body_max
+                && let Some(tb) = obj.get("thinking_budget").and_then(Value::as_u64)
+                && tb > 0
+                && tb >= mt
+            {
+                obj.insert("thinking_budget".into(), json!(mt.saturating_sub(1).max(1)));
+                changed = true;
+            }
+        }
+        "openai_responses" => {
+            if let Some(cap) = effective_output_cap {
+                clamp_u64(obj, "max_output_tokens", cap, &mut changed);
+            }
+        }
+        "anthropic" => {
+            if let Some(cap) = effective_output_cap {
+                clamp_u64(obj, "max_tokens", cap, &mut changed);
+            }
+            if let Some(mt) = obj.get("max_tokens").and_then(Value::as_u64)
+                && let Some(thinking) = obj.get("thinking").and_then(Value::as_object)
+                && thinking.get("type").and_then(Value::as_str) == Some("enabled")
+                && let Some(budget) = thinking.get("budget_tokens").and_then(Value::as_u64)
+            {
+                if mt <= 1024 {
+                    obj.remove("thinking");
+                    changed = true;
+                } else if budget >= mt {
+                    let clamped_budget = (mt - 1).max(1024);
+                    if let Some(t_obj) = obj.get_mut("thinking").and_then(Value::as_object_mut) {
+                        t_obj.insert("budget_tokens".into(), json!(clamped_budget));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        "gemini" => {
+            let gc_key = if obj.contains_key("generationConfig") {
+                Some("generationConfig")
+            } else if obj.contains_key("generation_config") {
+                Some("generation_config")
+            } else {
+                None
+            };
+            if let Some(gk) = gc_key
+                && let Some(gc) = obj.get_mut(gk).and_then(Value::as_object_mut)
+            {
+                if let Some(cap) = effective_output_cap {
+                    clamp_u64(gc, "maxOutputTokens", cap, &mut changed);
+                    clamp_u64(gc, "max_output_tokens", cap, &mut changed);
+                }
+                let body_max = gc
+                    .get("maxOutputTokens")
+                    .or_else(|| gc.get("max_output_tokens"))
+                    .and_then(Value::as_u64);
+                let tc_key = if gc.contains_key("thinkingConfig") {
+                    Some("thinkingConfig")
+                } else if gc.contains_key("thinking_config") {
+                    Some("thinking_config")
+                } else {
+                    None
+                };
+                if let Some(mt) = body_max
+                    && let Some(tk) = tc_key
+                    && let Some(tc) = gc.get_mut(tk).and_then(Value::as_object_mut)
+                {
+                    for key in ["thinkingBudget", "thinking_budget"] {
+                        if let Some(b) = tc.get(key).and_then(Value::as_i64)
+                            && b > 0
+                            && (b as u64) >= mt
+                        {
+                            let clamped = if mt <= 128 { 0 } else { (mt - 1) as i64 };
+                            tc.insert(key.to_string(), json!(clamped));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 /// Maximum number of `(provider_id, model)` entries held in the Tier 4 HTTP 400 effort clamp cache.
 const MAX_EFFORT_CLAMP_ENTRIES: usize = 512;
 

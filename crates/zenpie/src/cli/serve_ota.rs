@@ -391,7 +391,10 @@ fn stop_daemon_at_runtime(
             if !forced_kill_sent && started.elapsed() >= grace_budget {
                 forced_kill_sent = true;
                 if let Some(pid) = prev_pid {
-                    let _ = tokio::task::spawn_blocking(move || force_terminate_pid(pid)).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        zenpie_x::process::force_terminate_pid(pid)
+                    })
+                    .await;
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -431,7 +434,11 @@ async fn try_http_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&st
         format!("http://{}", addr.trim_end_matches('/'))
     };
     let url = format!("{base}{}", zenpie_api::paths::SHUTDOWN);
+    let Ok(tls) = zenpie_x::tls::client_config(true, &[], false) else {
+        return false;
+    };
     let Ok(client) = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
         .no_proxy()
         .timeout(std::time::Duration::from_secs(3))
         .build()
@@ -446,46 +453,6 @@ async fn try_http_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&st
         .send()
         .await
         .is_ok_and(|r| r.status().is_success())
-}
-
-fn force_terminate_pid(pid: u32) -> bool {
-    if pid == 0 || pid == std::process::id() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        let mut cmd = std::process::Command::new("taskkill");
-        zenpie_x::process::configure_no_window(&mut cmd);
-        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        cmd.status().is_ok_and(|s| s.success())
-    }
-    #[cfg(not(windows))]
-    {
-        let pid_str = pid.to_string();
-        let term_ok = std::process::Command::new("kill")
-            .args(["-TERM", &pid_str])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if term_ok {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            if !zenpie_x::ota::replace::is_pid_alive(pid) {
-                return true;
-            }
-        }
-        std::process::Command::new("kill")
-            .args(["-KILL", &pid_str])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
 }
 
 /// `--zenpie-apply-update` 替换前的兜底停服：从 `<root>/data/update/manifest.json` 推导 `<root>/run`，

@@ -1,10 +1,10 @@
 #![cfg_attr(test, recursion_limit = "1024")]
-//! ZenPie Desktop 库：gpui-kit 外壳（01-architecture.md §4，02-layout.md）。
+//! ZenPie Desktop 库：CPUI 即时模式外壳（01-architecture.md §4，02-layout.md）。
 //!
 //! - [`tokens`]：视觉 Token（纯数据）；
 //! - [`shell`]：App Shell 导航与模板映射（纯 Rust，可无头测试）；
 //! - [`pages`]：4 套标准模板的视图模型；
-//! - [`ui`]：gpui-kit 渲染层；
+//! - [`ui`]：CPUI 渲染层；
 //! - [`daemonctl`]：托管本机 `zenpie serve` 网关子进程（无 GUI 依赖，可无头测试）；
 //! - [`matrix`]：能力中心三维矩阵控制器（同步到本机网关与内嵌 `zenpie-agent`）；
 //! - [`tray_memory`]：托盘空闲窗口生命周期、GPU 分离/恢复协调、SSE 刷新节流与安全内存回收钩子。
@@ -13,6 +13,7 @@
 
 pub mod agent_sync;
 pub mod autostart;
+pub mod client;
 pub mod daemonctl;
 pub mod federation;
 mod hub;

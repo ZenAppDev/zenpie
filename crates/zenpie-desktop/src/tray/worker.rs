@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::client::AdminClient;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use zenpie_agent::LocalHost;
-use zenpie_client::AdminClient;
 use zenpie_x::dirs::Dirs;
 
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
@@ -206,7 +206,7 @@ pub(super) struct SyncWorker {
     pub(super) host: Option<Arc<LocalHost>>,
     pub(super) updater: Option<DesktopUpdater>,
     pub(super) admin: Option<(AdminClient, String)>,
-    pub(super) stream: Option<zenpie_client::EventStream>,
+    pub(super) stream: Option<crate::client::EventStream>,
     pub(super) owned_daemon: bool,
     pub(super) user_paused: bool,
     pub(super) throttle: TrayRefreshThrottle,
@@ -380,7 +380,7 @@ impl SyncWorker {
                 enum Wake {
                     Command(Option<SyncCommand>),
                     Deferred,
-                    Sse(Option<Result<zenpie_api::Event, zenpie_client::ClientError>>),
+                    Sse(Option<Result<zenpie_api::Event, crate::client::ClientError>>),
                 }
                 let wake = {
                     let sse = self.stream.as_mut().expect("checked is_some");

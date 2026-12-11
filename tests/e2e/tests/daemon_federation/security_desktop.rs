@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use zenpie_api::{AddPoolKeyRequest, NetworkZone, NewKeyRequest, ZoneProfile};
-use zenpie_client::{InstanceConfig, NodeAccessMode};
+use zenpie_desktop::client::{InstanceConfig, NodeAccessMode};
 use zenpie_desktop::federation::{
     AdminKeyStorage, DesktopNodeRecord, DesktopNodeStore, FederationWorkspace, InstanceScope,
     MemorySecrets,

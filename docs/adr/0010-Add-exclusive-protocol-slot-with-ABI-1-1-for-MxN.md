@@ -12,7 +12,7 @@ ZenPie 推理网关此前仅支持同协议零拷贝直通（`/v1/chat/completio
 
 设计必须同时满足多条基线约束：
 - [PRODUCT.md](../../PRODUCT.md)：Core/Plugin 边界、卸载零残留、官方插件无内核特权；
-- [ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) 与 [ADR-0012](0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)：纯 Rust 无 JIT `wasmi` 运行时与核心/宿主零 C 编译；
+- [ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) 与 [ADR-0021](0021-Use-CPUI-with-zero-C-guard.md)：纯 Rust 无 JIT `wasmi` 运行时与核心/宿主零 C 编译；
 - [ADR-0011](0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)：ABI `1.0` 按代兼容演进（预发布 `0.1` 已退役）。
 
 ## 结论

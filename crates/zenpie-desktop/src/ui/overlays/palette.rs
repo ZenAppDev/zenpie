@@ -1,10 +1,8 @@
-//! `⌘K / Ctrl+K` 命令面板：平实中文快捷导航、一键识别 `zenpie://connect` 配对串与 `Presence` 退场动效。
+//! `⌘K / Ctrl+K` 命令面板：平实中文快捷导航与一键识别 `zenpie://connect` 配对串（CPUI 即时模式）。
 
-use gpui_kit::component::{Icon, IconName};
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use cpui::{Color, Key, Place, Ui};
+use cpui_icons::IconName;
 
-use super::with_test_selector;
 use crate::federation::{
     looks_like_pairing_uri, mask_secret_preview, parse_pairing_uri, zone_label,
 };
@@ -12,8 +10,10 @@ use crate::session::{Command, WorkspaceTarget};
 use crate::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
 use crate::tokens::{ThemeMode, ThemePreset, format_text_scale, size, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{bounded_scroll_box, c, mono_chip, shadow_overlay, text, weight};
-use crate::ui::motion::{ModalSheetSpec, presence_modal_sheet, state_layer_hover};
+use crate::ui::components::{
+    bounded_scroll_box, c, c_alpha, label, mono_chip, pointer_on_hover, state_layer_hover,
+};
+use crate::ui::motion::{motion_for, overlay_shadow};
 use crate::ui::state::{OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem, filter_palette_items};
 
 fn pairing_uri_palette_item(query: &str) -> Option<PaletteItem> {
@@ -321,12 +321,7 @@ impl ShellView {
         filter_palette_items(&self.palette_query, &all)
     }
 
-    pub(in crate::ui) fn execute_palette_action(
-        &mut self,
-        action: PaletteAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::ui) fn execute_palette_action(&mut self, action: PaletteAction, ui: &mut Ui<'_>) {
         self.palette_open = false;
         self.palette_query.clear();
         self.palette_selected = 0;
@@ -336,16 +331,14 @@ impl ShellView {
                 self.drawer = false;
             }
             PaletteAction::OpenPlugins(section, category) => {
-                self.open_plugins(section, category, cx);
+                self.open_plugins(section, category);
                 self.drawer = false;
-                return;
             }
             PaletteAction::OpenRemotePairing(prefill) => {
-                self.open_remote_pairing_sheet(prefill, cx);
-                return;
+                self.open_remote_pairing_sheet(prefill);
             }
             PaletteAction::SelectWorkspace(target) => {
-                if let Some(live) = &this_live_ref(&self.live) {
+                if let Some(live) = &self.live {
                     let _ = live.tx.send(Command::SelectWorkspaceScope(target));
                 }
             }
@@ -355,32 +348,25 @@ impl ShellView {
                 } else {
                     ThemeMode::Dark
                 };
-                self.set_theme(next, window, cx);
-                return;
+                self.set_theme(next, ui);
             }
             PaletteAction::SetThemePreset(preset) => {
-                self.set_theme_preset(preset, window, cx);
-                return;
+                self.set_theme_preset(preset, ui);
             }
             PaletteAction::ZoomIn => {
-                self.step_zoom(1, window, cx);
-                return;
+                self.step_zoom(1, ui);
             }
             PaletteAction::ZoomOut => {
-                self.step_zoom(-1, window, cx);
-                return;
+                self.step_zoom(-1, ui);
             }
             PaletteAction::ZoomReset => {
-                self.set_text_scale(1.0, window, cx);
-                return;
+                self.set_text_scale(1.0, ui);
             }
             PaletteAction::ToggleHideAccounts => {
-                self.toggle_hide_accounts(cx);
-                return;
+                self.toggle_hide_accounts();
             }
             PaletteAction::ToggleSidebar => {
-                self.toggle_sidebar_collapsed(cx);
-                return;
+                self.toggle_sidebar_collapsed();
             }
             PaletteAction::RefreshPlugins => {
                 if let Some(live) = &mut self.live {
@@ -390,186 +376,193 @@ impl ShellView {
                     });
                     live.message = Some("正在刷新插件列表…".into());
                 }
+                self.push_toast("正在刷新插件列表…", false);
             }
             PaletteAction::CheckUpdates => {
                 if let Some(live) = &mut self.live {
                     let _ = live.tx.send(Command::OtaCheck);
                     live.message = Some(OTA_CHECKING_MESSAGE.into());
                 }
+                self.push_toast(OTA_CHECKING_MESSAGE, false);
             }
         }
-        cx.notify();
     }
 
-    /// `⌘K / Ctrl+K` 命令面板浮层（`Presence` 动效退场即完全卸载，粘贴配对串时自动遮罩明文密钥）。
-    pub(in crate::ui) fn command_palette_overlay(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// `⌘K / Ctrl+K` 命令面板浮层（键盘上下选择、Enter 执行、Esc 关闭、自动识别配对串）。
+    pub(in crate::ui) fn command_palette_overlay(&mut self, ui: &mut Ui<'_>) {
+        let shown = ui.animate_with(
+            "command-palette-shown",
+            if self.palette_open { 1.0 } else { 0.0 },
+            motion_for(self.reduce_motion, 0.16),
+        );
+        if shown <= 0.01 {
+            return;
+        }
+
         let p = *self.palette();
+        let mut execute_action: Option<PaletteAction> = None;
+        let mut close_now = false;
+
+        if self.palette_open {
+            if ui.take_key(Key::Escape) {
+                close_now = true;
+            }
+            let filtered = self.effective_palette_items();
+            if ui.take_key(Key::Up) {
+                self.palette_selected = self.palette_selected.saturating_sub(1);
+            }
+            if ui.take_key(Key::Down) && !filtered.is_empty() {
+                self.palette_selected = (self.palette_selected + 1).min(filtered.len() - 1);
+            }
+            if ui.take_key(Key::Enter) && !filtered.is_empty() {
+                let idx = self.palette_selected.min(filtered.len().saturating_sub(1));
+                if let Some(item) = filtered.get(idx) {
+                    execute_action = Some(item.action.clone());
+                }
+            }
+        }
+
         let filtered = self.effective_palette_items();
         let selected = self.palette_selected.min(filtered.len().saturating_sub(1));
         let is_pairing_query = looks_like_pairing_uri(&self.palette_query);
-        let query_empty = self.palette_query.is_empty();
-        let query_display = if query_empty {
-            "搜索页面、插件、主题，或粘贴 zenpie://connect 配对码…".to_string()
-        } else if is_pairing_query {
-            "zenpie://connect?…（已自动隐藏配对密钥）".to_string()
-        } else {
-            self.palette_query.clone()
-        };
-        let query_color = if query_empty {
-            p.text_secondary
-        } else if is_pairing_query {
-            p.info
-        } else {
-            p.text_primary
-        };
+        let scrim_alpha = if p.is_dark() { 0.48 } else { 0.24 } * shown;
+        let (sh_blur, sh_off, sh_col) = overlay_shadow(&p);
 
-        presence_modal_sheet(
-            ModalSheetSpec {
-                presence_id: "command-palette-presence",
-                backdrop_id: "palette-backdrop",
-                is_open: self.palette_open,
-                top_pad: 80.,
-                palette: &p,
-            },
-            window,
-            cx,
-            |this, _: &ClickEvent, _, cx| {
-                this.palette_open = false;
-                this.palette_query.clear();
-                cx.notify();
-            },
-            |_window, cx| {
-                let mut list = bounded_scroll_box("palette-list", 340.).gap(px(2.));
-                if filtered.is_empty() {
-                    list = list.child(div().flex_shrink_0().p(px(16.)).child(text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "未找到匹配条目",
-                    )));
-                } else {
-                    for (idx, item) in filtered.into_iter().enumerate() {
-                        let is_sel = idx == selected;
-                        let act = item.action.clone();
-                        let hover_bg = state_layer_hover(&p, is_sel);
-                        let row_el = div()
-                            .id(SharedString::from(format!("palette-item-{idx}")))
-                            .flex_shrink_0()
-                            .w_full()
-                            .min_w_0()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(size::COMPACT_TRACK_RADIUS))
-                            .cursor_pointer()
-                            .when(is_sel, |d| d.bg(c(p.primary_container)))
-                            .hover(move |d| d.bg(hover_bg))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                text(
-                                    type_scale::BODY,
-                                    if is_sel {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_primary
-                                    },
-                                    item.title,
-                                )
-                                .when(is_sel, |d| d.font_weight(weight(600))),
-                            )
-                            .child(text(
-                                type_scale::SUB,
-                                if is_sel {
-                                    p.on_primary_container
-                                } else {
-                                    p.text_secondary
-                                },
-                                item.subtitle,
-                            ))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.execute_palette_action(act.clone(), window, cx);
-                            }));
-                        list = list.child(with_test_selector(row_el, move || {
-                            format!("palette-item-{idx}")
-                        }));
-                    }
-                }
-
-                div()
-                    .occlude()
-                    .w(px(560.))
-                    .p(px(14.))
-                    .rounded(px(size::SHEET_RADIUS))
-                    .bg(c(p.elevated).opacity(p.elevated_alpha))
-                    .border_1()
-                    .border_color(c(p.border_strong))
-                    .shadow(shadow_overlay(&p))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(size::TRACK_RADIUS))
+        let (_, scrim_resp) = ui
+            .overlay(Place::Fill)
+            .pt(80.0 + (1.0 - shown) * 8.0)
+            .bg(Color::hex(0x000000).alpha(scrim_alpha))
+            .items_center()
+            .children_with_response(|ui| {
+                ui.column()
+                    .w(560.0)
+                    .p(14.0)
+                    .gap(10.0)
+                    .rounded(size::SHEET_RADIUS)
+                    .bg(c_alpha(p.elevated, p.elevated_alpha))
+                    .border(1.0, c(p.border_strong))
+                    .shadow(sh_blur, sh_off, sh_col)
+                    .opacity(shown)
+                    .children(|ui| {
+                        // Search bar row
+                        ui.row()
+                            .w_fill()
+                            .px(12.0)
+                            .py(6.0)
+                            .gap(8.0)
+                            .rounded(size::TRACK_RADIUS)
                             .bg(c(p.surface_container_high))
-                            .flex()
-                            .justify_between()
                             .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(9.))
-                                    .child(
-                                        Icon::new(if is_pairing_query {
-                                            IconName::Globe
-                                        } else {
-                                            IconName::Search
-                                        })
-                                        .size(px(15.))
-                                        .text_color(c(
-                                            if is_pairing_query {
-                                                p.info
-                                            } else {
-                                                p.text_secondary
-                                            },
-                                        )),
-                                    )
-                                    .child(
-                                        text(type_scale::BODY, query_color, query_display)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("palette-close")
-                                    .cursor_pointer()
-                                    .child(mono_chip(&p, "Esc", cx))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.palette_open = false;
-                                        this.palette_query.clear();
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(list)
-            },
-        )
-    }
-}
+                            .justify_between()
+                            .children(|ui| {
+                                ui.icon(if is_pairing_query {
+                                    IconName::Globe
+                                } else {
+                                    IconName::Search
+                                })
+                                .size(15.0)
+                                .text_color(c(
+                                    if is_pairing_query {
+                                        p.info
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                ));
 
-fn this_live_ref(
-    live: &Option<crate::ui::state::LiveMatrix>,
-) -> Option<&crate::ui::state::LiveMatrix> {
-    live.as_ref()
+                                let input_resp = ui
+                                    .text_input(&mut self.palette_query)
+                                    .placeholder(
+                                        "搜索页面、插件、主题，或粘贴 zenpie://connect 配对码…",
+                                    )
+                                    .w_fill()
+                                    .unframed()
+                                    .autofocus()
+                                    .response();
+                                if input_resp.changed() {
+                                    self.palette_selected = 0;
+                                    if looks_like_pairing_uri(&self.palette_query)
+                                        && input_resp.pasted()
+                                    {
+                                        execute_action = Some(PaletteAction::OpenRemotePairing(
+                                            Some(self.palette_query.trim().to_string()),
+                                        ));
+                                    }
+                                }
+
+                                let (_, esc_resp) = ui.row().children_with_response(|ui| {
+                                    mono_chip(ui, &p, "Esc");
+                                });
+                                pointer_on_hover(ui, &esc_resp);
+                                if esc_resp.clicked() {
+                                    close_now = true;
+                                }
+                            });
+
+                        // Results list
+                        bounded_scroll_box(ui, 340.0).gap(2.0).children(|ui| {
+                            if filtered.is_empty() {
+                                ui.row().p(16.0).children(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, "未找到匹配条目");
+                                });
+                            } else {
+                                for (idx, item) in filtered.iter().enumerate() {
+                                    let is_sel = idx == selected;
+                                    let hover_bg = state_layer_hover(&p, is_sel);
+                                    let (_, row_resp) = ui
+                                        .column()
+                                        .w_fill()
+                                        .px(12.0)
+                                        .py(8.0)
+                                        .gap(2.0)
+                                        .rounded(size::COMPACT_TRACK_RADIUS)
+                                        .when(is_sel, |r| r.bg(c(p.primary_container)))
+                                        .hover(|s| s.bg(hover_bg))
+                                        .children_with_response(|ui| {
+                                            {
+                                                let title_el = label(
+                                                    ui,
+                                                    type_scale::BODY,
+                                                    if is_sel {
+                                                        p.on_primary_container
+                                                    } else {
+                                                        p.text_primary
+                                                    },
+                                                    &item.title,
+                                                );
+                                                if is_sel {
+                                                    let _ = title_el.font_semibold();
+                                                }
+                                            }
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                if is_sel {
+                                                    p.on_primary_container
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                &item.subtitle,
+                                            );
+                                        });
+                                    pointer_on_hover(ui, &row_resp);
+                                    if row_resp.clicked() {
+                                        execute_action = Some(item.action.clone());
+                                    }
+                                }
+                            }
+                        });
+                    });
+            });
+
+        if scrim_resp.clicked() {
+            close_now = true;
+        }
+        if let Some(act) = execute_action {
+            self.execute_palette_action(act, ui);
+        } else if close_now {
+            self.palette_open = false;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+        }
+    }
 }

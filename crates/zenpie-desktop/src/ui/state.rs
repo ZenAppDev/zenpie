@@ -1,163 +1,148 @@
-//! 实时运行态数据模型（`LiveMatrix`）、后台会话订阅与窗口几何持久化。
+//! 实时运行态数据模型（`LiveMatrix`）、后台会话 `cpui::Waker` 订阅与窗口几何持久化。
 
 mod appearance;
 mod helpers;
 mod navigation;
+mod preview_fixture;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::ui) use helpers::*;
+pub(in crate::ui) use appearance::FontDownloadOutcome;
+use helpers::initial_install_info;
+pub use helpers::{
+    DiffKind, DiffLine, compact_host_port, format_bytes, format_synced_ago,
+    pipeline_status_to_config, unified_diff_lines,
+};
+pub(in crate::ui) use helpers::{
+    PaletteAction, PaletteItem, RowKey, filter_palette_items, row_key,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
+use cpui::Ui;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult,
     ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo, PipelineStatus,
     PluginUiDescribe, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, RouterConfigDto, StatusView, StorageStats,
-    SyncStatus, WebSearchPolicyDto, ZoneProfile,
+    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto, StatusView,
+    StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::UpdateState;
 
-use super::*;
+use super::ShellView;
 use crate::agent_sync::GlobalRulesSnapshot;
 use crate::federation::TraceRow;
 use crate::matrix::MatrixRow;
+use crate::pages::Status;
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, RemoteCatalogSnapshot, RemoveConfirmModel,
 };
 use crate::prefs::DesktopPrefs;
 use crate::session::{
     self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, RemoteProbeReport,
-    Update, WorkspaceServerSummary, WorkspaceTarget,
+    Update, WorkspaceServerSummary, WorkspaceTarget, ZedCredentialUpdate,
 };
+use crate::shell::{PluginCategory, PluginSection};
+use crate::tokens::size;
 use crate::win_install::InstallInfo;
 
-/// 本机全局外部技能扫描缓存（存于 GPUI Global，避免耦合无关测试构造器）。
-#[derive(Debug, Clone, Default)]
-pub(super) struct ExternalSkillsState {
-    pub(super) external_skills: Vec<zenpie_agent::ExternalSkill>,
-    pub(super) external_skills_loading: bool,
-}
-
-impl Global for ExternalSkillsState {}
-
 #[derive(Debug)]
-pub(super) struct LiveMatrix {
-    pub(super) tx: UnboundedSender<Command>,
-    pub(super) active_workspace: WorkspaceTarget,
-    pub(super) local_inference_url: String,
-    pub(super) workspace_servers: Vec<WorkspaceServerSummary>,
-    pub(super) remote_probe_testing: bool,
-    pub(super) remote_probe_result: Option<Result<RemoteProbeReport, String>>,
-    pub(super) remote_connect_busy: bool,
-    pub(super) remote_connect_result: Option<Result<String, String>>,
-    pub(super) rows: Vec<MatrixRow>,
-    pub(super) agents: Vec<String>,
-    pub(super) selected: BTreeMap<String, String>,
-    pub(super) drafts: BTreeMap<RowKey, MatrixRow>,
-    pub(super) skills_checked: BTreeSet<String>,
-    pub(super) overview: Option<LiveOverview>,
-    pub(super) keypools: Vec<PoolStatus>,
-    pub(super) providers: Vec<ProviderDescriptorInfo>,
-    pub(super) provider_capabilities: Vec<ProviderCapabilityInfo>,
-    pub(super) provider_models: ProviderModelsResponse,
-    pub(super) model_policy: ModelPolicyDto,
-    pub(super) web_search_policy: WebSearchPolicyDto,
-    pub(super) detailed_models: Vec<InferenceModelItem>,
-    pub(super) provider_models_refreshing: bool,
-    pub(super) models_tab: usize,
-    pub(super) mcp_servers: Vec<McpServerInfo>,
-    pub(super) mcp_settings: serde_json::Value,
-    pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
-    pub(super) pending_delete_mcp: Option<String>,
-    pub(super) router_settings: serde_json::Value,
-    pub(super) router_config: RouterConfigDto,
-    pub(super) provider_std_settings: serde_json::Value,
-    pub(super) peers: Vec<PeerInfo>,
-    pub(super) api_keys: Vec<KeySummary>,
-    pub(super) admin_keys: Vec<KeySummary>,
-    pub(super) zone_profiles: Vec<ZoneProfile>,
-    pub(super) issued_key: Option<IssuedKeyBanner>,
-    pub(super) logs: Vec<LogEntry>,
-    pub(super) log_files: Vec<LogFileInfo>,
-    pub(super) selected_log_file: Option<String>,
-    pub(super) log_tail_content: String,
-    pub(super) log_tail_loading: bool,
-    pub(super) traces: Vec<TraceRow>,
-    pub(super) selected_trace_id: Option<String>,
-    pub(super) network_config: NetworkConfigDto,
-    pub(super) network_config_seq: u64,
-    pub(super) network_test_result: Option<Result<NetworkTestResultDto, String>>,
-    pub(super) network_testing: bool,
-    pub(super) provider_quotas: Option<ProviderQuotaResponse>,
-    pub(super) provider_quotas_loading: bool,
-    pub(super) sse_connected: bool,
-    pub(super) usage_last_refreshed: Option<u64>,
-    pub(super) pipeline: PipelineStatus,
-    pub(super) protocol: ProtocolStatus,
-    pub(super) log_filter: usize,
-    pub(super) autostart: bool,
-    pub(super) ota: Option<OtaSnapshot>,
-    pub(super) local_plugins: Option<LocalPluginsSnapshot>,
-    pub(super) remote_catalog: Option<RemoteCatalogSnapshot>,
-    pub(super) catalog_syncing: bool,
-    pub(super) storage: Option<StorageStats>,
-    pub(super) sync: Option<SyncStatus>,
-    pub(super) generated_sync_key: Option<String>,
-    pub(super) prefs: DesktopPrefs,
-    pub(super) plugin_section: PluginSection,
-    pub(super) installed_plugin_category: PluginCategory,
-    pub(super) marketplace_plugin_category: PluginCategory,
-    pub(super) snapshot_loaded: bool,
-    pub(super) pending_focus_agent: Option<String>,
-    pub(super) pending_open_agents_md: bool,
-    pub(super) mcp_enabled: bool,
-    pub(super) skills_enabled: bool,
-    pub(super) plugin_ui_cache: BTreeMap<String, PluginUiDescribe>,
-    pub(super) plugin_status_views: BTreeMap<String, StatusView>,
-    pub(super) plugin_ui_loading: BTreeSet<String>,
-    pub(super) plugin_ui_errors: BTreeMap<String, String>,
-    pub(super) plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
-    pub(super) install_info: InstallInfo,
-    pub(super) approval: Option<ApprovalDialogModel>,
-    pub(super) pending_remove: Option<RemoveConfirmModel>,
-    pub(super) agent_rows: Vec<LiveAgentRow>,
-    pub(super) global_rules: GlobalRulesSnapshot,
-    pub(super) agent_preview: Option<(String, zenpie_agent::Preview)>,
-    pub(super) status: Status,
-    pub(super) message: Option<String>,
+pub(in crate::ui) struct LiveMatrix {
+    pub(in crate::ui) tx: UnboundedSender<Command>,
+    pub(in crate::ui) active_workspace: WorkspaceTarget,
+    pub(in crate::ui) local_inference_url: String,
+    pub(in crate::ui) workspace_servers: Vec<WorkspaceServerSummary>,
+    pub(in crate::ui) remote_probe_testing: bool,
+    pub(in crate::ui) remote_probe_result: Option<Result<RemoteProbeReport, String>>,
+    pub(in crate::ui) remote_connect_busy: bool,
+    pub(in crate::ui) remote_connect_result: Option<Result<String, String>>,
+    pub(in crate::ui) rows: Vec<MatrixRow>,
+    pub(in crate::ui) agents: Vec<String>,
+    pub(in crate::ui) selected: BTreeMap<String, String>,
+    pub(in crate::ui) drafts: BTreeMap<RowKey, MatrixRow>,
+    pub(in crate::ui) skills_checked: BTreeSet<String>,
+    pub(in crate::ui) overview: Option<LiveOverview>,
+    pub(in crate::ui) keypools: Vec<PoolStatus>,
+    pub(in crate::ui) providers: Vec<ProviderDescriptorInfo>,
+    pub(in crate::ui) provider_capabilities: Vec<ProviderCapabilityInfo>,
+    pub(in crate::ui) provider_models: ProviderModelsResponse,
+    pub(in crate::ui) model_policy: ModelPolicyDto,
+    pub(in crate::ui) web_search_policy: WebSearchPolicyDto,
+    pub(in crate::ui) detailed_models: Vec<InferenceModelItem>,
+    pub(in crate::ui) provider_models_refreshing: bool,
+    pub(in crate::ui) models_tab: usize,
+    pub(in crate::ui) mcp_servers: Vec<McpServerInfo>,
+    pub(in crate::ui) reflected_tools: Vec<ReflectedToolInfo>,
+    pub(in crate::ui) mcp_settings: serde_json::Value,
+    pub(in crate::ui) mcp_test_results: BTreeMap<String, McpServerTestResult>,
+    pub(in crate::ui) pending_delete_mcp: Option<String>,
+    pub(in crate::ui) router_settings: serde_json::Value,
+    pub(in crate::ui) router_config: RouterConfigDto,
+    pub(in crate::ui) provider_std_settings: serde_json::Value,
+    pub(in crate::ui) peers: Vec<PeerInfo>,
+    pub(in crate::ui) api_keys: Vec<KeySummary>,
+    pub(in crate::ui) admin_keys: Vec<KeySummary>,
+    pub(in crate::ui) zone_profiles: Vec<ZoneProfile>,
+    pub(in crate::ui) issued_key: Option<IssuedKeyBanner>,
+    pub(in crate::ui) logs: Vec<LogEntry>,
+    pub(in crate::ui) log_files: Vec<LogFileInfo>,
+    pub(in crate::ui) selected_log_file: Option<String>,
+    pub(in crate::ui) log_tail_content: String,
+    pub(in crate::ui) log_tail_loading: bool,
+    pub(in crate::ui) traces: Vec<TraceRow>,
+    pub(in crate::ui) selected_trace_id: Option<String>,
+    pub(in crate::ui) network_config: NetworkConfigDto,
+    pub(in crate::ui) network_config_seq: u64,
+    pub(in crate::ui) network_test_result: Option<Result<NetworkTestResultDto, String>>,
+    pub(in crate::ui) network_testing: bool,
+    pub(in crate::ui) provider_quotas: Option<ProviderQuotaResponse>,
+    pub(in crate::ui) provider_quotas_loading: bool,
+    pub(in crate::ui) sse_connected: bool,
+    pub(in crate::ui) usage_last_refreshed: Option<u64>,
+    pub(in crate::ui) pipeline: PipelineStatus,
+    pub(in crate::ui) protocol: ProtocolStatus,
+    pub(in crate::ui) log_filter: usize,
+    pub(in crate::ui) autostart: bool,
+    pub(in crate::ui) ota: Option<OtaSnapshot>,
+    pub(in crate::ui) local_plugins: Option<LocalPluginsSnapshot>,
+    pub(in crate::ui) remote_catalog: Option<RemoteCatalogSnapshot>,
+    pub(in crate::ui) catalog_syncing: bool,
+    pub(in crate::ui) storage: Option<StorageStats>,
+    pub(in crate::ui) sync: Option<SyncStatus>,
+    pub(in crate::ui) generated_sync_key: Option<String>,
+    pub(in crate::ui) prefs: DesktopPrefs,
+    pub(in crate::ui) plugin_section: PluginSection,
+    pub(in crate::ui) installed_plugin_category: PluginCategory,
+    pub(in crate::ui) marketplace_plugin_category: PluginCategory,
+    pub(in crate::ui) snapshot_loaded: bool,
+    pub(in crate::ui) pending_focus_agent: Option<String>,
+    pub(in crate::ui) pending_open_agents_md: bool,
+    pub(in crate::ui) mcp_enabled: bool,
+    pub(in crate::ui) skills_enabled: bool,
+    pub(in crate::ui) plugin_ui_cache: BTreeMap<String, PluginUiDescribe>,
+    pub(in crate::ui) plugin_status_views: BTreeMap<String, StatusView>,
+    pub(in crate::ui) plugin_ui_loading: BTreeSet<String>,
+    pub(in crate::ui) plugin_ui_errors: BTreeMap<String, String>,
+    pub(in crate::ui) plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
+    pub(in crate::ui) install_info: InstallInfo,
+    pub(in crate::ui) approval: Option<ApprovalDialogModel>,
+    pub(in crate::ui) pending_remove: Option<RemoveConfirmModel>,
+    pub(in crate::ui) agent_rows: Vec<LiveAgentRow>,
+    pub(in crate::ui) global_rules: GlobalRulesSnapshot,
+    pub(in crate::ui) agent_preview: Option<(String, zenpie_agent::Preview)>,
+    pub(in crate::ui) status: Status,
+    pub(in crate::ui) message: Option<String>,
 }
 
 impl LiveMatrix {
-    pub(super) fn current(&self, plugin: &str) -> Option<&MatrixRow> {
-        let mut rows = self.rows.iter().filter(|r| r.plugin_id == plugin);
-        self.selected
-            .get(plugin)
-            .and_then(|id| rows.clone().find(|r| &r.assignment.id == id))
-            .or_else(|| rows.next())
-    }
-
-    pub(super) fn edit(&mut self, plugin: &str, change: impl FnOnce(&mut MatrixRow)) {
-        if let Some(current) = self.current(plugin).cloned() {
-            let draft = self.drafts.entry(row_key(&current)).or_insert(current);
-            change(draft);
-        }
-    }
-
-    pub(super) fn plugin_update_count(&self) -> usize {
+    pub(in crate::ui) fn plugin_update_count(&self) -> usize {
         self.local_plugins.as_ref().map_or(0, |s| s.update_count)
     }
 
-    pub(super) fn is_dirty(&self, saved: &MatrixRow) -> bool {
-        self.drafts
-            .get(&row_key(saved))
-            .is_some_and(|draft| draft != saved)
-    }
-
-    pub(super) fn active_remote_server(&self) -> Option<&WorkspaceServerSummary> {
+    pub(in crate::ui) fn active_remote_server(&self) -> Option<&WorkspaceServerSummary> {
         let id = self.active_workspace.remote_id()?;
         self.workspace_servers.iter().find(|s| s.id == id)
     }
@@ -223,80 +208,67 @@ pub(super) fn apply_ota_update(
     *live_ota = Some(ota);
 }
 
-impl ShellView {
-    /// 监听窗口尺寸、位置、最大化与系统深浅外观变更。
-    pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.system_is_dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        self.refresh_palette();
-        self.sync_window_theme(window, cx);
-
-        let sub = cx.observe_window_bounds(window, |this, window, cx| {
-            this.record_window_bounds(window, cx);
-        });
-        self.window_bounds_sub = Some(sub);
-
-        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
-            let dark = matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            );
-            if this.system_is_dark != dark {
-                this.system_is_dark = dark;
-                if this.appearance_mode == AppearanceMode::System {
-                    this.refresh_palette();
-                    this.sync_window_theme(window, cx);
-                    cx.notify();
-                }
+fn spawn_zed_credential_sync(
+    cred: ZedCredentialUpdate,
+    err_tx: mpsc::Sender<String>,
+    wake_slot: session::SessionWakeSlot,
+) {
+    std::thread::spawn(move || {
+        let res = match keyring::Entry::new(&cred.api_url, "Bearer") {
+            Ok(entry) => match cred.api_key {
+                Some(secret) => entry.set_password(&secret).map_err(|e| e.to_string()),
+                None => match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                },
+            },
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(err) = res {
+            let _ = err_tx.send(format!(
+                "同步 Zed 系统钥匙串失败（可在 Zed 设置中手动填入 AI 调用密钥）：{err}"
+            ));
+            if let Ok(guard) = wake_slot.read()
+                && let Some(waker) = guard.as_ref()
+            {
+                waker.wake();
             }
-        });
-        self.window_appearance_sub = Some(appearance_sub);
+        }
+    });
+}
+
+impl ShellView {
+    /// Attach CPUI's [`cpui::Waker`] so every background session update wakes `App::update` with zero polling.
+    pub fn attach_waker(&mut self, waker: cpui::Waker) {
+        if let Ok(mut guard) = self.wake_slot.write() {
+            *guard = Some(waker.clone());
+        }
+        waker.wake();
     }
 
-    fn record_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let wb = window.window_bounds();
-        let (bounds, maximized) = match wb {
-            WindowBounds::Windowed(b) => (b, false),
-            WindowBounds::Maximized(b) => (b, true),
-            WindowBounds::Fullscreen(b) => (b, true),
-        };
-        let w = f32::from(bounds.size.width).max(size::MIN_WINDOW.0);
-        let h = f32::from(bounds.size.height).max(size::MIN_WINDOW.1);
-        let x = f32::from(bounds.origin.x);
-        let y = f32::from(bounds.origin.y);
+    /// Take a pending quit request issued by the background session (e.g. OTA restart).
+    pub fn take_quit_request(&mut self) -> bool {
+        std::mem::take(&mut self.pending_quit)
+    }
 
-        let Some(live) = &mut self.live else { return };
-        let prev = &live.prefs.window;
-        let unchanged = prev.maximized == maximized
-            && (prev.width - w).abs() < 2.0
-            && (prev.height - h).abs() < 2.0
-            && prev.x.is_some_and(|px| (px - x).abs() < 2.0)
-            && prev.y.is_some_and(|py| (py - y).abs() < 2.0);
-        if unchanged {
+    /// Push a floating toast notification into the pending CPUI toast queue.
+    pub(in crate::ui) fn push_toast(&mut self, message: impl Into<String>, is_error: bool) {
+        let msg = message.into();
+        let trimmed = msg.trim();
+        if trimmed.is_empty() {
             return;
         }
-        live.prefs.window.maximized = maximized;
-        if !maximized {
-            live.prefs.window.width = w;
-            live.prefs.window.height = h;
-            live.prefs.window.x = Some(x);
-            live.prefs.window.y = Some(y);
+        if self.toast_last_text.as_deref() == Some(trimmed) {
+            return;
         }
-        self.bounds_save_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(400))
-                .await;
-            let _ = this.update(cx, |this, _| {
-                this.persist_prefs();
-            });
-        }));
+        self.toast_last_text = Some(trimmed.to_string());
+        self.pending_toasts.push((trimmed.to_string(), is_error));
     }
 
-    /// 连接本地服务，通过纯事件驱动 SSE 订阅能力分配、插件管理、远程工作区与实时监控。
-    pub fn connect_local(&mut self, cx: &mut Context<Self>) {
-        let (tx, mut updates) = session::connect();
+    /// 连接本地服务，通过纯事件驱动 SSE + `cpui::Waker` 订阅能力分配、插件管理、远程工作区与实时监控。
+    pub fn connect_local(&mut self) {
+        let (tx, updates) = session::connect_with_waker(Arc::clone(&self.wake_slot));
+        self.updates_rx = Some(updates);
         self.capabilities.clear();
         self.live = Some(LiveMatrix {
             tx,
@@ -321,8 +293,9 @@ impl ShellView {
             web_search_policy: WebSearchPolicyDto::default(),
             detailed_models: vec![],
             provider_models_refreshing: false,
-            models_tab: usize::from(self.page == PageId::Routing),
+            models_tab: usize::from(self.page == crate::shell::PageId::Routing),
             mcp_servers: vec![],
+            reflected_tools: vec![],
             mcp_settings: serde_json::Value::Null,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
@@ -385,25 +358,105 @@ impl ShellView {
         });
         self.rebuild_nav();
         self.on_page_entered();
-
-        cx.spawn(async move |this, cx| {
-            while let Some(update) = updates.recv().await {
-                if this
-                    .update(cx, |this, cx| {
-                        this.apply_session_update(update, cx);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
-    fn apply_session_update(&mut self, update: Update, cx: &mut Context<Self>) {
+    /// Drain all pending background updates (session channel, font downloads, keyring errors, timers).
+    pub fn poll_updates(&mut self) -> bool {
+        let mut changed = false;
+
+        let mut drained = Vec::new();
+        if let Some(rx) = &mut self.updates_rx {
+            while let Ok(update) = rx.try_recv() {
+                drained.push(update);
+            }
+        }
+        for update in drained {
+            self.apply_session_update(update);
+            changed = true;
+        }
+
+        if self.poll_font_download() {
+            changed = true;
+        }
+
+        let zed_errs: Vec<String> = self
+            .zed_cred_err_rx
+            .as_ref()
+            .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
+            .unwrap_or_default();
+        for msg in zed_errs {
+            if let Some(live) = &mut self.live {
+                live.message = Some(msg.clone());
+            }
+            self.push_toast(msg, true);
+            changed = true;
+        }
+
+        let now = Instant::now();
+        if let Some(deadline) = self.ota_hint_deadline
+            && now >= deadline
+        {
+            self.ota_hint_deadline = None;
+            if dismiss_applied_ota_hint(&mut self.ota_hint) {
+                changed = true;
+            }
+        }
+        if let Some(deadline) = self.gateway_copied_until
+            && now >= deadline
+        {
+            self.gateway_copied_until = None;
+            self.gateway_copied = false;
+            changed = true;
+        }
+        if let Some(deadline) = self.bounds_save_deadline
+            && now >= deadline
+        {
+            self.bounds_save_deadline = None;
+            self.persist_prefs();
+        }
+
+        changed
+    }
+
+    pub(in crate::ui) fn record_window_bounds(&mut self, ui: &Ui<'_>) {
+        let (raw_w, raw_h) = ui.window_size();
+        let w = raw_w.max(size::MIN_WINDOW.0);
+        let h = raw_h.max(size::MIN_WINDOW.1);
+        let pos = ui.window_position();
+        let maximized = ui.window_maximized();
+        self.last_window_geometry = (w, h, pos, maximized);
+
         let Some(live) = &mut self.live else { return };
+        let prev = &live.prefs.window;
+        let pos_same = match (prev.x, prev.y, pos) {
+            (Some(px), Some(py), Some((x, y))) => (px - x).abs() < 2.0 && (py - y).abs() < 2.0,
+            (_, _, None) => true,
+            _ => false,
+        };
+        let unchanged = prev.maximized == maximized
+            && (prev.width - w).abs() < 2.0
+            && (prev.height - h).abs() < 2.0
+            && pos_same;
+        if unchanged {
+            return;
+        }
+        live.prefs.window.maximized = maximized;
+        if !maximized {
+            live.prefs.window.width = w;
+            live.prefs.window.height = h;
+            if let Some((x, y)) = pos {
+                live.prefs.window.x = Some(x);
+                live.prefs.window.y = Some(y);
+            }
+        }
+        self.bounds_save_deadline = Some(Instant::now() + Duration::from_millis(400));
+    }
+
+    fn apply_session_update(&mut self, update: Update) {
+        let Some(live) = &mut self.live else { return };
+        let mut toast_event: Option<(String, bool)> = None;
+        let mut focus_installed_provider: Option<String> = None;
+
         match update {
             Update::WorkspaceState {
                 active,
@@ -418,20 +471,15 @@ impl ShellView {
                     live.selected_log_file = None;
                     live.log_tail_content.clear();
                     live.selected_trace_id = None;
+                    live.reflected_tools.clear();
                     live.plugin_action_results.clear();
                     self.clear_plugin_inspector();
                 }
                 self.rebuild_nav();
             }
-            Update::RemoteProbeTesting(testing) => {
-                live.remote_probe_testing = testing;
-            }
-            Update::RemoteProbeResult(res) => {
-                live.remote_probe_result = Some(res);
-            }
-            Update::RemoteConnectBusy(busy) => {
-                live.remote_connect_busy = busy;
-            }
+            Update::RemoteProbeTesting(testing) => live.remote_probe_testing = testing,
+            Update::RemoteProbeResult(res) => live.remote_probe_result = Some(res),
+            Update::RemoteConnectBusy(busy) => live.remote_connect_busy = busy,
             Update::RemoteConnectResult(res) => {
                 let succeeded = res.is_ok();
                 live.remote_connect_result = Some(res);
@@ -468,6 +516,7 @@ impl ShellView {
                 live.mcp_servers = servers;
                 live.pending_delete_mcp = None;
             }
+            Update::ReflectedTools(tools) => live.reflected_tools = tools,
             Update::McpSettings(settings) => live.mcp_settings = settings,
             Update::McpServerTested(res) => {
                 live.mcp_test_results.insert(res.id.clone(), res);
@@ -485,7 +534,7 @@ impl ShellView {
             Update::NetworkTesting(testing) => live.network_testing = testing,
             Update::NetworkTestResult(res) => live.network_test_result = Some(res),
             Update::LogFiles(files) => {
-                let auto_file = (self.page == PageId::Logs
+                let auto_file = (self.page == crate::shell::PageId::Logs
                     && live.selected_log_file.is_none()
                     && !live.log_tail_loading)
                     .then(|| files.first().map(|f| f.name.clone()))
@@ -563,11 +612,12 @@ impl ShellView {
                 if self.ota_hint != prev_hint
                     && self.ota_hint.as_deref().is_some_and(is_applied_update_hint)
                 {
-                    self.ota_hint_dismiss_pending = true;
+                    self.ota_hint_deadline = Some(Instant::now() + APPLIED_NOTICE_AUTO_DISMISS);
                 }
-                self.ensure_ota_dismiss_timer(cx);
             }
-            Update::QuitApp => cx.quit(),
+            Update::QuitApp => {
+                self.pending_quit = true;
+            }
             Update::Saved(row) => {
                 let id = row_key(&row);
                 if live.drafts.get(&id) == Some(&row) {
@@ -579,6 +629,7 @@ impl ShellView {
                     live.rows.push(row);
                 }
                 live.message = Some("分配已保存".into());
+                toast_event = Some(("分配已保存".into(), false));
             }
             Update::SavedBatch(rows) => {
                 let count = rows.len();
@@ -591,7 +642,9 @@ impl ShellView {
                         live.rows.push(row);
                     }
                 }
-                live.message = Some(format!("已批量更新 {count} 项配置"));
+                let msg = format!("已批量更新 {count} 项配置");
+                live.message = Some(msg.clone());
+                toast_event = Some((msg, false));
             }
             Update::LocalPlugins(local) => live.local_plugins = Some(local),
             Update::RemoteCatalog(remote) => live.remote_catalog = Some(remote),
@@ -606,7 +659,7 @@ impl ShellView {
                 live.selected = prefs.selections.clone();
                 let snapshot_prefs = prefs.clone();
                 live.prefs = prefs;
-                self.hydrate_prefs(&snapshot_prefs, cx);
+                self.hydrate_prefs(&snapshot_prefs);
             }
             Update::Approval(dialog) => live.approval = Some(dialog),
             Update::Agents(rows) => {
@@ -647,38 +700,15 @@ impl ShellView {
                 }
             }
             Update::ZedCredentials(cred) => {
-                let task = match cred.api_key {
-                    Some(secret) => {
-                        cx.write_credentials(&cred.api_url, "Bearer", secret.as_bytes())
-                    }
-                    None => cx.delete_credentials(&cred.api_url),
-                };
-                cx.spawn(async move |this, cx| {
-                    if let Err(err) = task.await {
-                        let _ = this.update(cx, |this, cx| {
-                            if let Some(live) = &mut this.live {
-                                live.message = Some(format!(
-                                    "同步 Zed 系统钥匙串失败（可在 Zed 设置中手动填入 AI 调用密钥）：{err}"
-                                ));
-                            }
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
+                let (tx, rx) = mpsc::channel();
+                self.zed_cred_err_rx = Some(rx);
+                spawn_zed_credential_sync(cred, tx, Arc::clone(&self.wake_slot));
             }
             Update::ExternalSkills(skills) => {
-                if cx.try_global::<ExternalSkillsState>().is_none() {
-                    cx.set_global(ExternalSkillsState::default());
-                }
-                cx.global_mut::<ExternalSkillsState>().external_skills = skills;
+                self.external_skills = skills;
             }
             Update::ExternalSkillsLoading(loading) => {
-                if cx.try_global::<ExternalSkillsState>().is_none() {
-                    cx.set_global(ExternalSkillsState::default());
-                }
-                cx.global_mut::<ExternalSkillsState>()
-                    .external_skills_loading = loading;
+                self.external_skills_loading = loading;
             }
             Update::SseConnected(connected) => {
                 live.sse_connected = connected;
@@ -690,63 +720,67 @@ impl ShellView {
                     );
                 }
             }
+            Update::ProviderPluginInstalled { plugin_id } => {
+                focus_installed_provider = Some(plugin_id);
+            }
             Update::Notice(msg) => {
                 live.approval = None;
                 live.pending_remove = None;
                 live.status = Status::Ok;
-                live.message = Some(msg);
+                live.message = Some(msg.clone());
+                toast_event = Some((msg, false));
             }
             Update::Error(message) => {
                 live.status = Status::Error;
-                live.message = Some(message);
+                live.message = Some(message.clone());
+                toast_event = Some((message, true));
             }
         }
-        self.ensure_toast_dismiss_timer(cx);
+
+        if let Some((msg, is_err)) = toast_event {
+            self.push_toast(msg, is_err);
+        }
+        if let Some(plugin_id) = focus_installed_provider {
+            self.models_ui.focus_provider_for_key_setup(plugin_id);
+            self.navigate_to(crate::shell::PageId::Providers);
+        }
     }
 
-    pub fn current_page(&self) -> PageId {
+    /// Currently focused page identifier.
+    pub fn current_page(&self) -> crate::shell::PageId {
         self.page.clone()
     }
 
-    pub fn prepare_hide_to_tray(&mut self, window: &Window) -> PageId {
-        let wb = window.window_bounds();
-        let (bounds, maximized) = match wb {
-            WindowBounds::Windowed(b) => (b, false),
-            WindowBounds::Maximized(b) => (b, true),
-            WindowBounds::Fullscreen(b) => (b, true),
-        };
-        let w = f32::from(bounds.size.width).max(size::MIN_WINDOW.0);
-        let h = f32::from(bounds.size.height).max(size::MIN_WINDOW.1);
-        let x = f32::from(bounds.origin.x);
-        let y = f32::from(bounds.origin.y);
-
-        self.bounds_save_task = None;
-        self.ota_hint_dismiss_task = None;
-        self.ota_hint_dismiss_pending = false;
-        self.toast_dismiss_task = None;
-        self.toast_last_text = None;
-        self.font_download_task = None;
+    /// Persist geometry & prefs, drop transient page caches, and notify the local session before hiding to tray.
+    pub fn prepare_hide_to_tray(&mut self) -> crate::shell::PageId {
+        let (w, h, pos, maximized) = self.last_window_geometry;
+        self.bounds_save_deadline = None;
+        self.ota_hint_deadline = None;
+        self.font_download_rx = None;
         self.downloading_fonts.clear();
         self.remote_sheet_open = false;
         self.pending_pairing_prefill = None;
         self.drop_window_subviews();
         if let Some(live) = &mut self.live {
             live.prefs.window.maximized = maximized;
-            if !maximized {
+            if !maximized && w >= size::MIN_WINDOW.0 && h >= size::MIN_WINDOW.1 {
                 live.prefs.window.width = w;
                 live.prefs.window.height = h;
-                live.prefs.window.x = Some(x);
-                live.prefs.window.y = Some(y);
+                if let Some((x, y)) = pos {
+                    live.prefs.window.x = Some(x);
+                    live.prefs.window.y = Some(y);
+                }
             }
         }
         self.persist_prefs();
         if let Some(live) = &self.live {
             let _ = live.tx.send(Command::CloseForTray);
         }
+        self.updates_rx = None;
         self.page.clone()
     }
 
-    pub(super) fn persist_prefs(&mut self) {
+    pub(in crate::ui) fn persist_prefs(&mut self) {
         let theme_preset = self.theme_preset;
         let appearance_mode = self.appearance_mode;
         let accent = self.accent;

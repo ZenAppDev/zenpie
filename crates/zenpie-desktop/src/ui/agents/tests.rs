@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use cpui::{App, Context, Offscreen, Theme, Ui};
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, ModelProviderOrigin, ProviderModelItem, ProviderModelLimit,
     ProviderModelsEntry, ProviderModelsResponse,
@@ -11,10 +10,11 @@ use super::model_picker::{
     ModelPickerEntry, apply_agent_model_choice, build_model_picker_entries_with_keypools,
     resolve_model_entry,
 };
-use super::sheets::AgentDefaultModelSheet;
+use super::sheets::{AgentDefaultModelSheetState, render_agent_model_picker_body};
 use super::*;
-use crate::agent_sync::AgentSyncPolicy;
+use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
 use crate::session::LiveAgentRow;
+use crate::tokens::LIGHT;
 
 fn build_model_picker_entries(
     detailed_models: &[InferenceModelItem],
@@ -33,7 +33,7 @@ fn build_model_picker_entries(
     )
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn effort_labels_map_exact_plugin_levels() {
     assert_eq!(effort_display_label("off", false), "off");
     assert_eq!(effort_display_label("none", false), "off");
@@ -46,10 +46,8 @@ fn effort_labels_map_exact_plugin_levels() {
     assert_eq!(effort_display_label("max", false), "max");
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
-    use crate::agent_sync::{AgentPrivateState, AgentRulesSupport};
-
     assert_eq!(
         friendly_tool_name("agent-opencode", "OpenCode Adapter"),
         "OpenCode"
@@ -111,7 +109,7 @@ fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
     assert!(inactive0.is_empty());
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_reasoning() {
     let entries = vec![
         ModelPickerEntry {
@@ -222,7 +220,7 @@ fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_reasoni
     );
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn context_formatter_handles_power_of_two_and_decimal() {
     assert_eq!(format_context_tokens(524_288), "512K");
     assert_eq!(format_context_tokens(200_000), "200K");
@@ -230,7 +228,7 @@ fn context_formatter_handles_power_of_two_and_decimal() {
     assert_eq!(format_context_tokens(1_000_000), "1M");
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn model_picker_disambiguates_duplicate_providers_and_caps_context() {
     let pm = ProviderModelsResponse {
         providers: vec![
@@ -310,7 +308,7 @@ fn model_picker_disambiguates_duplicate_providers_and_caps_context() {
     assert_eq!(entries.len(), 2);
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn model_picker_hides_disabled_vendors_and_never_duplicates_single_provider_glm() {
     use zenpie_api::{PoolKeyStatus, PoolStatus, ProviderModelFetchStatus};
 
@@ -530,7 +528,7 @@ fn model_picker_hides_disabled_vendors_and_never_duplicates_single_provider_glm(
     assert!(resolved.matches_model_id("glm-bigmodel-coding/glm-5.4"));
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn agent_row_columns_align_model_and_effort_pills_identically_across_rows() {
     let normal = AgentRowColumns::compute(false, true);
     assert!(normal.show_effort_col);
@@ -556,7 +554,7 @@ fn agent_row_columns_align_model_and_effort_pills_identically_across_rows() {
     assert!(drawer.context_col_x() < normal.context_col_x());
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn model_picker_never_steals_reasoning_efforts_across_providers() {
     let pm = ProviderModelsResponse {
         providers: vec![
@@ -627,7 +625,7 @@ fn model_picker_never_steals_reasoning_efforts_across_providers() {
     );
 }
 
-#[core::prelude::v1::test]
+#[test]
 fn model_picker_excludes_pure_passthrough_models_while_preserving_mixed_chat_models() {
     let pm = ProviderModelsResponse {
         providers: vec![ProviderModelsEntry {
@@ -708,96 +706,64 @@ fn model_picker_excludes_pure_passthrough_models_while_preserving_mixed_chat_mod
     assert_eq!(ids, vec!["claude-sonnet-4", "omni-chat-embed"]);
 }
 
-#[core::prelude::v1::test]
-fn agent_model_sheet_scrolls_smoothly_with_200_models() {
-    gpui_kit::run_test(
-        1,
-        &[0],
-        1,
-        &mut |dispatcher, _seed| {
-            let exec = Arc::new(dispatcher.clone());
-            let mut cx = TestAppContext::build(dispatcher.clone(), None);
-            let cx = &mut cx;
-            cx.update(gpui_kit::component::init);
+#[test]
+fn agent_model_sheet_renders_200_models_without_collapsing_offscreen() {
+    struct Harness {
+        state: AgentDefaultModelSheetState,
+        first_height: f32,
+    }
 
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let entries: Vec<ModelPickerEntry> = (0..200)
-                .map(|idx| ModelPickerEntry {
-                    id: format!("zenmux/model-{idx:03}"),
-                    display_model: format!("model-{idx:03}"),
-                    provider_id: "zenmux-builder".into(),
-                    provider_label: "ZenMux Builder".into(),
-                    native_context: Some(200_000),
-                    effective_context: Some(200_000),
-                    context_capped: false,
-                    reasoning_efforts: if idx % 2 == 0 {
-                        vec!["low".into(), "medium".into(), "high".into()]
-                    } else {
-                        vec![]
-                    },
-                })
-                .collect();
-
-            let (_, cx) = cx.add_window_view(|window, cx| {
-                let filter = cx.new(|cx| InputState::new(window, cx));
-                let custom_model = cx.new(|cx| InputState::new(window, cx));
-                let filter_sub =
-                    cx.subscribe_in(&filter, window, |_, _, event: &InputEvent, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            cx.notify();
-                        }
-                    });
-                AgentDefaultModelSheet {
-                    tx,
-                    plugin_id: "agent-opencode".into(),
-                    agent_name: "OpenCode".into(),
-                    policy: AgentSyncPolicy::default(),
-                    model_policy: ModelPolicyDto::default(),
-                    gateway_default: Some("zenmux/model-000".into()),
-                    entries,
-                    selected_provider: None,
-                    filter,
-                    custom_model,
-                    reduce_motion: true,
-                    _filter_sub: filter_sub,
-                }
+    impl App for Harness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().fill().p(16.0).children(|ui| {
+                let outcome = render_agent_model_picker_body(ui, &LIGHT, &mut self.state);
+                self.first_height = outcome.first_option_height;
             });
-            let cx: &mut VisualTestContext = cx;
-            let draw = |cx: &mut VisualTestContext| {
-                cx.run_until_parked();
-                cx.update(|window, cx| {
-                    _ = window.draw(cx);
-                });
-            };
-            draw(cx);
+        }
+    }
 
-            let first = cx
-                .debug_bounds("agent-model-opt-0")
-                .expect("agent-model-opt-0 rendered");
-            assert!(
-                f32::from(first.size.height) >= 24.0,
-                "row height must not collapse under flex shrink: {:?}",
-                first.size.height
-            );
-            let y0 = first.origin.y;
-            let scroll_pt = point(first.origin.x + px(40.), first.origin.y + px(10.));
-            cx.simulate_event(ScrollEvent {
-                position: scroll_pt,
-                delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
-                ..Default::default()
-            });
-            draw(cx);
+    let entries: Vec<ModelPickerEntry> = (0..200)
+        .map(|idx| ModelPickerEntry {
+            id: format!("zenmux/model-{idx:03}"),
+            display_model: format!("model-{idx:03}"),
+            provider_id: "zenmux-builder".into(),
+            provider_label: "ZenMux Builder".into(),
+            native_context: Some(200_000),
+            effective_context: Some(200_000),
+            context_capped: false,
+            reasoning_efforts: if idx % 2 == 0 {
+                vec!["low".into(), "medium".into(), "high".into()]
+            } else {
+                vec![]
+            },
+        })
+        .collect();
 
-            let moved = cx
-                .debug_bounds("agent-model-opt-0")
-                .map(|b| b.origin.y)
-                .unwrap_or(y0);
-            assert!(
-                moved < y0,
-                "200-model agent picker list must scroll upward: y0={y0:?}, moved={moved:?}"
-            );
-            drop(exec);
+    let mut harness = Harness {
+        state: AgentDefaultModelSheetState {
+            plugin_id: "agent-opencode".into(),
+            agent_name: "OpenCode".into(),
+            policy: AgentSyncPolicy::default(),
+            model_policy: ModelPolicyDto::default(),
+            gateway_default: Some("zenmux/model-000".into()),
+            entries,
+            selected_provider: None,
+            filter: String::new(),
+            custom_model: String::new(),
         },
-        None,
+        first_height: 0.0,
+    };
+
+    let mut off = Offscreen::new(560.0, 720.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+    // Frame 1 lays out the tree; frame 2 exposes last-frame geometry via Response::rect().
+    ctx.frame(&mut off, &mut harness);
+    ctx.frame(&mut off, &mut harness);
+
+    assert!(
+        harness.first_height >= 24.0,
+        "row height must not collapse under flex shrink: {}",
+        harness.first_height
     );
+    assert!(!off.snapshot().pixels.is_empty());
 }

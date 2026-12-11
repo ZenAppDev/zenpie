@@ -537,7 +537,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "anthropic",
-            "deepseek-v4.1-flash",
+            false,
             Some(&cap_anth),
             &with_fn,
             true,
@@ -549,43 +549,43 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "gemini",
-            "gemini-2.5-pro",
+            false,
             Some(&cap_gm),
             &with_fn,
             true,
         ),
         web_search::ResolvedWebSearchAction::Emulate
     );
-    // Gemini without function tools + non-image -> Native
+    // Gemini without function tools + non-media -> Native
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "gemini",
-            "gemini-2.5-pro",
+            false,
             Some(&cap_gm),
             &no_fn,
             true,
         ),
         web_search::ResolvedWebSearchAction::Native(Vec::new())
     );
-    // Gemini image model -> MUST NOT use native googleSearch -> Emulate
+    // Media-only model (output_modalities without text) -> MUST NOT use native googleSearch -> Emulate
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "gemini",
-            "gemini-2.5-flash-image",
+            true,
             Some(&cap_gm),
             &no_fn,
             true,
         ),
         web_search::ResolvedWebSearchAction::Emulate
     );
-    // Unsupported model + Auto + Slot::Mcp inactive (can_emulate=false) -> graceful Strip
+    // Unsupported model + Auto + no web_search tool (can_emulate=false) -> graceful Strip
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "anthropic",
-            "minimax-m2.7",
+            false,
             None,
             &with_fn,
             false,
@@ -597,7 +597,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::NativeOnly,
             "anthropic",
-            "minimax-m2.7",
+            false,
             None,
             &with_fn,
             true,
@@ -609,19 +609,19 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Off,
             "anthropic",
-            "claude-sonnet-4-6",
+            false,
             Some(&cap_anth),
             &no_fn,
             true,
         ),
         web_search::ResolvedWebSearchAction::Strip
     );
-    // Emulate overrides native when Slot::Mcp is active
+    // Emulate overrides native when web_search tool is available
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Emulate,
             "anthropic",
-            "claude-sonnet-4-6",
+            false,
             Some(&cap_anth),
             &no_fn,
             true,
@@ -630,8 +630,8 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
     );
 }
 
-#[test]
-fn web_search_history_sanitization_standin_collision_and_telemetry() {
+#[tokio::test]
+async fn web_search_history_sanitization_standin_collision_and_telemetry() {
     // 1. Pre-scan & same-protocol history sanitization
     let mut anth = json!({
         "model": "claude-sonnet-4-6",
@@ -729,8 +729,8 @@ fn web_search_history_sanitization_standin_collision_and_telemetry() {
     assert_eq!(tel.web_search_requests, Some(2));
 }
 
-#[test]
-fn web_search_text_hit_extraction_and_can_emulate_gates() {
+#[tokio::test]
+async fn web_search_text_hit_extraction_and_can_emulate_gates() {
     // 1. Markdown [title](url) extraction (including Wikipedia-style parens + snippets)
     let md_resp = json!({
         "content": [{
@@ -766,87 +766,80 @@ fn web_search_text_hit_extraction_and_can_emulate_gates() {
     assert_eq!(url_hits[1].url, "https://zenpie.dev/api");
     assert_eq!(url_hits[1].snippet, "Admin and inference endpoints.");
 
-    // 3. `can_emulate_web_search` checks `mcp-hub` search.sources / search.mcp_tool vs other MCP plugins
+    // 3. `can_emulate_web_search` checks generically via reflected `Slot::Tools` or `Slot::Mcp` `web_search`
     use super::dispatch_provider_prep::can_emulate_web_search;
     use zenpie_host::Slot;
     use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
 
-    struct NoopMcp;
-    impl SlotHandler for NoopMcp {
+    struct CatalogHandler(Value);
+    impl SlotHandler for CatalogHandler {
         fn invoke<'a>(
             &'a self,
             _ctx: &'a CallContext,
             _method: &'a str,
             _payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            Box::pin(async move { Ok(b"[]".to_vec()) })
+            let bytes = serde_json::to_vec(&self.0).unwrap_or_default();
+            Box::pin(async move { Ok(bytes) })
         }
     }
 
     let (_tmp, shared) = make_shared();
-    let mut cfg = shared.config();
-    assert!(!can_emulate_web_search(&shared, &cfg, false));
+    assert!(!can_emulate_web_search(&shared, false).await);
 
     shared
         .bus
-        .activate(Slot::Mcp, "mcp-hub", Arc::new(NoopMcp))
-        .expect("activate mcp-hub");
+        .activate(Slot::Mcp, "mcp-hub", Arc::new(CatalogHandler(json!([]))))
+        .expect("activate empty mcp-hub");
     assert!(
-        !can_emulate_web_search(&shared, &cfg, false),
-        "empty mcp-hub settings must not claim can_emulate"
+        !can_emulate_web_search(&shared, false).await,
+        "Slot::Mcp without web_search in catalog must not claim can_emulate"
     );
-
-    cfg.plugin_settings.insert(
-        "mcp-hub".into(),
-        BTreeMap::from([(
-            "default".into(),
-            json!({"search": {"sources": [{"id": "tavily", "enabled": false}]}}),
-        )]),
-    );
-    assert!(
-        !can_emulate_web_search(&shared, &cfg, false),
-        "disabled source only must not claim can_emulate"
-    );
-
-    cfg.plugin_settings.insert(
-        "mcp-hub".into(),
-        BTreeMap::from([(
-            "default".into(),
-            json!({"search": {"sources": [{"id": "anysearch", "enabled": true}]}}),
-        )]),
-    );
-    assert!(can_emulate_web_search(&shared, &cfg, false));
-    assert!(!can_emulate_web_search(&shared, &cfg, true));
-
-    cfg.plugin_settings.insert(
-        "mcp-hub".into(),
-        BTreeMap::from([(
-            "default".into(),
-            json!({"search": {"mcp_tool": "exa::search"}}),
-        )]),
-    );
-    assert!(can_emulate_web_search(&shared, &cfg, false));
 
     shared
         .bus
-        .activate(Slot::Mcp, "custom-mcp", Arc::new(NoopMcp))
-        .expect("activate custom-mcp");
-    let empty_cfg = shared.config();
+        .activate_multi(
+            Slot::Tools,
+            "tools-web-search",
+            Arc::new(CatalogHandler(
+                json!([{"name": "web_search", "description": "Search"}]),
+            )),
+        )
+        .expect("activate tools-web-search");
+    assert!(can_emulate_web_search(&shared, false).await);
+    assert!(!can_emulate_web_search(&shared, true).await);
+
+    shared
+        .bus
+        .deactivate_multi(Slot::Tools, "tools-web-search")
+        .expect("deactivate tools-web-search");
+    assert!(!can_emulate_web_search(&shared, false).await);
+
+    shared
+        .bus
+        .activate(
+            Slot::Mcp,
+            "custom-mcp",
+            Arc::new(CatalogHandler(
+                json!([{"id": "web_search", "name": "web_search"}]),
+            )),
+        )
+        .expect("activate custom-mcp with web_search");
     assert!(
-        can_emulate_web_search(&shared, &empty_cfg, false),
-        "non-mcp-hub Slot::Mcp plugin keeps can_emulate=true"
+        can_emulate_web_search(&shared, false).await,
+        "any Slot::Mcp advertising web_search enables emulation"
     );
 }
 
 #[tokio::test]
 async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_delegation() {
     use std::sync::Mutex;
-    use zenpie_api::ProviderModelItem;
+    use zenpie_api::{ModelWebSearchCapability, ProviderModelItem};
     use zenpie_core::config::WebSearchMode;
     use zenpie_host::Slot;
     use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
 
-    // Mode 1: Model-native passthrough & quirks (via store enrichment + quirk adaptation)
+    // Mode 1: Model-native passthrough & quirks (100% plugin-declared web_search metadata)
     let (_tmp, shared) = make_shared();
     shared.provider_models.record_result(
         crate::gateway::provider_models::ProviderMeta {
@@ -860,6 +853,11 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
             id: "deepseek-v4.1-flash".into(),
             name: "DeepSeek Flash".into(),
             protocols: vec!["anthropic".into(), "openai_responses".into()],
+            web_search: Some(ModelWebSearchCapability {
+                protocols: vec!["anthropic".into(), "openai_responses".into()],
+                with_function_tools: true,
+                quirks: vec!["deepseek_native_web_tools".into()],
+            }),
             ..ProviderModelItem::default()
         }]),
         5,
@@ -868,7 +866,7 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
     let (_, ds_meta) = shared
         .provider_models
         .find_model("provider-deepseek", "deepseek", "deepseek-v4.1-flash")
-        .expect("deepseek enriched");
+        .expect("deepseek stored");
     let mut anth_req = json!({
         "model": "deepseek-v4.1-flash",
         "messages": [{"role": "user", "content": "latest news"}],
@@ -880,7 +878,7 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
     let action = web_search::resolve_web_search_action(
         WebSearchMode::Auto,
         "anthropic",
-        "deepseek-v4.1-flash",
+        ds_meta.is_media_only_model(),
         ds_meta.web_search.as_ref(),
         &inb_anth,
         true,
@@ -1005,7 +1003,7 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
             Arc::clone(&hub_builtin) as Arc<dyn SlotHandler>,
         )
         .expect("activate");
-    let cat = super::mcp::local_mcp_catalog(&shared, Some("claude"), false, json!([]))
+    let cat = super::mcp::local_mcp_catalog(&shared, None, Some("claude"), false, json!([]))
         .await
         .expect("catalog");
     assert!(cat.is_empty());

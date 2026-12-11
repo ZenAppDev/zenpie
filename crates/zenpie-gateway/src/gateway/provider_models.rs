@@ -22,7 +22,6 @@ mod tests_reasoning;
 mod tests_reasoning_systemic;
 #[cfg(test)]
 mod tests_sync;
-mod web_search;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -49,7 +48,7 @@ pub(crate) use self::reasoning::{
     normalize_effort_list,
 };
 pub(crate) use self::routes_sync::{
-    active_provider_plugins, has_configured_key, normalize_provider_models,
+    active_provider_plugins, effective_entry_pool, has_configured_key, normalize_provider_models,
     prune_unconfigured_pool_routes,
 };
 use self::routes_sync::{

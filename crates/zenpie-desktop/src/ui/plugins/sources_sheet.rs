@@ -1,336 +1,329 @@
-//! 插件来源管理与从 GitHub 仓库链接直接安装抽屉（支持后台服务与本机 AI 工具/技能库插件自动识别）。
+//! 插件来源管理与从 GitHub 仓库链接直接安装抽屉（支持后台服务与本机 AI 工具/技能库插件自动识别，CPUI 即时模式）。
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::time::Duration;
 
-use gpui_kit::base::{Disableable, StyledExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, IconName, WindowExt};
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use cpui::{Side, Ui};
+use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zenpie_api::SourceInfo;
 
+use super::search::with_plugins_ui_mut;
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
 use crate::session::Command;
+use crate::tokens::type_scale;
+use crate::ui::ShellView;
+use crate::ui::components::{c, c_alpha, hairline_h, label, scroll_column, weight};
 
-pub(super) struct SourcesDrawerView {
-    tx: UnboundedSender<Command>,
+const SOURCES_SHEET_KEY: &str = "plugin-sources-sheet";
+
+struct InflightSourcesAction {
+    reply_rx: oneshot::Receiver<Result<PluginDrawerResponse, String>>,
+    success_notice: Option<String>,
+    clear_add_inputs: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SourcesDrawerState {
+    pub(super) open: bool,
+    opened_in_ui: bool,
     sources: Vec<SourceInfo>,
-    repo_url: Entity<InputState>,
-    source_id: Entity<InputState>,
-    source_repo: Entity<InputState>,
-    source_index: Entity<InputState>,
+    repo_url: String,
+    source_id: String,
+    source_repo: String,
+    source_index: String,
     busy: bool,
     error: Option<String>,
     notice: Option<String>,
-    _task: Option<Task<()>>,
+    inflight: Option<InflightSourcesAction>,
 }
 
-pub(super) fn open_sources_drawer(window: &mut Window, cx: &mut App, tx: UnboundedSender<Command>) {
-    let repo_url = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("https://github.com/owner/zenpie-plugin-demo")
-    });
-    let source_id = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("community-plugins（小写字母、数字或连字符）")
-    });
-    let source_repo = cx
-        .new(|cx| InputState::new(window, cx).placeholder("https://github.com/org/zenpie-plugins"));
-    let source_index = cx
-        .new(|cx| InputState::new(window, cx).placeholder("留空将自动读取仓库默认 registry.json"));
-    let view = cx.new(|cx: &mut Context<SourcesDrawerView>| {
-        let mut this = SourcesDrawerView {
-            tx,
-            sources: Vec::new(),
-            repo_url: repo_url.clone(),
-            source_id,
-            source_repo,
-            source_index,
-            busy: false,
-            error: None,
-            notice: None,
-            _task: None,
-        };
-        this.run_action(PluginDrawerRequest::ListSources, None, false, window, cx);
-        this
-    });
-    let first = Rc::new(Cell::new(true));
-    window.open_sheet(cx, move |sheet, window, cx| {
-        if first.replace(false) {
-            repo_url.focus_handle(cx).focus(window, cx);
-        }
-        sheet
-            .size(px(520.))
-            .overlay_closable(true)
-            .title("从链接安装与管理插件来源")
-            .child(view.clone())
-    });
-}
+impl SourcesDrawerState {
+    pub(super) fn open_and_load(&mut self, tx: &UnboundedSender<Command>) {
+        self.open = true;
+        self.opened_in_ui = false;
+        self.error = None;
+        self.notice = None;
+        self.start_action(tx, PluginDrawerRequest::ListSources, None, false);
+    }
 
-impl SourcesDrawerView {
-    fn run_action(
+    fn start_action(
         &mut self,
+        tx: &UnboundedSender<Command>,
         request: PluginDrawerRequest,
         success_notice: Option<String>,
         clear_add_inputs: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
     ) {
         self.busy = true;
         self.error = None;
         self.notice = None;
-        let tx = self.tx.clone();
-        self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let (reply_tx, reply_rx) = oneshot::channel();
-            if tx
-                .send(Command::PluginAction {
-                    request: Box::new(request),
-                    reply: reply_tx,
-                })
-                .is_err()
-            {
-                let _ = this.update_in(cx, |view, _, cx| {
-                    view.busy = false;
-                    view.error = Some("本地服务连接已关闭".into());
-                    cx.notify();
-                });
-                return;
-            }
-            let res = reply_rx
-                .await
-                .unwrap_or_else(|_| Err("操作响应中断".into()));
-            let _ = this.update_in(cx, |view, window, cx| {
-                view.busy = false;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if tx
+            .send(Command::PluginAction {
+                request: Box::new(request),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            self.busy = false;
+            self.error = Some("本地服务连接已关闭".into());
+            self.inflight = None;
+            return;
+        }
+        self.inflight = Some(InflightSourcesAction {
+            reply_rx,
+            success_notice,
+            clear_add_inputs,
+        });
+    }
+
+    fn poll_inflight(&mut self, ui: &mut Ui<'_>) -> bool {
+        let Some(mut inflight) = self.inflight.take() else {
+            return false;
+        };
+        match inflight.reply_rx.try_recv() {
+            Ok(res) => {
+                self.busy = false;
                 match res {
                     Ok(PluginDrawerResponse::Sources(list)) => {
-                        view.sources = list;
-                        view.notice = success_notice;
-                        if clear_add_inputs {
-                            view.source_id
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                            view.source_repo
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                            view.source_index
-                                .update(cx, |s, cx| s.set_value("", window, cx));
+                        self.sources = list;
+                        self.notice = inflight.success_notice;
+                        if inflight.clear_add_inputs {
+                            self.source_id.clear();
+                            self.source_repo.clear();
+                            self.source_index.clear();
                         }
+                        false
                     }
                     Ok(PluginDrawerResponse::PreviewReady) => {
-                        window.close_sheet(cx);
+                        self.open = false;
+                        self.opened_in_ui = false;
+                        true
                     }
-                    Ok(PluginDrawerResponse::Detail(_)) => {}
+                    Ok(PluginDrawerResponse::Detail(_)) => false,
                     Err(err) => {
-                        view.error = Some(err);
+                        self.error = Some(err);
+                        false
                     }
                 }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {
+                self.inflight = Some(inflight);
+                ui.request_repaint_after(Duration::from_millis(50));
+                false
+            }
+            Err(oneshot::error::TryRecvError::Closed) => {
+                self.busy = false;
+                self.error = Some("操作响应中断".into());
+                false
+            }
+        }
     }
 }
 
-impl Render for SourcesDrawerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut source_list = div().flex_shrink_0().flex().flex_col().gap(px(8.));
-        if self.sources.is_empty() && !self.busy {
-            source_list = source_list.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("暂无已添加的插件来源。"),
-            );
-        }
-        for src in &self.sources {
-            let rm_id = src.id.clone();
-            source_list = source_list.child(
-                div()
-                    .flex_shrink_0()
-                    .p(px(12.))
-                    .rounded(px(10.))
-                    .bg(cx.theme().muted)
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .font_semibold()
-                                    .text_sm()
-                                    .child(format!("{} · {}", src.id, src.name)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(src.repository.clone()),
-                            ),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("rm-src-{}", src.id)))
-                            .label("移除")
-                            .danger()
-                            .ghost()
-                            .compact()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let label = rm_id.clone();
-                                this.run_action(
-                                    PluginDrawerRequest::RemoveSource { id: rm_id.clone() },
-                                    Some(format!("已移除插件来源 {label}")),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
+impl ShellView {
+    /// 打开右侧 `520px`「从链接安装与管理插件来源」抽屉并加载来源列表。
+    pub(super) fn open_plugin_sources_drawer(&self, tx: &UnboundedSender<Command>) {
+        with_plugins_ui_mut(self, |st| {
+            st.sources.open_and_load(tx);
+        });
+    }
+
+    /// 渲染插件来源管理抽屉（仅在打开时挂载）。
+    pub(super) fn render_plugin_sources_drawer(
+        &self,
+        ui: &mut Ui<'_>,
+        tx: &UnboundedSender<Command>,
+    ) {
+        let mut drawer = with_plugins_ui_mut(self, |st| std::mem::take(&mut st.sources));
+        if !drawer.open {
+            with_plugins_ui_mut(self, |st| st.sources = drawer);
+            return;
         }
 
-        div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .pb(px(16.))
-            .pr(px(6.))
-            .when_some(self.error.clone(), |d, err| {
-                d.child(
-                    div()
-                        .p(px(10.))
-                        .rounded(px(8.))
-                        .bg(cx.theme().danger.opacity(0.10))
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(err),
-                )
-            })
-            .when_some(self.notice.clone(), |d, msg| {
-                d.child(
-                    div()
-                        .p(px(10.))
-                        .rounded(px(8.))
-                        .bg(cx.theme().muted)
-                        .text_sm()
-                        .child(msg),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(div().font_semibold().child("从 GitHub 仓库链接直接安装"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("粘贴发布插件包的 GitHub 仓库地址（支持后台服务插件与本机 AI 工具/技能库插件），安装前会先展示权限确认框。"),
-                    )
-                    .child(Input::new(&self.repo_url))
-                    .child(
-                        div().flex().justify_end().child(
-                            Button::new("preview-repo-install")
-                                .label(if self.busy {
+        let close_for_preview = drawer.poll_inflight(ui);
+        if close_for_preview {
+            ui.close_dialog(SOURCES_SHEET_KEY);
+            with_plugins_ui_mut(self, |st| st.sources = drawer);
+            return;
+        }
+
+        if !drawer.opened_in_ui {
+            ui.open_dialog(SOURCES_SHEET_KEY);
+            drawer.opened_in_ui = true;
+        }
+
+        let p = *self.palette();
+        let mut pending_request: Option<(PluginDrawerRequest, Option<String>, bool)> = None;
+        let mut validation_error: Option<String> = None;
+
+        ui.sheet(SOURCES_SHEET_KEY)
+            .side(Side::Right)
+            .size(520.0)
+            .title("从链接安装与管理插件来源")
+            .children(|ui| {
+                scroll_column(ui).pb(16.0).pr(6.0).gap(16.0).children(|ui| {
+                    if let Some(err) = &drawer.error {
+                        ui.column()
+                            .w_fill()
+                            .p(10.0)
+                            .rounded(8.0)
+                            .bg(c_alpha(p.error, 0.10))
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.error, err);
+                            });
+                    }
+                    if let Some(msg) = &drawer.notice {
+                        ui.column()
+                            .w_fill()
+                            .p(10.0)
+                            .rounded(8.0)
+                            .bg(c(p.surface_container_high))
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, msg);
+                            });
+                    }
+
+                    // Section 1: Install directly from GitHub repository URL
+                    ui.column().w_fill().gap(8.0).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, "从 GitHub 仓库链接直接安装")
+                            .font_weight(weight(600));
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            "粘贴发布插件包的 GitHub 仓库地址（支持后台服务插件与本机 AI 工具/技能库插件），安装前会先展示权限确认框。",
+                        );
+                        ui.text_input(&mut drawer.repo_url)
+                            .placeholder("https://github.com/owner/zenpie-plugin-demo")
+                            .autofocus()
+                            .w_fill();
+                        ui.row().w_fill().justify_end().children(|ui| {
+                            if ui
+                                .button(if drawer.busy {
                                     "正在解析…"
                                 } else {
                                     "查看所需权限并安装"
                                 })
-                                .icon(IconName::Github)
+                                .icon(IconName::Link)
                                 .primary()
-                                .compact()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let repo =
-                                        this.repo_url.read(cx).value().trim().to_string();
-                                    if repo.is_empty() {
-                                        this.error = Some("请先输入插件 GitHub 仓库地址".into());
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.run_action(
-                                        PluginDrawerRequest::PreviewInstallRepo {
-                                            repository: repo,
-                                        },
+                                .small()
+                                .disabled(drawer.busy)
+                                .clicked()
+                            {
+                                let repo = drawer.repo_url.trim().to_string();
+                                if repo.is_empty() {
+                                    validation_error = Some("请先输入插件 GitHub 仓库地址".into());
+                                } else {
+                                    pending_request = Some((
+                                        PluginDrawerRequest::PreviewInstallRepo { repository: repo },
                                         None,
                                         false,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                    ),
-            )
-            .child(div().h(px(1.)).w_full().bg(cx.theme().border))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(div().font_semibold().child("已添加的插件来源"))
-                    .child(source_list),
-            )
-            .child(div().h(px(1.)).w_full().bg(cx.theme().border))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(div().font_semibold().child("添加社区或团队插件来源"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("来源标识"),
-                    )
-                    .child(Input::new(&self.source_id))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("仓库地址（HTTPS）"),
-                    )
-                    .child(Input::new(&self.source_repo))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("自定义索引地址（选填）"),
-                    )
-                    .child(Input::new(&self.source_index))
-                    .child(
-                        div().flex().justify_end().child(
-                            Button::new("add-plugin-source")
-                                .label("添加来源")
+                                    ));
+                                }
+                            }
+                        });
+                    });
+
+                    hairline_h(ui, &p);
+
+                    // Section 2: Subscribed sources list
+                    ui.column().w_fill().gap(8.0).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, "已添加的插件来源")
+                            .font_weight(weight(600));
+                        if drawer.sources.is_empty() && !drawer.busy {
+                            label(ui, type_scale::SUB, p.text_secondary, "暂无已添加的插件来源。");
+                        }
+                        for src in &drawer.sources {
+                            ui.key(format!("src-row-{}", src.id), |ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .p(12.0)
+                                    .rounded(10.0)
+                                    .bg(c(p.surface_container))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(12.0)
+                                    .children(|ui| {
+                                        ui.column().w_fill().gap(3.0).children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_primary,
+                                                format!("{} · {}", src.id, src.name),
+                                            )
+                                            .font_weight(weight(600));
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                p.text_secondary,
+                                                &src.repository,
+                                            )
+                                            .truncate();
+                                        });
+                                        if ui
+                                            .button("移除")
+                                            .danger()
+                                            .ghost()
+                                            .small()
+                                            .disabled(drawer.busy)
+                                            .clicked()
+                                        {
+                                            let id = src.id.clone();
+                                            pending_request = Some((
+                                                PluginDrawerRequest::RemoveSource {
+                                                    id: id.clone(),
+                                                },
+                                                Some(format!("已移除插件来源 {id}")),
+                                                false,
+                                            ));
+                                        }
+                                    });
+                            });
+                        }
+                    });
+
+                    hairline_h(ui, &p);
+
+                    // Section 3: Add custom community/team source
+                    ui.column().w_fill().gap(8.0).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, "添加社区或团队插件来源")
+                            .font_weight(weight(600));
+                        label(ui, type_scale::CAPTION, p.text_secondary, "来源标识");
+                        ui.text_input(&mut drawer.source_id)
+                            .placeholder("community-plugins（小写字母、数字或连字符）")
+                            .w_fill();
+                        label(ui, type_scale::CAPTION, p.text_secondary, "仓库地址（HTTPS）");
+                        ui.text_input(&mut drawer.source_repo)
+                            .placeholder("https://github.com/org/zenpie-plugins")
+                            .w_fill();
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            "自定义索引地址（选填）",
+                        );
+                        ui.text_input(&mut drawer.source_index)
+                            .placeholder("留空将自动读取仓库默认 registry.json")
+                            .w_fill();
+                        ui.row().w_fill().justify_end().children(|ui| {
+                            if ui
+                                .button("添加来源")
                                 .outline()
-                                .compact()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let id =
-                                        this.source_id.read(cx).value().trim().to_string();
-                                    let repository =
-                                        this.source_repo.read(cx).value().trim().to_string();
-                                    let idx =
-                                        this.source_index.read(cx).value().trim().to_string();
-                                    if id.is_empty() || repository.is_empty() {
-                                        this.error =
-                                            Some("请填写来源标识与 HTTPS 仓库地址".into());
-                                        cx.notify();
-                                        return;
-                                    }
+                                .small()
+                                .disabled(drawer.busy)
+                                .clicked()
+                            {
+                                let id = drawer.source_id.trim().to_string();
+                                let repository = drawer.source_repo.trim().to_string();
+                                let idx = drawer.source_index.trim().to_string();
+                                if id.is_empty() || repository.is_empty() {
+                                    validation_error =
+                                        Some("请填写来源标识与 HTTPS 仓库地址".into());
+                                } else {
                                     let index_url = (!idx.is_empty()).then_some(idx);
                                     let notice = format!("已添加插件来源 {id}");
-                                    this.run_action(
+                                    pending_request = Some((
                                         PluginDrawerRequest::AddSource {
                                             id,
                                             repository,
@@ -338,12 +331,25 @@ impl Render for SourcesDrawerView {
                                         },
                                         Some(notice),
                                         true,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                    ),
-            )
+                                    ));
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+
+        if ui.dialog_dismissed(SOURCES_SHEET_KEY) {
+            drawer.open = false;
+            drawer.opened_in_ui = false;
+        }
+        if let Some(err) = validation_error {
+            drawer.error = Some(err);
+        }
+        if let Some((req, notice, clear)) = pending_request {
+            drawer.start_action(tx, req, notice, clear);
+        }
+
+        with_plugins_ui_mut(self, |st| st.sources = drawer);
     }
 }

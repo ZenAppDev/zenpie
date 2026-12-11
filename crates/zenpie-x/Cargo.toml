@@ -10,10 +10,8 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
-bytes.workspace = true
 dunce.workspace = true
 flate2.workspace = true
-futures-util.workspace = true
 graviola.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

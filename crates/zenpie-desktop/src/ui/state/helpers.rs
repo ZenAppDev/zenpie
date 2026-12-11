@@ -1,8 +1,8 @@
 //! `ShellView` 与运行态公用对比、命令面板过滤、侧栏/网关状态辅助与字节/时间格式化函数。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::{ClipboardItem, Context};
+use cpui::Ui;
 use zenpie_api::{MiddlewareBinding, ObserverBinding, PipelineConfig, PipelineStatus};
 
 use crate::matrix::MatrixRow;
@@ -15,24 +15,26 @@ use crate::win_install::InstallInfo;
 
 /// 逐行 Diff 的行类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui) enum DiffKind {
+pub enum DiffKind {
+    /// Unchanged context line.
     Context,
+    /// Removed line (`-`).
     Removed,
+    /// Added line (`+`).
     Added,
 }
 
 /// 逐行 Diff 的一行结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::ui) struct DiffLine {
-    pub(in crate::ui) kind: DiffKind,
-    pub(in crate::ui) text: String,
+pub struct DiffLine {
+    /// Diff line classification.
+    pub kind: DiffKind,
+    /// Line text without leading `+`/`-` prefix.
+    pub text: String,
 }
 
 /// 基于 LCS 计算 `before` 与 `after` 的真实逐行增删对比（超出行数保护上限时回退为整块替换）。
-pub(in crate::ui) fn unified_diff_lines(
-    before: Option<&str>,
-    after: Option<&str>,
-) -> Vec<DiffLine> {
+pub fn unified_diff_lines(before: Option<&str>, after: Option<&str>) -> Vec<DiffLine> {
     let old: Vec<&str> = before.map(|s| s.lines().collect()).unwrap_or_default();
     let new: Vec<&str> = after.map(|s| s.lines().collect()).unwrap_or_default();
     if old == new {
@@ -166,7 +168,8 @@ pub(in crate::ui) fn row_key(row: &MatrixRow) -> RowKey {
     (row.plugin_id.clone(), row.assignment.id.clone())
 }
 
-pub(in crate::ui) fn pipeline_status_to_config(status: &PipelineStatus) -> PipelineConfig {
+/// Convert runtime [`PipelineStatus`] back into a savable [`PipelineConfig`].
+pub fn pipeline_status_to_config(status: &PipelineStatus) -> PipelineConfig {
     PipelineConfig {
         middlewares: status
             .middlewares
@@ -194,7 +197,8 @@ pub(in crate::ui) fn pipeline_status_to_config(status: &PipelineStatus) -> Pipel
     }
 }
 
-pub(in crate::ui) fn format_bytes(bytes: u64) -> String {
+/// Format byte sizes cleanly (`B` / `KiB` / `MiB` / `GiB`).
+pub fn format_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
     const GIB: u64 = 1024 * 1024 * 1024;
@@ -209,7 +213,8 @@ pub(in crate::ui) fn format_bytes(bytes: u64) -> String {
     }
 }
 
-pub(in crate::ui) fn format_synced_ago(ts: Option<u64>) -> String {
+/// Format a unix timestamp as a plain-Chinese relative "synced ago" phrase.
+pub fn format_synced_ago(ts: Option<u64>) -> String {
     let Some(ts) = ts else {
         return "尚未同步".into();
     };
@@ -225,7 +230,8 @@ pub(in crate::ui) fn format_synced_ago(ts: Option<u64>) -> String {
     }
 }
 
-pub(in crate::ui) fn compact_host_port(url: &str) -> String {
+/// Strip scheme and trailing slash from an endpoint URL for compact badge display.
+pub fn compact_host_port(url: &str) -> String {
     url.trim()
         .trim_start_matches("https://")
         .trim_start_matches("http://")
@@ -252,23 +258,17 @@ pub(super) fn initial_install_info() -> InstallInfo {
 }
 
 impl ShellView {
-    pub(in crate::ui) fn toggle_sidebar_collapsed(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_prev_collapsed = self.sidebar_collapsed;
+    pub(in crate::ui) fn toggle_sidebar_collapsed(&mut self) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
-        self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
         self.persist_prefs();
-        cx.notify();
     }
 
-    pub(in crate::ui) fn toggle_nav_group(&mut self, id: NavGroupId, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_nav_group(&mut self, id: NavGroupId) {
         if self.expanded_groups.contains(&id) {
             self.expanded_groups.remove(&id);
         } else {
             self.expanded_groups.insert(id);
-            let epoch = self.group_anim_epochs.entry(id).or_insert(0);
-            *epoch = epoch.wrapping_add(1);
         }
-        cx.notify();
     }
 
     pub(in crate::ui) fn gateway_endpoint_and_status(&self) -> (String, Status) {
@@ -290,20 +290,13 @@ impl ShellView {
         (url, status)
     }
 
-    pub(in crate::ui) fn copy_gateway_endpoint(&mut self, cx: &mut Context<Self>) {
+    /// Copy the active gateway inference URL to the system clipboard and flash confirmation.
+    pub fn copy_gateway_endpoint(&mut self, ui: &mut Ui<'_>) {
         let (url, _) = self.gateway_endpoint_and_status();
-        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        ui.copy_text(&url);
         self.gateway_copied = true;
-        cx.notify();
-        self.gateway_copy_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1800))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.gateway_copied = false;
-                cx.notify();
-            });
-        }));
+        self.gateway_copied_until = Some(Instant::now() + Duration::from_millis(1800));
+        self.push_toast("已复制服务接口地址", false);
     }
 
     pub(in crate::ui) fn active_remote_label(&self) -> Option<String> {

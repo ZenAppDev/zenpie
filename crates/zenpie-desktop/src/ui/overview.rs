@@ -1,23 +1,21 @@
 //! Live Overview page (`总览`): Google Material 3 tonal metrics, local service status,
-//! recent request traces, and multi-device connections.
+//! recent request traces with fixed-width right-aligned monospace columns, and multi-device connections.
 
-use std::sync::{Arc, LazyLock};
-
-use gpui_kit::component::{Icon, IconName};
+use cpui::{Align, Ui};
+use cpui_icons::IconName;
 use zenpie_api::PeerHealth;
 
+use super::ShellView;
 use super::components::{
-    c, dot, hairline_h, mask_account, metric_text, page_header_bar, scroll_column, section_divider,
-    status_color, text, tonal_section, weight,
+    c, dot, hairline_h, label, mask_account, metric_text, padded_page, page_header_bar,
+    pointer_on_hover, scroll_column, section_divider, state_layer_hover, status_color,
+    tonal_section, weight,
 };
-use super::motion::state_layer_hover;
-use super::state::LiveMatrix;
-use super::*;
-use crate::federation::TraceRow;
-use crate::session::Command;
-
-static TABULAR_NUMS: LazyLock<FontFeatures> =
-    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
+use crate::federation::{TraceRow, zone_label};
+use crate::pages::Status;
+use crate::session::{Command, LiveAgentRow};
+use crate::shell::{PageId, SettingsSection};
+use crate::tokens::type_scale;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TodaySummary {
@@ -120,8 +118,8 @@ fn friendly_agent_name(raw: &str) -> String {
     }
 }
 
-/// Build the ordered list of Overview quick links strictly honoring MCP & Skills visibility flags.
-fn count_detected_agents(agent_rows: &[crate::session::LiveAgentRow]) -> (usize, usize) {
+/// Count active detected agents and synced detected agents.
+fn count_detected_agents(agent_rows: &[LiveAgentRow]) -> (usize, usize) {
     let detected_active = agent_rows.iter().filter(|r| r.active && r.detected).count();
     let synced_detected = agent_rows
         .iter()
@@ -136,12 +134,18 @@ fn count_detected_agents(agent_rows: &[crate::session::LiveAgentRow]) -> (usize,
     (detected_active, synced_detected)
 }
 
+/// Build the ordered list of Overview quick links strictly honoring MCP & Skills visibility flags.
 fn overview_quick_links(
     mcp_enabled: bool,
     skills_enabled: bool,
 ) -> Vec<(&'static str, &'static str, IconName, PageId)> {
     let mut links = vec![
-        ("ov-q-agents", "配置 AI 工具", IconName::Bot, PageId::Agents),
+        (
+            "ov-q-agents",
+            "配置 AI 工具",
+            IconName::Wrench,
+            PageId::Agents,
+        ),
         (
             "ov-q-providers",
             "模型供应商",
@@ -151,35 +155,42 @@ fn overview_quick_links(
         (
             "ov-q-routing",
             "路由与限制",
-            IconName::Replace,
+            IconName::ArrowLeftRight,
             PageId::Routing,
         ),
     ];
     if mcp_enabled {
-        links.push(("ov-q-mcp", "MCP 工具", IconName::Network, PageId::Mcp));
+        links.push(("ov-q-mcp", "MCP 工具", IconName::Share, PageId::Mcp));
     }
     if skills_enabled {
-        links.push(("ov-q-skills", "技能库", IconName::BookOpen, PageId::Skills));
+        links.push((
+            "ov-q-skills",
+            "技能库",
+            IconName::FileMarkdown,
+            PageId::Skills,
+        ));
     }
-    links.push((
-        "ov-q-usage",
-        "用量与额度",
-        IconName::ChartPie,
-        PageId::Usage,
-    ));
+    links.push(("ov-q-usage", "用量与额度", IconName::Diagram, PageId::Usage));
     links
 }
 
 impl ShellView {
     /// Live `总览` page: opens directly into workspace metrics, local service status,
     /// recent request traces, and optional multi-device connections.
-    pub(super) fn live_overview(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
+    pub(super) fn live_overview(&mut self, ui: &mut Ui<'_>) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+
+        let p = self.palette;
         let now_ms = zenpie_x::now_unix_secs().saturating_mul(1000);
         let today = summarize_today_traces(&live.traces, now_ms);
         let hide_accounts = self.hide_accounts();
-
+        let mcp_enabled = self.is_mcp_enabled();
+        let skills_enabled = self.is_skills_enabled();
+        let gateway_copied = self.gateway_copied;
         let (_endpoint_url, gw_status) = self.gateway_endpoint_and_status();
+
         let (service_status_label, service_detail) = match &live.overview {
             Some(ov) if ov.status.safe_mode => (
                 "运行受限",
@@ -210,20 +221,6 @@ impl ShellView {
             None => ("连接中", "正在等待网关响应".into()),
         };
 
-        let header_status = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(dot(p, gw_status))
-            .child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                service_status_label,
-            ))
-            .into_any_element();
-
-        let header = page_header_bar(p, "总览", None, Some(header_status));
-
         // ------------------------------------------------------------ 4-column tonal metric strip
         let req_sub = match (today.succeeded * 100).checked_div(today.requests) {
             Some(rate) => format!("近 24 小时 · 成功率 {rate}%"),
@@ -241,8 +238,7 @@ impl ShellView {
             )
         };
 
-        let (active_agents, synced_agents) = count_detected_agents(&live.agent_rows);
-        let connected_agents = active_agents;
+        let (connected_agents, synced_agents) = count_detected_agents(&live.agent_rows);
         let agent_sub = if connected_agents == 0 {
             "点击前往配置工具".to_string()
         } else if synced_agents > 0 {
@@ -308,500 +304,455 @@ impl ShellView {
             ),
         ];
 
-        let hover_bg = state_layer_hover(p, false);
-        let mut metric_strip = tonal_section(p).flex_row().overflow_hidden();
-        for (idx, (id, label, value, sub, target)) in metric_cells.into_iter().enumerate() {
-            if idx > 0 {
-                metric_strip = metric_strip.child(
-                    div()
-                        .w(px(1.))
-                        .my(px(14.))
-                        .flex_none()
-                        .bg(c(p.outline_variant())),
-                );
-            }
-            metric_strip = metric_strip.child(
-                div()
-                    .id(id)
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(20.))
-                    .py(px(18.))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(hover_bg))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(text(type_scale::SUB, p.text_secondary, label))
-                    .child(metric_text(p.text_primary, value))
-                    .child(
-                        text(type_scale::SUB, p.text_tertiary(), sub)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.goto(target.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-
-        // ------------------------------------------------------------ Section 1: 本地服务状态
-        let copy_bg = if self.gateway_copied {
+        let hover_bg = state_layer_hover(&p, false);
+        let copy_bg = if gateway_copied {
             c(p.primary_container())
         } else {
             c(p.surface_container_high())
         };
-        let copy_fg = if self.gateway_copied {
+        let copy_fg = if gateway_copied {
             p.on_primary_container()
         } else {
             p.text_primary
         };
+        let copy_hover_bg = state_layer_hover(&p, gateway_copied);
+        let quick_links = overview_quick_links(mcp_enabled, skills_enabled);
 
-        let quick_links = overview_quick_links(self.is_mcp_enabled(), self.is_skills_enabled());
-        let mut quick_row = div().flex().flex_wrap().items_center().gap(px(8.));
-        for (id, label, icon, page) in quick_links {
-            quick_row = quick_row.child(
-                div()
-                    .id(id)
-                    .h(px(34.))
-                    .px(px(14.))
-                    .rounded_full()
-                    .bg(c(p.surface_container_high()))
-                    .hover(move |d| d.bg(hover_bg))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .child(
-                        Icon::new(icon)
-                            .size(px(14.))
-                            .text_color(c(p.text_secondary)),
-                    )
-                    .child(
-                        text(type_scale::SUB, p.text_primary, label)
-                            .font_weight(weight(500))
-                            .whitespace_nowrap(),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.goto(page.clone());
-                        cx.notify();
-                    })),
-            );
-        }
+        let mut nav_target: Option<PageId> = None;
+        let mut selected_trace_id: Option<String> = None;
+        let mut copy_endpoint = false;
+        let mut probe_peer_id: Option<String> = None;
 
-        let service_section = tonal_section(p)
-            .p(px(20.))
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(text(type_scale::GROUP, p.text_primary, "网关状态"))
-                            .child(dot(p, gw_status))
-                            .child(text(type_scale::SUB, p.text_secondary, service_detail)),
-                    )
-                    .child(
-                        div()
-                            .id("ov-copy-endpoint")
-                            .h(px(34.))
-                            .px(px(14.))
-                            .rounded_full()
-                            .bg(copy_bg)
-                            .hover(move |d| d.bg(state_layer_hover(p, self.gateway_copied)))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                text(
-                                    type_scale::SUB,
-                                    copy_fg,
-                                    if self.gateway_copied {
-                                        "已复制接入地址"
+        padded_page(ui).gap(16.0).children(|ui| {
+            page_header_bar(ui, &p, "总览", None, |ui| {
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    dot(ui, &p, gw_status);
+                    label(ui, type_scale::SUB, p.text_secondary, service_status_label);
+                });
+            });
+
+            scroll_column(ui).gap(16.0).children(|ui| {
+                // 4-column tonal metric strip
+                tonal_section(ui, &p).flex_row().children(|ui| {
+                        for (idx, (key, title, value, sub, target)) in
+                            metric_cells.into_iter().enumerate()
+                        {
+                            if idx > 0 {
+                                ui.column()
+                                    .w(1.0)
+                                    .h_fill()
+                                    .my(14.0)
+                                    .bg(c(p.outline_variant()));
+                            }
+                            ui.key(key, |ui| {
+                                let (_, resp) = ui
+                                    .column()
+                                    .w_fill()
+                                    .px(20.0)
+                                    .py(18.0)
+                                    .gap(6.0)
+                                    .hover(|s| s.bg(hover_bg))
+                                    .children_with_response(|ui| {
+                                        label(ui, type_scale::SUB, p.text_secondary, title);
+                                        metric_text(ui, p.text_primary, value);
+                                        label(ui, type_scale::SUB, p.text_tertiary(), sub)
+                                            .truncate();
+                                    });
+                                pointer_on_hover(ui, &resp);
+                                if resp.clicked() {
+                                    nav_target = Some(target);
+                                }
+                            });
+                        }
+                    });
+
+                section_divider(ui, &p);
+
+                // Section 1: 网关状态 + 常用入口
+                tonal_section(ui, &p).p(20.0).gap(16.0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(12.0)
+                        .children(|ui| {
+                            ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                                label(ui, type_scale::GROUP, p.text_primary, "网关状态");
+                                dot(ui, &p, gw_status);
+                                label(ui, type_scale::SUB, p.text_secondary, &service_detail)
+                                    .w_fill()
+                                    .truncate();
+                            });
+
+                            let (_, copy_resp) = ui
+                                .row()
+                                .h(34.0)
+                                .px(14.0)
+                                .rounded_full()
+                                .bg(copy_bg)
+                                .hover(|s| s.bg(copy_hover_bg))
+                                .items_center()
+                                .gap(8.0)
+                                .children_with_response(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        copy_fg,
+                                        if gateway_copied {
+                                            "已复制接入地址"
+                                        } else {
+                                            "复制接入地址"
+                                        },
+                                    )
+                                    .font_weight(weight(500))
+                                    .truncate();
+                                    ui.icon(if gateway_copied {
+                                        IconName::Check
                                     } else {
-                                        "复制接入地址"
-                                    },
-                                )
-                                .font_weight(weight(500))
-                                .whitespace_nowrap(),
-                            )
-                            .child(
-                                Icon::new(if self.gateway_copied {
-                                    IconName::Check
-                                } else {
-                                    IconName::Copy
-                                })
-                                .size(px(13.))
-                                .text_color(c(copy_fg)),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.copy_gateway_endpoint(cx);
-                            })),
-                    ),
-            )
-            .child(hairline_h(p))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(text(type_scale::SUB, p.text_secondary, "常用入口"))
-                    .child(quick_row),
-            );
+                                        IconName::Copy
+                                    })
+                                    .size(13.0)
+                                    .text_color(c(copy_fg));
+                                });
+                            pointer_on_hover(ui, &copy_resp);
+                            if copy_resp.clicked() {
+                                copy_endpoint = true;
+                            }
+                        });
 
-        // ------------------------------------------------------------ Section 2: 最近请求速览
-        let mut recent_section = tonal_section(p).overflow_hidden().child(
-            div()
-                .px(px(20.))
-                .py(px(16.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(text(type_scale::GROUP, p.text_primary, "最近请求速览"))
-                .child(
-                    Button::new("ov-view-all-requests")
-                        .label("查看全部请求记录")
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.goto(PageId::Requests);
-                            cx.notify();
-                        })),
-                ),
-        );
+                    hairline_h(ui, &p);
 
-        if live.traces.is_empty() {
-            recent_section = recent_section.child(hairline_h(p)).child(
-                div()
-                    .px(px(20.))
-                    .py(px(28.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(text(type_scale::BODY, p.text_primary, "还没有请求记录"))
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "通过任意 AI 工具发起对话后，最近的模型请求和耗时都会显示在这里。",
-                    )),
-            );
-        } else {
-            for (idx, tr) in live.traces.iter().take(6).enumerate() {
-                let row_status = if (200..300).contains(&tr.status) {
-                    Status::Ok
-                } else if (400..500).contains(&tr.status) {
-                    Status::Warn
-                } else {
-                    Status::Error
-                };
-                let model_display = tr
-                    .actual_model
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&tr.target);
-                let agent_display = friendly_agent_name(&tr.agent);
-                let provider_display = if tr.provider.trim().is_empty() {
-                    String::new()
-                } else {
-                    mask_account(&tr.provider, hide_accounts)
-                };
-                let subtitle = if provider_display.is_empty() {
-                    format!(
-                        "{agent_display} · {}",
-                        format_trace_ago(tr.started_at_ms, now_ms)
-                    )
-                } else {
-                    format!(
-                        "{agent_display} · {provider_display} · {}",
-                        format_trace_ago(tr.started_at_ms, now_ms)
-                    )
-                };
-                let tok_total = tr
-                    .input_tokens
-                    .unwrap_or(0)
-                    .saturating_add(tr.output_tokens.unwrap_or(0));
-                let tok_text = if tok_total > 0 {
-                    format!("{} tok", format_compact_tokens(tok_total))
-                } else {
-                    String::new()
-                };
-                let req_id = tr.request_id.clone();
-
-                recent_section = recent_section.child(hairline_h(p)).child(
-                    div()
-                        .id(SharedString::from(format!("ov-trace-{idx}")))
-                        .h(px(52.))
-                        .px(px(20.))
-                        .cursor_pointer()
-                        .hover(move |d| d.bg(hover_bg))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(16.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(dot(p, row_status))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.))
-                                        .child(
-                                            text(
-                                                type_scale::BODY,
-                                                p.text_primary,
-                                                model_display.to_string(),
-                                            )
-                                            .font_weight(weight(500))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis(),
-                                        )
-                                        .child(
-                                            text(type_scale::SUB, p.text_secondary, subtitle)
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis(),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .debug_selector(move || format!("ov-trace-tok-{idx}"))
-                                        .w(px(72.))
-                                        .flex_none()
-                                        .flex()
-                                        .justify_end()
-                                        .child(
-                                            text(
-                                                type_scale::SUB,
-                                                if tok_text.is_empty() {
-                                                    p.text_tertiary()
-                                                } else {
-                                                    p.text_secondary
-                                                },
-                                                if tok_text.is_empty() {
-                                                    "—".to_string()
-                                                } else {
-                                                    tok_text
-                                                },
-                                            )
-                                            .font_features(TABULAR_NUMS.clone())
-                                            .whitespace_nowrap(),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .debug_selector(move || format!("ov-trace-ms-{idx}"))
-                                        .w(px(68.))
-                                        .flex_none()
-                                        .flex()
-                                        .justify_end()
-                                        .child(
-                                            text(
-                                                type_scale::SUB,
-                                                p.text_secondary,
-                                                format!("{} ms", tr.total_ms),
-                                            )
-                                            .font_features(TABULAR_NUMS.clone())
-                                            .whitespace_nowrap(),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .debug_selector(move || format!("ov-trace-status-{idx}"))
-                                        .w(px(36.))
-                                        .flex_none()
-                                        .flex()
-                                        .justify_end()
-                                        .child(
-                                            text(
-                                                type_scale::SUB,
-                                                status_color(p, row_status),
-                                                tr.status.to_string(),
-                                            )
-                                            .font_weight(weight(500))
-                                            .font_features(TABULAR_NUMS.clone())
-                                            .whitespace_nowrap(),
-                                        ),
-                                )
-                                .child(
-                                    div().w(px(14.)).flex_none().flex().justify_end().child(
-                                        Icon::new(IconName::ChevronRight)
-                                            .size(px(14.))
-                                            .text_color(c(p.text_tertiary())),
-                                    ),
-                                ),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.select_trace(Some(req_id.clone()), cx);
-                            this.goto(PageId::Requests);
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-
-        // ------------------------------------------------------------ Section 3: 多设备连接 (only when peers exist)
-        let peer_section = (!live.peers.is_empty()).then(|| {
-            let mut section = tonal_section(p).overflow_hidden().child(
-                div()
-                    .px(px(20.))
-                    .py(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(text(
-                        type_scale::GROUP,
-                        p.text_primary,
-                        format!("多设备连接（{} 台）", live.peers.len()),
-                    ))
-                    .child(
-                        Button::new("ov-manage-peers")
-                            .label("管理设备")
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.goto(PageId::Settings(SettingsSection::Sync));
-                                cx.notify();
-                            })),
-                    ),
-            );
-            for peer in &live.peers {
-                let peer_status = match peer.health {
-                    PeerHealth::Online => Status::Ok,
-                    PeerHealth::Degraded => Status::Warn,
-                    PeerHealth::Unreachable | _ => Status::Error,
-                };
-                let health_str = match peer.health {
-                    PeerHealth::Online => "在线",
-                    PeerHealth::Degraded => "响应较慢",
-                    PeerHealth::Unreachable | _ => "离线",
-                };
-                let latency_part = peer
-                    .latency_ms
-                    .map(|ms| format!(" · {ms} ms"))
-                    .unwrap_or_default();
-                let peer_name = if peer.name.trim().is_empty() {
-                    mask_account(&peer.id, hide_accounts)
-                } else {
-                    mask_account(&peer.name, hide_accounts)
-                };
-                let mut meta = format!(
-                    "{health_str} · {}{latency_part} · {} 个模型",
-                    zone_label(peer.zone),
-                    peer.model_count
-                );
-                if self.is_mcp_enabled() && peer.mcp_tool_count > 0 {
-                    meta.push_str(&format!(" · {} 个工具", peer.mcp_tool_count));
-                }
-                let pid_probe = peer.id.clone();
-
-                section = section.child(hairline_h(p)).child(
-                    div()
-                        .h(px(52.))
-                        .px(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(16.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(dot(p, peer_status))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.))
-                                        .child(
-                                            text(type_scale::BODY, p.text_primary, peer_name)
+                    ui.column().w_fill().gap(10.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "常用入口");
+                        ui.flow().w_fill().gap(8.0).children(|ui| {
+                            for (key, title, icon, page) in &quick_links {
+                                ui.key(*key, |ui| {
+                                    let (_, resp) = ui
+                                        .row()
+                                        .h(34.0)
+                                        .px(14.0)
+                                        .rounded_full()
+                                        .bg(c(p.surface_container_high()))
+                                        .hover(|s| s.bg(hover_bg))
+                                        .items_center()
+                                        .gap(7.0)
+                                        .children_with_response(|ui| {
+                                            ui.icon(*icon)
+                                                .size(14.0)
+                                                .text_color(c(p.text_secondary));
+                                            label(ui, type_scale::SUB, p.text_primary, *title)
                                                 .font_weight(weight(500))
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis(),
-                                        )
-                                        .child(
-                                            text(type_scale::SUB, p.text_secondary, meta)
-                                                .font_features(TABULAR_NUMS.clone())
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis(),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("ov-probe-{}", peer.id)))
-                                .label("检测连接")
-                                .outline()
-                                .compact()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(live) = &mut this.live {
-                                        let _ = live.tx.send(Command::ProbePeer {
-                                            id: pid_probe.clone(),
+                                                .truncate();
                                         });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        nav_target = Some(page.clone());
                                     }
-                                    cx.notify();
-                                })),
-                        ),
-                );
-            }
-            section
+                                });
+                            }
+                        });
+                    });
+                });
+
+                section_divider(ui, &p);
+
+                // Section 2: 最近请求速览
+                tonal_section(ui, &p).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .px(20.0)
+                        .py(16.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(12.0)
+                        .children(|ui| {
+                            label(ui, type_scale::GROUP, p.text_primary, "最近请求速览");
+                            if ui.button("查看全部请求记录").ghost().small().clicked() {
+                                nav_target = Some(PageId::Requests);
+                            }
+                        });
+
+                    if live.traces.is_empty() {
+                        hairline_h(ui, &p);
+                        ui.column()
+                            .w_fill()
+                            .px(20.0)
+                            .py(28.0)
+                            .items_center()
+                            .gap(6.0)
+                            .children(|ui| {
+                                label(ui, type_scale::BODY, p.text_primary, "还没有请求记录");
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    "通过任意 AI 工具发起对话后，最近的模型请求和耗时都会显示在这里。",
+                                );
+                            });
+                    } else {
+                        for (idx, tr) in live.traces.iter().take(6).enumerate() {
+                            let row_status = if (200..300).contains(&tr.status) {
+                                Status::Ok
+                            } else if (400..500).contains(&tr.status) {
+                                Status::Warn
+                            } else {
+                                Status::Error
+                            };
+                            let model_display = tr
+                                .actual_model
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&tr.target);
+                            let agent_display = friendly_agent_name(&tr.agent);
+                            let provider_display = if tr.provider.trim().is_empty() {
+                                String::new()
+                            } else {
+                                mask_account(&tr.provider, hide_accounts)
+                            };
+                            let subtitle = if provider_display.is_empty() {
+                                format!(
+                                    "{agent_display} · {}",
+                                    format_trace_ago(tr.started_at_ms, now_ms)
+                                )
+                            } else {
+                                format!(
+                                    "{agent_display} · {provider_display} · {}",
+                                    format_trace_ago(tr.started_at_ms, now_ms)
+                                )
+                            };
+                            let tok_total = tr
+                                .input_tokens
+                                .unwrap_or(0)
+                                .saturating_add(tr.output_tokens.unwrap_or(0));
+                            let tok_text = if tok_total > 0 {
+                                format!("{} tok", format_compact_tokens(tok_total))
+                            } else {
+                                String::new()
+                            };
+
+                            hairline_h(ui, &p);
+                            ui.key(("ov-trace", idx, &tr.request_id), |ui| {
+                                let (_, resp) = ui
+                                    .row()
+                                    .w_fill()
+                                    .h(52.0)
+                                    .px(20.0)
+                                    .hover(|s| s.bg(hover_bg))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(16.0)
+                                    .children_with_response(|ui| {
+                                        ui.row()
+                                            .w_fill()
+                                            .items_center()
+                                            .gap(12.0)
+                                            .children(|ui| {
+                                                dot(ui, &p, row_status);
+                                                ui.column()
+                                                    .w_fill()
+                                                    .gap(1.0)
+                                                    .children(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::BODY,
+                                                            p.text_primary,
+                                                            model_display,
+                                                        )
+                                                        .font_weight(weight(500))
+                                                        .w_fill()
+                                                        .truncate();
+                                                        label(
+                                                            ui,
+                                                            type_scale::SUB,
+                                                            p.text_secondary,
+                                                            &subtitle,
+                                                        )
+                                                        .w_fill()
+                                                        .truncate();
+                                                    });
+                                            });
+
+                                        // Fixed-width right-aligned monospace numeric columns
+                                        ui.row().items_center().gap(12.0).children(|ui| {
+                                            ui.row().w(72.0).justify_end().children(|ui| {
+                                                let (tok_col, tok_val) = if tok_text.is_empty() {
+                                                    (p.text_tertiary(), "—")
+                                                } else {
+                                                    (p.text_secondary, tok_text.as_str())
+                                                };
+                                                label(ui, type_scale::SUB, tok_col, tok_val)
+                                                    .mono()
+                                                    .tabular_nums(true)
+                                                    .text_align(Align::End)
+                                                    .truncate();
+                                            });
+                                            ui.row().w(68.0).justify_end().children(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::SUB,
+                                                    p.text_secondary,
+                                                    format!("{} ms", tr.total_ms),
+                                                )
+                                                .mono()
+                                                .tabular_nums(true)
+                                                .text_align(Align::End)
+                                                .truncate();
+                                            });
+                                            ui.row().w(36.0).justify_end().children(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::SUB,
+                                                    status_color(&p, row_status),
+                                                    tr.status,
+                                                )
+                                                .mono()
+                                                .font_weight(weight(500))
+                                                .tabular_nums(true)
+                                                .text_align(Align::End)
+                                                .truncate();
+                                            });
+                                            ui.row().w(14.0).justify_end().children(|ui| {
+                                                ui.icon(IconName::ChevronRight)
+                                                    .size(14.0)
+                                                    .text_color(c(p.text_tertiary()));
+                                            });
+                                        });
+                                    });
+                                pointer_on_hover(ui, &resp);
+                                if resp.clicked() {
+                                    selected_trace_id = Some(tr.request_id.clone());
+                                    nav_target = Some(PageId::Requests);
+                                }
+                            });
+                        }
+                    }
+                });
+
+                // Section 3: 多设备连接 (only when peers exist)
+                if !live.peers.is_empty() {
+                    section_divider(ui, &p);
+                    tonal_section(ui, &p).children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .px(20.0)
+                            .py(16.0)
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::GROUP,
+                                    p.text_primary,
+                                    format!("多设备连接（{} 台）", live.peers.len()),
+                                );
+                                if ui.button("管理设备").ghost().small().clicked() {
+                                    nav_target = Some(PageId::Settings(SettingsSection::Sync));
+                                }
+                            });
+
+                        for peer in &live.peers {
+                            let peer_status = match peer.health {
+                                PeerHealth::Online => Status::Ok,
+                                PeerHealth::Degraded => Status::Warn,
+                                PeerHealth::Unreachable | _ => Status::Error,
+                            };
+                            let health_str = match peer.health {
+                                PeerHealth::Online => "在线",
+                                PeerHealth::Degraded => "响应较慢",
+                                PeerHealth::Unreachable | _ => "离线",
+                            };
+                            let latency_part = peer
+                                .latency_ms
+                                .map(|ms| format!(" · {ms} ms"))
+                                .unwrap_or_default();
+                            let peer_name = if peer.name.trim().is_empty() {
+                                mask_account(&peer.id, hide_accounts)
+                            } else {
+                                mask_account(&peer.name, hide_accounts)
+                            };
+                            let mut meta = format!(
+                                "{health_str} · {}{latency_part} · {} 个模型",
+                                zone_label(peer.zone),
+                                peer.model_count
+                            );
+                            if mcp_enabled && peer.mcp_tool_count > 0 {
+                                meta.push_str(&format!(" · {} 个工具", peer.mcp_tool_count));
+                            }
+
+                            hairline_h(ui, &p);
+                            ui.key(("ov-peer", &peer.id), |ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .h(52.0)
+                                    .px(20.0)
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(16.0)
+                                    .children(|ui| {
+                                        ui.row()
+                                            .w_fill()
+                                            .items_center()
+                                            .gap(12.0)
+                                            .children(|ui| {
+                                                dot(ui, &p, peer_status);
+                                                ui.column()
+                                                    .w_fill()
+                                                    .gap(1.0)
+                                                    .children(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::BODY,
+                                                            p.text_primary,
+                                                            &peer_name,
+                                                        )
+                                                        .font_weight(weight(500))
+                                                        .w_fill()
+                                                        .truncate();
+                                                        label(
+                                                            ui,
+                                                            type_scale::SUB,
+                                                            p.text_secondary,
+                                                            &meta,
+                                                        )
+                                                        .tabular_nums(true)
+                                                        .w_fill()
+                                                        .truncate();
+                                                    });
+                                            });
+                                        if ui.button("检测连接").outline().small().clicked() {
+                                            probe_peer_id = Some(peer.id.clone());
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                }
+            });
         });
 
-        self.padded()
-            .gap(px(16.))
-            .child(header)
-            .child(
-                scroll_column("live-overview-scroll")
-                    .gap(px(16.))
-                    .child(metric_strip)
-                    .child(section_divider(p))
-                    .child(service_section)
-                    .child(section_divider(p))
-                    .child(recent_section)
-                    .when_some(peer_section, |d, sec| {
-                        d.child(section_divider(p)).child(sec)
-                    }),
-            )
-            .into_any_element()
+        if copy_endpoint {
+            self.copy_gateway_endpoint(ui);
+        }
+        if let Some(req_id) = selected_trace_id {
+            self.select_trace(Some(req_id));
+        }
+        if let Some(target) = nav_target {
+            self.goto(target);
+        }
+        if let Some(pid) = probe_peer_id
+            && let Some(live) = &self.live
+        {
+            let _ = live.tx.send(Command::ProbePeer { id: pid });
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokens::ThemeMode;
+    use crate::ui::state::LiveMatrix;
 
     #[core::prelude::v1::test]
     fn quick_links_strictly_hide_disabled_mcp_and_skills() {
@@ -850,7 +801,6 @@ mod tests {
     #[core::prelude::v1::test]
     fn count_detected_agents_ignores_undetected_and_disabled_plugins() {
         use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
-        use crate::session::LiveAgentRow;
 
         let make = |id: &str, active: bool, detected: bool, synced: bool| LiveAgentRow {
             plugin_id: id.into(),
@@ -873,5 +823,54 @@ mod tests {
             make("agent-opencode", false, true, true),
         ];
         assert_eq!(count_detected_agents(&rows), (2, 1));
+    }
+
+    #[core::prelude::v1::test]
+    fn live_overview_renders_metrics_traces_and_peers_offscreen() {
+        let (mut live, _rx) = LiveMatrix::new_for_test();
+        let now_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
+        live.traces = vec![
+            TraceRow {
+                request_id: "ov_req_1".into(),
+                started_at_ms: now_ms.saturating_sub(60_000),
+                kind: "inference".into(),
+                agent: "claude".into(),
+                target: "claude-sonnet-4".into(),
+                provider: "zenmux".into(),
+                status: 200,
+                total_ms: 842,
+                input_tokens: Some(1_200),
+                output_tokens: Some(300),
+                ..TraceRow::default()
+            },
+            TraceRow {
+                request_id: "ov_req_2".into(),
+                started_at_ms: now_ms.saturating_sub(180_000),
+                kind: "inference".into(),
+                agent: "codex".into(),
+                target: "gpt-5".into(),
+                provider: "openai".into(),
+                status: 429,
+                total_ms: 140,
+                ..TraceRow::default()
+            },
+        ];
+
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut shell = ShellView::new(PageId::Overview, mode, false);
+            shell.live = Some(LiveMatrix {
+                traces: live.traces.clone(),
+                ..LiveMatrix::new_for_test().0
+            });
+            let mut target = cpui::Offscreen::new(1120.0, 720.0, 1.0).expect("offscreen");
+            let theme = if mode == ThemeMode::Dark {
+                cpui::Theme::dark()
+            } else {
+                cpui::Theme::light()
+            };
+            let mut ctx = cpui::Context::new(theme);
+            ctx.frame(&mut target, &mut shell);
+            assert!(!target.snapshot().pixels.is_empty());
+        }
     }
 }

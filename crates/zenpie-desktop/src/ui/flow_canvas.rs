@@ -2,8 +2,8 @@
 //! of the Request Logs (`请求记录`) page.
 //!
 //! Pure 2D geometry (`Vec2`, `CubicBezier`, `TiltedEllipse`, `FlowLayout`) and shared timing
-//! constants live here; topology snapshots, deterministic 4-phase animation, vector painting, and
-//! the GPUI view live in child modules under `ui/flow_canvas/`.
+//! constants live here; topology snapshots, deterministic 4-phase animation, CPUI `Painter` vector
+//! painting, and the interactive flow view live in child modules under `ui/flow_canvas/`.
 
 mod engine;
 mod paint;
@@ -13,8 +13,6 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 mod view;
-
-use gpui_kit::*;
 
 pub(super) use view::FlowCanvasView;
 
@@ -101,11 +99,6 @@ impl Vec2 {
     #[inline]
     pub(crate) fn dist(self, other: Self) -> f32 {
         self.dist_sq(other).sqrt()
-    }
-
-    #[inline]
-    pub(super) fn to_gpui(self, origin: Point<Pixels>) -> Point<Pixels> {
-        point(origin.x + px(self.x), origin.y + px(self.y))
     }
 }
 
@@ -233,34 +226,6 @@ impl TiltedEllipse {
             self.center.x + lx * cos_t - ly * sin_t,
             self.center.y + lx * sin_t + ly * cos_t,
         )
-    }
-
-    pub(super) fn build_arc_path(
-        &self,
-        origin: Point<Pixels>,
-        angle_range: (f32, f32),
-        segments: usize,
-        width: f32,
-        dash: Option<&[Pixels]>,
-        closed: bool,
-    ) -> Option<Path> {
-        let (start_rad, end_rad) = angle_range;
-        let segs = segments.max(8);
-        let mut pb = PathBuilder::stroke(px(width));
-        if let Some(arr) = dash {
-            pb = pb.dash_array(arr);
-        }
-        let first = self.point_at(start_rad).to_gpui(origin);
-        pb.move_to(first);
-        for i in 1..=segs {
-            let frac = i as f32 / segs as f32;
-            let a = start_rad + (end_rad - start_rad) * frac;
-            pb.line_to(self.point_at(a).to_gpui(origin));
-        }
-        if closed {
-            pb.close();
-        }
-        pb.build().ok()
     }
 }
 

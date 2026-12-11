@@ -1,7 +1,5 @@
 //! 页面跳转、插件管理双轴深链（`PluginSection` × `PluginCategory`）与动态导航栏可见性状态。
 
-use gpui_kit::Context;
-
 use crate::pages::{PageContent, demo_page};
 use crate::session::Command;
 use crate::shell::{NavModel, PageId, PluginCategory, PluginSection, SettingsSection};
@@ -9,13 +7,18 @@ use crate::ui::ShellView;
 
 impl ShellView {
     /// Navigate directly to `page` (used by system tray deep-links) and close transient overlays.
-    pub fn navigate_to(&mut self, page: PageId, cx: &mut Context<Self>) {
+    pub fn navigate_to(&mut self, page: PageId) {
         self.palette_open = false;
-        self.appearance_menu_open = false;
-        self.federation_menu_open = false;
         self.remote_sheet_open = false;
         self.goto(page);
-        cx.notify();
+    }
+
+    /// Navigate directly to the AI Tools page and request focusing `plugin_id`.
+    pub fn navigate_to_agent(&mut self, plugin_id: String) {
+        if let Some(live) = self.live.as_mut() {
+            live.pending_focus_agent = Some(plugin_id);
+        }
+        self.navigate_to(PageId::Agents);
     }
 
     /// Current active Plugin Center primary section (`Installed` vs `Marketplace`).
@@ -40,12 +43,7 @@ impl ShellView {
     }
 
     /// Deep-link directly into `插件管理` with an explicit `(section, category)` selection.
-    pub fn open_plugins(
-        &mut self,
-        section: PluginSection,
-        category: PluginCategory,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_plugins(&mut self, section: PluginSection, category: PluginCategory) {
         if let Some(live) = &mut self.live {
             live.plugin_section = section;
             match section {
@@ -60,20 +58,18 @@ impl ShellView {
             }
         }
         self.goto(PageId::Plugins);
-        cx.notify();
     }
 
     /// Switch active Plugin Center section (`已安装` / `插件市场`) and persist to `desktop.json`.
-    pub fn set_plugin_section(&mut self, section: PluginSection, cx: &mut Context<Self>) {
+    pub fn set_plugin_section(&mut self, section: PluginSection) {
         if let Some(live) = &mut self.live {
             live.plugin_section = section;
         }
         self.persist_prefs();
-        cx.notify();
     }
 
     /// Switch active Plugin Center 7-category filter for the current section and persist.
-    pub fn set_plugin_category(&mut self, category: PluginCategory, cx: &mut Context<Self>) {
+    pub fn set_plugin_category(&mut self, category: PluginCategory) {
         if let Some(live) = &mut self.live {
             match live.plugin_section {
                 PluginSection::Installed => live.installed_plugin_category = category,
@@ -81,7 +77,6 @@ impl ShellView {
             }
         }
         self.persist_prefs();
-        cx.notify();
     }
 
     pub(in crate::ui) fn is_mcp_enabled(&self) -> bool {
@@ -115,7 +110,6 @@ impl ShellView {
         };
         if invalid_page {
             self.page = PageId::Overview;
-            self.page_transition_seq = self.page_transition_seq.wrapping_add(1);
             self.clear_inactive_page_views();
         }
     }
@@ -165,16 +159,8 @@ impl ShellView {
             self.targets_specific = md.detail.targets_specific;
             self.agents = md.detail.agents.clone();
         }
-        if let Some(parent) = page.parent_group()
-            && self.expanded_groups.insert(parent)
-        {
-            let epoch = self.group_anim_epochs.entry(parent).or_insert(0);
-            *epoch = epoch.wrapping_add(1);
-        }
-        let page_changed = self.page != page;
-        if page_changed {
-            self.page_transition_seq = self.page_transition_seq.wrapping_add(1);
-            *self.third_party_action.borrow_mut() = None;
+        if let Some(parent) = page.parent_group() {
+            self.expanded_groups.insert(parent);
         }
         self.page = page;
         self.clear_inactive_page_views();

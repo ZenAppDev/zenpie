@@ -6,12 +6,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::client::{AdminClient, EventStream};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::LocalHost;
 use zenpie_api::PeerInfo;
-use zenpie_client::{AdminClient, EventStream};
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
+use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::commands::{CommandFlow, dispatch_command};
 use super::plugin_sync::{PluginSyncContext, push_plugins_local, spawn_catalog_sync};
 use super::remote::{
@@ -245,6 +246,7 @@ pub(super) struct WorkspaceRuntime {
     pub(super) auto_update_plugins: Arc<AtomicBool>,
     pub(super) plugin_batch_update_in_flight: Arc<AtomicBool>,
     pub(super) quota_in_flight: Arc<AtomicBool>,
+    pub(super) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) stream: Option<EventStream>,
     pub(super) sse_reconnect_at: Option<tokio::time::Instant>,
 }
@@ -286,6 +288,21 @@ impl WorkspaceRuntime {
             auto_update_plugins: Arc::clone(&self.auto_update_plugins),
             batch_update_in_flight: Arc::clone(&self.plugin_batch_update_in_flight),
         }
+    }
+
+    pub(super) fn make_auto_resync_ctx(
+        &self,
+        tx: &UnboundedSender<Update>,
+    ) -> Option<AutoResyncContext> {
+        self.active_workspace.is_local().then(|| AutoResyncContext {
+            admin: self.local_admin.clone(),
+            host: Arc::clone(&self.host),
+            config_dir: self.config_dir.clone(),
+            data_dir: self.data_dir.clone(),
+            inference_url: self.local_inference_url.clone(),
+            lock: Arc::clone(&self.agent_autosync_lock),
+            tx: tx.clone(),
+        })
     }
 
     pub(super) async fn refresh_local_peers(&mut self) {
@@ -578,6 +595,7 @@ pub(super) async fn run(
         auto_update_plugins,
         plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
         quota_in_flight: Arc::new(AtomicBool::new(false)),
+        agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
         stream: None,
         sse_reconnect_at: None,
     };
@@ -775,6 +793,11 @@ pub(super) async fn run(
                             }
                         }
                         push_plugins_local(&rt.plugins, false, tx).await;
+                        if let Some(scope) = AutoResyncScope::for_sse_event(&e.event)
+                            && let Some(ctx) = rt.make_auto_resync_ctx(tx)
+                        {
+                            spawn_auto_resync_local_agents(ctx, scope, None);
+                        }
                     }
                     SseAction::Ignore => {}
                 },

@@ -139,10 +139,7 @@ fn workspace_contains_the_expected_crates() {
         "zenpie-decl",
         "zenpie-abi",
         "zenpie-plugin",
-        "zenpie-plugin-test",
         "zenpie-api",
-        "zenpie-client",
-        "zenpie-edit",
         "zenpie-x",
         "zenpie-host",
         "zenpie-core",
@@ -156,10 +153,34 @@ fn workspace_contains_the_expected_crates() {
             "§8 布局缺少 crate `{expected}`，当前成员：{names:?}"
         );
     }
-    for removed in ["zenpied", "desktop"] {
+    for removed in [
+        "zenpied",
+        "desktop",
+        "zenpie-edit",
+        "zenpie-client",
+        "zenpie-plugin-test",
+    ] {
         assert!(
             !names.iter().any(|n| n == removed),
             "旧拆仓 crate `{removed}` 不应再存在，当前成员：{names:?}"
+        );
+    }
+    let root_version = md
+        .packages
+        .iter()
+        .find(|p| p.name.as_str() == "zenpie")
+        .expect("工作区必须包含 zenpie")
+        .version
+        .clone();
+    for pkg in md
+        .packages
+        .iter()
+        .filter(|p| md.workspace_members.contains(&p.id))
+    {
+        assert_eq!(
+            pkg.version, root_version,
+            "工作区所有 crate 必须统一使用相同版本号（{} 为 {}，期望 {root_version}）",
+            pkg.name, pkg.version
         );
     }
 }

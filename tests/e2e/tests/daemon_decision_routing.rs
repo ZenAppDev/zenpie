@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use zenpie_api::{AddPoolKeyRequest, NewKeyRequest, RequestTrace, federation_headers};
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::official::{install_official, plugins_repo};
 use zenpie_e2e::upstream::{Reply, Upstream};
@@ -818,17 +818,19 @@ async fn e2e_decision_004_target_failover_rebinds_and_never_switches_back() {
     assert_eq!(env.up.hits("/an-sonnet/v1/messages").len(), 1);
     assert_eq!(env.up.hits("/an-opus/v1/messages").len(), 0);
 
-    // 第 2 轮：候选 A 返回 502，网关顺延到候选 B（opus-deep）返回 200 并换绑亲和到 B
-    env.up.once(
-        "POST",
-        "/an-sonnet/v1/messages",
-        Reply::json(502, &json!({"error": "bad gateway"})),
-    );
+    // 第 2 轮：候选 A 持续返回 502（覆盖 #62 瞬态 2 次重试），网关顺延到候选 B（opus-deep）返回 200 并换绑亲和到 B
+    for _ in 0..3 {
+        env.up.once(
+            "POST",
+            "/an-sonnet/v1/messages",
+            Reply::json(502, &json!({"error": "bad gateway"})),
+        );
+    }
     let (s2, _, b2) = env.post_messages(Some("sess-rebind"), &body_req).await;
     assert_eq!(s2, 200);
     assert!(String::from_utf8_lossy(&b2).contains("opus-ok"));
     let sonnet_hits_after_turn2 = env.up.hits("/an-sonnet/v1/messages").len();
-    assert_eq!(sonnet_hits_after_turn2, 2);
+    assert_eq!(sonnet_hits_after_turn2, 4);
     assert_eq!(env.up.hits("/an-opus/v1/messages").len(), 1);
 
     // 第 3 轮：候选 A 已恢复 200（always），同会话继续走 B，不回切到 A

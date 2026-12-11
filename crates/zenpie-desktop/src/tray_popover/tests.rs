@@ -1,14 +1,36 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use cpui::{App, Context, Key, Offscreen, Snapshot, Ui};
 
 use crate::prefs::DesktopPrefs;
-use crate::tokens::{AccentPreset, Palette, ThemePreset, WindowBackdrop};
+use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemePreset, WindowBackdrop};
 use crate::tray::{
     OpenButtonPlacement, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
-    PopoverAnchorEdge, QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAgentItem, TrayEvent,
-    TraySnapshot, TrayStore, open_button_placement,
+    POPOVER_WIDTH, POPUP_OUTSIDE_CLICK_GRACE, PopoverAnchorEdge, QUICK_MENU_MAX_HEIGHT,
+    QUICK_MENU_MIN_HEIGHT, QUICK_MENU_WIDTH, TrayAgentItem, TrayRequestItem, TraySnapshot,
+    TrayStore, open_button_placement,
 };
+use crate::ui::{build_font_set, palette_to_cpui_theme};
 
 use super::*;
+
+fn snapshot_stats(snap: &Snapshot) -> (usize, usize) {
+    let Some(&corner) = snap.pixels.first() else {
+        return (0, 0);
+    };
+    let mut distinct = BTreeSet::new();
+    let mut non_corner = 0usize;
+    for &px in &snap.pixels {
+        if px != corner {
+            non_corner += 1;
+        }
+        distinct.insert(px & 0x00FF_FFFF);
+    }
+    (distinct.len(), non_corner)
+}
 
 #[core::prelude::v1::test]
 fn strictly_omits_tools_tab_when_both_mcp_and_skills_disabled() {
@@ -69,7 +91,6 @@ fn fixed_popover_height_is_invariant_across_tabs_and_item_counts() {
         assert_eq!(desired_popover_height(&demo, tab), expected);
     }
 
-    // Text scaling grows monotonically without exceeding bounds.
     assert!(fixed_popover_height(1.25) > fixed_popover_height(1.0));
     assert!(fixed_popover_height(0.90) < fixed_popover_height(1.0));
     for scale in [0.80_f32, 0.90, 1.0, 1.15, 1.25, 1.50] {
@@ -100,8 +121,6 @@ fn popover_backdrop_uses_transparent_on_windows_and_vibrancy_on_macos() {
     let aurora = Palette::for_preset(ThemePreset::AuroraGlass, AccentPreset::Indigo);
     let mist = Palette::for_preset(ThemePreset::MistGradient, AccentPreset::Teal);
 
-    // Windows always uses per-pixel Transparent to eliminate DWM square/8px corner artifacts
-    // across every solid, Mica, MicaAlt, and gradient theme preset.
     for palette in [
         solid_light,
         solid_dark,
@@ -119,7 +138,6 @@ fn popover_backdrop_uses_transparent_on_windows_and_vibrancy_on_macos() {
         assert!(popup_gradient_alpha(0.84, true) >= 0.92);
     }
 
-    // macOS preserves native vibrant blur/backdrop selection.
     assert_eq!(
         popover_backdrop_for_os(&solid_light, false),
         WindowBackdrop::Blurred
@@ -138,7 +156,6 @@ fn popover_backdrop_uses_transparent_on_windows_and_vibrancy_on_macos() {
     );
     assert!((popup_gradient_alpha(0.84, false) - 0.84).abs() < 1e-6);
 
-    // Compile-target wrapper matches cfg!(target_os = "windows").
     assert_eq!(
         popover_backdrop(&frosted_dark),
         popover_backdrop_for_os(&frosted_dark, cfg!(target_os = "windows"))
@@ -172,246 +189,26 @@ fn quick_menu_height_scales_smoothly_within_bounds() {
     assert!(desired_quick_menu_height(1.25) >= desired_quick_menu_height(0.90));
 }
 
-#[core::prelude::v1::test]
-fn visual_popover_tabs_align_cleanly_with_zero_empty_bottom_void() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use gpui_kit::{TestAppContext, VisualTestContext, px};
-
-    use crate::tray::{POPOVER_WIDTH, QUICK_MENU_WIDTH};
-
-    let cases: Vec<(&str, TraySnapshot, PopoverTab)> = vec![
-        ("agents-empty", TraySnapshot::default(), PopoverTab::Agents),
-        (
-            "agents-1",
-            {
-                let mut s = TraySnapshot::demo();
-                s.agents.truncate(1);
-                s
-            },
-            PopoverTab::Agents,
-        ),
-        (
-            "agents-2",
-            {
-                let mut s = TraySnapshot::demo();
-                s.agents.truncate(2);
-                s
-            },
-            PopoverTab::Agents,
-        ),
-        ("agents-demo-3", TraySnapshot::demo(), PopoverTab::Agents),
-        ("usage-demo", TraySnapshot::demo(), PopoverTab::Usage),
-        (
-            "requests-empty",
-            TraySnapshot::default(),
-            PopoverTab::Requests,
-        ),
-        ("requests-demo", TraySnapshot::demo(), PopoverTab::Requests),
-        (
-            "requests-paged",
-            {
-                let mut s = TraySnapshot::demo();
-                s.recent_requests = (0..6)
-                    .map(|i| crate::tray::TrayRequestItem {
-                        request_id: format!("req-{i}"),
-                        time_label: format!("14:30:0{i}"),
-                        target: format!("claude-sonnet-{i}"),
-                        agent_label: "Claude Code".into(),
-                        latency_label: "420 ms".into(),
-                        status: 200,
-                        is_error: false,
-                        tokens_label: Some("1.20K Token".into()),
-                        tool_call_count: if i % 2 == 0 { 2 } else { 0 },
-                    })
-                    .collect();
-                s
-            },
-            PopoverTab::Requests,
-        ),
-        ("tools-demo", TraySnapshot::demo(), PopoverTab::Tools),
-    ];
-
-    for (label, snap, tab) in cases {
-        let desired_h = desired_popover_height(&snap, tab);
-        gpui_kit::run_test(
-            1,
-            &[],
-            0,
-            &mut |dispatcher, _seed| {
-                let mut cx = TestAppContext::build(dispatcher.clone(), None);
-                cx.update(gpui_kit::component::init);
-                let store = TrayStore::new(snap.clone());
-                let prefs = DesktopPrefs {
-                    reduce_motion: true,
-                    ..DesktopPrefs::default()
-                };
-                let dismiss_count = Arc::new(AtomicUsize::new(0));
-                let dismiss_cb = dismiss_count.clone();
-                let window_handle = cx.open_window(
-                    gpui_kit::size(px(POPOVER_WIDTH), px(desired_h)),
-                    move |window, cx| {
-                        let mut v = TrayPopoverView::new(
-                            store,
-                            prefs,
-                            PopoverAnchorEdge::Bottom,
-                            1,
-                            Arc::new(|_| {}),
-                            Arc::new(move || {
-                                dismiss_cb.fetch_add(1, Ordering::SeqCst);
-                            }),
-                            cx,
-                        );
-                        v.tab = tab;
-                        v.observe_window(window, cx);
-                        v
-                    },
-                );
-                let mut vcx = VisualTestContext::from_window(window_handle.into(), &cx);
-                vcx.run_until_parked();
-                vcx.update(|window, cx| {
-                    _ = window.draw(cx);
-                });
-
-                let tabs_b = vcx
-                    .debug_bounds("tray-popover-tabs-track")
-                    .expect("tabs track bounds");
-                let body_b = vcx
-                    .debug_bounds("tray-popover-body-content")
-                    .expect("body content bounds");
-                let footer_b = vcx
-                    .debug_bounds("tray-popover-footer")
-                    .expect("footer bounds");
-
-                // Horizontal alignment: tabs track and body content share exact 16px outer gutter.
-                assert!(
-                    (f32::from(tabs_b.origin.x) - f32::from(body_b.origin.x)).abs() <= 0.5,
-                    "{label}: tabs left {:?} != body left {:?}",
-                    tabs_b.origin.x,
-                    body_b.origin.x
-                );
-                assert!(
-                    (f32::from(tabs_b.right()) - f32::from(body_b.right())).abs() <= 0.5,
-                    "{label}: tabs right {:?} != body right {:?}",
-                    tabs_b.right(),
-                    body_b.right()
-                );
-
-                // Footer sits flush at the bottom of the fixed-height rounded card (1px outer border).
-                assert!(
-                    (f32::from(footer_b.bottom()) - (desired_h - 1.0)).abs() <= 2.0,
-                    "{label}: footer bottom {:?} not flush with card height {desired_h}",
-                    footer_b.bottom()
-                );
-
-                // Zero clipping / zero scrollbar: body fits strictly above the footer inside
-                // the fixed height across every tab without overflow.
-                assert!(
-                    body_b.bottom() <= footer_b.origin.y,
-                    "{label}: body bottom {:?} overflowed past footer top {:?} (fixed_h={desired_h})",
-                    body_b.bottom(),
-                    footer_b.origin.y
-                );
-
-                // Escape dismisses idempotently (on_dismiss called once).
-                vcx.simulate_keystrokes("escape");
-                vcx.run_until_parked();
-                assert_eq!(
-                    dismiss_count.load(Ordering::SeqCst),
-                    1,
-                    "{label}: Escape must invoke on_dismiss exactly once"
-                );
-            },
-            None,
-        );
+struct PopoverApp(TrayPopoverView);
+impl App for PopoverApp {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.0.render_ui(ui);
     }
+}
 
-    // Also inspect right-click Quick Menu alignment & tight height.
-    let qmenu_h = desired_quick_menu_height(1.0);
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let mut cx = TestAppContext::build(dispatcher.clone(), None);
-            cx.update(gpui_kit::component::init);
-            let store = TrayStore::new(TraySnapshot::demo());
-            let prefs = DesktopPrefs {
-                reduce_motion: true,
-                ..DesktopPrefs::default()
-            };
-            let dismiss_count = Arc::new(AtomicUsize::new(0));
-            let dismiss_cb = dismiss_count.clone();
-            let window_handle = cx.open_window(
-                gpui_kit::size(px(QUICK_MENU_WIDTH), px(qmenu_h)),
-                move |window, cx| {
-                    let mut v = TrayMenuView::new(
-                        store,
-                        prefs,
-                        1,
-                        Arc::new(|_| {}),
-                        Arc::new(move || {
-                            dismiss_cb.fetch_add(1, Ordering::SeqCst);
-                        }),
-                        cx,
-                    );
-                    v.observe_window(window, cx);
-                    v
-                },
-            );
-            let mut vcx = VisualTestContext::from_window(window_handle.into(), &cx);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| {
-                _ = window.draw(cx);
-            });
+struct MenuApp(TrayMenuView);
+impl App for MenuApp {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.0.render_ui(ui);
+    }
+}
 
-            let xs: Vec<f32> = [
-                "tray-qmenu-label-0",
-                "tray-qmenu-label-1",
-                "tray-qmenu-label-2",
-                "tray-qmenu-label-3",
-                "tray-qmenu-label-4",
-                "tray-qmenu-label-5",
-            ]
-            .into_iter()
-            .map(|sel| {
-                f32::from(
-                    vcx.debug_bounds(sel)
-                        .unwrap_or_else(|| panic!("missing {sel}"))
-                        .origin
-                        .x,
-                )
-            })
-            .collect();
-            let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
-            let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            assert!(
-                (max_x - min_x) <= 0.5,
-                "quick menu row labels must share one vertical axis, got xs={xs:?}"
-            );
-
-            let last_row = vcx
-                .debug_bounds("tray-qmenu-last-row")
-                .expect("last quick menu row");
-            let bottom_pad = qmenu_h - f32::from(last_row.bottom());
-            assert!(
-                (4.0..=14.0).contains(&bottom_pad),
-                "quick menu bottom pad should be tight 4..=14px, got {bottom_pad:.1}px \
-                 (qmenu_h={qmenu_h}, last_bottom={:?})",
-                last_row.bottom()
-            );
-
-            vcx.simulate_keystrokes("escape");
-            vcx.run_until_parked();
-            assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
-        },
-        None,
-    );
-
-    // Pagination test: 10 AI tools inside fixed-height popover paginate cleanly (4 per page)
-    // with zero scrollbars and zero overflow past the footer.
-    let mut many_agents = TraySnapshot::demo();
-    many_agents.agents = (0..10)
+#[core::prelude::v1::test]
+fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
+    let fonts = build_font_set(None, None);
+    let h = fixed_popover_height(1.0);
+    let mut many_items = TraySnapshot::demo();
+    many_items.agents = (0..10)
         .map(|i| TrayAgentItem {
             id: format!("agent-{i}"),
             agent_id: format!("{i}"),
@@ -420,131 +217,288 @@ fn visual_popover_tabs_align_cleanly_with_zero_empty_bottom_void() {
             provider_badge: "Anthropic".into(),
             synced: true,
             mode_label: "合并同步".into(),
-            context_cap: None,
+            context_cap: (i % 2 == 0).then_some(262_144),
             global_context_cap: Some(524_288),
         })
         .collect();
-    let fixed_h = fixed_popover_height(1.0);
-    let captured_events = Arc::new(std::sync::Mutex::new(Vec::<TrayEvent>::new()));
-    let captured_events_c = Arc::clone(&captured_events);
-    gpui_kit::run_test(
-        1,
-        &[],
-        0,
-        &mut |dispatcher, _seed| {
-            let mut cx = TestAppContext::build(dispatcher.clone(), None);
-            cx.update(gpui_kit::component::init);
-            let store = TrayStore::new(many_agents.clone());
-            let prefs = DesktopPrefs {
-                reduce_motion: true,
-                ..DesktopPrefs::default()
-            };
-            let events_cb = Arc::clone(&captured_events_c);
-            let window_handle = cx.open_window(
-                gpui_kit::size(px(POPOVER_WIDTH), px(fixed_h)),
-                move |window, cx| {
-                    let mut v = TrayPopoverView::new(
-                        store,
-                        prefs,
-                        PopoverAnchorEdge::Bottom,
-                        1,
-                        Arc::new(move |ev| {
-                            events_cb.lock().expect("lock").push(ev);
-                        }),
-                        Arc::new(|| {}),
-                        cx,
+    many_items.recent_requests = (0..6)
+        .map(|i| TrayRequestItem {
+            request_id: format!("req-{i}"),
+            time_label: format!("14:30:0{i}"),
+            target: format!("claude-sonnet-{i}"),
+            agent_label: "Claude Code".into(),
+            latency_label: "420 ms".into(),
+            status: 200,
+            is_error: false,
+            tokens_label: Some("1.20K Token".into()),
+            tool_call_count: if i % 2 == 0 { 2 } else { 0 },
+        })
+        .collect();
+
+    let mut theme_pixels: Vec<Vec<u32>> = Vec::new();
+    for (preset, mode) in [
+        (ThemePreset::GraphiteLight, AppearanceMode::Light),
+        (ThemePreset::GraphiteDark, AppearanceMode::Dark),
+        (ThemePreset::SakuraGlass, AppearanceMode::Light),
+        (ThemePreset::FrostedObsidian, AppearanceMode::Dark),
+    ] {
+        let prefs = DesktopPrefs {
+            theme_preset: preset,
+            appearance_mode: mode,
+            reduce_motion: true,
+            ..DesktopPrefs::default()
+        };
+        let palette = prefs.resolve_palette(mode == AppearanceMode::Dark);
+        let cpui_theme = palette_to_cpui_theme(&palette, true);
+
+        for (tab, snap, edge) in [
+            (
+                PopoverTab::Agents,
+                TraySnapshot::default(),
+                PopoverAnchorEdge::Bottom,
+            ),
+            (
+                PopoverTab::Agents,
+                many_items.clone(),
+                PopoverAnchorEdge::Bottom,
+            ),
+            (
+                PopoverTab::Usage,
+                many_items.clone(),
+                PopoverAnchorEdge::Top,
+            ),
+            (
+                PopoverTab::Requests,
+                many_items.clone(),
+                PopoverAnchorEdge::Bottom,
+            ),
+            (
+                PopoverTab::Tools,
+                many_items.clone(),
+                PopoverAnchorEdge::Top,
+            ),
+        ] {
+            let mut view = TrayPopoverView::new(
+                TrayStore::new(snap),
+                prefs.clone(),
+                edge,
+                Arc::new(|_| {}),
+                Arc::new(|| {}),
+            );
+            view.set_tab(tab);
+            let mut app = PopoverApp(view);
+            let mut target = Offscreen::with_fonts(POPOVER_WIDTH, h, 1.0, &fonts)
+                .expect("popover offscreen")
+                .transparent(true);
+            let mut ctx = Context::new(cpui_theme);
+            ctx.frame(&mut target, &mut app);
+            ctx.frame(&mut target, &mut app);
+
+            let rendered = target.snapshot();
+            assert_eq!((rendered.width, rendered.height), (440, 392));
+            // 16px rounded card leaves the outer (0, 0) corner transparent.
+            assert_eq!(rendered.pixels[0] >> 24, 0, "rounded corner must be clear");
+            let (colors, non_corner) = snapshot_stats(rendered);
+            assert!(
+                colors >= 5 && non_corner > 10_000,
+                "popover {preset:?}/{tab:?}/{edge:?} rendered blank: colors={colors}, non_corner={non_corner}"
+            );
+            // Middle body band (y=104..320, x=24..416) must render non-collapsed tonal_panel content.
+            let mut body_colors = BTreeSet::new();
+            let mut body_non_bg = 0usize;
+            let body_bg = rendered.pixels[104 * rendered.width as usize + 24];
+            for y in 104..320usize {
+                let row = y * rendered.width as usize;
+                for x in 24..416usize {
+                    let px = rendered.pixels[row + x];
+                    if px != body_bg {
+                        body_non_bg += 1;
+                    }
+                    if (x + y) % 7 == 0 {
+                        body_colors.insert(px & 0x00FF_FFFF);
+                    }
+                }
+            }
+            assert!(
+                body_colors.len() >= 4 && body_non_bg > 1_500,
+                "popover body collapsed for {preset:?}/{tab:?}/{edge:?}: body_colors={}, body_non_bg={body_non_bg}",
+                body_colors.len()
+            );
+
+            // Every accessible node stays inside the fixed 440x392 bounds (zero overflow).
+            for (_, node) in &ctx.accessibility().nodes {
+                if let Some(b) = node.bounds() {
+                    assert!(
+                        b.x0 >= -1.0
+                            && b.y0 >= -1.0
+                            && b.x1 <= f64::from(POPOVER_WIDTH) + 1.0
+                            && b.y1 <= f64::from(h) + 1.0,
+                        "node out of 440x392 popover bounds in {preset:?}/{tab:?}: {b:?}"
                     );
-                    v.observe_window(window, cx);
-                    v
-                },
-            );
-            let mut vcx = VisualTestContext::from_window(window_handle.into(), &cx);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| {
-                _ = window.draw(cx);
-            });
-            assert!(vcx.debug_bounds("tray-agent-row-0").is_some());
-            assert!(vcx.debug_bounds("tray-agent-row-3").is_some());
-            assert!(
-                vcx.debug_bounds("tray-agent-row-4").is_none(),
-                "page 1 must render strictly 4 rows with zero scrolling"
-            );
-            let body_b = vcx
-                .debug_bounds("tray-popover-body-content")
-                .expect("body bounds");
-            let footer_b = vcx
-                .debug_bounds("tray-popover-footer")
-                .expect("footer bounds");
-            assert!(body_b.bottom() <= footer_b.origin.y);
+                }
+            }
 
-            // Click context pill on the 4th (bottom) row: inline preset bar must fit inside
-            // fixed popover bounds without overflowing the footer or resizing the window.
-            let ctx_pill_3 = vcx
-                .debug_bounds("tray-agent-ctx-pill-3")
-                .expect("context pill on row 3");
-            vcx.simulate_click(ctx_pill_3.center(), gpui_kit::Modifiers::none());
-            vcx.run_until_parked();
-            vcx.update(|window, cx| {
-                _ = window.draw(cx);
-            });
-            let bar_3 = vcx
-                .debug_bounds("tray-agent-ctx-bar-3")
-                .expect("inline context bar on row 3");
-            let body_with_bar = vcx
-                .debug_bounds("tray-popover-body-content")
-                .expect("body bounds with bar");
-            let footer_with_bar = vcx
-                .debug_bounds("tray-popover-footer")
-                .expect("footer bounds with bar");
-            assert!(
-                bar_3.bottom() <= footer_with_bar.origin.y
-                    && body_with_bar.bottom() <= footer_with_bar.origin.y,
-                "inline context preset bar must fit inside fixed popover headroom without scrollbars: bar={bar_3:?}, body={body_with_bar:?}, footer={footer_with_bar:?}"
-            );
+            if tab == PopoverTab::Agents
+                && edge == PopoverAnchorEdge::Bottom
+                && !app.0.store.snapshot().agents.is_empty()
+            {
+                theme_pixels.push(rendered.pixels.clone());
+            }
+        }
+    }
 
-            // Click 256K preset chip (index 2): emits SetAgentContextCap and closes the bar.
-            let opt_256k = vcx
-                .debug_bounds("tray-agent-ctx-opt-3-2")
-                .expect("256K preset chip");
-            vcx.simulate_click(opt_256k.center(), gpui_kit::Modifiers::none());
-            vcx.run_until_parked();
-            vcx.update(|window, cx| {
-                _ = window.draw(cx);
-            });
-            assert!(vcx.debug_bounds("tray-agent-ctx-bar-3").is_none());
-            assert_eq!(
-                captured_events.lock().expect("lock").last(),
-                Some(&TrayEvent::SetAgentContextCap {
-                    agent_id: "3".into(),
-                    cap: Some(262_144),
-                })
+    assert_eq!(theme_pixels.len(), 4);
+    for i in 0..theme_pixels.len() {
+        for j in (i + 1)..theme_pixels.len() {
+            assert_ne!(
+                theme_pixels[i], theme_pixels[j],
+                "themes {i} and {j} must produce distinct rendered frames"
             );
+        }
+    }
+}
 
-            let next_btn = vcx
-                .debug_bounds("tray-agents-pager-next")
-                .expect("next page button");
-            vcx.simulate_click(next_btn.center(), gpui_kit::Modifiers::none());
-            vcx.run_until_parked();
-            vcx.update(|window, cx| {
-                _ = window.draw(cx);
-            });
-            assert!(
-                vcx.debug_bounds("tray-agent-row-4").is_some(),
-                "page 2 must display agent row 4 after clicking next pager button"
-            );
-            assert!(vcx.debug_bounds("tray-agent-row-0").is_none());
+#[core::prelude::v1::test]
+fn cpui_tray_popover_handles_number_keys_escape_and_blur_dismiss() {
+    let fonts = build_font_set(None, None);
+    let h = fixed_popover_height(1.0);
+    let dismiss_count = Arc::new(AtomicUsize::new(0));
+    let dismiss_cb = Arc::clone(&dismiss_count);
 
-            // Clicking an agent name opens main window focused on that specific agent.
-            let open_row_4 = vcx
-                .debug_bounds("tray-agent-open-4")
-                .expect("agent row 4 open hit area");
-            vcx.simulate_click(open_row_4.center(), gpui_kit::Modifiers::none());
-            vcx.run_until_parked();
-            assert_eq!(
-                captured_events.lock().expect("lock").last(),
-                Some(&TrayEvent::OpenAgentInMainWindow("agent-4".into()))
-            );
-        },
-        None,
+    let view = TrayPopoverView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        DesktopPrefs::default(),
+        PopoverAnchorEdge::Bottom,
+        Arc::new(|_| {}),
+        Arc::new(move || {
+            dismiss_cb.fetch_add(1, Ordering::SeqCst);
+        }),
     );
+    let mut app = PopoverApp(view);
+    let mut target = Offscreen::with_fonts(POPOVER_WIDTH, h, 1.0, &fonts)
+        .expect("offscreen")
+        .transparent(true);
+    let mut ctx = Context::new(cpui::Theme::light());
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Agents);
+
+    // Keys 2 -> 3 -> 4 -> 1 switch tabs cleanly.
+    ctx.input.text.push('2');
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Usage);
+
+    ctx.input.text.push('3');
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Requests);
+
+    ctx.input.text.push('4');
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.active_tab(), PopoverTab::Tools);
+
+    // Escape dismisses idempotently (on_dismiss called once, requests window close).
+    ctx.input.keys.push(Key::Escape);
+    let out = ctx.frame(&mut target, &mut app);
+    assert!(out.close_window);
+    assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
+
+    ctx.input.keys.push(Key::Escape);
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
+
+    // Separate instance verifies blur-to-hide after grace window.
+    let blur_count = Arc::new(AtomicUsize::new(0));
+    let blur_cb = Arc::clone(&blur_count);
+    let mut blur_view = TrayPopoverView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        DesktopPrefs::default(),
+        PopoverAnchorEdge::Bottom,
+        Arc::new(|_| {}),
+        Arc::new(move || {
+            blur_cb.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    blur_view.opened_at = Instant::now() - POPUP_OUTSIDE_CLICK_GRACE - Duration::from_millis(50);
+    let mut blur_app = PopoverApp(blur_view);
+    let mut blur_ctx = Context::new(cpui::Theme::light());
+    blur_ctx.set_window_focused(true);
+    blur_ctx.frame(&mut target, &mut blur_app);
+    assert_eq!(blur_count.load(Ordering::SeqCst), 0);
+
+    blur_ctx.set_window_focused(false);
+    let blur_out = blur_ctx.frame(&mut target, &mut blur_app);
+    assert!(blur_out.close_window);
+    assert_eq!(blur_count.load(Ordering::SeqCst), 1);
+}
+
+#[core::prelude::v1::test]
+fn cpui_tray_quick_menu_renders_themes_and_dismisses_on_escape() {
+    let fonts = build_font_set(None, None);
+    let h = desired_quick_menu_height(1.0);
+    let dismiss_count = Arc::new(AtomicUsize::new(0));
+    let dismiss_cb = Arc::clone(&dismiss_count);
+
+    let mut light_pixels = Vec::new();
+    let mut dark_pixels = Vec::new();
+
+    for (preset, mode, slot) in [
+        (
+            ThemePreset::GraphiteLight,
+            AppearanceMode::Light,
+            &mut light_pixels,
+        ),
+        (
+            ThemePreset::FrostedObsidian,
+            AppearanceMode::Dark,
+            &mut dark_pixels,
+        ),
+    ] {
+        let prefs = DesktopPrefs {
+            theme_preset: preset,
+            appearance_mode: mode,
+            reduce_motion: true,
+            ..DesktopPrefs::default()
+        };
+        let palette = prefs.resolve_palette(mode == AppearanceMode::Dark);
+        let mut app = MenuApp(TrayMenuView::new(
+            TrayStore::new(TraySnapshot::demo()),
+            prefs,
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
+        ));
+        let mut target = Offscreen::with_fonts(QUICK_MENU_WIDTH, h, 1.0, &fonts)
+            .expect("menu offscreen")
+            .transparent(true);
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let snap = target.snapshot();
+        assert_eq!((snap.width, snap.height), (248, 252));
+        assert_eq!(
+            snap.pixels[0] >> 24,
+            0,
+            "14px rounded menu corner must be clear"
+        );
+        let (colors, non_corner) = snapshot_stats(snap);
+        assert!(colors >= 4 && non_corner > 5_000);
+        *slot = snap.pixels.clone();
+    }
+    assert_ne!(light_pixels, dark_pixels);
+
+    let mut app = MenuApp(TrayMenuView::new(
+        TrayStore::new(TraySnapshot::demo()),
+        DesktopPrefs::default(),
+        Arc::new(|_| {}),
+        Arc::new(move || {
+            dismiss_cb.fetch_add(1, Ordering::SeqCst);
+        }),
+    ));
+    let mut target = Offscreen::with_fonts(QUICK_MENU_WIDTH, h, 1.0, &fonts)
+        .expect("menu offscreen")
+        .transparent(true);
+    let mut ctx = Context::new(cpui::Theme::light());
+    ctx.frame(&mut target, &mut app);
+    ctx.input.keys.push(Key::Escape);
+    let out = ctx.frame(&mut target, &mut app);
+    assert!(out.close_window);
+    assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
 }

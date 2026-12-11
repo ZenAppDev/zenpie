@@ -4,10 +4,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::client::AdminClient;
 use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, Preview};
 use zenpie_api::{InferenceModelItem, PluginState};
-use zenpie_client::AdminClient;
 
 use super::inspect::{
     collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,

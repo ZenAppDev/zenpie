@@ -64,15 +64,15 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0002 Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4
 - ADR-0003 Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/architecture/03-plugin-abi.md` +4
 - ADR-0005 Keep node admin keys in the OS keyring with a 0600 file fallback · `crates/zenpie-desktop/src/federation.rs` +1
-- ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +4
+- ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +3
 - ADR-0007 Use a private Git repo via system git CLI for device sync · `docs/architecture/13-cross-device-sync.md` +3
 - ADR-0008 Generate brand assets from code with graphite-light default · `assets/brand/**` +2
 - ADR-0010 Add exclusive protocol slot with ABI 1.1 for MxN translation · `docs/architecture/14-protocol-translation.md` +4
 - ADR-0011 Version contract crates at 1.0 and retire ABI 0.1 · `crates/zenpie-abi/**` +5
-- ADR-0012 Allow mimalloc and vc-ltl with core zero-C guard · `crates/**` +5
 - ADR-0013 Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2
 - ADR-0017 Redact then restore with host local detection · `docs/architecture/12-middleware-and-observer.md` +2
 - ADR-0019 Remove built-in hubs and yellow-pages fetchers with hybrid WebSearch · `PRODUCT.md` +17
 - ADR-0020 Unify desktop and gateway into a single zenpie binary · `Cargo.toml` +9
+- ADR-0021 Use CPUI with zero-C guard · `crates/**` +5
 
 <!-- docstrata:end -->

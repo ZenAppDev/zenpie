@@ -25,12 +25,12 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::client::AdminClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use zenpie_client::AdminClient;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
 

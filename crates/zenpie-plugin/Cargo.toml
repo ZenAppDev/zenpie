@@ -1,8 +1,8 @@
 [package]
 name = "zenpie-plugin"
 description = "插件作者 SDK：用纯 Rust 编写 ZenPie Core Wasm 插件"
-# 契约 crate 按自己的 SemVer 独立发版（03-plugin-abi.md §8.1），不跟随宿主版本
-version = "1.1.0"
+# 跟随工作区统一版本号（0.0.3+）
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,9 +11,16 @@ repository.workspace = true
 # §8：独立发版，插件作者与社区直接依赖 crates.io 上的版本
 publish = true
 
+[features]
+default = []
+# 插件一致性测试套件（FakeHost + 7 项合规断言）；默认关闭以保持 wasm32 插件零额外体积
+testing = ["dep:serde", "dep:zenpie-decl"]
+
 [dependencies]
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 zenpie-abi.workspace = true
+zenpie-decl = { workspace = true, optional = true }
 
 [lints]
 workspace = true

@@ -117,7 +117,7 @@ impl HttpPolicy {
         provider: bool,
     ) -> Result<(), PluginError> {
         let allow_private = provider && caps.allow_private_network;
-        let parsed = url::Url::parse(url)
+        let parsed = reqwest::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
             "https" => {}
@@ -131,17 +131,18 @@ impl HttpPolicy {
         if !parsed.username().is_empty() || parsed.password().is_some() {
             return Err(PluginError::invalid_input("URL 不允许携带用户名或密码"));
         }
-        let host = match parsed.host() {
-            Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
-            Some(url::Host::Ipv4(ip)) => {
-                self.check_ip(IpAddr::V4(ip), allow_private)?;
-                ip.to_string()
-            }
-            Some(url::Host::Ipv6(ip)) => {
-                self.check_ip(IpAddr::V6(ip), allow_private)?;
-                ip.to_string()
-            }
-            None => return Err(PluginError::invalid_input("URL 缺少主机名")),
+        let raw_host = parsed
+            .host_str()
+            .ok_or_else(|| PluginError::invalid_input("URL 缺少主机名"))?;
+        let unbracketed = raw_host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(raw_host);
+        let host = if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+            self.check_ip(ip, allow_private)?;
+            ip.to_string()
+        } else {
+            raw_host.to_ascii_lowercase()
         };
         let allowed = caps
             .http_allow_hosts

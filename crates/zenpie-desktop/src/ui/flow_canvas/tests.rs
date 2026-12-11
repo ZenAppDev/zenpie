@@ -628,3 +628,74 @@ fn flow_engine_lifecycle_covers_bidirectional_neon_round_trip_and_zero_idle_moti
     engine.advance(15.0);
     assert_eq!(engine.bezel_angle_deg(), rested_angle);
 }
+
+#[core::prelude::v1::test]
+fn cpui_offscreen_flow_canvas_renders_standby_and_active_flights() {
+    use cpui::{App, Context, Offscreen, Theme, Ui};
+
+    use crate::tokens::{DARK, LIGHT};
+    use crate::ui::state::LiveMatrix;
+
+    struct Harness {
+        view: FlowCanvasView,
+        live: LiveMatrix,
+        palette: crate::tokens::Palette,
+    }
+
+    impl App for Harness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let _ = self.view.render(ui, self.palette, true, &self.live, true);
+        }
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+
+    // 1. Standby light render
+    let (live_standby, _rx1) = LiveMatrix::new_for_test();
+    let mut app = Harness {
+        view: FlowCanvasView::default(),
+        live: live_standby,
+        palette: LIGHT,
+    };
+    let mut target = Offscreen::new(920.0, 320.0, 1.0).expect("offscreen light");
+    let mut ctx = Context::new(Theme::light());
+    ctx.frame(&mut target, &mut app);
+    ctx.frame(&mut target, &mut app);
+    let standby_pixels = target.snapshot().pixels.clone();
+    assert!(!standby_pixels.is_empty());
+
+    // 2. Active outbound + error flights on dark canvas produce distinct non-blank pixels
+    let (mut live_active, _rx2) = LiveMatrix::new_for_test();
+    live_active.traces = vec![
+        sample_trace(
+            "off_ok_1",
+            now_ms.saturating_sub(500),
+            "claude",
+            "zenmux",
+            200,
+            (920, Some(120), Some(160)),
+        ),
+        sample_trace(
+            "off_err_2",
+            now_ms.saturating_sub(250),
+            "codex",
+            "openai",
+            429,
+            (180, None, None),
+        ),
+    ];
+    let mut active_app = Harness {
+        view: FlowCanvasView::default(),
+        live: live_active,
+        palette: DARK,
+    };
+    let mut dark_target = Offscreen::new(920.0, 320.0, 1.0).expect("offscreen dark");
+    let mut dark_ctx = Context::new(Theme::dark());
+    dark_ctx.frame(&mut dark_target, &mut active_app);
+    dark_ctx.frame(&mut dark_target, &mut active_app);
+    let active_pixels = dark_target.snapshot().pixels.clone();
+    assert!(!active_pixels.is_empty());
+    assert_ne!(standby_pixels, active_pixels);
+}

@@ -1,26 +1,52 @@
-//! Cross-platform main-window wake channel (`WindowHooks`) and Windows main HWND control.
+//! Cross-platform main-window wake channel (`WindowHooks`), CPUI `Waker` bridge, and
+//! Windows native HWND + DWM Mica/Acrylic/DarkMode backdrop control.
 
-use std::sync::OnceLock;
 #[cfg(not(windows))]
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
+use cpui::Waker;
+use cpui::raw_window_handle::RawWindowHandle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use zenpie_desktop::tokens::WindowBackdrop;
 use zenpie_desktop::win_install::{WindowCommand, WindowHooks};
 
 static WINDOW_CMD_TX: OnceLock<UnboundedSender<WindowCommand>> = OnceLock::new();
+static APP_WAKER: Mutex<Option<Waker>> = Mutex::new(None);
 #[cfg(not(windows))]
 static NON_WIN_VISIBLE: AtomicBool = AtomicBool::new(true);
+
+fn wake_app() {
+    if let Ok(guard) = APP_WAKER.lock()
+        && let Some(waker) = guard.as_ref()
+    {
+        waker.wake();
+    }
+}
+
+/// Attach CPUI's [`Waker`] so single-instance IPC and tray commands wake `App::update` with zero polling.
+pub(super) fn attach_waker(waker: Waker) {
+    if let Ok(mut guard) = APP_WAKER.lock() {
+        *guard = Some(waker);
+    }
+}
 
 #[cfg(windows)]
 #[expect(
     unsafe_code,
-    reason = "Windows 主窗口恢复/置顶/隐藏与单实例前台授权需调用 user32 ShowWindow/SetForegroundWindow/AllowSetForegroundWindow"
+    reason = "Windows 主窗口恢复/置顶/隐藏、单实例前台授权与 DWM Mica/Acrylic 玻璃背板需调用 user32/dwmapi Win32 API"
 )]
 mod platform {
     use std::ffi::c_void;
+    use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+    use cpui::raw_window_handle::RawWindowHandle;
     use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmSetWindowAttribute,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE,
         GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow,
@@ -28,7 +54,28 @@ mod platform {
         WS_EX_TOOLWINDOW,
     };
     use windows::core::BOOL;
+    use zenpie_desktop::tokens::WindowBackdrop;
     use zenpie_desktop::win_install::WindowCommand;
+
+    const DWMSBT_DISABLE: u32 = 1;
+    const DWMSBT_MAINWINDOW: u32 = 2;
+    const DWMSBT_TRANSIENTWINDOW: u32 = 3;
+    const DWMSBT_TABBEDWINDOW: u32 = 4;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWCP_ROUND: u32 = 2;
+
+    #[repr(C)]
+    struct DwmMargins {
+        left: i32,
+        right: i32,
+        top: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, margins: *const DwmMargins) -> i32;
+    }
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static FIRST_SHOWN: AtomicBool = AtomicBool::new(true);
@@ -71,7 +118,7 @@ mod platform {
             String::new()
         };
         let raw = hwnd.0 as isize;
-        if class_name == "Zed::Window" {
+        if class_name == "Window Class" {
             state.preferred = raw;
             return BOOL(0);
         }
@@ -143,8 +190,78 @@ mod platform {
         }
     }
 
-    /// Returns `(handled_natively, optional_gpui_followup)` so `ToggleVisible` never double-toggles
-    /// and destroyed tray-idle main windows are cleanly recreated on the GPUI main thread.
+    pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, is_dark: bool) {
+        let RawWindowHandle::Win32(win32) = handle else {
+            return;
+        };
+        let raw = win32.hwnd.get();
+        let hwnd = HWND(raw as *mut c_void);
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        let is_tool_window = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+        if !is_tool_window {
+            MAIN_HWND.store(raw, Ordering::SeqCst);
+        }
+
+        let dark_val = BOOL(i32::from(is_dark));
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&raw const dark_val).cast::<c_void>(),
+                size_of::<BOOL>() as u32,
+            )
+        };
+
+        let corner_pref = if is_tool_window || matches!(backdrop, WindowBackdrop::Transparent) {
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner_pref).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            )
+        };
+
+        let dwm_backdrop = match backdrop {
+            WindowBackdrop::Opaque | WindowBackdrop::Transparent => DWMSBT_DISABLE,
+            WindowBackdrop::Mica => DWMSBT_MAINWINDOW,
+            WindowBackdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
+            WindowBackdrop::Blurred => DWMSBT_TRANSIENTWINDOW,
+        };
+        if matches!(
+            backdrop,
+            WindowBackdrop::Mica | WindowBackdrop::MicaAlt | WindowBackdrop::Blurred
+        ) {
+            let full = DwmMargins {
+                left: -1,
+                right: -1,
+                top: -1,
+                bottom: -1,
+            };
+            let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd.0, &full) };
+        } else if matches!(backdrop, WindowBackdrop::Opaque) {
+            let zero = DwmMargins {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            };
+            let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd.0, &zero) };
+        }
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const dwm_backdrop).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            )
+        };
+    }
+
     pub(super) fn apply_native_command(cmd: WindowCommand) -> (bool, Option<WindowCommand>) {
         let Some(hwnd) = resolve_main_hwnd() else {
             let followup = match cmd {
@@ -202,6 +319,20 @@ mod platform {
     }
 }
 
+fn backdrop_hook(handle: RawWindowHandle, backdrop: WindowBackdrop, is_dark: bool) {
+    #[cfg(windows)]
+    platform::apply_backdrop(handle, backdrop, is_dark);
+    #[cfg(target_os = "macos")]
+    super::macos_backdrop::apply_backdrop(handle, backdrop, is_dark);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (handle, backdrop, is_dark);
+}
+
+/// Register the platform native Mica/Acrylic/DarkMode backdrop hook into `zenpie-desktop`.
+pub(super) fn register_backdrop_hook() {
+    zenpie_desktop::ui::register_backdrop_hook(backdrop_hook);
+}
+
 #[cfg(windows)]
 pub(super) fn capture_main_hwnd() {
     platform::capture_main_hwnd();
@@ -239,6 +370,9 @@ fn dispatch(cmd: WindowCommand) -> bool {
         let queued = followup
             .and_then(|next| WINDOW_CMD_TX.get().map(|tx| tx.send(next).is_ok()))
             .unwrap_or(false);
+        if queued {
+            wake_app();
+        }
         handled_natively || queued
     }
     #[cfg(not(windows))]
@@ -262,9 +396,13 @@ fn dispatch(cmd: WindowCommand) -> bool {
                 }
             }
         };
-        WINDOW_CMD_TX
+        let sent = WINDOW_CMD_TX
             .get()
-            .is_some_and(|tx| tx.send(effective).is_ok())
+            .is_some_and(|tx| tx.send(effective).is_ok());
+        if sent {
+            wake_app();
+        }
+        sent
     }
 }
 
@@ -295,8 +433,7 @@ pub(super) fn init_window_control(starts_minimized: bool) -> UnboundedReceiver<W
     rx
 }
 
-/// Update the initial visibility state when macOS detects a Login Item launch inside
-/// `applicationDidFinishLaunching:` (after `init_window_control`).
+/// Update the initial visibility state when macOS detects a Login Item launch.
 #[cfg(target_os = "macos")]
 pub(super) fn mark_started_minimized() {
     NON_WIN_VISIBLE.store(false, Ordering::SeqCst);

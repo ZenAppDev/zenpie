@@ -1,103 +1,46 @@
-//! `520px` `Presence` 滑出式插件详情抽屉遮罩层与 `ShellView` 挂载同步包装。
+//! `520px` 滑出式插件详情抽屉遮罩层与 `ShellView` 挂载同步包装（CPUI 即时模式）。
 
-use std::rc::Rc;
+use cpui::{Color, Key, Place, Ui};
 
-use gpui_kit::*;
-
-use super::inspector::{InspectorSyncInput, PluginInspectorView};
-use super::with_plugins_ui_mut;
+use super::inspector::{InspectorSyncInput, PluginInspectorState};
+use super::inspector_render::InspectorHostAction;
+use super::installed::should_report_source_unavailable;
+use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use crate::plugins::{InstalledPluginRow, resolve_installed_description};
-use crate::tokens::{Palette, size, type_scale};
+use crate::shell::{PageId, SettingsSection};
+use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{c, shadow_overlay, text};
-use crate::ui::motion::sample_presence;
-use crate::ui::state::LiveMatrix;
+use crate::ui::components::{c_alpha, hairline_h, hairline_v, label};
+use crate::ui::motion::{motion_for, overlay_shadow};
 
-type BackdropCloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+impl ShellView {
+    pub(super) fn render_plugin_inspector_slide_over(
+        &mut self,
+        ui: &mut Ui<'_>,
+        row: Option<InstalledPluginRow>,
+    ) {
+        let p = *self.palette();
+        let is_open = row.is_some();
+        let progress = ui.animate_with(
+            "plugin-inspector-slide-over",
+            if is_open { 1.0 } else { 0.0 },
+            motion_for(self.reduce_motion(), 0.18),
+        );
 
-#[derive(IntoElement)]
-struct PresenceInspectorOverlay {
-    shell: Entity<ShellView>,
-    palette: Palette,
-    is_open: bool,
-    panel_child: Option<AnyElement>,
-    on_backdrop_close: BackdropCloseHandler,
-}
-
-impl RenderOnce for PresenceInspectorOverlay {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let sample = sample_presence("plugin-inspector-slide-over", self.is_open, window, cx);
-        if !sample.should_render() {
-            if !self.is_open {
-                with_plugins_ui_mut(&self.shell, cx, |st| {
+        if progress <= 0.0 {
+            if !is_open {
+                with_plugins_ui_mut(self, |st| {
                     st.last_closing_row = None;
                 });
             }
-            return div().into_any_element();
+            return;
         }
-        let Some(inner) = self.panel_child else {
-            return div().into_any_element();
-        };
-        let p = self.palette;
-        let scrim_base = if p.is_dark() { 0.44 } else { 0.24 };
-        let slide_offset = -24.0 * (1.0 - sample.progress);
-        let on_close = self.on_backdrop_close;
 
-        let panel = div()
-            .debug_selector(|| "inspector-panel".to_string())
-            .occlude()
-            .w(px(size::DRAWER_W))
-            .flex_none()
-            .h_full()
-            .min_h_0()
-            .overflow_hidden()
-            .relative()
-            .right(px(slide_offset))
-            .opacity(sample.progress)
-            .bg(c(p.elevated).opacity(p.elevated_alpha))
-            .border_l_1()
-            .border_color(c(p.hairline))
-            .shadow(shadow_overlay(&p))
-            .flex()
-            .flex_col()
-            .child(inner);
-
-        let scrim_dismiss = div()
-            .id("plugin-inspector-backdrop")
-            .debug_selector(|| "plugin-inspector-backdrop".to_string())
-            .flex_1()
-            .h_full()
-            .on_click(move |ev, window, cx| on_close(ev, window, cx));
-
-        div()
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(Hsla::black().opacity(scrim_base * sample.progress))
-            .flex()
-            .child(scrim_dismiss)
-            .child(panel)
-            .into_any_element()
-    }
-}
-
-impl ShellView {
-    #[inline(never)]
-    pub(super) fn plugin_inspector_slide_over(
-        &self,
-        live: &LiveMatrix,
-        row: Option<InstalledPluginRow>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = *self.palette();
-        let shell_entity = cx.entity();
-        let is_open = row.is_some();
-
-        let panel_child: Option<AnyElement> = if let Some(row) = row {
-            with_plugins_ui_mut(&shell_entity, cx, |st| {
-                st.last_closing_row = Some(row.clone());
-            });
+        let mut inspector_slot = if let Some(row) = row {
             let hide_accounts = self.hide_accounts();
+            let Some(live) = self.live.as_ref() else {
+                return;
+            };
             let plugin_id = row.id.clone();
             let description = resolve_installed_description(
                 &plugin_id,
@@ -123,34 +66,29 @@ impl ShellView {
                 .plugin_action_results
                 .get(&(plugin_id.clone(), "test_redact".to_string()))
                 .cloned();
-            let shell_weak = shell_entity.downgrade();
+            let can_report_source_unavailable = should_report_source_unavailable(
+                live.remote_catalog.as_ref(),
+                live.catalog_syncing,
+            );
+            let tx = live.tx.clone();
 
-            let inspector = {
-                let mut slot = self.plugin_inspector.borrow_mut();
-                if let Some(existing) = slot.as_ref() {
-                    existing.clone()
-                } else {
-                    let created = cx.new(|_| {
-                        PluginInspectorView::new(
-                            p,
-                            hide_accounts,
-                            live.tx.clone(),
-                            shell_weak.clone(),
-                            row.clone(),
-                            description.clone(),
-                        )
-                    });
-                    *slot = Some(created.clone());
-                    created
-                }
-            };
-
-            inspector.update(cx, |v, cx| {
-                let changed = v.sync(InspectorSyncInput {
+            with_plugins_ui_mut(self, |st| {
+                st.last_closing_row = Some(row.clone());
+                let mut insp = st.inspector.take().unwrap_or_else(|| {
+                    st.inspector_seq = st.inspector_seq.wrapping_add(1);
+                    st.inspector_instance_id = Some(st.inspector_seq);
+                    PluginInspectorState::new(
+                        p,
+                        hide_accounts,
+                        tx.clone(),
+                        row.clone(),
+                        description.clone(),
+                    )
+                });
+                insp.sync(InspectorSyncInput {
                     palette: p,
                     hide_accounts,
-                    tx: live.tx.clone(),
-                    shell: shell_weak,
+                    tx,
                     row,
                     description,
                     describe,
@@ -160,14 +98,16 @@ impl ShellView {
                     keypools,
                     diagnostic,
                     test_redact_result,
+                    can_report_source_unavailable,
                 });
-                if changed {
-                    cx.notify();
-                }
-            });
-            Some(inspector.into_any_element())
+                Some(insp)
+            })
         } else {
-            let closing_title = with_plugins_ui_mut(&shell_entity, cx, |st| {
+            None
+        };
+
+        let closing_title = if inspector_slot.is_none() {
+            with_plugins_ui_mut(self, |st| {
                 st.last_closing_row.as_ref().map(|r| {
                     if r.name.trim().is_empty() {
                         r.id.clone()
@@ -175,30 +115,105 @@ impl ShellView {
                         r.name.clone()
                     }
                 })
-            });
-            closing_title.map(|title| {
-                div()
-                    .px(px(20.))
-                    .py(px(16.))
-                    .border_b_1()
-                    .border_color(c(p.hairline))
-                    .child(text(type_scale::GROUP, p.text_primary, title))
-                    .into_any_element()
             })
+        } else {
+            None
         };
 
-        let on_close: BackdropCloseHandler = Rc::new(cx.listener(|this, _, _, cx| {
-            this.clear_plugin_inspector();
-            cx.notify();
-        }));
-
-        PresenceInspectorOverlay {
-            shell: shell_entity,
-            palette: p,
-            is_open,
-            panel_child,
-            on_backdrop_close: on_close,
+        if inspector_slot.is_none() && closing_title.is_none() {
+            return;
         }
-        .into_any_element()
+
+        let clock_offset = with_plugins_ui_mut(self, |st| st.virtual_clock_offset);
+        let scrim_base = if p.is_dark() { 0.44 } else { 0.24 };
+        let slide_offset = 24.0 * (1.0 - progress);
+        let (blur, oy, shadow_col) = overlay_shadow(&p);
+
+        let mut backdrop_clicked = false;
+        let mut host_action: Option<InspectorHostAction> = None;
+
+        ui.overlay(Place::Fill)
+            .flex_row()
+            .bg(Color::hex(0x000000).alpha(scrim_base * progress))
+            .children(|ui| {
+                let (_, scrim_resp) = ui.column().fill().children_with_response(|_| {});
+                record_debug_bounds(self, "plugin-inspector-backdrop", scrim_resp.rect());
+                if scrim_resp.clicked() {
+                    backdrop_clicked = true;
+                }
+
+                let (_, panel_resp) = ui
+                    .row()
+                    .w(size::DRAWER_W)
+                    .h_fill()
+                    .overflow_hidden()
+                    .offset(slide_offset, 0.0)
+                    .opacity(progress)
+                    .bg(c_alpha(p.elevated, p.elevated_alpha))
+                    .shadow(blur, oy, shadow_col)
+                    .children_with_response(|ui| {
+                        hairline_v(ui, &p);
+                        ui.column().fill().overflow_hidden().children(|ui| {
+                            if let Some(insp) = inspector_slot.as_mut() {
+                                host_action = insp.render_panel(self, ui, clock_offset);
+                            } else if let Some(title) = &closing_title {
+                                ui.column().w_fill().px(20.0).py(16.0).children(|ui| {
+                                    label(ui, type_scale::GROUP, p.text_primary, title);
+                                });
+                                hairline_h(ui, &p);
+                            }
+                        });
+                    });
+                record_debug_bounds(self, "inspector-panel", panel_resp.rect());
+            });
+
+        // Put inspector state back before handling close/navigation actions
+        if let Some(insp) = inspector_slot {
+            with_plugins_ui_mut(self, |st| {
+                st.inspector = Some(insp);
+            });
+        }
+
+        if is_open && ui.take_key(Key::Escape) {
+            backdrop_clicked = true;
+        }
+
+        if backdrop_clicked {
+            self.clear_plugin_inspector();
+            return;
+        }
+
+        match host_action {
+            Some(InspectorHostAction::Close) => {
+                self.clear_plugin_inspector();
+            }
+            Some(InspectorHostAction::NavigateNative {
+                page,
+                routing_section,
+                plugin_id,
+            }) => {
+                if let Some(sec) = routing_section {
+                    self.models_ui.routing_section = sec;
+                }
+                if page == PageId::Providers {
+                    self.models_ui.selected_group = Some(plugin_id.clone());
+                }
+                if page == PageId::Agents
+                    && let Some(live) = &mut self.live
+                {
+                    live.pending_focus_agent = Some(plugin_id);
+                }
+                self.navigate_to(page);
+            }
+            Some(InspectorHostAction::UpgradeApp) => {
+                self.navigate_to(PageId::Settings(SettingsSection::Storage));
+            }
+            Some(InspectorHostAction::RequestRemove(model)) => {
+                if let Some(live) = &mut self.live {
+                    live.pending_remove = Some(model);
+                }
+            }
+            None => {}
+        }
     }
 }

@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::client::AdminClient;
 use serde::{Deserialize, Serialize};
 use zenpie_api::NewKeyRequest;
-use zenpie_client::AdminClient;
 
 use crate::federation::{
     AdminKeyStorage, FileOnly, KEYRING_SERVICE, SECRET_STORE_ENV, SecretBackend,

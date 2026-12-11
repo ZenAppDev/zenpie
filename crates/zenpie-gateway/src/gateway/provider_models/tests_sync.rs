@@ -14,7 +14,8 @@ use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelect
 use zenpie_x::SingleFlight;
 
 use super::models_dev::{
-    enrich_item_reasoning, enrich_item_web_search, ensure_item_reasoning_efforts,
+    enrich_item_limit, enrich_item_reasoning, ensure_item_reasoning_efforts,
+    parse_models_dev_catalog,
 };
 use super::reasoning::clamp_effort;
 use super::routes_sync::{
@@ -751,122 +752,95 @@ fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing()
 }
 
 #[test]
-fn enrich_item_web_search_covers_native_providers_and_preserves_explicit() {
-    let mut ds = item(
-        "deepseek-v4.1-flash",
-        &["openai", "anthropic", "openai_responses"],
-    );
-    enrich_item_web_search(&mut ds, "provider-deepseek", "deepseek", &[]);
-    let ds_ws = ds.web_search.expect("deepseek web_search");
+fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardcoding() {
+    // 1. Models without plugin-declared web_search stay None (zero hardcoded vendor table in Core)
+    let raw = json!([
+        {
+            "id": "deepseek-v4.1-flash",
+            "protocols": ["openai", "anthropic", "openai_responses"],
+            "limit": {"context": 262144, "output": 328000},
+            "web_search": {
+                "protocols": ["anthropic", "openai_responses"],
+                "with_function_tools": true,
+                "quirks": ["deepseek_native_web_tools"]
+            }
+        },
+        {
+            "id": "plain-chat-model",
+            "protocols": ["openai"]
+        },
+        {
+            "id": "gpt-image-1",
+            "protocols": ["images"],
+            "supported_apis": ["images"],
+            "capabilities": {
+                "output_modalities": ["image"],
+                "output": {"text": false, "image": true, "video": false}
+            },
+            "web_search": {"protocols": [], "with_function_tools": false, "quirks": []}
+        }
+    ]);
+    let normalized = normalize_provider_models(&raw, &["openai".into()]);
+    assert_eq!(normalized.len(), 3);
+
+    let ds = &normalized[0];
+    let ds_ws = ds.web_search.as_ref().expect("plugin-declared web_search");
     assert_eq!(ds_ws.protocols, vec!["anthropic", "openai_responses"]);
     assert!(ds_ws.with_function_tools);
     assert_eq!(ds_ws.quirks, vec!["deepseek_native_web_tools"]);
-
-    let mut or = item("anthropic/claude-sonnet-4-6", &["openai"]);
-    enrich_item_web_search(&mut or, "provider-openrouter", "openrouter", &[]);
-    let or_ws = or.web_search.expect("openrouter web_search");
-    assert_eq!(or_ws.protocols, vec!["openai_chat"]);
-    assert_eq!(or_ws.quirks, vec!["openrouter_web_plugin"]);
-
-    let mut xai = item("grok-4", &["openai", "openai_responses"]);
-    enrich_item_web_search(&mut xai, "provider-xai", "xai", &[]);
-    let xai_ws = xai.web_search.expect("xai web_search");
-    assert_eq!(xai_ws.protocols, vec!["openai_responses"]);
-    assert_eq!(xai_ws.quirks, vec!["omit_include_sources"]);
-
-    let mut ark = item("doubao-seed-2-0", &["openai", "openai_responses"]);
-    enrich_item_web_search(&mut ark, "provider-volcengine", "volcengine-coding", &[]);
-    let ark_ws = ark.web_search.expect("volcengine web_search");
-    assert_eq!(ark_ws.protocols, vec!["openai_responses"]);
-    assert_eq!(ark_ws.quirks, vec!["ark_minimal_tool"]);
-
-    let mut glm = item("glm-5", &["openai", "openai_responses"]);
-    enrich_item_web_search(&mut glm, "provider-glm", "zhipu-cn", &[]);
+    assert_eq!(ds.limit.as_ref().and_then(|l| l.context), Some(262_144));
     assert_eq!(
-        glm.web_search.as_ref().expect("glm").protocols,
-        vec!["openai_responses"]
+        ds.limit.as_ref().and_then(|l| l.output),
+        Some(262_144),
+        "inflated output > context must clamp to context"
     );
 
-    let mut glm_coding = item("glm-5", &["openai", "anthropic"]);
-    enrich_item_web_search(&mut glm_coding, "provider-glm", "glm-coding", &[]);
+    let plain = &normalized[1];
     assert!(
-        glm_coding
-            .web_search
-            .expect("glm-coding")
-            .protocols
-            .is_empty()
+        plain.web_search.is_none(),
+        "Core must not fabricate hardcoded vendor web_search metadata"
     );
 
-    let mut mm = item("MiniMax-M4", &["openai", "anthropic"]);
-    enrich_item_web_search(&mut mm, "provider-minimax", "minimax-cn", &[]);
-    let mm_ws = mm.web_search.expect("minimax");
-    assert!(mm_ws.protocols.is_empty());
-    assert!(!mm_ws.with_function_tools);
+    let img = &normalized[2];
+    assert!(img.is_media_only_model());
 
-    let mut anth = item("claude-sonnet-4-6", &["anthropic"]);
-    enrich_item_web_search(&mut anth, "provider-std", "claude", &[]);
-    assert_eq!(anth.web_search.expect("anth").protocols, vec!["anthropic"]);
-
-    let mut oai = item("gpt-4o-search-preview", &["openai", "openai_responses"]);
-    enrich_item_web_search(&mut oai, "provider-std", "openai", &[]);
-    assert_eq!(
-        oai.web_search.expect("oai").protocols,
-        vec!["openai_responses", "openai_chat"]
+    // 2. Media-only models must NOT generate automatic chat routes
+    let mut router_settings = json!({"routes": []});
+    let added = merge_discovered_models_into_router_settings(
+        &mut router_settings,
+        "provider-std",
+        "openai",
+        "openai",
+        &["openai".into()],
+        &normalized,
+    );
+    assert!(added.iter().any(|i| i == "deepseek-v4.1-flash"));
+    assert!(added.iter().any(|i| i == "plain-chat-model"));
+    assert!(
+        !added.iter().any(|i| i == "gpt-image-1"),
+        "media-only models must be excluded from auto-discovered chat routes"
     );
 
-    let mut gem = item("gemini-2.5-pro", &["gemini"]);
-    enrich_item_web_search(&mut gem, "provider-std", "gemini", &[]);
-    let gem_ws = gem.web_search.expect("gem");
-    assert_eq!(gem_ws.protocols, vec!["gemini"]);
-    assert!(!gem_ws.with_function_tools);
-
-    let mut gem_img = item("gemini-2.5-flash-image", &["gemini"]);
-    enrich_item_web_search(&mut gem_img, "provider-std", "gemini", &[]);
-    assert!(gem_img.web_search.expect("gem img").protocols.is_empty());
-
-    let mut embed = item("text-embedding-3-large", &["embeddings"]);
-    enrich_item_web_search(&mut embed, "provider-std", "openai", &[]);
-    assert!(embed.web_search.is_none());
-
-    // Preserves explicit capability already returned by plugin
-    let explicit = zenpie_api::ModelWebSearchCapability {
-        protocols: vec!["openai_chat".into()],
-        with_function_tools: false,
-        quirks: vec!["custom".into()],
-    };
-    let mut custom = item("deepseek-chat", &["openai"]);
-    custom.web_search = Some(explicit.clone());
-    enrich_item_web_search(&mut custom, "provider-deepseek", "deepseek", &[]);
-    assert_eq!(custom.web_search.as_ref(), Some(&explicit));
-
-    // Also verifies store.find_model enriches cached items seamlessly
+    // 3. models.dev fills missing limits and clamps output <= context without inflating smaller caps
     let dir = tempfile::tempdir().expect("tempdir");
     let store = ProviderModelsStore::open(dir.path());
-    store.record_result(
-        ProviderMeta {
-            plugin_id: "provider-deepseek",
-            provider_id: "deepseek",
-            label: "DeepSeek",
-            pool: "deepseek",
-            protocols: &[
-                "openai".into(),
-                "anthropic".into(),
-                "openai_responses".into(),
-            ],
-        },
-        Ok(vec![item(
-            "deepseek-v4.1-flash",
-            &["openai", "anthropic", "openai_responses"],
-        )]),
-        5,
-        1000,
+    store.models_dev.save_catalog(
+        parse_models_dev_catalog(&json!({
+            "meta": {
+                "models": {
+                    "muse-ember-1.1": {
+                        "id": "muse-ember-1.1",
+                        "reasoning": true,
+                        "limit": {"context": 262144, "output": 524288}
+                    }
+                }
+            }
+        })),
+        1_000,
     );
-    let (_, stored) = store
-        .find_model("provider-deepseek", "deepseek", "deepseek-v4.1-flash")
-        .expect("stored");
-    assert_eq!(
-        stored.web_search.as_ref().expect("enriched").quirks,
-        vec!["deepseek_native_web_tools"]
-    );
+    let mut m = item("meta/muse-ember-1.1", &["openai"]);
+    enrich_item_limit(&mut m, "zenmux", Some(&store.models_dev));
+    assert_eq!(m.limit.as_ref().and_then(|l| l.context), Some(262_144));
+    assert_eq!(m.limit.as_ref().and_then(|l| l.output), Some(262_144));
     let _ = enrich_item_reasoning;
 }

@@ -3,36 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::client::AdminClient;
 use zenpie_agent::LocalHost;
 use zenpie_api::{
     InferenceModelItem, KeySummary, ModelPolicyDto, ModelProviderOrigin, ProviderModelFetchStatus,
-    ProviderModelLimit, ProviderModelsResponse,
+    ProviderModelLimit, ProviderModelsResponse, normalize_effort_list,
 };
-use zenpie_client::AdminClient;
 
 use crate::agent_sync::AgentKeyStore;
-
-const EFFORT_ORDER: &[&str] = &[
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-];
-
-fn normalize_effort_list(efforts: &[String]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut normalized = Vec::new();
-    for raw in efforts {
-        let lower = raw.trim().to_ascii_lowercase();
-        if !lower.is_empty() && seen.insert(lower.clone()) {
-            normalized.push(lower);
-        }
-    }
-    normalized.sort_by_key(|e| {
-        EFFORT_ORDER
-            .iter()
-            .position(|&known| known == e)
-            .unwrap_or(EFFORT_ORDER.len())
-    });
-    normalized
-}
 
 /// 本地合成 `/v1/models` 详细模型列表，支持启用筛选、供应商归属、同名冲突消歧、思考强度与上下文上限。
 pub(super) fn synthesize_detailed_models(
@@ -126,14 +104,12 @@ pub(super) fn synthesize_detailed_models(
 
     let cap_limit = |lim: Option<&ProviderModelLimit>| -> Option<ProviderModelLimit> {
         let lim = lim?;
-        let context = model_policy.cap_context(None, lim.context);
-        if context.is_none() && lim.output.is_none() {
+        let (context, output) =
+            crate::agent_sync::cap_model_limits(Some(model_policy), None, lim.context, lim.output);
+        if context.is_none() && output.is_none() {
             None
         } else {
-            Some(ProviderModelLimit {
-                context,
-                output: lim.output,
-            })
+            Some(ProviderModelLimit { context, output })
         }
     };
 
@@ -355,11 +331,24 @@ pub(super) async fn fetch_detailed_models(q: DetailedModelsQuery<'_>) -> Vec<Inf
         .flatten();
 
         if let Some(secret) = cached_secret
-            && let Ok(items) = q
+            && let Ok(mut items) = q
                 .admin
                 .inference_models_detailed(q.inference_url, &secret)
                 .await
         {
+            for item in &mut items {
+                item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
+                if let Some(lim) = &mut item.limit {
+                    let (context, output) = crate::agent_sync::cap_model_limits(
+                        Some(q.model_policy),
+                        None,
+                        lim.context,
+                        lim.output,
+                    );
+                    lim.context = context;
+                    lim.output = output;
+                }
+            }
             return items;
         }
     }

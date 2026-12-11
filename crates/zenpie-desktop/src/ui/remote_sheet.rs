@@ -1,19 +1,10 @@
-//! 「连接远程服务器」一键粘贴配对弹窗（`480px`，`Presence` 动效退场卸载，密钥即时提取与脱敏）。
+//! 「连接远程服务器」一键粘贴配对弹窗（`480px`，退场动画卸载，密钥即时提取与脱敏）。
 
-use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName};
+use cpui::{Color, Key, Place, Ui};
+use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::NetworkZone;
 
-use super::components::{
-    c, hairline_h, info_pill, mono, scaled_rem, shadow_overlay, status_pill, text, weight,
-};
-use super::motion::{mount_gated_shimmer, sample_presence, state_layer_hover};
-use super::overlays::with_test_selector;
-use super::*;
 use crate::federation::{
     derive_endpoints, infer_network_zone, looks_like_pairing_uri, mask_secret_preview,
     parse_connect_input, parse_pairing_uri, zone_label,
@@ -21,163 +12,84 @@ use crate::federation::{
 use crate::pages::Status;
 use crate::session::{Command, ConnectRemoteRequest, RemoteProbeReport};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::ShellView;
+use crate::ui::components::{
+    c, c_alpha, hairline_h, info_pill, label, mono_text, pointer_on_hover, state_layer_hover,
+    status_pill, weight,
+};
+use crate::ui::motion::{motion_for, mount_gated_shimmer, overlay_shadow};
 
-/// 强持有于 `ShellView` 的远程服务器配对子视图。
-pub(super) struct RemotePairingSheetView {
-    hero_input: Entity<InputState>,
-    name_input: Entity<InputState>,
-    admin_key_input: Entity<InputState>,
-    inference_url_input: Entity<InputState>,
-    extracted_api_key: Option<String>,
-    extracted_admin_mask: Option<String>,
-    parse_error: Option<String>,
-    allow_local_forwarding: bool,
-    allow_insecure_http: bool,
-    advanced_open: bool,
-    suppress_hero_change: bool,
-    tx: Option<UnboundedSender<Command>>,
-    _subs: Vec<Subscription>,
+/// 强持有于 `ShellView` 的远程服务器配对弹窗瞬时状态（退场后自动释放）。
+#[derive(Debug)]
+pub(super) struct RemotePairingSheetState {
+    pub(super) hero_input: String,
+    pub(super) name_input: String,
+    pub(super) admin_key_input: String,
+    pub(super) inference_url_input: String,
+    pub(super) extracted_api_key: Option<String>,
+    pub(super) extracted_admin_mask: Option<String>,
+    pub(super) parse_error: Option<String>,
+    pub(super) allow_local_forwarding: bool,
+    pub(super) allow_insecure_http: bool,
+    pub(super) advanced_open: bool,
 }
 
-impl RemotePairingSheetView {
-    pub(super) fn new(
-        prefill: Option<String>,
-        tx: Option<UnboundedSender<Command>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let hero_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("粘贴 zenpie://connect 配对串，或输入 http(s)://服务器IP:3626")
-        });
-        let name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("例如 家里 NAS / 香港云服务器（选填）")
-        });
-        let admin_key_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("zp_adm_...（粘贴配对串时自动填入）")
-        });
-        let inference_url_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("默认自动按 3625 端口或反向代理推导")
-        });
-
-        hero_input.focus_handle(cx).focus(window, cx);
-
-        let hero_sub = cx.subscribe_in(
-            &hero_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if !matches!(event, InputEvent::Change) || this.suppress_hero_change {
-                    return;
-                }
-                let raw = state.read(cx).value().to_string();
-                if looks_like_pairing_uri(&raw) {
-                    this.ingest_pairing_text(&raw, window, cx);
-                } else {
-                    this.parse_error = None;
-                    cx.notify();
-                }
-            },
-        );
-        let key_sub = cx.subscribe_in(
-            &admin_key_input,
-            window,
-            |this, state, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let val = state.read(cx).value().to_string();
-                    if val.trim().is_empty() {
-                        this.extracted_admin_mask = None;
-                    }
-                    cx.notify();
-                }
-            },
-        );
-
-        let mut view = Self {
-            hero_input,
-            name_input,
-            admin_key_input,
-            inference_url_input,
+impl Default for RemotePairingSheetState {
+    fn default() -> Self {
+        Self {
+            hero_input: String::new(),
+            name_input: String::new(),
+            admin_key_input: String::new(),
+            inference_url_input: String::new(),
             extracted_api_key: None,
             extracted_admin_mask: None,
             parse_error: None,
             allow_local_forwarding: true,
             allow_insecure_http: false,
             advanced_open: false,
-            suppress_hero_change: false,
-            tx,
-            _subs: vec![hero_sub, key_sub],
-        };
-
-        if let Some(raw) = prefill
-            && !raw.trim().is_empty()
-        {
-            view.apply_prefill(&raw, window, cx);
         }
-        view
     }
+}
 
-    pub(super) fn set_tx(&mut self, tx: Option<UnboundedSender<Command>>) {
-        self.tx = tx;
-    }
-
-    pub(super) fn apply_prefill(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if looks_like_pairing_uri(raw) {
-            self.ingest_pairing_text(raw, window, cx);
+impl RemotePairingSheetState {
+    /// 应用预填文本（支持 `zenpie://connect?...` 配对串、完整 URL 或裸 IP/主机名自动推导）。
+    pub(super) fn apply_prefill(&mut self, raw: &str, tx: Option<&UnboundedSender<Command>>) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
             return;
         }
-        if let Ok((adm, inf)) = derive_endpoints(raw, None, None) {
-            self.suppress_hero_change = true;
-            self.hero_input
-                .update(cx, |s, cx| s.set_value(adm.clone(), window, cx));
-            self.suppress_hero_change = false;
-            self.inference_url_input
-                .update(cx, |s, cx| s.set_value(inf, window, cx));
+        if looks_like_pairing_uri(trimmed) {
+            self.ingest_pairing_text(trimmed, tx);
+            return;
+        }
+        if let Ok((adm, inf)) = derive_endpoints(trimmed, None, None) {
+            self.hero_input = adm.clone();
+            self.inference_url_input = inf;
             self.allow_insecure_http = adm.starts_with("http://");
             self.parse_error = None;
-            cx.notify();
         } else {
-            self.suppress_hero_change = true;
-            self.hero_input
-                .update(cx, |s, cx| s.set_value(raw.trim().to_string(), window, cx));
-            self.suppress_hero_change = false;
-            cx.notify();
+            self.hero_input = trimmed.to_string();
         }
     }
 
     /// 解析 `zenpie://connect?...`（含 `docker logs` 边框包裹文本），立即从明文输入框清除密钥并触发后台探活。
-    pub(super) fn ingest_pairing_text(
-        &mut self,
-        raw: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn ingest_pairing_text(&mut self, raw: &str, tx: Option<&UnboundedSender<Command>>) {
         match parse_pairing_uri(raw) {
             Ok(parsed) => {
-                self.suppress_hero_change = true;
-                self.hero_input.update(cx, |s, cx| {
-                    s.set_value(parsed.admin_url.clone(), window, cx)
-                });
-                self.suppress_hero_change = false;
-
+                self.hero_input = parsed.admin_url.clone();
                 if !parsed.name.is_empty() {
-                    self.name_input
-                        .update(cx, |s, cx| s.set_value(parsed.name.clone(), window, cx));
+                    self.name_input = parsed.name.clone();
                 }
-                self.inference_url_input.update(cx, |s, cx| {
-                    s.set_value(parsed.inference_url.clone(), window, cx)
-                });
+                self.inference_url_input = parsed.inference_url.clone();
                 self.extracted_api_key = parsed.api_key;
                 self.allow_insecure_http = parsed.allow_insecure_http;
 
                 if let Some(adm_key) = parsed.admin_key {
-                    self.admin_key_input
-                        .update(cx, |s, cx| s.set_value(adm_key.clone(), window, cx));
+                    self.admin_key_input = adm_key.clone();
                     self.extracted_admin_mask = Some(mask_secret_preview(&adm_key));
                     self.parse_error = None;
-                    if let Some(tx) = &self.tx {
-                        let _ = tx.send(Command::ProbeRemoteServer {
+                    if let Some(sender) = tx {
+                        let _ = sender.send(Command::ProbeRemoteServer {
                             admin_url: parsed.admin_url,
                             admin_key: adm_key,
                         });
@@ -191,24 +103,20 @@ impl RemotePairingSheetView {
             Err(err) => {
                 // 即便配对串格式不完整，也绝不在明文框里保留 `key=` / `api_key=` 参数！
                 if raw.contains("key=") {
-                    self.suppress_hero_change = true;
-                    self.hero_input
-                        .update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                    self.suppress_hero_change = false;
+                    self.hero_input.clear();
                 }
                 self.parse_error = Some(err.to_string());
             }
         }
-        cx.notify();
     }
 
-    pub(super) fn trigger_probe(&mut self, cx: &mut Context<Self>) {
-        let raw_addr = self.hero_input.read(cx).value().trim().to_string();
-        let admin_key = self.admin_key_input.read(cx).value().trim().to_string();
+    /// 校验当前输入并构造后台探活命令（裸 IP / 主机名自动推导为 `http://<ip>:3626`）。
+    pub(super) fn build_probe_command(&mut self) -> Option<Command> {
+        let raw_addr = self.hero_input.trim().to_string();
+        let admin_key = self.admin_key_input.trim().to_string();
         if raw_addr.is_empty() {
             self.parse_error = Some("请先粘贴配对串或输入远程服务器地址".into());
-            cx.notify();
-            return;
+            return None;
         }
         let admin_url = match parse_connect_input(&raw_addr) {
             Ok(parsed) => parsed.admin_url,
@@ -216,44 +124,38 @@ impl RemotePairingSheetView {
                 Ok((adm, _)) => adm,
                 Err(e) => {
                     self.parse_error = Some(e.to_string());
-                    cx.notify();
-                    return;
+                    return None;
                 }
             },
         };
         if admin_key.is_empty() {
             self.parse_error =
                 Some("请填写管理密钥（zp_adm_...），或直接粘贴完整 zenpie://connect 配对串".into());
-            cx.notify();
-            return;
+            return None;
         }
         self.parse_error = None;
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Command::ProbeRemoteServer {
-                admin_url,
-                admin_key,
-            });
-        }
-        cx.notify();
+        Some(Command::ProbeRemoteServer {
+            admin_url,
+            admin_key,
+        })
     }
 
-    pub(super) fn submit_connect(&mut self, cx: &mut Context<Self>) {
-        let raw_addr = self.hero_input.read(cx).value().trim().to_string();
-        let admin_key_input = self.admin_key_input.read(cx).value().trim().to_string();
-        let name_input = self.name_input.read(cx).value().trim().to_string();
-        let custom_inf = self.inference_url_input.read(cx).value().trim().to_string();
+    /// 校验当前表单并构造保存并连接远程服务器命令。
+    pub(super) fn build_connect_command(&mut self) -> Option<Command> {
+        let raw_addr = self.hero_input.trim().to_string();
+        let admin_key_input = self.admin_key_input.trim().to_string();
+        let name_input = self.name_input.trim().to_string();
+        let custom_inf = self.inference_url_input.trim().to_string();
 
         if raw_addr.is_empty() {
             self.parse_error = Some("请先粘贴配对串或输入远程服务器地址".into());
-            cx.notify();
-            return;
+            return None;
         }
         let parsed = match parse_connect_input(&raw_addr) {
             Ok(p) => p,
             Err(e) => {
                 self.parse_error = Some(e.to_string());
-                cx.notify();
-                return;
+                return None;
             }
         };
         let admin_key = if !admin_key_input.is_empty() {
@@ -263,10 +165,10 @@ impl RemotePairingSheetView {
         } else {
             self.parse_error =
                 Some("请填写管理密钥（zp_adm_...），或直接粘贴完整 zenpie://connect 配对串".into());
-            cx.notify();
-            return;
+            return None;
         };
         self.parse_error = None;
+
         let (id, name, inference_url) = if parsed.from_pairing_uri {
             let final_name = if name_input.is_empty() {
                 parsed.name.clone()
@@ -294,508 +196,464 @@ impl RemotePairingSheetView {
             || admin_url.starts_with("http://");
         let api_key = self.extracted_api_key.clone().or(parsed.api_key);
 
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Command::ConnectRemoteServer(ConnectRemoteRequest {
-                id,
-                name,
-                zone,
-                inference_url,
-                admin_url,
-                admin_key,
-                api_key,
-                allow_local_forwarding: self.allow_local_forwarding,
-                allow_insecure_http: allow_http,
-                switch_immediately: true,
-            }));
-        }
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(super) fn hero_value(&self, cx: &App) -> String {
-        self.hero_input.read(cx).value().to_string()
-    }
-
-    #[cfg(test)]
-    pub(super) fn admin_key_value(&self, cx: &App) -> String {
-        self.admin_key_input.read(cx).value().to_string()
-    }
-
-    #[cfg(test)]
-    pub(super) fn extracted_mask(&self) -> Option<&str> {
-        self.extracted_admin_mask.as_deref()
-    }
-}
-
-impl Render for RemotePairingSheetView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx.theme().mode.is_dark();
-        let p = if dark {
-            Palette::for_preset(ThemePreset::GraphiteDark, AccentPreset::Graphite)
-        } else {
-            Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite)
-        };
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                text(type_scale::BODY, p.text_primary, "配对串或管理接口地址")
-                                    .font_weight(weight(600)),
-                            )
-                            .when_some(self.extracted_admin_mask.clone(), |d, mask| {
-                                d.child(status_pill(
-                                    &p,
-                                    Status::Ok,
-                                    format!("已隐藏配对密钥 {mask}"),
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.hero_input)))
-                            .child(
-                                with_test_selector(div(), || "remote-sheet-paste-btn".to_string())
-                                    .child(
-                                        Button::new("remote-sheet-paste")
-                                            .label("粘贴配对串")
-                                            .icon(IconName::Copy)
-                                            .outline()
-                                            .compact()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                if let Some(text) = cx
-                                                    .read_from_clipboard()
-                                                    .and_then(|item| item.text())
-                                                    && !text.trim().is_empty()
-                                                {
-                                                    this.apply_prefill(&text, window, cx);
-                                                } else {
-                                                    this.parse_error = Some(
-                                                        "剪贴板为空，请先复制配对串或服务器地址"
-                                                            .into(),
-                                                    );
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(text(
-                        type_scale::CAPTION,
-                        p.text_secondary,
-                        "可直接粘贴 Docker 容器首次启动输出的 zenpie://connect?... 配对码，密钥将立即从输入框隐去并存入系统安全钥匙串。",
-                    )),
-            )
-            .when_some(self.parse_error.clone(), |d, err| {
-                d.child(
-                    div()
-                        .w_full()
-                        .px(px(10.))
-                        .py(px(7.))
-                        .rounded(px(size::COMPACT_TRACK_RADIUS))
-                        .bg(c(p.error_soft))
-                        .border_1()
-                        .border_color(c(p.error).opacity(0.30))
-                        .child(text(type_scale::SUB, p.error, err)),
-                )
-            })
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(text(type_scale::SUB, p.text_secondary, "显示名称（选填）"))
-                            .child(Input::new(&self.name_input)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(text(type_scale::SUB, p.text_secondary, "管理密钥（zp_adm_...）"))
-                            .child(Input::new(&self.admin_key_input).mask_toggle()),
-                    ),
-            )
-            .child(
-                Checkbox::new("remote-sheet-local-forwarding")
-                    .label("同时允许本机直接调用这台服务器的 AI 模型")
-                    .checked(self.allow_local_forwarding)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.allow_local_forwarding = *checked;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("remote-sheet-toggle-advanced")
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                Icon::new(if self.advanced_open {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(px(12.))
-                                .text_color(c(p.text_secondary)),
-                            )
-                            .child(text(type_scale::SUB, p.text_secondary, "高级网络选项"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.advanced_open = !this.advanced_open;
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.advanced_open, |d| {
-                        d.child(
-                            div()
-                                .p(px(10.))
-                                .rounded(px(size::CARD_RADIUS))
-                                .bg(c(p.surface_container))
-                                .border_1()
-                                .border_color(c(p.hairline))
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.))
-                                        .child(text(
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            "AI 接口地址（默认 :3625）",
-                                        ))
-                                        .child(Input::new(&self.inference_url_input)),
-                                )
-                                .child(
-                                    Checkbox::new("remote-sheet-allow-http")
-                                        .label("确认在受信任的局域网或 VPN 内，允许使用 HTTP 连接")
-                                        .checked(self.allow_insecure_http)
-                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                            this.allow_insecure_http = *checked;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                    }),
-            )
+        Some(Command::ConnectRemoteServer(ConnectRemoteRequest {
+            id,
+            name,
+            zone,
+            inference_url,
+            admin_url,
+            admin_key,
+            api_key,
+            allow_local_forwarding: self.allow_local_forwarding,
+            allow_insecure_http: allow_http,
+            switch_immediately: true,
+        }))
     }
 }
 
 fn render_probe_status_strip(
+    ui: &mut Ui<'_>,
     p: &Palette,
     testing: bool,
     result: Option<&Result<RemoteProbeReport, String>>,
-    cx: &App,
-) -> Option<AnyElement> {
-    if let Some(shimmer) = mount_gated_shimmer(
-        p,
-        "remote-probe-shimmer",
-        "正在连接远程服务器管理接口并核对密钥…",
-        testing,
-        true,
-    ) {
-        return Some(
-            div()
-                .w_full()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(size::COMPACT_TRACK_RADIUS))
-                .bg(c(p.surface_container))
-                .child(shimmer)
-                .into_any_element(),
-        );
+    connect_err: Option<&str>,
+) {
+    if testing {
+        ui.row()
+            .w_fill()
+            .px(12.0)
+            .py(8.0)
+            .rounded(size::COMPACT_TRACK_RADIUS)
+            .bg(c(p.surface_container))
+            .children(|ui| {
+                mount_gated_shimmer(ui, p, "正在连接远程服务器管理接口并核对密钥…", true, true);
+            });
+        return;
     }
+
     match result {
-        Some(Ok(rep)) => Some(
-            div()
-                .w_full()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(size::COMPACT_TRACK_RADIUS))
+        Some(Ok(rep)) => {
+            ui.row()
+                .w_fill()
+                .px(12.0)
+                .py(8.0)
+                .rounded(size::COMPACT_TRACK_RADIUS)
                 .bg(c(p.ok_soft))
-                .border_1()
-                .border_color(c(p.ok).opacity(0.28))
-                .flex()
+                .border(1.0, c_alpha(p.ok, 0.28))
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
-                .child(status_pill(
-                    p,
-                    Status::Ok,
-                    format!(
-                        "连接正常 · v{} · {} · {} ms",
-                        rep.version,
-                        zone_label(rep.zone),
-                        rep.latency_ms
-                    ),
-                ))
-                .child(mono(
-                    p.text_secondary,
-                    format!("{} 个可用模型", rep.model_count),
-                    cx,
-                ))
-                .into_any_element(),
-        ),
-        Some(Err(err)) => Some(
-            div()
-                .w_full()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(size::COMPACT_TRACK_RADIUS))
+                .gap(8.0)
+                .children(|ui| {
+                    status_pill(
+                        ui,
+                        p,
+                        Status::Ok,
+                        format!(
+                            "连接正常 · v{} · {} · {} ms",
+                            rep.version,
+                            zone_label(rep.zone),
+                            rep.latency_ms
+                        ),
+                    );
+                    mono_text(
+                        ui,
+                        p.text_secondary,
+                        format!("{} 个可用模型", rep.model_count),
+                    );
+                });
+        }
+        Some(Err(err)) => {
+            ui.row()
+                .w_fill()
+                .px(12.0)
+                .py(8.0)
+                .rounded(size::COMPACT_TRACK_RADIUS)
                 .bg(c(p.error_soft))
-                .border_1()
-                .border_color(c(p.error).opacity(0.28))
-                .child(text(type_scale::SUB, p.error, err.clone()))
-                .into_any_element(),
-        ),
-        None => None,
+                .border(1.0, c_alpha(p.error, 0.28))
+                .children(|ui| {
+                    label(ui, type_scale::SUB, p.error, err);
+                });
+        }
+        None => {}
+    }
+
+    if let Some(err) = connect_err {
+        ui.row()
+            .w_fill()
+            .px(12.0)
+            .py(8.0)
+            .rounded(size::COMPACT_TRACK_RADIUS)
+            .bg(c(p.error_soft))
+            .border(1.0, c_alpha(p.error, 0.28))
+            .children(|ui| {
+                label(ui, type_scale::SUB, p.error, format!("连接失败：{err}"));
+            });
     }
 }
 
 impl ShellView {
     /// 打开「连接远程服务器」一键粘贴配对弹窗（支持可选的 `zenpie://connect` 或地址预填）。
-    pub(super) fn open_remote_pairing_sheet(
-        &mut self,
-        prefill: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_remote_pairing_sheet(&mut self, prefill: Option<String>) {
         self.palette_open = false;
-        self.appearance_menu_open = false;
-        self.federation_menu_open = false;
         if let Some(live) = &mut self.live {
             live.remote_probe_result = None;
             live.remote_connect_result = None;
         }
-        *self.remote_sheet.borrow_mut() = None;
+        self.remote_sheet = None;
         self.pending_pairing_prefill = prefill;
         self.remote_sheet_open = true;
-        self.overlay_epoch = self.overlay_epoch.wrapping_add(1);
-        cx.notify();
     }
 
-    pub(super) fn close_remote_pairing_sheet(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_remote_pairing_sheet(&mut self) {
         self.remote_sheet_open = false;
         self.pending_pairing_prefill = None;
-        cx.notify();
     }
 
-    pub(super) fn remote_pairing_sheet_overlay(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let sample = sample_presence(
+    /// 渲染「连接远程服务器」居中模态弹窗（带退场渐隐与安全卸载）。
+    pub(super) fn remote_pairing_sheet_overlay(&mut self, ui: &mut Ui<'_>) {
+        let shown = ui.animate_with(
             "remote-pairing-presence",
-            self.remote_sheet_open,
-            window,
-            cx,
+            if self.remote_sheet_open { 1.0 } else { 0.0 },
+            motion_for(self.reduce_motion, 0.16),
         );
-        if !sample.should_render() {
-            // Presence 完全退场后释放子视图与全部订阅，保证 0% 空闲内存/GPU 开销
-            *self.remote_sheet.borrow_mut() = None;
-            return None;
+        if shown <= 0.01 {
+            if !self.remote_sheet_open {
+                self.remote_sheet = None;
+            }
+            return;
         }
-        let opacity = sample.progress;
-        let offset_y = 8.0 * (1.0 - sample.progress);
+
+        if self.remote_sheet_open && ui.take_key(Key::Escape) {
+            self.close_remote_pairing_sheet();
+            return;
+        }
 
         let tx = self.live.as_ref().map(|l| l.tx.clone());
         let prefill = self.pending_pairing_prefill.take();
-        let sheet_entity = {
-            let mut slot = self.remote_sheet.borrow_mut();
-            if let Some(existing) = slot.as_ref() {
-                existing.update(cx, |v, cx| {
-                    v.set_tx(tx);
-                    if let Some(raw) = prefill {
-                        v.apply_prefill(&raw, window, cx);
-                    }
-                });
-                existing.clone()
-            } else {
-                let created = cx.new(|cx| RemotePairingSheetView::new(prefill, tx, window, cx));
-                *slot = Some(created.clone());
-                created
-            }
-        };
+        let state = self.remote_sheet.get_or_insert_with(Default::default);
+        if let Some(raw) = prefill {
+            state.apply_prefill(&raw, tx.as_ref());
+        }
 
-        let p = *self.palette();
+        let p = self.palette;
         let probe_testing = self.live.as_ref().is_some_and(|l| l.remote_probe_testing);
         let connect_busy = self.live.as_ref().is_some_and(|l| l.remote_connect_busy);
-        let probe_strip = render_probe_status_strip(
-            &p,
-            probe_testing,
-            self.live
-                .as_ref()
-                .and_then(|l| l.remote_probe_result.as_ref()),
-            cx,
-        );
+        let probe_result = self
+            .live
+            .as_ref()
+            .and_then(|l| l.remote_probe_result.clone());
+        let connect_err = self
+            .live
+            .as_ref()
+            .and_then(|l| match &l.remote_connect_result {
+                Some(Err(err)) => Some(err.clone()),
+                _ => None,
+            });
 
-        let sheet_for_probe = sheet_entity.clone();
-        let sheet_for_submit = sheet_entity.clone();
+        let scrim_alpha = if p.is_dark() { 0.50 } else { 0.24 } * shown;
+        let offset_y = 8.0 * (1.0 - shown);
+        let (sh_blur, sh_off, sh_col) = overlay_shadow(&p);
+        let hover_bg = state_layer_hover(&p, false);
 
-        let card = with_test_selector(div(), || "remote-pairing-sheet-card".to_string())
-            .occlude()
-            .w(px(size::REMOTE_SHEET_W))
-            .mt(px(offset_y))
-            .p(px(18.))
-            .rounded(px(size::SHEET_RADIUS))
-            .bg(c(p.elevated).opacity(p.elevated_alpha))
-            .border_1()
-            .border_color(c(p.border_strong))
-            .shadow(shadow_overlay(&p))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(info_pill(&p, "Docker / 远程"))
-                            .child(
-                                div()
-                                    .text_size(scaled_rem(16.))
-                                    .font_weight(weight(600))
-                                    .text_color(c(p.text_primary))
-                                    .child("连接远程服务器"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("remote-sheet-close-x")
-                            .size(px(28.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(state_layer_hover(&p, false)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                Icon::new(IconName::Close)
-                                    .size(px(14.))
-                                    .text_color(c(p.text_secondary)),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.close_remote_pairing_sheet(cx);
-                            })),
-                    ),
-            )
-            .child(sheet_entity)
-            .when_some(probe_strip, |d, strip| d.child(strip))
-            .child(hairline_h(&p))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        with_test_selector(div(), || "remote-sheet-probe-btn".to_string()).child(
-                            Button::new("remote-sheet-probe")
-                                .label(if probe_testing {
-                                    "正在测试…"
-                                } else {
-                                    "测试连接"
-                                })
-                                .outline()
-                                .compact()
-                                .disabled(probe_testing || connect_busy)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    sheet_for_probe.update(cx, |v, cx| v.trigger_probe(cx));
-                                })),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                Button::new("remote-sheet-cancel")
-                                    .label("取消")
-                                    .ghost()
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_remote_pairing_sheet(cx);
-                                    })),
-                            )
-                            .child(
-                                with_test_selector(div(), || "remote-sheet-submit-btn".to_string())
-                                    .child(
-                                        Button::new("remote-sheet-submit")
-                                            .label(if connect_busy {
-                                                "正在连接…"
-                                            } else {
-                                                "保存并连接"
-                                            })
-                                            .primary()
-                                            .compact()
-                                            .disabled(connect_busy)
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                sheet_for_submit
-                                                    .update(cx, |v, cx| v.submit_connect(cx));
-                                            })),
-                                    ),
-                            ),
-                    ),
-            );
+        let mut close_clicked = false;
+        let mut paste_clicked = false;
+        let mut probe_clicked = false;
+        let mut submit_clicked = false;
 
-        Some(
-            div()
-                .id("remote-pairing-backdrop")
-                .occlude()
-                .absolute()
-                .inset_0()
-                .pt(px(64.))
-                .opacity(opacity)
-                .bg(Hsla::black().opacity(if p.is_dark() { 0.50 } else { 0.24 }))
-                .flex()
-                .items_start()
-                .justify_center()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.close_remote_pairing_sheet(cx);
-                }))
-                .child(card)
-                .into_any_element(),
-        )
+        let (_, scrim_resp) = ui
+            .overlay(Place::Fill)
+            .pt(64.0 + offset_y)
+            .bg(Color::hex(0x000000).alpha(scrim_alpha))
+            .items_center()
+            .children_with_response(|ui| {
+                // 使用 children_with_response 吞掉卡片内空白区点击，防止冒泡到外层遮罩误关弹窗。
+                let _ = ui
+                    .column()
+                    .w(size::REMOTE_SHEET_W)
+                    .p(18.0)
+                    .gap(14.0)
+                    .rounded(size::SHEET_RADIUS)
+                    .bg(c_alpha(p.elevated, p.elevated_alpha))
+                    .border(1.0, c(p.border_strong))
+                    .shadow(sh_blur, sh_off, sh_col)
+                    .opacity(shown)
+                    .children_with_response(|ui| {
+                        // Header row
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(10.0)
+                            .children(|ui| {
+                                ui.row().items_center().gap(8.0).children(|ui| {
+                                    info_pill(ui, &p, "Docker / 远程");
+                                    label(ui, (16.0, 600, 22.0), p.text_primary, "连接远程服务器");
+                                });
+                                let (_, x_resp) = ui
+                                    .row()
+                                    .size(28.0, 28.0)
+                                    .rounded_full()
+                                    .hover(|s| s.bg(hover_bg))
+                                    .center()
+                                    .children_with_response(|ui| {
+                                        ui.icon(IconName::Close)
+                                            .size(14.0)
+                                            .text_color(c(p.text_secondary));
+                                    });
+                                pointer_on_hover(ui, &x_resp);
+                                if x_resp.clicked() {
+                                    close_clicked = true;
+                                }
+                            });
+
+                        // Hero pairing URI / admin URL field
+                        ui.column().w_fill().gap(5.0).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .justify_between()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::BODY,
+                                        p.text_primary,
+                                        "配对串或管理接口地址",
+                                    )
+                                    .font_weight(weight(600));
+                                    if let Some(mask) = &state.extracted_admin_mask {
+                                        status_pill(
+                                            ui,
+                                            &p,
+                                            Status::Ok,
+                                            format!("已隐藏配对密钥 {mask}"),
+                                        );
+                                    }
+                                });
+
+                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                let hero_resp = ui
+                                    .text_input(&mut state.hero_input)
+                                    .placeholder(
+                                        "粘贴 zenpie://connect 配对串，或输入 http(s)://服务器IP:3626",
+                                    )
+                                    .w_fill()
+                                    .autofocus()
+                                    .response();
+                                if hero_resp.changed() {
+                                    let raw = state.hero_input.clone();
+                                    if looks_like_pairing_uri(&raw) {
+                                        state.ingest_pairing_text(&raw, tx.as_ref());
+                                    } else {
+                                        state.parse_error = None;
+                                    }
+                                }
+                                if hero_resp.submitted() && !probe_testing && !connect_busy {
+                                    if state.admin_key_input.trim().is_empty() {
+                                        probe_clicked = true;
+                                    } else {
+                                        submit_clicked = true;
+                                    }
+                                }
+                                if ui
+                                    .button("粘贴配对串")
+                                    .icon(IconName::Copy)
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    paste_clicked = true;
+                                }
+                            });
+
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                "可直接粘贴 Docker 容器首次启动输出的 zenpie://connect?... 配对码，密钥将立即从输入框隐去并存入系统安全钥匙串。",
+                            );
+                        });
+
+                        // Validation / parse error banner
+                        if let Some(err) = &state.parse_error {
+                            ui.row()
+                                .w_fill()
+                                .px(10.0)
+                                .py(7.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .bg(c(p.error_soft))
+                                .border(1.0, c_alpha(p.error, 0.30))
+                                .children(|ui| {
+                                    label(ui, type_scale::SUB, p.error, err);
+                                });
+                        }
+
+                        // Name + Admin Key two-column row
+                        ui.row().w_fill().gap(10.0).children(|ui| {
+                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, "显示名称（选填）");
+                                ui.text_input(&mut state.name_input)
+                                    .placeholder("例如 家里 NAS / 香港云服务器（选填）")
+                                    .w_fill();
+                            });
+                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    "管理密钥（zp_adm_...）",
+                                );
+                                let key_resp = ui
+                                    .text_input(&mut state.admin_key_input)
+                                    .password()
+                                    .revealable()
+                                    .placeholder("zp_adm_...（粘贴配对串时自动填入）")
+                                    .w_fill()
+                                    .response();
+                                if key_resp.changed() && state.admin_key_input.trim().is_empty() {
+                                    state.extracted_admin_mask = None;
+                                }
+                            });
+                        });
+
+                        // Local forwarding checkbox
+                        ui.checkbox(
+                            &mut state.allow_local_forwarding,
+                            "同时允许本机直接调用这台服务器的 AI 模型",
+                        );
+
+                        // Collapsible advanced network options
+                        ui.column().w_fill().gap(8.0).children(|ui| {
+                            let (_, adv_resp) = ui
+                                .row()
+                                .items_center()
+                                .gap(4.0)
+                                .children_with_response(|ui| {
+                                    ui.icon(if state.advanced_open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(12.0)
+                                    .text_color(c(p.text_secondary));
+                                    label(ui, type_scale::SUB, p.text_secondary, "高级网络选项");
+                                });
+                            pointer_on_hover(ui, &adv_resp);
+                            if adv_resp.clicked() {
+                                state.advanced_open = !state.advanced_open;
+                            }
+
+                            if state.advanced_open {
+                                ui.column()
+                                    .w_fill()
+                                    .p(10.0)
+                                    .gap(8.0)
+                                    .rounded(size::CARD_RADIUS)
+                                    .bg(c(p.surface_container))
+                                    .border(1.0, c(p.hairline))
+                                    .children(|ui| {
+                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                "AI 接口地址（默认 :3625）",
+                                            );
+                                            ui.text_input(&mut state.inference_url_input)
+                                                .placeholder("默认自动按 3625 端口或反向代理推导")
+                                                .w_fill();
+                                        });
+                                        ui.checkbox(
+                                            &mut state.allow_insecure_http,
+                                            "确认在受信任的局域网或 VPN 内，允许使用 HTTP 连接",
+                                        );
+                                    });
+                            }
+                        });
+
+                        // Probe / connect status strip
+                        render_probe_status_strip(
+                            ui,
+                            &p,
+                            probe_testing,
+                            probe_result.as_ref(),
+                            connect_err.as_deref(),
+                        );
+
+                        hairline_h(ui, &p);
+
+                        // Footer buttons
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(8.0)
+                            .children(|ui| {
+                                if ui
+                                    .button(if probe_testing {
+                                        "正在测试…"
+                                    } else {
+                                        "测试连接"
+                                    })
+                                    .outline()
+                                    .small()
+                                    .disabled(probe_testing || connect_busy)
+                                    .clicked()
+                                {
+                                    probe_clicked = true;
+                                }
+
+                                ui.row().items_center().gap(8.0).children(|ui| {
+                                    if ui.button("取消").ghost().small().clicked() {
+                                        close_clicked = true;
+                                    }
+                                    if ui
+                                        .button(if connect_busy {
+                                            "正在连接…"
+                                        } else {
+                                            "保存并连接"
+                                        })
+                                        .primary()
+                                        .small()
+                                        .disabled(connect_busy)
+                                        .clicked()
+                                    {
+                                        submit_clicked = true;
+                                    }
+                                });
+                            });
+                    });
+            });
+
+        if paste_clicked {
+            let clip = ui.clipboard_text();
+            if let Some(st) = self.remote_sheet.as_mut() {
+                if let Some(text) = clip.filter(|s| !s.trim().is_empty()) {
+                    st.apply_prefill(&text, tx.as_ref());
+                } else {
+                    st.parse_error = Some("剪贴板为空，请先复制配对串或服务器地址".into());
+                }
+            }
+        }
+
+        if probe_clicked
+            && let Some(st) = self.remote_sheet.as_mut()
+            && let Some(cmd) = st.build_probe_command()
+            && let Some(sender) = &tx
+        {
+            let _ = sender.send(cmd);
+        }
+
+        if submit_clicked
+            && let Some(st) = self.remote_sheet.as_mut()
+            && let Some(cmd) = st.build_connect_command()
+            && let Some(sender) = &tx
+        {
+            let _ = sender.send(cmd);
+        }
+
+        if close_clicked || scrim_resp.clicked() {
+            self.close_remote_pairing_sheet();
+        }
     }
 }

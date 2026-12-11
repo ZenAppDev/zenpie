@@ -1,8 +1,8 @@
 [package]
 name = "zenpie-decl"
 description = "声明式界面描述、布局模板与 SyncPlan 契约"
-# 契约 crate 按自己的 SemVer 独立发版（03-plugin-abi.md §8.1），不跟随宿主版本
-version = "1.0.0"
+# 跟随工作区统一版本号（0.0.3+）
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -1,35 +1,39 @@
-//! Low-level GPUI vector painting primitives for neon conduits, discs, ZenPie emblem, and text labels.
+//! Low-level CPUI `Painter` vector primitives for neon conduits, radial glows, tilted orbits,
+//! the 4-facet ZenPie geometric emblem, and aligned canvas text labels.
 
 use std::f32::consts::TAU;
 
-use gpui_kit::*;
+use cpui::{
+    Color, ColorStop, FillRule, Font, FontWeight, GradientShape, LineCap, LineJoin, Painter, Path,
+    Rect, StrokeStyle,
+};
 
 use super::engine::FlowDirection;
-use super::{CubicBezier, Vec2};
+use super::{CubicBezier, TiltedEllipse, Vec2};
 use crate::tokens::Palette;
 use crate::ui::components::c;
 
 /// Bundled color & polarity style for a single neon conduit channel (`Outbound`, `Return`, or `Error`).
 #[derive(Clone, Copy)]
 pub(super) struct NeonChannelStyle {
-    pub(super) bloom: Hsla,
-    pub(super) tube: Hsla,
-    pub(super) core: Hsla,
+    pub(super) bloom: Color,
+    pub(super) tube: Color,
+    pub(super) core: Color,
     pub(super) dark: bool,
 }
 
 /// Curated theme-aware neon-charging optical palette for both dark obsidian and light porcelain canvases.
 #[derive(Clone, Copy)]
 pub(super) struct NeonPalette {
-    pub(super) outbound_bloom: Hsla,
-    pub(super) outbound_tube: Hsla,
-    pub(super) outbound_core: Hsla,
-    pub(super) return_bloom: Hsla,
-    pub(super) return_tube: Hsla,
-    pub(super) return_core: Hsla,
-    pub(super) error_bloom: Hsla,
-    pub(super) error_tube: Hsla,
-    pub(super) error_core: Hsla,
+    pub(super) outbound_bloom: Color,
+    pub(super) outbound_tube: Color,
+    pub(super) outbound_core: Color,
+    pub(super) return_bloom: Color,
+    pub(super) return_tube: Color,
+    pub(super) return_core: Color,
+    pub(super) error_bloom: Color,
+    pub(super) error_tube: Color,
+    pub(super) error_core: Color,
     dark: bool,
 }
 
@@ -93,46 +97,62 @@ impl NeonPalette {
     }
 }
 
+/// Horizontal alignment relative to the label anchor point on the canvas.
+#[derive(Clone, Copy)]
+pub(super) enum CanvasAlign {
+    Left,
+    Center,
+    Right,
+}
+
 /// Typography and alignment descriptor for [`paint_canvas_label`].
+#[derive(Clone, Copy)]
 pub(super) struct CanvasLabelStyle {
-    pub(super) font_family: SharedString,
+    pub(super) mono: bool,
     pub(super) size_px: f32,
     pub(super) weight: FontWeight,
-    pub(super) color: Hsla,
-    pub(super) align: TextAlign,
+    pub(super) color: Color,
+    pub(super) align: CanvasAlign,
     pub(super) tabular: bool,
 }
 
-/// Stroke a single smooth round-capped polyline onto `window`.
+impl CanvasLabelStyle {
+    fn font(self) -> Font {
+        let mut f = if self.mono {
+            Font::mono(self.size_px)
+        } else {
+            Font::ui(self.size_px)
+        };
+        f.weight = self.weight;
+        f.tabular_nums = self.tabular;
+        f
+    }
+}
+
+/// Stroke a single smooth round-capped polyline onto `painter`.
 pub(super) fn paint_polyline_stroke(
-    window: &mut Window,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     pts: &[Vec2],
     width: f32,
-    color: Hsla,
+    color: Color,
 ) {
     if pts.len() < 2 || width <= 0.1 || color.a <= 0.003 {
         return;
     }
-    let mut pb = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: width,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    }));
-    pb.move_to(pts[0].to_gpui(origin));
+    let mut path = Path::new();
+    path.move_to(pts[0].x, pts[0].y);
     for pt in &pts[1..] {
-        pb.line_to(pt.to_gpui(origin));
+        path.line_to(pt.x, pt.y);
     }
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
-    }
+    let style = StrokeStyle::new(width)
+        .cap(LineCap::Round)
+        .join(LineJoin::Round);
+    painter.stroke_path(&path, style, color);
 }
 
 /// Paint a 3-layer neon-charging glass conduit along `range = (t_start, t_end)` of `curve`.
 pub(super) fn paint_neon_charged_rail(
-    window: &mut Window,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     curve: CubicBezier,
     range: (f32, f32),
     intensity: f32,
@@ -149,8 +169,7 @@ pub(super) fn paint_neon_charged_rail(
     let dark = style.dark;
 
     paint_polyline_stroke(
-        window,
-        origin,
+        painter,
         &pts,
         if dark { 11.5 } else { 9.5 },
         style
@@ -158,8 +177,7 @@ pub(super) fn paint_neon_charged_rail(
             .alpha((if dark { 0.20 } else { 0.14 }) * intensity),
     );
     paint_polyline_stroke(
-        window,
-        origin,
+        painter,
         &pts,
         if dark { 4.4 } else { 3.8 },
         style
@@ -167,8 +185,7 @@ pub(super) fn paint_neon_charged_rail(
             .alpha((if dark { 0.56 } else { 0.44 }) * intensity),
     );
     paint_polyline_stroke(
-        window,
-        origin,
+        painter,
         &pts,
         1.65,
         if dark {
@@ -181,8 +198,7 @@ pub(super) fn paint_neon_charged_rail(
 
 /// Paint a directional neon-charging plasma surge with tapered bloom trail, beads, and plasma head.
 pub(super) fn paint_neon_charging_beam(
-    window: &mut Window,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     curve: CubicBezier,
     head_t: f32,
     direction: FlowDirection,
@@ -208,55 +224,22 @@ pub(super) fn paint_neon_charging_beam(
     for i in 0..total_segs {
         let frac = (i + 1) as f32 / total_segs as f32;
         let eased = frac * frac;
-        let p0 = samples[i].to_gpui(origin);
-        let p1 = samples[i + 1].to_gpui(origin);
+        let p0 = (samples[i].x, samples[i].y);
+        let p1 = (samples[i + 1].x, samples[i + 1].y);
 
         let bloom_w = (3.4 + 9.2 * eased) * if dark { 1.0 } else { 0.88 };
         let bloom_a = (if dark { 0.34 } else { 0.24 }) * (0.06 + 0.94 * eased);
-        let mut pb =
-            PathBuilder::stroke(px(bloom_w)).with_style(PathStyle::Stroke(StrokeOptions {
-                line_width: bloom_w,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            }));
-        pb.move_to(p0);
-        pb.line_to(p1);
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, style.bloom.alpha(bloom_a));
-        }
+        painter.line(p0, p1, bloom_w, style.bloom.alpha(bloom_a));
 
         let tube_w = 1.4 + 3.2 * eased;
         let tube_a = (if dark { 0.90 } else { 0.86 }) * (0.10 + 0.90 * eased);
-        let mut pb2 =
-            PathBuilder::stroke(px(tube_w)).with_style(PathStyle::Stroke(StrokeOptions {
-                line_width: tube_w,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            }));
-        pb2.move_to(p0);
-        pb2.line_to(p1);
-        if let Ok(path) = pb2.build() {
-            window.paint_path(path, style.tube.alpha(tube_a));
-        }
+        painter.line(p0, p1, tube_w, style.tube.alpha(tube_a));
 
         if frac > 0.30 {
             let lead = ((frac - 0.30) / 0.70).clamp(0.0, 1.0);
             let core_w = 0.85 + 1.55 * lead;
             let core_a = (if dark { 0.96 } else { 0.82 }) * lead;
-            let mut pb3 =
-                PathBuilder::stroke(px(core_w)).with_style(PathStyle::Stroke(StrokeOptions {
-                    line_width: core_w,
-                    line_cap: LineCap::Round,
-                    line_join: LineJoin::Round,
-                    ..Default::default()
-                }));
-            pb3.move_to(p0);
-            pb3.line_to(p1);
-            if let Ok(path) = pb3.build() {
-                window.paint_path(path, style.core.alpha(core_a));
-            }
+            painter.line(p0, p1, core_w, style.core.alpha(core_a));
         }
     }
 
@@ -264,54 +247,48 @@ pub(super) fn paint_neon_charging_beam(
         FlowDirection::Forward => -1.0_f32,
         FlowDirection::Reverse => 1.0_f32,
     };
+    let clear = Color::hex(0).alpha(0.0);
     for (idx, lag) in [0.11_f32, 0.22, 0.33].into_iter().enumerate() {
         let bt = head_t + sign * lag;
         if bt > 0.015 && bt < 0.985 {
             let fade = 1.0 - (idx as f32) * 0.26;
             let bpt = curve.point_at(bt);
             paint_disc(
-                window,
-                origin,
+                painter,
                 bpt,
                 4.8 * fade,
                 style.bloom.alpha((if dark { 0.34 } else { 0.24 }) * fade),
                 0.0,
-                transparent_black(),
+                clear,
             );
             paint_disc(
-                window,
-                origin,
+                painter,
                 bpt,
                 1.85 * fade,
                 style.core.alpha(0.92 * fade),
                 0.0,
-                transparent_black(),
+                clear,
             );
         }
     }
 
     let head = curve.point_at(head_t);
-    paint_disc(
-        window,
-        origin,
+    paint_radial_glow(
+        painter,
         head,
         if dark { 14.0 } else { 12.0 },
-        style.bloom.alpha(if dark { 0.22 } else { 0.18 }),
-        0.0,
-        transparent_black(),
+        style.bloom.alpha(if dark { 0.30 } else { 0.24 }),
     );
     paint_disc(
-        window,
-        origin,
+        painter,
         head,
         7.2,
         style.tube.alpha(if dark { 0.56 } else { 0.44 }),
         0.0,
-        transparent_black(),
+        clear,
     );
     paint_circle_stroke(
-        window,
-        origin,
+        painter,
         head,
         5.0,
         1.0,
@@ -319,125 +296,170 @@ pub(super) fn paint_neon_charging_beam(
         None,
     );
     paint_disc(
-        window,
-        origin,
+        painter,
         head,
         3.1,
         if dark { style.core } else { style.tube },
         0.0,
-        transparent_black(),
+        clear,
     );
     if !dark {
-        paint_disc(
-            window,
-            origin,
-            head,
-            1.65,
-            style.core,
-            0.0,
-            transparent_black(),
-        );
+        paint_disc(painter, head, 1.65, style.core, 0.0, clear);
     }
 }
 
-/// Stroke a single cubic Bezier curve onto `window`.
+/// Stroke a single cubic Bezier curve onto `painter` with optional dash pattern.
 pub(super) fn paint_bezier_stroke(
-    window: &mut Window,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     curve: CubicBezier,
     width: f32,
-    color: Hsla,
-    dash: Option<&[Pixels]>,
+    color: Color,
+    dash: Option<&[f32]>,
 ) {
-    let mut pb = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: width,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    }));
-    if let Some(arr) = dash {
-        pb = pb.dash_array(arr);
+    if width <= 0.1 || color.a <= 0.002 {
+        return;
     }
-    pb.move_to(curve.p0.to_gpui(origin));
-    pb.cubic_bezier_to(
-        curve.p3.to_gpui(origin),
-        curve.p1.to_gpui(origin),
-        curve.p2.to_gpui(origin),
+    let mut path = Path::new();
+    path.move_to(curve.p0.x, curve.p0.y).cubic_to(
+        curve.p1.x, curve.p1.y, curve.p2.x, curve.p2.y, curve.p3.x, curve.p3.y,
     );
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
+    let mut style = StrokeStyle::new(width)
+        .cap(LineCap::Round)
+        .join(LineJoin::Round);
+    if let Some(arr) = dash {
+        style = style.dash(arr, 0.0);
     }
+    painter.stroke_path(&path, style, color);
 }
 
-/// Paint a crisp stroked circle using a closed smooth polygon approximation.
+/// Style bundle for stroking a tilted elliptical orbit or partial arc.
+pub(super) struct EllipseArcStyle<'a> {
+    pub(super) angle_range: (f32, f32),
+    pub(super) segments: usize,
+    pub(super) width: f32,
+    pub(super) color: Color,
+    pub(super) dash: Option<&'a [f32]>,
+    pub(super) closed: bool,
+}
+
+/// Stroke a tilted elliptical guide orbit or partial arc with optional dash pattern.
+pub(super) fn paint_ellipse_arc(
+    painter: &mut Painter<'_>,
+    ellipse: &TiltedEllipse,
+    arc: &EllipseArcStyle<'_>,
+) {
+    if arc.width <= 0.1 || arc.color.a <= 0.002 {
+        return;
+    }
+    let segs = arc.segments.max(12);
+    let (start_a, end_a) = arc.angle_range;
+    let mut path = Path::new();
+    let p0 = ellipse.point_at(start_a);
+    path.move_to(p0.x, p0.y);
+    for i in 1..=segs {
+        let frac = i as f32 / segs as f32;
+        let angle = start_a + (end_a - start_a) * frac;
+        let pt = ellipse.point_at(angle);
+        path.line_to(pt.x, pt.y);
+    }
+    if arc.closed {
+        path.close();
+    }
+    let mut style = StrokeStyle::new(arc.width)
+        .cap(LineCap::Round)
+        .join(LineJoin::Round);
+    if let Some(arr) = arc.dash {
+        style = style.dash(arr, 0.0);
+    }
+    painter.stroke_path(&path, style, arc.color);
+}
+
+/// Paint a crisp stroked circle (solid via `painter.circle` or dashed via closed `Path`).
 pub(super) fn paint_circle_stroke(
-    window: &mut Window,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     center: Vec2,
     radius: f32,
     width: f32,
-    color: Hsla,
-    dash: Option<&[Pixels]>,
+    color: Color,
+    dash: Option<&[f32]>,
+) {
+    if radius <= 0.5 || width <= 0.1 || color.a <= 0.002 {
+        return;
+    }
+    let Some(arr) = dash else {
+        painter.circle((center.x, center.y), radius, width, color);
+        return;
+    };
+    let segments = ((radius * 1.1) as usize).clamp(24, 96);
+    let mut path = Path::new();
+    for i in 0..=segments {
+        let a = (i as f32 / segments as f32) * TAU;
+        let x = center.x + radius * a.cos();
+        let y = center.y + radius * a.sin();
+        if i == 0 {
+            path.move_to(x, y);
+        } else {
+            path.line_to(x, y);
+        }
+    }
+    path.close();
+    let style = StrokeStyle::new(width).cap(LineCap::Round).dash(arr, 0.0);
+    painter.stroke_path(&path, style, color);
+}
+
+/// Paint a soft radial glow disc fading smoothly to transparent at the edge.
+pub(super) fn paint_radial_glow(
+    painter: &mut Painter<'_>,
+    center: Vec2,
+    radius: f32,
+    color: Color,
 ) {
     if radius <= 0.5 || color.a <= 0.002 {
         return;
     }
-    let segments = ((radius * 1.1) as usize).clamp(24, 96);
-    let mut pb = PathBuilder::stroke(px(width));
-    if let Some(arr) = dash {
-        pb = pb.dash_array(arr);
-    }
-    for i in 0..=segments {
-        let a = (i as f32 / segments as f32) * TAU;
-        let pt =
-            Vec2::new(center.x + radius * a.cos(), center.y + radius * a.sin()).to_gpui(origin);
-        if i == 0 {
-            pb.move_to(pt);
-        } else {
-            pb.line_to(pt);
-        }
-    }
-    pb.close();
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
-    }
+    let d = radius * 2.0;
+    let rect = Rect::new(center.x - radius, center.y - radius, d, d);
+    let stops = [
+        ColorStop::new(color, 0.0),
+        ColorStop::new(color.alpha(color.a * 0.45), 0.5),
+        ColorStop::new(color.alpha(0.0), 1.0),
+    ];
+    painter.fill_gradient(rect, radius, GradientShape::Radial, &stops);
 }
 
-/// Paint a crisp filled disc (optionally with an outline ring) via `paint_quad`.
+/// Paint a crisp filled disc (optionally with an outline ring).
 pub(super) fn paint_disc(
-    window: &mut Window,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     center: Vec2,
     radius: f32,
-    fill_color: Hsla,
+    fill_color: Color,
     border_width: f32,
-    border_color: Hsla,
+    border_color: Color,
 ) {
     if radius <= 0.25 {
         return;
     }
     let d = radius * 2.0;
-    let b = Bounds::new(
-        point(
-            origin.x + px(center.x - radius),
-            origin.y + px(center.y - radius),
-        ),
-        gpui_kit::size(px(d), px(d)),
-    );
-    window.paint_quad(quad(
-        b,
-        Corners::all(px(radius)),
-        fill_color,
-        Edges::all(px(border_width)),
-        border_color,
-        BorderStyle::Solid,
-    ));
+    if fill_color.a > 0.002 {
+        painter.rounded(
+            Rect::new(center.x - radius, center.y - radius, d, d),
+            radius,
+            fill_color,
+        );
+    }
+    if border_width > 0.1 && border_color.a > 0.002 {
+        painter.circle(
+            (center.x, center.y),
+            (radius - border_width * 0.5).max(0.5),
+            border_width,
+            border_color,
+        );
+    }
 }
 
 /// Paint the official 4-piece ZenPie geometric emblem (ADR-0008, `assets/brand/svg/symbol/`).
 pub(super) fn paint_zenpie_symbol(
-    window: &mut Window,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     center: Vec2,
     height_px: f32,
     dark: bool,
@@ -448,10 +470,8 @@ pub(super) fn paint_zenpie_symbol(
     let ox = center.x - (VB_W * 0.5) * scale;
     let oy = center.y - (VB_H * 0.5) * scale;
 
-    let pt = |raw_x: f32, raw_y: f32| -> Point<Pixels> {
-        let vx = (raw_x - 15.0) * scale + ox;
-        let vy = (raw_y - 5.35) * scale + oy;
-        point(origin.x + px(vx), origin.y + px(vy))
+    let pt = |raw_x: f32, raw_y: f32| -> (f32, f32) {
+        ((raw_x - 15.0) * scale + ox, (raw_y - 5.35) * scale + oy)
     };
 
     let (light_facet, dark_facet) = if dark {
@@ -462,117 +482,111 @@ pub(super) fn paint_zenpie_symbol(
 
     // Facet 1: Top ribbon
     {
-        let mut pb = PathBuilder::fill();
-        pb.move_to(pt(169.67, 113.79));
-        pb.line_to(pt(34.36, 66.67));
-        pb.cubic_bezier_to(pt(34.18, 63.91), pt(33.1, 66.23), pt(32.99, 64.5));
-        pb.line_to(pt(114.0, 23.99));
-        pb.cubic_bezier_to(pt(136.07, 23.85), pt(120.94, 20.52), pt(129.09, 20.47));
-        pb.line_to(pt(214.84, 61.98));
-        pb.cubic_bezier_to(pt(220.17, 65.7), pt(216.93, 62.99), pt(218.71, 64.24));
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, light_facet);
-        }
+        let mut path = Path::new();
+        let (x, y) = pt(169.67, 113.79);
+        path.move_to(x, y);
+        let (x, y) = pt(34.36, 66.67);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(33.1, 66.23), pt(32.99, 64.5), pt(34.18, 63.91));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(114.0, 23.99);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(120.94, 20.52), pt(129.09, 20.47), pt(136.07, 23.85));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(214.84, 61.98);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(216.93, 62.99), pt(218.71, 64.24), pt(220.17, 65.7));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        path.close();
+        painter.fill_path(&path, FillRule::NonZero, light_facet);
     }
 
     // Facet 2: Right wing
     {
-        let mut pb = PathBuilder::fill();
-        pb.move_to(pt(220.17, 65.7));
-        pb.cubic_bezier_to(pt(225.0, 78.18), pt(223.35, 68.9), pt(225.0, 73.12));
-        pb.line_to(pt(225.0, 156.67));
-        pb.cubic_bezier_to(pt(211.75, 169.19), pt(225.0, 166.8), pt(218.57, 171.65));
-        pb.line_to(pt(142.05, 144.1));
-        pb.cubic_bezier_to(pt(141.35, 140.77), pt(140.65, 143.59), pt(140.27, 141.79));
-        pb.line_to(pt(169.67, 113.79));
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, dark_facet);
-        }
+        let mut path = Path::new();
+        let (x, y) = pt(220.17, 65.7);
+        path.move_to(x, y);
+        let (c1, c2, to) = (pt(223.35, 68.9), pt(225.0, 73.12), pt(225.0, 78.18));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(225.0, 156.67);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(225.0, 166.8), pt(218.57, 171.65), pt(211.75, 169.19));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(142.05, 144.1);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(140.65, 143.59), pt(140.27, 141.79), pt(141.35, 140.77));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(169.67, 113.79);
+        path.line_to(x, y);
+        path.close();
+        painter.fill_path(&path, FillRule::NonZero, dark_facet);
     }
 
     // Facet 3: Bottom ribbon
     {
-        let mut pb = PathBuilder::fill();
-        pb.move_to(pt(89.75, 160.09));
-        pb.line_to(pt(190.37, 197.51));
-        pb.cubic_bezier_to(pt(190.64, 201.13), pt(191.97, 198.1), pt(192.13, 200.31));
-        pb.line_to(pt(134.87, 231.92));
-        pb.cubic_bezier_to(pt(109.99, 233.0), pt(127.2, 236.15), pt(118.0, 236.55));
-        pb.line_to(pt(40.58, 202.24));
-        pb.cubic_bezier_to(pt(33.5, 196.39), pt(37.51, 200.89), pt(35.12, 198.89));
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, light_facet);
-        }
+        let mut path = Path::new();
+        let (x, y) = pt(89.75, 160.09);
+        path.move_to(x, y);
+        let (x, y) = pt(190.37, 197.51);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(191.97, 198.1), pt(192.13, 200.31), pt(190.64, 201.13));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(134.87, 231.92);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(127.2, 236.15), pt(118.0, 236.55), pt(109.99, 233.0));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(40.58, 202.24);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(37.51, 200.89), pt(35.12, 198.89), pt(33.5, 196.39));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        path.close();
+        painter.fill_path(&path, FillRule::NonZero, light_facet);
     }
 
     // Facet 4: Left wing
     {
-        let mut pb = PathBuilder::fill();
-        pb.move_to(pt(33.5, 196.39));
-        pb.cubic_bezier_to(pt(31.0, 187.52), pt(31.86, 193.89), pt(31.0, 190.88));
-        pb.line_to(pt(31.0, 147.27));
-        pb.cubic_bezier_to(pt(37.95, 136.71), pt(31.0, 142.43), pt(33.51, 138.62));
-        pb.line_to(pt(97.65, 111.0));
-        pb.cubic_bezier_to(pt(103.5, 110.26), pt(99.93, 110.01), pt(101.8, 109.84));
-        pb.line_to(pt(113.57, 112.77));
-        pb.cubic_bezier_to(pt(116.51, 120.42), pt(116.94, 113.61), pt(118.45, 117.54));
-        pb.line_to(pt(89.75, 160.09));
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, dark_facet);
-        }
+        let mut path = Path::new();
+        let (x, y) = pt(33.5, 196.39);
+        path.move_to(x, y);
+        let (c1, c2, to) = (pt(31.86, 193.89), pt(31.0, 190.88), pt(31.0, 187.52));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(31.0, 147.27);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(31.0, 142.43), pt(33.51, 138.62), pt(37.95, 136.71));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(97.65, 111.0);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(99.93, 110.01), pt(101.8, 109.84), pt(103.5, 110.26));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(113.57, 112.77);
+        path.line_to(x, y);
+        let (c1, c2, to) = (pt(116.94, 113.61), pt(118.45, 117.54), pt(116.51, 120.42));
+        path.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+        let (x, y) = pt(89.75, 160.09);
+        path.line_to(x, y);
+        path.close();
+        painter.fill_path(&path, FillRule::NonZero, dark_facet);
     }
 }
 
 /// Paint a crisp single-line canvas text label aligned left, center, or right relative to `anchor`.
 pub(super) fn paint_canvas_label(
-    window: &mut Window,
-    cx: &mut App,
-    origin: Point<Pixels>,
+    painter: &mut Painter<'_>,
     anchor: Vec2,
-    text_str: impl Into<SharedString>,
+    text: &str,
     style: CanvasLabelStyle,
-) -> Pixels {
-    let text: SharedString = text_str.into();
+) -> f32 {
     if text.is_empty() || style.color.a <= 0.005 {
-        return px(0.0);
+        return 0.0;
     }
-    let font = Font {
-        family: style.font_family,
-        features: if style.tabular {
-            FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
-        } else {
-            FontFeatures::default()
-        },
-        fallbacks: None,
-        weight: style.weight,
-        style: FontStyle::Normal,
+    let font = style.font();
+    let width = painter.measure(font, text);
+    let x = match style.align {
+        CanvasAlign::Left => anchor.x,
+        CanvasAlign::Center => anchor.x - width * 0.5,
+        CanvasAlign::Right => anchor.x - width,
     };
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color: style.color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line_height = px(style.size_px * 1.25);
-    let shaped = window
-        .text_system()
-        .shape_line(text, px(style.size_px), &[run], None);
-    let width = shaped.width;
-    let x_offset = match style.align {
-        TextAlign::Left => px(0.0),
-        TextAlign::Center => -width * 0.5,
-        TextAlign::Right => -width,
-    };
-    let pos = point(
-        origin.x + px(anchor.x) + x_offset,
-        origin.y + px(anchor.y) - line_height * 0.5,
-    );
-    let _ = shaped.paint(pos, line_height, TextAlign::Left, None, window, cx);
+    let y = anchor.y - style.size_px * 0.62;
+    painter.text(font, (x, y), text, style.color);
     width
 }

@@ -7,7 +7,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod render;
+
 use std::path::Path;
+
+pub use render::{
+    PageRenderRequest, PreviewTheme, RenderedFrame, STABLE_PAGE_KEYS, ShotSummary,
+    all_stable_pages, encode_snapshot_png, page_filename_slug, parse_window_size,
+    render_desktop_page, render_tray_menu, render_tray_popover, write_png_file,
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -407,5 +415,112 @@ cardinality = "multi"
         assert!(validate_decl_version("1.0").is_ok());
         assert!(validate_decl_version("1.2").is_ok());
         assert!(validate_decl_version("2.0").is_err());
+    }
+
+    #[test]
+    fn stable_page_keys_preserve_all_16_pages_and_smoke_aliases() {
+        use zenpie_desktop::shell::PageId;
+
+        assert_eq!(STABLE_PAGE_KEYS.len(), 16);
+        let pages = all_stable_pages();
+        assert_eq!(pages.len(), 16);
+        for (&key, page) in STABLE_PAGE_KEYS.iter().zip(pages.iter()) {
+            assert_eq!(page.as_key(), key);
+            assert_eq!(PageId::parse(key), Some(page.clone()));
+        }
+        assert_eq!(PageId::parse("capability:mcp-hub"), Some(PageId::Mcp));
+        assert_eq!(PageId::parse("capability:skills-hub"), Some(PageId::Skills));
+        assert_eq!(
+            PageId::parse("settings"),
+            PageId::parse("settings:appearance")
+        );
+    }
+
+    #[test]
+    fn parses_theme_presets_and_window_sizes() {
+        assert_eq!(
+            PreviewTheme::parse("light").expect("light"),
+            PreviewTheme::LIGHT
+        );
+        assert_eq!(
+            PreviewTheme::parse("dark").expect("dark"),
+            PreviewTheme::DARK
+        );
+        assert_eq!(
+            PreviewTheme::parse("glass").expect("glass"),
+            PreviewTheme::GLASS_LIGHT
+        );
+        assert_eq!(
+            PreviewTheme::parse("glass-dark").expect("glass-dark"),
+            PreviewTheme::GLASS_DARK
+        );
+        assert!(PreviewTheme::parse("sakura_glass").is_ok());
+        assert!(PreviewTheme::parse("sakura-glass").is_ok());
+        assert!(PreviewTheme::parse("frosted_obsidian").is_ok());
+        assert!(PreviewTheme::parse("frosted-obsidian").is_ok());
+        assert!(PreviewTheme::parse("graphite-light").is_ok());
+        assert!(PreviewTheme::parse("nonexistent").is_err());
+
+        assert_eq!(
+            parse_window_size("1240x800").expect("size"),
+            (1240.0, 800.0)
+        );
+        assert!(parse_window_size("invalid").is_err());
+    }
+
+    #[test]
+    fn offscreen_renders_desktop_pages_across_light_dark_and_glass_themes() {
+        use zenpie_desktop::shell::PageId;
+
+        for (page, theme) in [
+            (PageId::Overview, PreviewTheme::LIGHT),
+            (PageId::Agents, PreviewTheme::DARK),
+            (PageId::Mcp, PreviewTheme::GLASS_LIGHT),
+            (PageId::Providers, PreviewTheme::GLASS_DARK),
+        ] {
+            let req = PageRenderRequest {
+                page: page.clone(),
+                theme,
+                drawer: page == PageId::Agents,
+                width: 1120.0,
+                height: 720.0,
+                scale: 1.0,
+            };
+            let frame = render_desktop_page(&req).expect("offscreen render");
+            assert_eq!((frame.width, frame.height), (1120, 720));
+            assert!(
+                frame.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "valid PNG signature for {page:?}"
+            );
+            assert!(
+                frame.distinct_colors >= 6 && frame.non_background_pixels > 5_000,
+                "non-blank frame expected for {page:?} / {}, got colors={} non_bg={}",
+                theme.name,
+                frame.distinct_colors,
+                frame.non_background_pixels
+            );
+        }
+    }
+
+    #[test]
+    fn offscreen_renders_tray_popover_and_quick_menu_to_valid_png() {
+        use zenpie_desktop::tray::PopoverAnchorEdge;
+        use zenpie_desktop::tray_popover::PopoverTab;
+
+        let pop = render_tray_popover(
+            PreviewTheme::GLASS_LIGHT,
+            PopoverTab::Agents,
+            PopoverAnchorEdge::Bottom,
+            1.0,
+        )
+        .expect("tray popover render");
+        assert_eq!((pop.width, pop.height), (440, 392));
+        assert!(pop.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(pop.distinct_colors >= 4 && pop.non_background_pixels > 1_000);
+
+        let menu = render_tray_menu(PreviewTheme::DARK, 1.0).expect("tray menu render");
+        assert_eq!((menu.width, menu.height), (248, 252));
+        assert!(menu.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(menu.distinct_colors >= 4 && menu.non_background_pixels > 500);
     }
 }
