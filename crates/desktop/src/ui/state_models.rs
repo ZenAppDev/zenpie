@@ -13,7 +13,8 @@ use zenpie_api::{
     RouterConfigDto, UpdatePoolKeyRequest,
 };
 
-use crate::demo::DemoKeyMeta;
+use crate::agent_sync::AgentSyncPolicy;
+use crate::demo::{DemoKeyMeta, normalize_agent_id};
 use crate::hub::{
     Request as HubRequest, remove_provider_std_instance, upsert_provider_std_instance,
 };
@@ -475,11 +476,8 @@ impl DesktopModel {
 
     /// 打开 468px「添加自定义供应商」抽屉（新增模式）。
     pub fn open_custom_provider_drawer_new(&mut self) {
+        self.close_all_right_drawers();
         self.active_tab = NavTab::Models;
-        self.models_drawer_pool = None;
-        self.advanced_routing_drawer_open = false;
-        self.oauth_flow = None;
-        self.pending_danger_confirm = None;
         self.custom_provider_drawer = Some(CustomProviderDraft {
             editing_id: None,
             id: String::new(),
@@ -497,11 +495,8 @@ impl DesktopModel {
         let Some(inst) = self.find_provider_std_instance(id) else {
             return false;
         };
+        self.close_all_right_drawers();
         self.active_tab = NavTab::Models;
-        self.models_drawer_pool = None;
-        self.advanced_routing_drawer_open = false;
-        self.oauth_flow = None;
-        self.pending_danger_confirm = None;
         self.custom_provider_drawer = Some(CustomProviderDraft {
             editing_id: Some(inst.id.clone()),
             id: inst.id,
@@ -681,9 +676,16 @@ impl DesktopModel {
             label.trim().to_string()
         };
 
+        let next_priority = self
+            .keypools
+            .iter()
+            .find(|p| p.plugin == plugin && p.pool == pool)
+            .map_or(0, |p| p.keys.len() as u32);
+
         if self.is_demo() {
             let masked = mask_pool_secret(clean_secret);
             self.insert_local_pool_key_masked(plugin, pool, &clean_label, &masked);
+            self.ensure_demo_provider_models_entry(plugin, pool);
             self.mark_event_lit(format!("pool:{pool}"));
             self.show_toast(
                 format!(
@@ -698,7 +700,7 @@ impl DesktopModel {
             label: clean_label,
             secret: clean_secret.to_string(),
             weight: 1,
-            priority: 0,
+            priority: next_priority,
         })
     }
 
@@ -791,15 +793,184 @@ impl DesktopModel {
         })
     }
 
+    /// 持久化更新单把密钥的故障转移优先级（数值越小越优先），同步重排池内顺序与主承接密钥标记。
+    pub fn update_pool_key_priority(
+        &mut self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+        priority: u32,
+    ) -> Result<UpdatePoolKeyRequest, String> {
+        let Some(kp) = self
+            .keypools
+            .iter_mut()
+            .find(|p| p.plugin == plugin && p.pool == pool)
+        else {
+            return Err(format!("未找到密钥池 {plugin}/{pool}"));
+        };
+        let Some(key) = kp.keys.iter_mut().find(|k| k.id == key_id) else {
+            return Err(format!("未找到编号为 {key_id} 的密钥"));
+        };
+        key.priority = priority;
+        kp.keys.sort_by_key(|k| (k.priority, k.id));
+
+        self.recompute_pool_primary_flags(plugin, pool);
+        self.mark_event_lit(format!("pool:{pool}"));
+        self.mark_event_lit(format!("pool:{pool}:key:{key_id}"));
+        let pool_name = self.resolve_pool_display_name(pool);
+        self.show_toast(
+            format!("已更新 {pool_name} 密钥优先级"),
+            StatusTone::Neutral,
+        );
+
+        Ok(UpdatePoolKeyRequest {
+            label: None,
+            secret: None,
+            weight: None,
+            priority: Some(priority),
+        })
+    }
+
+    /// 统计待写入原生配置的总变更处数（能力分配待写入条数 + 仅发生策略/默认模型变更的待同步 Agent 数）。
+    pub fn total_pending_write_count(&self) -> usize {
+        let assignment_pending = self.pending_write_count();
+        let policy_only_pending = self
+            .managed_agents()
+            .into_iter()
+            .filter(|a| a.pending_sync && self.agent_pending_count(&a.agent_id) == 0)
+            .count();
+        assignment_pending + policy_only_pending
+    }
+
+    /// 解析指定供应商密钥池的首选主模型 ID（优先取路由表主候选，其次取供应商已启用模型列表）。
+    pub fn primary_model_for_pool(&self, pool_id: &str) -> Option<String> {
+        if let Some(route) = self.router_config.routes.iter().find(|r| {
+            r.candidates
+                .first()
+                .and_then(|c| c.pool.as_deref().or(c.provider.as_deref()))
+                == Some(pool_id)
+        }) {
+            return Some(route.name.clone());
+        }
+        if let Some(route) = self.router_config.routes.iter().find(|r| {
+            r.candidates
+                .iter()
+                .any(|c| c.pool.as_deref().or(c.provider.as_deref()) == Some(pool_id))
+        }) {
+            return Some(route.name.clone());
+        }
+        if let Some(entry) = self
+            .provider_models
+            .providers
+            .iter()
+            .find(|e| e.pool == pool_id || e.provider_id == pool_id)
+        {
+            if let Some(enabled) = entry.models.iter().find(|m| m.enabled) {
+                return Some(enabled.id.clone());
+            }
+            if let Some(first) = entry.models.first() {
+                return Some(first.id.clone());
+            }
+        }
+        if let Some(model) = self
+            .detailed_models
+            .iter()
+            .find(|m| m.owned_by.eq_ignore_ascii_case(pool_id))
+        {
+            return Some(model.id.clone());
+        }
+        self.find_pool_or_virtual(pool_id)
+            .map(|p| format!("{}-default", p.pool))
+    }
+
+    /// 判断给定模型 ID 是否属于指定供应商密钥池（综合路由器候选与供应商模型目录）。
+    pub fn pool_matches_model(&self, pool_id: &str, model_id: &str) -> bool {
+        if self.pools_for_model(model_id).iter().any(|p| p == pool_id) {
+            return true;
+        }
+        self.provider_models.providers.iter().any(|entry| {
+            (entry.pool == pool_id || entry.provider_id == pool_id)
+                && entry.models.iter().any(|m| m.id == model_id)
+        })
+    }
+
+    /// 在模型页将指定供应商的主模型绑定到已接管 Agent（或撤销尚未落盘的同模型待写入绑定）。
+    ///
+    /// 返回 `Some((plugin_id, next_policy, model_id, assigned))` 供 `DesktopStore` 在 Live 模式下发持久化命令。
+    pub fn assign_pool_primary_model_to_agent(
+        &mut self,
+        pool_id: &str,
+        agent_or_plugin_id: &str,
+    ) -> Option<(String, AgentSyncPolicy, String, bool)> {
+        let primary_model = self.primary_model_for_pool(pool_id)?;
+        let norm = normalize_agent_id(agent_or_plugin_id);
+        let synced_policy = self.synced_policies.get(&norm).cloned();
+
+        let agent_idx = self
+            .agents
+            .iter()
+            .position(|a| a.agent_id == norm || a.plugin_id == agent_or_plugin_id)?;
+        if !self.agents[agent_idx].is_managed() {
+            return None;
+        }
+
+        let plugin_id = self.agents[agent_idx].plugin_id.clone();
+        let agent_id = self.agents[agent_idx].agent_id.clone();
+        let agent_name = self.agents[agent_idx].name.clone();
+        let pool_label = self.resolve_pool_display_name(pool_id);
+        let current_default = self.agents[agent_idx].policy.default_model.clone();
+        let synced_default = synced_policy.as_ref().and_then(|p| p.default_model.clone());
+
+        // 若该 Agent 刚在内存中待写入指向同一模型，再次点击可干净撤回至已落盘基线
+        if current_default.as_deref() == Some(primary_model.as_str())
+            && current_default != synced_default
+        {
+            let mut reverted = self.agents[agent_idx].policy.clone();
+            reverted.default_model = synced_default;
+            let matches_synced = synced_policy.as_ref().is_some_and(|sp| *sp == reverted);
+            let has_assignment_pending = self.agent_pending_count(&agent_id) > 0;
+            self.agents[agent_idx].policy = reverted.clone();
+            self.agents[agent_idx].pending_sync = !matches_synced || has_assignment_pending;
+            self.recompute_pending_assignments();
+            self.mark_event_lit(format!("agent:{agent_id}"));
+            self.show_toast(
+                format!("已取消 {agent_name} 待写入的 {pool_label} 模型绑定"),
+                StatusTone::Neutral,
+            );
+            return Some((plugin_id, reverted, primary_model, false));
+        }
+
+        let mut next_policy = self.agents[agent_idx].policy.clone();
+        next_policy.default_model = Some(primary_model.clone());
+        let matches_synced = synced_policy.as_ref().is_some_and(|sp| *sp == next_policy);
+        let has_assignment_pending = self.agent_pending_count(&agent_id) > 0;
+        self.agents[agent_idx].policy = next_policy.clone();
+        self.agents[agent_idx].pending_sync = !matches_synced || has_assignment_pending;
+        self.recompute_pending_assignments();
+        self.mark_event_lit(format!("agent:{agent_id}"));
+        self.mark_event_lit(format!("pool:{pool_id}"));
+        let toast_msg = if matches_synced {
+            format!("{agent_name} 当前已使用 {pool_label}（{primary_model}）")
+        } else {
+            format!("已将 {pool_label}（{primary_model}）绑定至 {agent_name}，待预览 Diff 写入")
+        };
+        self.show_toast(
+            toast_msg,
+            if matches_synced {
+                StatusTone::Neutral
+            } else {
+                StatusTone::Live
+            },
+        );
+        Some((plugin_id, next_policy, primary_model, true))
+    }
+
     // ---------------------------------------------------------------- 低频 468px 高级路由抽屉
 
     /// 打开 468px 低频「高级路由」抽屉（收起其他同层抽屉，保持单一工作台焦点）。
     pub fn open_advanced_routing_drawer(&mut self) {
+        self.close_all_right_drawers();
         self.active_tab = NavTab::Models;
-        self.models_drawer_pool = None;
-        self.custom_provider_drawer = None;
-        self.oauth_flow = None;
-        self.pending_danger_confirm = None;
         self.advanced_routing_drawer_open = true;
     }
 
@@ -1291,6 +1462,56 @@ impl DesktopStore {
         Ok(())
     }
 
+    /// 持久化更新单把密钥优先级（Live 派发 `HubRequest::UpdatePoolKey { priority: Some(..), .. }`）。
+    pub fn update_pool_key_priority(
+        &mut self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+        priority: u32,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let req = self
+            .model
+            .update_pool_key_priority(plugin, pool, key_id, priority)?;
+        if !self.model.is_demo() {
+            self.send_hub_request(
+                format!("keypool:priority:{pool}:{key_id}"),
+                HubRequest::UpdatePoolKey {
+                    plugin: plugin.to_string(),
+                    pool: pool.to_string(),
+                    key_id,
+                    req,
+                },
+            );
+        }
+        if let Some(toast) = self.model.toast.clone() {
+            cx.emit(StoreEvent::ToastShown(toast));
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// 将指定供应商的主模型绑定至已接管 Agent（设置待同步态，Live 同步保存策略草稿）。
+    pub fn assign_pool_primary_model_to_agent(
+        &mut self,
+        pool_id: &str,
+        agent_or_plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, bool)> {
+        let (plugin_id, policy, model_id, assigned) = self
+            .model
+            .assign_pool_primary_model_to_agent(pool_id, agent_or_plugin_id)?;
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveAgentSyncPolicy { plugin_id, policy });
+        }
+        if let Some(toast) = self.model.toast.clone() {
+            cx.emit(StoreEvent::ToastShown(toast));
+        }
+        cx.notify();
+        Some((model_id, assigned))
+    }
+
     /// 打开 468px「高级路由」抽屉。
     pub fn open_advanced_routing_drawer(&mut self, cx: &mut Context<Self>) {
         self.model.open_advanced_routing_drawer();
@@ -1704,5 +1925,94 @@ mod tests {
             cmd_rx.try_recv().expect("SaveModelPolicy cmd"),
             Command::SaveModelPolicy(ref pol) if pol.global_max_context_tokens == Some(262_144)
         ));
+
+        // 5. Live Key Priority Persistence (UpdatePoolKey with priority: Some(..))
+        store.update(cx, |s, cx| {
+            s.update_pool_key_priority("provider-std", "openai", 7, 2, cx)
+                .expect("update live pool key priority");
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().expect("UpdatePoolKey priority cmd"),
+            Command::HubRequest { ref request, .. }
+                if matches!(
+                    **request,
+                    HubRequest::UpdatePoolKey {
+                        key_id: 7,
+                        req: UpdatePoolKeyRequest { priority: Some(2), .. },
+                        ..
+                    }
+                )
+        ));
+    }
+
+    #[test]
+    fn priority_persistence_drawer_exclusion_and_agent_primary_model_binding_work() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Models);
+
+        // 1. 打开系统抽屉后，打开自定义供应商 / 高级路由抽屉均应通过 close_all_right_drawers 互斥关闭系统抽屉
+        model.open_system_drawer(crate::ui::state::SystemSection::Network);
+        assert!(model.system_drawer.is_some());
+        model.open_custom_provider_drawer_new();
+        assert!(model.system_drawer.is_none());
+        assert!(model.custom_provider_drawer().is_some());
+
+        model.open_system_drawer(crate::ui::state::SystemSection::Logs);
+        assert!(model.system_drawer.is_some());
+        assert!(model.open_custom_provider_drawer_edit("deepseek"));
+        assert!(model.system_drawer.is_none());
+        assert!(model.custom_provider_drawer().is_some());
+
+        model.open_system_drawer(crate::ui::state::SystemSection::Sync);
+        assert!(model.system_drawer.is_some());
+        model.open_advanced_routing_drawer();
+        assert!(model.system_drawer.is_none());
+        assert!(model.is_advanced_routing_drawer_open());
+
+        // 2. 真实优先级更新：把 Anthropic Key #1 降为 1，Key #2 升为 0 -> 顺序与主承接密钥同步更新
+        let req1 = model
+            .update_pool_key_priority("provider-std", "anthropic", 1, 1)
+            .expect("demote key 1");
+        let req2 = model
+            .update_pool_key_priority("provider-std", "anthropic", 2, 0)
+            .expect("promote key 2");
+        assert_eq!(req1.priority, Some(1));
+        assert_eq!(req2.priority, Some(0));
+        let pool = model.find_pool("anthropic").expect("anthropic pool");
+        let ids: Vec<u64> = pool.keys.iter().map(|k| k.id).collect();
+        assert_eq!(ids, vec![2, 1, 3]);
+        assert!(
+            model
+                .key_meta("provider-std", "anthropic", 2)
+                .is_some_and(|m| m.is_primary_active)
+        );
+        assert!(
+            !model
+                .key_meta("provider-std", "anthropic", 1)
+                .is_some_and(|m| m.is_primary_active)
+        );
+
+        // 3. 将未使用供应商 minimax-cn 主模型绑定至已接管 Agent（claude）-> 待写入数 +1 且支持撤回
+        assert_eq!(model.total_pending_write_count(), 0);
+        let (_, _, bound_model, assigned) = model
+            .assign_pool_primary_model_to_agent("minimax-cn", "claude")
+            .expect("assign minimax-cn primary model to claude");
+        assert!(assigned);
+        assert!(!bound_model.is_empty());
+        assert_eq!(model.total_pending_write_count(), 1);
+        assert_eq!(
+            model
+                .find_agent("claude")
+                .and_then(|a| a.policy.default_model.as_deref()),
+            Some(bound_model.as_str())
+        );
+        assert!(model.open_pending_sync_diff(None).is_some());
+        model.close_sync_diff_modal();
+
+        // 再次点击同一未落盘绑定可干净撤回至基线
+        let (_, _, _, still_assigned) = model
+            .assign_pool_primary_model_to_agent("minimax-cn", "claude")
+            .expect("revert pending binding");
+        assert!(!still_assigned);
+        assert_eq!(model.total_pending_write_count(), 0);
     }
 }

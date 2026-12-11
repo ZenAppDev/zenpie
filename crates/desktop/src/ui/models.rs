@@ -5,19 +5,19 @@
 //!   `11px ink-3` 分母与单位（`/ 9 可用密钥`）、2 组键值（`首字延迟`、`在用供应商`）与右侧无边框全局路由策略
 //!   `SegmentedUnderline`（`故障转移` / `均衡轮询`）+ 默认折叠的极简无边框放大镜搜索按钮（点按或 `/` 展开 `160ms ease-out` `FilterInput`）；
 //! - **44px 无边框页面内输入条**（`bench` 底 + 统一单条底线）：承接粘贴 API Key、`curl` 或 `.env` 片段，
-//!   提交反馈以非挤压浮动提示浮层呈现，零输入宽压缩、零纵向位移；
+//!   自动加密入池（命中已知前缀直接写入并打开抽屉，未命中时保留明文预填至抽屉添加表单），提交反馈以非挤压浮动提示浮层呈现；
 //! - **虚拟化全宽 6 列 `56px` `ListRow` 列表**（`gpui_kit::uniform_list` + `Scrollbar::vertical`，绝不做左右分栏主从视图）：
 //!   1. `17px` 单色品牌 SVG + 名称与 `mono` Host 副标题；
 //!   2. 固定宽度大号 `8×16px` `MeterSegments`（最多渲染 8 格，超 8 把 Key 显示 6 格 + `+N` 角标，零列偏移）+ 永不截断的 `avail/total` 与固定槽状态点；
-//!   3. 只读无边框单色 SVG `AgentStrip`（仅渲染路由到此池的 Agent，未使用时以 `ink-3` 文字显示“未使用”）；
+//!   3. 可交互无边框单色 SVG `AgentStrip`（展示全部已接管 Agent，点击直接将该供应商主模型绑定至对应 Agent 并标记待同步）；
 //!   4. 居中对称 `VernierScaleView`（窄窗 `< 1040px` 自动收紧至 16 格，由各池独立 `VernierSpring` 帧同步驱动，`reduced_motion` 下直接吸附）+ 永不截断的配额读数；
 //!   5. 右对齐紧凑延迟读数（`compact_latency_ms`，测试连通 / 刷新后经 `event_lit_intensity` 在 1.4s 内平滑褪色）；
 //!   6. 去噪模型预览（`strip_model_display_noise`，窄列 `< 96px` 降级为 `"{n} 模型"`，`OverflowTooltipText` 仅溢出或精简时提示）与悬停微弱箭头；
 //! - **`468px` 右侧动画 `DetailDrawer`（基于 `base::Presence` 无遮罩进出场，零手动后台定时任务；列表保持可点击、点另一行原地 160ms 切换、关闭 180ms 滑出）**：
 //!   - 顶部单行不换行三列 `cp-meta`（`协议 | 首字延迟 + 测试 | 剩余配额 + 刷新`，三列值行统一 `24px` 居中基线）；
-//!   - 全宽边到边发丝线分区，标题统一 `15px Headline ink` + `items_baseline()`：`密钥列表`（`40px` 单行密集行 + 悬停显隐 `上移` / `停用` / 固定宽两段确认 `移除`）、
-//!     `路由到这里`（去噪模型 ID、备用供应商与单色 Agent SVG）、`模型可见性`（复用共享 `ZpCheckbox`）；
-//!   - 底部内凹 `bench` 底栏：钥匙串安全说明（武装时切换为实时影响提示）+ 幽灵两段确认 `移除供应商`。
+//!   - 全宽边到边发丝线分区，标题统一 `15px Headline ink` + `items_baseline()`：`密钥列表`（行内折叠 `+ 添加密钥` 表单 + `40px` 单行密集行 + 悬停/聚焦浮层 `上移` / `备注` / `轮换` / 两段确认 `移除`）、
+//!     `路由到这里`（去噪模型 ID、备用供应商与单色 Agent SVG）、`模型可见性`（`uniform_list` 虚拟化 + 键盘可聚焦 `ZpCheckbox`）；
+//!   - 底部内凹 `bench` 底栏：网关加密安全说明（武装时切换为实时影响提示）+ 幽灵两段确认 `移除供应商`。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -32,11 +32,11 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior, MouseButton,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, Task, UniformListScrollHandle, Window, actions, deferred, div, px, svg,
-    uniform_list,
+    App, AppContext as _, AsyncApp, BoxShadow, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ListSizingBehavior,
+    MouseButton, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, TestSupportExt as _,
+    UniformListScrollHandle, Window, actions, deferred, div, px, svg, uniform_list,
 };
 use zenpie_api::{
     ModelPolicyDto, PoolKeyStatus, PoolStatus, ProtocolStatus, ProviderModelFetchStatus,
@@ -52,9 +52,10 @@ use crate::tokens::{MotionTokens, px_to_rems};
 use crate::ui::components::{
     AgentChip, AgentChipState, AgentStrip, DetailDrawer, FilterInput, KeySegmentState, ListRow,
     MeterSegments, OverflowTooltipText, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline,
-    StatusTone, VernierScaleView, VernierTone, ZpButton, ZpCheckbox, ZpInput, compact_latency_ms,
-    strip_model_display_noise,
+    StatusTone, VernierScaleView, VernierTone, ZpButton, ZpButtonVariant, ZpCheckbox, ZpInput,
+    compact_latency_ms, strip_model_display_noise,
 };
+use crate::ui::shell::NavTab;
 use crate::ui::state::{
     CustomProviderDraft, DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS,
     OAuthFlowStage, QUOTA_WARN_REMAINING_PCT, agent_short_label,
@@ -62,6 +63,7 @@ use crate::ui::state::{
 use crate::ui::state_models::{normalize_std_protocol, split_remote_node_model};
 
 const MODELS_KEY_CONTEXT: &str = "ZenPieModels";
+const MODELS_CONTROL_KEY_CONTEXT: &str = "ZenPieModelsControl";
 
 /// 列表行大号计量竖条单行最大段数，防止 16 把 Key 极限场景挤偏右侧列。
 const MAX_VISIBLE_METER_SEGMENTS: usize = 8;
@@ -179,7 +181,11 @@ pub fn bind_models_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevPool, Some(MODELS_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextPool, Some(MODELS_KEY_CONTEXT)),
-        KeyBinding::new("enter", OpenSelectedPoolDrawer, Some(MODELS_KEY_CONTEXT)),
+        KeyBinding::new(
+            "enter",
+            OpenSelectedPoolDrawer,
+            Some("ZenPieModels && !Input && !ZenPieModelsControl"),
+        ),
         KeyBinding::new("escape", CloseModelsDrawer, Some(MODELS_KEY_CONTEXT)),
         KeyBinding::new("/", FocusModelsSearch, Some("ZenPieModels && !Input")),
     ]);
@@ -187,6 +193,24 @@ pub fn bind_models_keys(cx: &mut App) {
 
 fn register_test_target<E: gpui_kit::TestSupportExt + IntoElement>(el: E) -> gpui_kit::AnyElement {
     el.test_support().into_any_element()
+}
+
+#[inline]
+fn inset_focus_shadow(color: Hsla, width: Pixels) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.0), px(0.0), color)
+            .blur_radius(px(0.0))
+            .spread_radius(width)
+            .inset(),
+    ]
+}
+
+fn oauth_method_label(method: &str) -> &'static str {
+    match method.trim().to_ascii_lowercase().as_str() {
+        "oauth_device" | "device_code" => "设备码登录",
+        "subscription" => "订阅授权",
+        _ => "浏览器授权",
+    }
 }
 
 // ============================================================================
@@ -744,71 +768,20 @@ pub fn build_remove_provider_impact(routes: &[PoolRouteEntry]) -> String {
     }
 }
 
-/// 按本地「上移」顺序覆盖投影单池的密钥与对应计量竖条段状态。
+/// 按真实网关持久化优先级 `(priority, id)` 投影单池密钥与对应计量竖条段状态。
 fn ordered_keys_and_segments(
     model: &DesktopModel,
     pool: &PoolStatus,
-    order_override: Option<&[u64]>,
 ) -> Vec<(PoolKeyStatus, KeySegmentState)> {
     let base_segments = model.pool_meter_segments(pool);
-    let base_pairs: BTreeMap<u64, (PoolKeyStatus, KeySegmentState)> = pool
-        .keys
-        .iter()
-        .cloned()
-        .zip(base_segments)
-        .map(|(k, s)| (k.id, (k, s)))
-        .collect();
-
-    let mut ordered_ids: Vec<u64> = Vec::with_capacity(pool.keys.len());
-    if let Some(ov) = order_override {
-        for &id in ov {
-            if base_pairs.contains_key(&id) && !ordered_ids.contains(&id) {
-                ordered_ids.push(id);
-            }
-        }
-    }
-    for k in &pool.keys {
-        if !ordered_ids.contains(&k.id) {
-            ordered_ids.push(k.id);
-        }
-    }
-
-    let is_failover = pool.strategy.eq_ignore_ascii_case("failover");
-    let has_override = order_override.is_some();
-
-    let first_healthy_id = if is_failover && has_override {
-        ordered_ids.iter().copied().find(|id| {
-            base_pairs.get(id).is_some_and(|(_, seg)| {
-                matches!(seg, KeySegmentState::Active | KeySegmentState::Standby)
-            })
-        })
-    } else {
-        None
-    };
-
-    ordered_ids
-        .into_iter()
-        .filter_map(|id| {
-            let (key, orig_seg) = base_pairs.get(&id)?.clone();
-            let seg = if is_failover
-                && has_override
-                && matches!(orig_seg, KeySegmentState::Active | KeySegmentState::Standby)
-            {
-                if first_healthy_id == Some(id) {
-                    KeySegmentState::Active
-                } else {
-                    KeySegmentState::Standby
-                }
-            } else {
-                orig_seg
-            };
-            Some((key, seg))
-        })
-        .collect()
+    let mut pairs: Vec<(PoolKeyStatus, KeySegmentState)> =
+        pool.keys.iter().cloned().zip(base_segments).collect();
+    pairs.sort_by_key(|(k, _)| (k.priority, k.id));
+    pairs
 }
 
-/// 解析 44px 页面内输入条粘贴的 API Key、`curl` 命令或 `.env` 片段（脱敏返回，绝不回显明文）。
-pub fn parse_intake_input(raw: &str) -> Option<IntakeParseResult> {
+/// 内部解析 44px 页面内输入条：返回脱敏展示结果与待加密写入的原始密钥明文。
+fn parse_intake_with_secret(raw: &str) -> Option<(IntakeParseResult, String)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -887,6 +860,11 @@ pub fn parse_intake_input(raw: &str) -> Option<IntakeParseResult> {
         || trimmed.contains("api.deepseek.com")
     {
         Some("deepseek".to_string())
+    } else if token.starts_with("AIza")
+        || upper.contains("GEMINI")
+        || trimmed.contains("generativelanguage.googleapis.com")
+    {
+        Some("gemini".to_string())
     } else if lower_tok.starts_with("sk-")
         || upper.contains("OPENAI")
         || trimmed.contains("api.openai.com")
@@ -896,10 +874,16 @@ pub fn parse_intake_input(raw: &str) -> Option<IntakeParseResult> {
         None
     };
 
-    Some(IntakeParseResult {
+    let result = IntakeParseResult {
         provider_hint,
         masked_key: mask_secret_preview(&token),
-    })
+    };
+    Some((result, token))
+}
+
+/// 解析 44px 页面内输入条粘贴的 API Key、`curl` 命令或 `.env` 片段（脱敏返回，绝不回显明文）。
+pub fn parse_intake_input(raw: &str) -> Option<IntakeParseResult> {
+    parse_intake_with_secret(raw).map(|(res, _)| res)
 }
 
 fn mask_secret_preview(secret: &str) -> String {
@@ -1084,6 +1068,62 @@ pub fn pool_routed_agent_chips(model: &DesktopModel, pool_name: &str) -> Vec<Age
                 agent_short_label(&agent.agent_id, &agent.name),
                 agent.name.clone(),
                 AgentChipState::Assigned,
+            )
+            .icon_path(agent_icon_path(&agent.agent_id))
+        })
+        .collect()
+}
+
+/// 投影模型页供应商行的可交互已接管 Agent 芯片序列（仅包含已接管 Agent，支持点击绑定供应商主模型并显示待写入态）。
+pub fn pool_interactive_agent_chips(model: &DesktopModel, pool_name: &str) -> Vec<AgentChip> {
+    let scene = model.orrery_scene_input();
+    let pool_map: BTreeMap<String, Vec<String>> = scene
+        .agents
+        .into_iter()
+        .filter(|a| a.takeover == AgentTakeoverMode::Managed)
+        .map(|a| (a.id, a.pool_ids))
+        .collect();
+
+    model
+        .managed_agents()
+        .into_iter()
+        .map(|agent| {
+            let synced_default = model
+                .synced_agent_policy(&agent.agent_id)
+                .and_then(|p| p.default_model.as_deref());
+            let current_default = agent.policy.default_model.as_deref();
+            let model_changed = current_default != synced_default;
+
+            let routed_by_default =
+                current_default.is_some_and(|m| model.pool_matches_model(pool_name, m));
+            let routed_by_scene = pool_map
+                .get(&agent.agent_id)
+                .is_some_and(|pools| pools.iter().any(|p| p == pool_name));
+            let is_routed = if current_default.is_some() {
+                routed_by_default || (!model_changed && routed_by_scene)
+            } else {
+                routed_by_scene
+            };
+            let was_synced_here =
+                synced_default.is_some_and(|m| model.pool_matches_model(pool_name, m));
+
+            let state = if is_routed {
+                if agent.pending_sync && model_changed {
+                    AgentChipState::PendingWrite
+                } else {
+                    AgentChipState::Assigned
+                }
+            } else if agent.pending_sync && model_changed && was_synced_here {
+                AgentChipState::PendingRemove
+            } else {
+                AgentChipState::Unassigned
+            };
+
+            AgentChip::new(
+                agent.agent_id.clone(),
+                agent_short_label(&agent.agent_id, &agent.name),
+                agent.name.clone(),
+                state,
             )
             .icon_path(agent_icon_path(&agent.agent_id))
         })
@@ -1284,8 +1324,6 @@ pub struct ModelsView {
     quota_springs: BTreeMap<String, VernierSpring>,
     /// 连通测试覆盖延迟（毫秒）。
     probed_latencies: BTreeMap<String, u64>,
-    /// 本地密钥优先级上移顺序覆盖（按 `pool_id -> Vec<key_id>`）。
-    key_order_overrides: BTreeMap<String, Vec<u64>>,
     /// 抽屉底部「移除供应商」二次确认武装态（按 `Esc` 优先解除）。
     armed_remove_provider: Option<String>,
     remove_provider_arm_task: Option<Task<()>>,
@@ -1300,7 +1338,15 @@ pub struct ModelsView {
     last_observed_toast_id: Option<u64>,
     /// 上一动画帧时间戳（仅在弹簧运动或 1.4s 褪色期间通过 `window.request_animation_frame()` 帧同步推进，空闲态零定时器）。
     last_animation_tick: Option<Instant>,
-    // ---- Batch 3: OAuth / 自定义供应商 / 密钥行内编辑 / 高级路由抽屉控件状态 ----
+    /// 抽屉「模型可见性」虚拟列表滚动句柄（支持 200+ 模型平滑滚动）。
+    models_visibility_scroll_handle: UniformListScrollHandle,
+    // ---- Batch 3 & Stage 2: OAuth / 自定义供应商 / 密钥行内添加与编辑 / 高级路由抽屉控件状态 ----
+    add_key_open: bool,
+    add_key_from_unmatched_intake: bool,
+    add_key_target_pool: Option<(String, String)>,
+    add_key_secret_input: Entity<InputState>,
+    add_key_label_input: Entity<InputState>,
+    add_key_error: Option<String>,
     oauth_callback_input: Entity<InputState>,
     oauth_copied_feedback: bool,
     custom_label_input: Entity<InputState>,
@@ -1339,6 +1385,13 @@ impl ModelsView {
         let intake_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("粘贴 API Key、curl 命令或 .env 配置")
         });
+        let add_key_secret_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("粘贴 API Key")
+        });
+        let add_key_label_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("备注（可选，例如 生产主力）"));
         let oauth_callback_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("可选：粘贴浏览器回调授权码"));
         let custom_label_input =
@@ -1414,13 +1467,39 @@ impl ModelsView {
             window,
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    if this.intake_feedback.is_some() {
-                        this.intake_feedback = None;
-                        cx.notify();
-                    }
+                    this.intake_feedback = None;
+                    cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
                     this.submit_intake(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let add_key_secret_sub = cx.subscribe_in(
+            &add_key_secret_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_add_key(window, cx);
+                }
+                InputEvent::Change if this.add_key_error.is_some() => {
+                    this.add_key_error = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let add_key_label_sub = cx.subscribe_in(
+            &add_key_label_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_add_key(window, cx);
+                }
+                InputEvent::Change if this.add_key_error.is_some() => {
+                    this.add_key_error = None;
+                    cx.notify();
                 }
                 _ => {}
             },
@@ -1468,7 +1547,6 @@ impl ModelsView {
             last_custom_provider_draft: initial_custom_draft,
             quota_springs: initial_springs,
             probed_latencies: BTreeMap::new(),
-            key_order_overrides: BTreeMap::new(),
             armed_remove_provider: None,
             remove_provider_arm_task: None,
             armed_delete_custom_provider: None,
@@ -1477,6 +1555,13 @@ impl ModelsView {
             local_lit_starts: BTreeMap::new(),
             last_observed_toast_id: initial_toast_id,
             last_animation_tick: None,
+            models_visibility_scroll_handle: UniformListScrollHandle::new(),
+            add_key_open: false,
+            add_key_from_unmatched_intake: false,
+            add_key_target_pool: None,
+            add_key_secret_input,
+            add_key_label_input,
+            add_key_error: None,
             oauth_callback_input,
             oauth_copied_feedback: false,
             custom_label_input,
@@ -1499,6 +1584,8 @@ impl ModelsView {
                 filter_sub,
                 filter_event_sub,
                 intake_sub,
+                add_key_secret_sub,
+                add_key_label_sub,
                 key_editor_sub,
                 oauth_input_sub,
             ],
@@ -1554,10 +1641,10 @@ impl ModelsView {
         cx.notify();
     }
 
-    /// 提交 44px 页面内输入条（粘贴 API Key / `curl` / `.env`）。
+    /// 提交 44px 页面内输入条（粘贴 API Key / `curl` / `.env`），自动加密入池或预填至抽屉添加表单。
     pub fn submit_intake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.intake_input.read(cx).value();
-        let Some(parsed) = parse_intake_input(raw.as_ref()) else {
+        let Some((parsed, secret)) = parse_intake_with_secret(raw.as_ref()) else {
             self.intake_feedback = Some((
                 "请粘贴 API Key、curl 命令或 .env 配置片段".to_string(),
                 StatusTone::Neutral,
@@ -1571,33 +1658,220 @@ impl ModelsView {
         self.intake_input
             .update(cx, |input, cx| input.set_value("", window, cx));
 
-        let matched_pool = {
+        let (matched_pool, fallback_pool) = {
             let model = self.store.read(cx).model();
-            parsed.provider_hint.as_deref().and_then(|hint| {
-                model
-                    .keypools()
-                    .iter()
-                    .find(|p| !self.removed_pools.contains(&p.pool) && p.pool == hint)
-                    .map(|p| (p.pool.clone(), model.pool_label(&p.pool)))
-            })
+            let visible: Vec<PoolStatus> = model
+                .visible_model_pools()
+                .into_iter()
+                .filter(|p| !self.removed_pools.contains(&p.pool))
+                .collect();
+            let matched = parsed.provider_hint.as_deref().and_then(|hint| {
+                visible.iter().find(|p| p.pool == hint).map(|p| {
+                    (
+                        p.plugin.clone(),
+                        p.pool.clone(),
+                        model.resolve_pool_display_name(&p.pool),
+                    )
+                })
+            });
+            let fallback = self
+                .selected_pool
+                .as_deref()
+                .and_then(|sel| {
+                    visible.iter().find(|p| {
+                        p.pool == sel && !model.is_provider_oauth_capable(&p.plugin, &p.pool)
+                    })
+                })
+                .or_else(|| {
+                    visible
+                        .iter()
+                        .find(|p| !model.is_provider_oauth_capable(&p.plugin, &p.pool))
+                })
+                .or_else(|| visible.first())
+                .map(|p| (p.plugin.clone(), p.pool.clone()));
+            (matched, fallback)
         };
 
-        if let Some((pool_id, label)) = matched_pool {
-            self.intake_feedback = Some((
-                format!("已识别 {label} 密钥 {}", parsed.masked_key),
-                StatusTone::Live,
-            ));
-            self.trigger_local_lit("intake", cx);
+        if let Some((plugin_id, pool_id, label)) = matched_pool {
+            let add_res = self.store.update(cx, |s, cx| {
+                s.add_pool_key(&plugin_id, &pool_id, "", &secret, cx)
+            });
+            match add_res {
+                Ok(()) => {
+                    let bound_agent = self.maybe_bind_origin_agent_after_key_add(&pool_id, cx);
+                    let feedback_msg = match bound_agent {
+                        Some((agent_name, model_id)) => format!(
+                            "已向 {label} 写入密钥 {}，并绑定 {model_id} 至 {agent_name}",
+                            parsed.masked_key
+                        ),
+                        None => format!("已向 {label} 写入密钥 {}", parsed.masked_key),
+                    };
+                    self.intake_feedback = Some((feedback_msg, StatusTone::Live));
+                    self.add_key_open = false;
+                    self.add_key_from_unmatched_intake = false;
+                    self.add_key_target_pool = None;
+                    self.add_key_error = None;
+                    self.trigger_local_lit("intake", cx);
+                    self.selected_pool = Some(pool_id.clone());
+                    self.last_open_drawer_pool = Some(pool_id.clone());
+                    self.store.update(cx, |s, cx| {
+                        s.set_newly_added_highlight(Some(pool_id.clone()), cx);
+                        s.open_pool_in_models(&pool_id, cx);
+                    });
+                }
+                Err(err) => {
+                    self.intake_feedback = Some((err, StatusTone::Err));
+                }
+            }
+        } else if let Some((plugin_id, pool_id)) = fallback_pool {
+            // 未命中已知前缀：绝不丢失用户粘贴的明文，自动打开抽屉并预填至行内 `+ 添加密钥` + 供应商选择流
+            self.key_inline_editor = None;
+            self.add_key_open = true;
+            self.add_key_from_unmatched_intake = true;
+            self.add_key_target_pool = Some((plugin_id, pool_id.clone()));
+            self.add_key_error = None;
+            self.add_key_secret_input
+                .update(cx, |input, cx| input.set_value(secret, window, cx));
+            self.add_key_label_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
             self.selected_pool = Some(pool_id.clone());
             self.last_open_drawer_pool = Some(pool_id.clone());
             self.store
                 .update(cx, |s, cx| s.open_pool_in_models(&pool_id, cx));
-        } else {
             self.intake_feedback = Some((
-                format!("已识别密钥 {}，请选择供应商添加", parsed.masked_key),
+                format!(
+                    "已暂存密钥 {}，请在抽屉选择供应商并确认添加",
+                    parsed.masked_key
+                ),
                 StatusTone::Live,
             ));
             self.trigger_local_lit("intake", cx);
+        } else {
+            // 暂无可用供应商池：打开自定义供应商抽屉并预填首把密钥
+            self.open_add_custom_provider(window, cx);
+            self.custom_key_input
+                .update(cx, |input, cx| input.set_value(secret, window, cx));
+            self.intake_feedback = Some((
+                format!("已将密钥 {} 预填至自定义供应商表单", parsed.masked_key),
+                StatusTone::Live,
+            ));
+            self.trigger_local_lit("intake", cx);
+        }
+        cx.notify();
+    }
+
+    /// 双入口 Loop A：若本次添密源自工作台/能力页的某个 Agent 跳转，则自动将该供应商主模型绑定至该 Agent 并标记待同步。
+    fn maybe_bind_origin_agent_after_key_add(
+        &mut self,
+        pool_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, String)> {
+        let origin_agent = self
+            .store
+            .update(cx, |s, cx| s.take_intake_origin_agent(cx))?;
+        let agent_name = self
+            .store
+            .read(cx)
+            .model()
+            .find_agent(&origin_agent)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| origin_agent.clone());
+        let (model_id, assigned) = self.store.update(cx, |s, cx| {
+            s.assign_pool_primary_model_to_agent(pool_id, &origin_agent, cx)
+        })?;
+        assigned.then_some((agent_name, model_id))
+    }
+
+    /// 打开抽屉内行内 `+ 添加密钥` 折叠表单。
+    fn open_add_key_form(
+        &mut self,
+        plugin_id: &str,
+        pool_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.key_inline_editor = None;
+        self.add_key_open = true;
+        self.add_key_from_unmatched_intake = false;
+        self.add_key_target_pool = Some((plugin_id.to_string(), pool_id.to_string()));
+        self.add_key_error = None;
+        self.add_key_secret_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.add_key_label_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let fh = self.add_key_secret_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    /// 关闭抽屉内行内 `+ 添加密钥` 表单并清空临时明文。
+    fn close_add_key_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_key_open = false;
+        self.add_key_from_unmatched_intake = false;
+        self.add_key_target_pool = None;
+        self.add_key_error = None;
+        self.add_key_secret_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.add_key_label_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// 在未匹配前缀的预填添加表单中切换目标供应商（保留已粘贴密钥不丢失）。
+    fn select_add_key_target_pool(
+        &mut self,
+        plugin_id: &str,
+        pool_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_key_target_pool = Some((plugin_id.to_string(), pool_id.to_string()));
+        self.add_key_error = None;
+        self.selected_pool = Some(pool_id.to_string());
+        self.last_open_drawer_pool = Some(pool_id.to_string());
+        self.store
+            .update(cx, |s, cx| s.open_pool_in_models(pool_id, cx));
+        cx.notify();
+    }
+
+    /// 提交抽屉内行内 `+ 添加密钥` 表单（实时下发 `AddPoolKey` 并联动双入口 Agent 绑定）。
+    fn submit_add_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.add_key_target_pool.clone().or_else(|| {
+            let model = self.store.read(cx).model();
+            let pool_id = model.models_drawer_pool.as_deref()?;
+            let pool = model.find_pool_or_virtual(pool_id)?;
+            Some((pool.plugin, pool.pool))
+        });
+        let Some((plugin_id, pool_id)) = target else {
+            self.add_key_error = Some("请选择目标供应商".to_string());
+            cx.notify();
+            return;
+        };
+
+        let secret = self.add_key_secret_input.read(cx).value().to_string();
+        let label = self.add_key_label_input.read(cx).value().to_string();
+        let res = self.store.update(cx, |s, cx| {
+            s.add_pool_key(&plugin_id, &pool_id, &label, &secret, cx)
+        });
+        match res {
+            Ok(()) => {
+                let _ = self.maybe_bind_origin_agent_after_key_add(&pool_id, cx);
+                self.add_key_open = false;
+                self.add_key_from_unmatched_intake = false;
+                self.add_key_target_pool = None;
+                self.add_key_error = None;
+                self.add_key_secret_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.add_key_label_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.store.update(cx, |s, cx| {
+                    s.set_newly_added_highlight(Some(pool_id.clone()), cx);
+                });
+                window.focus(&self.focus_handle, cx);
+            }
+            Err(err) => {
+                self.add_key_error = Some(err);
+            }
         }
         cx.notify();
     }
@@ -1609,12 +1883,26 @@ impl ModelsView {
             self.store.read(cx).model().models_drawer_pool.as_deref() == Some(pool_id);
         self.clear_remove_provider_arm();
         self.key_inline_editor = None;
+        if !self.add_key_from_unmatched_intake {
+            self.add_key_open = false;
+            self.add_key_target_pool = None;
+            self.add_key_error = None;
+        }
         self.armed_delete_custom_provider = None;
         self.oauth_copied_feedback = false;
         if already_open {
+            self.add_key_open = false;
+            self.add_key_from_unmatched_intake = false;
+            self.add_key_target_pool = None;
+            self.add_key_error = None;
             self.keyboard_nav_active = false;
             self.store.update(cx, |s, cx| s.close_models_drawer(cx));
         } else {
+            if self.add_key_from_unmatched_intake
+                && let Some(pool) = self.store.read(cx).model().find_pool_or_virtual(pool_id)
+            {
+                self.add_key_target_pool = Some((pool.plugin, pool.pool));
+            }
             self.selected_pool = Some(pool_id.to_string());
             self.last_open_drawer_pool = Some(pool_id.to_string());
             self.keyboard_nav_active = false;
@@ -1701,13 +1989,17 @@ impl ModelsView {
         }
     }
 
-    /// 响应 `Esc`：遵循 `The Topmost First Rule` 先关闭行内编辑与二次确认，再逐层关闭 OAuth / 自定义供应商 / 高级路由 / 详情抽屉并归还焦点。
+    /// 响应 `Esc`：遵循 `The Topmost First Rule` 先关闭行内添加/编辑与二次确认，再逐层关闭 OAuth / 自定义供应商 / 高级路由 / 详情抽屉并归还焦点。
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 1. 优先关闭抽屉内的单把密钥行内编辑面板
+        // 1. 优先关闭抽屉内的单把密钥行内编辑或添加面板
         if self.key_inline_editor.is_some() {
             self.key_inline_editor = None;
             window.focus(&self.focus_handle, cx);
             cx.notify();
+            return;
+        }
+        if self.add_key_open {
+            self.close_add_key_form(window, cx);
             return;
         }
         // 2. 优先解除「移除供应商」或「删除自定义供应商」二次确认武装态，不关闭抽屉
@@ -1759,6 +2051,10 @@ impl ModelsView {
     pub fn close_drawer_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_remove_provider_arm();
         self.key_inline_editor = None;
+        self.add_key_open = false;
+        self.add_key_from_unmatched_intake = false;
+        self.add_key_target_pool = None;
+        self.add_key_error = None;
         self.armed_delete_custom_provider = None;
         self.adv_initialized = false;
         if self.is_any_models_drawer_open(cx) {
@@ -1907,6 +2203,10 @@ impl ModelsView {
         cx: &mut Context<Self>,
     ) {
         let mode = target.mode;
+        self.add_key_open = false;
+        self.add_key_from_unmatched_intake = false;
+        self.add_key_target_pool = None;
+        self.add_key_error = None;
         self.key_inline_editor = Some(target);
         let initial_val = match mode {
             KeyInlineEditorMode::Label => current_label,
@@ -2075,33 +2375,44 @@ impl ModelsView {
         cx.notify();
     }
 
-    /// 抽屉内「上移」单把密钥优先级（立即同步抽屉与列表行计量竖条顺序）。
+    /// 抽屉内「上移」单把密钥优先级（调用 `store.update_pool_key_priority` 持久化到 `zenpied` 并更新池内顺序）。
     fn move_key_up(&mut self, pool_id: &str, key_id: u64, cx: &mut Context<Self>) {
-        let base_ids: Vec<u64> = {
+        let Some((plugin_id, mut sorted_keys)) = ({
             let model = self.store.read(cx).model();
-            let Some(pool) = model.find_pool(pool_id) else {
-                return;
-            };
-            pool.keys.iter().map(|k| k.id).collect()
+            model.find_pool(pool_id).map(|pool| {
+                let mut keys = pool.keys.clone();
+                keys.sort_by_key(|k| (k.priority, k.id));
+                (pool.plugin.clone(), keys)
+            })
+        }) else {
+            return;
         };
-        let entry = self
-            .key_order_overrides
-            .entry(pool_id.to_string())
-            .or_insert_with(|| base_ids.clone());
-        // 与当前真实密钥集对齐
-        entry.retain(|id| base_ids.contains(id));
-        for id in base_ids {
-            if !entry.contains(&id) {
-                entry.push(id);
+
+        let Some(pos) = sorted_keys.iter().position(|k| k.id == key_id) else {
+            return;
+        };
+        if pos == 0 {
+            return;
+        }
+        sorted_keys.swap(pos, pos - 1);
+
+        // 归一化交换后的优先级并持久化到后端（先更新被顺延的密钥，最后更新上移目标密钥以获得干净提示）
+        let mut updates: Vec<(u64, u32)> = Vec::new();
+        for (idx, key) in sorted_keys.iter().enumerate() {
+            let next_prio = idx as u32;
+            if key.id != key_id && key.priority != next_prio {
+                updates.push((key.id, next_prio));
             }
         }
-        if let Some(pos) = entry.iter().position(|&id| id == key_id)
-            && pos > 0
-        {
-            entry.swap(pos, pos - 1);
-            self.trigger_local_lit(&format!("keyorder:{pool_id}"), cx);
-            cx.notify();
-        }
+        updates.push((key_id, (pos - 1) as u32));
+
+        self.store.update(cx, |s, cx| {
+            for (kid, prio) in updates {
+                let _ = s.update_pool_key_priority(&plugin_id, pool_id, kid, prio, cx);
+            }
+        });
+        self.trigger_local_lit(&format!("keyorder:{pool_id}"), cx);
+        cx.notify();
     }
 
     /// 抽屉 `cp-meta`「测试连通」动作：刷新延迟并以 1.4s `live_fg` 平滑亮起。
@@ -2468,10 +2779,14 @@ impl ModelsView {
 
     // ---------------------------------------------------------------- 1. PageHead (86px)
 
-    fn render_page_head(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_page_head(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
         let model = self.store.read(cx).model();
         let (healthy_keys, total_keys) = aggregate_key_counts_excluding(model, &self.removed_pools);
         let any_rate_limited = has_any_rate_limited_key_excluding(model, &self.removed_pools);
+        let pending_write_count = model.total_pending_write_count();
         let active_pools = model
             .active_pools()
             .into_iter()
@@ -2504,16 +2819,81 @@ impl ModelsView {
 
         let view_handle = cx.entity().clone();
         let search_open = self.is_search_expanded(cx);
+        let viewport_w_px: f32 = window.viewport_size().width.into();
+        let search_slot_w =
+            if viewport_w_px > 0.0 && viewport_w_px < COMPACT_VERNIER_VIEWPORT_THRESHOLD_PX {
+                124.0
+            } else {
+                140.0
+            };
 
-        // 固定 140px 右对齐槽位并置于策略分段左侧：展开/失焦时 0ms 切换、零 width 布局动画，
+        // 固定宽待写入直达槽位（pending_write_count == 0 时留白占位，状态切换 0.0px 布局偏移）
+        let store_for_diff = self.store.clone();
+        let diff_focus = window
+            .use_keyed_state("models-page-head-preview-diff-fh", cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let focus_stroke_width = tokens.layout.focus_stroke_width;
+        let pending_diff_slot = h_flex()
+            .w(px_to_rems(150.0))
+            .h(tokens.height.small_control)
+            .flex_shrink_0()
+            .justify_end()
+            .items_center()
+            .when(pending_write_count > 0, |this| {
+                let diff_label = format!("待写入 {pending_write_count} 处 · 预览 Diff");
+                this.child(
+                    h_flex()
+                        .id("models-page-head-preview-diff-wrap")
+                        .key_context(MODELS_CONTROL_KEY_CONTEXT)
+                        .h(tokens.height.small_control)
+                        .px(tokens.spacing.sm)
+                        .rounded(tokens.radius.md)
+                        .bg(c.warn_soft)
+                        .border_1()
+                        .border_color(c.warn_line)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .test_support()
+                        .track_focus(&diff_focus)
+                        .focus_visible(move |s| {
+                            s.shadow(inset_focus_shadow(c.ink, focus_stroke_width))
+                        })
+                        .hover(move |s| s.bg(c.hover_on(c.warn_soft)))
+                        .active(move |s| s.bg(c.pressed))
+                        .on_click(move |_, _, cx| {
+                            store_for_diff.update(cx, |s, cx| {
+                                s.open_pending_sync_diff(None, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .size(tokens.layout.status_dot_size)
+                                .flex_shrink_0()
+                                .bg(c.warn),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(c.warn_fg)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(diff_label),
+                        ),
+                )
+            });
+
+        // 固定右对齐搜索槽位并置于策略分段左侧：展开/失焦时 0ms 切换、零 width 布局动画，
         // 右侧 `故障转移 | 均衡轮询` 坐标偏移严格为 0.0px（The Fixed Position Rule）。
         let search_control = h_flex()
-            .w(px_to_rems(140.0))
+            .w(px_to_rems(search_slot_w))
             .flex_shrink_0()
             .justify_end()
             .child(if search_open {
                 div()
-                    .w(px_to_rems(140.0))
+                    .w(px_to_rems(search_slot_w))
                     .flex_shrink_0()
                     .child(FilterInput::filter(
                         "models-filter-input",
@@ -2541,6 +2921,7 @@ impl ModelsView {
                 "在用供应商",
                 format!("{active_pools} / {total_pools}"),
             ))
+            .control(pending_diff_slot)
             .control(search_control)
             .control(register_test_target(
                 div().id("models-global-strategy").child(
@@ -2614,6 +2995,14 @@ impl ModelsView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
+        let has_intake_input = !self.intake_input.read(cx).value().trim().is_empty();
+        let any_drawer_open = self.store.read(cx).model().has_any_right_drawer_open();
+        let submit_variant = if has_intake_input && !any_drawer_open {
+            ZpButtonVariant::Primary
+        } else {
+            ZpButtonVariant::Default
+        };
+
         let intake_input_el = Input::new(&self.intake_input).xsmall().appearance(false);
 
         h_flex()
@@ -2639,7 +3028,7 @@ impl ModelsView {
             .child(register_test_target(
                 div().id("models-intake-submit-wrap").child(
                     ZpButton::new("models-intake-submit")
-                        .primary()
+                        .with_variant(submit_variant)
                         .small()
                         .label("接入密钥")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2693,7 +3082,12 @@ impl ModelsView {
                             .bg(dc),
                     )
                 })
-                .child(div().min_w_0().truncate().child(msg.clone())),
+                .child(
+                    OverflowTooltipText::new("models-intake-feedback-text", msg.clone())
+                        .role(tokens.typography.control)
+                        .color(c.ink_inv)
+                        .flex_1(),
+                ),
         );
 
         Some(
@@ -2861,11 +3255,7 @@ impl ModelsView {
                 && self.selected_pool.as_deref() == Some(pool.pool.as_str()));
 
         // Column 2：固定宽度大号 8×16px MeterSegments + 永不截断的 avail/total 读数 + 固定槽状态点
-        let ordered = ordered_keys_and_segments(
-            model,
-            pool,
-            self.key_order_overrides.get(&pool.pool).map(Vec::as_slice),
-        );
+        let ordered = ordered_keys_and_segments(model, pool);
         let all_segments: Vec<KeySegmentState> = ordered.iter().map(|(_, s)| *s).collect();
         let segment_cap = if all_segments.len() > MAX_VISIBLE_METER_SEGMENTS {
             6
@@ -2962,15 +3352,17 @@ impl ModelsView {
                     }),
             );
 
-        // Column 3：只读无框单色 SVG AgentStrip（超出 4 个时改为 3 图标 + `+N`，永不裁切角标）
-        let routed_chips = pool_routed_agent_chips(model, &pool.pool);
-        let chip_cap = if routed_chips.len() > MAX_VISIBLE_AGENT_ICONS {
+        // Column 3：可交互无框单色 SVG AgentStrip（展示已接管 Agent，点击直接将该供应商主模型绑定至对应 Agent）
+        let interactive_chips = pool_interactive_agent_chips(model, &pool.pool);
+        let chip_cap = if interactive_chips.len() > MAX_VISIBLE_AGENT_ICONS {
             MAX_VISIBLE_AGENT_ICONS.saturating_sub(1)
         } else {
             MAX_VISIBLE_AGENT_ICONS
         };
-        let overflow_agents = routed_chips.len().saturating_sub(chip_cap);
-        let visible_chips: Vec<AgentChip> = routed_chips.into_iter().take(chip_cap).collect();
+        let overflow_agents = interactive_chips.len().saturating_sub(chip_cap);
+        let visible_chips: Vec<AgentChip> = interactive_chips.into_iter().take(chip_cap).collect();
+        let store_for_strip = self.store.clone();
+        let pool_id_for_strip = pool.pool.clone();
 
         let agents_col = h_flex()
             .w(px_to_rems(budget.agents_col_px))
@@ -2988,11 +3380,28 @@ impl ModelsView {
                             .child("未使用"),
                     )
                 } else {
-                    this.child(AgentStrip::new(
-                        SharedString::from(format!("models-agents-{pool_id}")),
-                        visible_chips,
-                    ))
-                    .when(overflow_agents > 0, |this| {
+                    // 阻止点击 Agent 芯片时冒泡触发整行 ListRow 打开/关闭抽屉
+                    let strip_wrap = div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            AgentStrip::new(
+                                SharedString::from(format!("models-agents-{pool_id}")),
+                                visible_chips,
+                            )
+                            .on_toggle(
+                                move |agent_id: &SharedString, _, cx| {
+                                    store_for_strip.update(cx, |s, cx| {
+                                        s.assign_pool_primary_model_to_agent(
+                                            &pool_id_for_strip,
+                                            agent_id.as_ref(),
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ),
+                        );
+                    this.child(strip_wrap).when(overflow_agents > 0, |this| {
                         this.child(
                             div()
                                 .flex_shrink_0()
@@ -3241,6 +3650,7 @@ impl ModelsView {
         &self,
         pool_id: &str,
         closing: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let model = self.store.read(cx).model();
@@ -3251,13 +3661,13 @@ impl ModelsView {
         let is_custom_std = model.is_custom_provider_std_pool(&pool.pool);
         let is_oauth = model.is_provider_oauth_capable(&pool.plugin, &pool.pool);
 
-        let meta_strip = self.render_drawer_meta_strip(&pool, cx);
+        let meta_strip = self.render_drawer_meta_strip(&pool, window, cx);
         let custom_bar = is_custom_std.then(|| self.render_drawer_custom_std_bar(&pool, cx));
-        let oauth_section = is_oauth.then(|| self.render_drawer_oauth_section(&pool, cx));
-        let section_keys = self.render_drawer_keys_section(&pool, cx);
+        let oauth_section = is_oauth.then(|| self.render_drawer_oauth_section(&pool, window, cx));
+        let section_keys = self.render_drawer_keys_section(&pool, window, cx);
         let section_routes = self.render_drawer_routes_section(&pool.pool, &routes, cx);
-        let section_models = self.render_drawer_models_section(&pool, cx);
-        let footer = self.render_drawer_footer(&pool, &routes, cx);
+        let section_models = self.render_drawer_models_section(&pool, window, cx);
+        let footer = self.render_drawer_footer(&pool, &routes, window, cx);
 
         let mut drawer = DetailDrawer::new("models-detail-drawer", title)
             .icon_path(provider_icon_path(&pool.pool))
@@ -3366,11 +3776,18 @@ impl ModelsView {
     fn render_drawer_oauth_section(
         &self,
         pool: &PoolStatus,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let rem_size = window.rem_size();
+        let oauth_primary_variant = if self.add_key_open || self.key_inline_editor.is_some() {
+            ZpButtonVariant::Default
+        } else {
+            ZpButtonVariant::Primary
+        };
         let model = self.store.read(cx).model();
 
         let active_flow = model
@@ -3414,8 +3831,8 @@ impl ModelsView {
                             div()
                                 .whitespace_nowrap()
                                 .text_color(c.ink_3)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(m),
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(oauth_method_label(&m)),
                         )
                     }),
             )
@@ -3437,7 +3854,7 @@ impl ModelsView {
                         div().id("models-oauth-start-wrap").child(
                             ZpButton::new("models-oauth-start")
                                 .small()
-                                .primary()
+                                .with_variant(oauth_primary_variant)
                                 .icon(IconName::ExternalLink)
                                 .label("浏览器授权登录")
                                 .on_click(move |_, _, cx| {
@@ -3538,7 +3955,7 @@ impl ModelsView {
                         .p(tokens.spacing.md)
                         .rounded(tokens.radius.md)
                         .bg(c.bench)
-                        .border_1()
+                        .border_t_1()
                         .border_color(c.line)
                         .gap(tokens.spacing.sm)
                         .when_some(code_opt, |this, code| {
@@ -3579,7 +3996,7 @@ impl ModelsView {
                                                 } else {
                                                     IconName::Copy
                                                 })
-                                                .fixed_width(px(88.0))
+                                                .fixed_width(px_to_rems(88.0).to_pixels(rem_size))
                                                 .label(if copied {
                                                     "已复制"
                                                 } else {
@@ -3674,7 +4091,7 @@ impl ModelsView {
                                     div().id("models-oauth-finish-wrap").child(
                                         ZpButton::new("models-oauth-finish")
                                             .small()
-                                            .primary()
+                                            .with_variant(oauth_primary_variant)
                                             .disabled(is_finishing)
                                             .label(if is_finishing {
                                                 "验证中…"
@@ -3698,11 +4115,13 @@ impl ModelsView {
     fn render_drawer_meta_strip(
         &self,
         pool: &PoolStatus,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let rem_size = window.rem_size();
         let reduced_motion = cx.reduce_motion();
         let model = self.store.read(cx).model();
 
@@ -3929,7 +4348,7 @@ impl ModelsView {
                                         ZpButton::new("models-drawer-refresh-quotas")
                                             .small()
                                             .ghost()
-                                            .fixed_width(px(56.0))
+                                            .fixed_width(px_to_rems(56.0).to_pixels(rem_size))
                                             .disabled(quotas_loading)
                                             .label(if quotas_loading {
                                                 "刷新中"
@@ -3957,30 +4376,78 @@ impl ModelsView {
         )
     }
 
-    /// 抽屉分区 1：密钥列表（`15px Headline ink` 标题 + 单行 `40px` 密集行 + 悬停显隐操作，零常驻红按钮）。
+    /// 抽屉分区 1：密钥列表（`15px Headline ink` 标题 + 行内折叠 `+ 添加密钥` 表单 + 单行 `40px` 密集行 + 悬停/聚焦浮层操作，零常驻 236px 空白槽位）。
     fn render_drawer_keys_section(
         &self,
         pool: &PoolStatus,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let model = self.store.read(cx).model();
-
+        let rem_size = window.rem_size();
         let is_failover = !pool.strategy.eq_ignore_ascii_case("round_robin");
-        let ordered = ordered_keys_and_segments(
-            model,
-            pool,
-            self.key_order_overrides.get(&pool.pool).map(Vec::as_slice),
-        );
         let row_hover_bg = c.hover_on(c.slab);
+        let (
+            ordered_snapshots,
+            supports_api_key,
+            show_demo_429_toggle,
+            demo_429_active,
+            picker_pools,
+        ) = {
+            let model = self.store.read(cx).model();
+            let ordered = ordered_keys_and_segments(model, pool);
+            let snapshots: Vec<(PoolKeyStatus, KeySegmentState, u64, Option<String>, bool)> =
+                ordered
+                    .into_iter()
+                    .map(|(key, seg_state)| {
+                        let meta = model.key_meta(&pool.plugin, &pool.pool, key.id);
+                        let requests = meta.map_or(0, |m| m.requests);
+                        let last_error = meta.and_then(|m| m.last_error.clone());
+                        let danger_action = DangerAction::RemovePoolKey {
+                            plugin: pool.plugin.clone(),
+                            pool: pool.pool.clone(),
+                            key_id: key.id,
+                        };
+                        let is_armed = model.is_danger_armed(&danger_action);
+                        (key, seg_state, requests, last_error, is_armed)
+                    })
+                    .collect();
+            let is_oauth_only = model.is_provider_oauth_capable(&pool.plugin, &pool.pool)
+                && !model.provider_capabilities().iter().any(|cap| {
+                    cap.plugin_id == pool.plugin
+                        && cap.provider_id == pool.pool
+                        && cap.auth.iter().any(|a| a.eq_ignore_ascii_case("api_key"))
+                });
+            let show_429 = model.is_demo() && pool.pool == "anthropic";
+            let demo_429 = model.is_demo_429_simulated();
+            let pickers: Vec<(String, String, String)> = if self.add_key_from_unmatched_intake {
+                model
+                    .visible_model_pools()
+                    .into_iter()
+                    .filter(|p| {
+                        !self.removed_pools.contains(&p.pool)
+                            && !model.is_provider_oauth_capable(&p.plugin, &p.pool)
+                    })
+                    .map(|p| {
+                        let disp = model.resolve_pool_display_name(&p.pool);
+                        (p.plugin, p.pool, disp)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (snapshots, !is_oauth_only, show_429, demo_429, pickers)
+        };
 
-        let mut key_rows = Vec::with_capacity(ordered.len());
-        for (idx, (key, seg_state)) in ordered.into_iter().enumerate() {
-            let meta = model.key_meta(&pool.plugin, &pool.pool, key.id);
-            let is_disabled = meta.is_some_and(|m| m.disabled);
-            let requests = meta.map_or(0, |m| m.requests);
+        let action_btn_w = px_to_rems(44.0).to_pixels(rem_size);
+        let remove_btn_w = px_to_rems(68.0).to_pixels(rem_size);
+
+        let mut key_rows = Vec::with_capacity(ordered_snapshots.len());
+        for (idx, (key, seg_state, requests, last_error, is_armed)) in
+            ordered_snapshots.into_iter().enumerate()
+        {
             let req_text = format_request_count(requests);
 
             let (cue_text, cue_tone) = key_segment_cue(seg_state, key.cooldown_secs);
@@ -3999,7 +4466,6 @@ impl ModelsView {
                 pool: pool.pool.clone(),
                 key_id: key.id,
             };
-            let is_armed = model.is_danger_armed(&danger_action);
 
             let key_uid = SharedString::from(format!("{}:{}:{}", pool.plugin, pool.pool, key.id));
             let row_group = SharedString::from(format!("models-krow-{key_uid}"));
@@ -4013,7 +4479,7 @@ impl ModelsView {
                 seg_state,
                 KeySegmentState::RateLimited | KeySegmentState::Error
             ) {
-                meta.and_then(|m| m.last_error.clone())
+                last_error
             } else {
                 None
             };
@@ -4061,11 +4527,6 @@ impl ModelsView {
             let rotate_key_id = key.id;
             let rotate_current_label = key.label.clone();
 
-            let store_for_toggle = self.store.clone();
-            let toggle_plugin = pool.plugin.clone();
-            let toggle_pool = pool.pool.clone();
-            let toggle_key_id = key.id;
-
             let store_for_remove = self.store.clone();
             let remove_action = danger_action.clone();
 
@@ -4075,9 +4536,21 @@ impl ModelsView {
             let is_editing_this_key = active_editor.is_some();
             let key_label_text = key.label.trim().to_string();
 
+            let row_focus = window
+                .use_keyed_state(
+                    SharedString::from(format!("models-key-row-fh-{key_uid}")),
+                    cx,
+                    |_, cx| cx.focus_handle(),
+                )
+                .read(cx)
+                .clone();
+            let actions_pinned =
+                is_armed || is_editing_this_key || row_focus.contains_focused(window, cx);
+
             let main_row = h_flex()
                 .id(SharedString::from(format!("models-key-row-{key_uid}")))
                 .group(row_group.clone())
+                .track_focus(&row_focus)
                 .relative()
                 .w_full()
                 .min_h(tokens.height.dense_row)
@@ -4103,19 +4576,20 @@ impl ModelsView {
                 )
                 // 2. 迷你状态竖条
                 .child(mini_seg)
-                // 3. 脱敏密钥 + 备注 + 行内 429 报错（截断附完整 Tooltip）
+                // 3. 脱敏密钥 + 完整备注 + 行内 429 报错（静止态享受整行剩余宽度，零 236px 空白预留）
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
                         .gap(tokens.spacing.xxs)
                         .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(key_text_color)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(masked_text),
+                            OverflowTooltipText::new(
+                                SharedString::from(format!("models-key-masked-{key_uid}")),
+                                masked_text,
+                            )
+                            .role(tokens.typography.mono)
+                            .color(key_text_color)
+                            .w_full(),
                         )
                         .when(!key_label_text.is_empty(), |this| {
                             this.child(
@@ -4140,213 +4614,171 @@ impl ModelsView {
                             )
                         }),
                 )
-                // 4. 固定宽右槽位（透明叠层：状态/请求数与操作按钮原地透明度切换，零异色矩形补丁、零相邻位移）
+                // 4. 静止态紧凑状态与请求数（仅占自身自然宽度，悬停/聚焦/武装时平滑隐去）
                 .child(
-                    div()
-                        .relative()
-                        .w(px_to_rems(if is_failover { 236.0 } else { 194.0 }))
-                        .h(tokens.height.small_control)
+                    h_flex()
                         .flex_shrink_0()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .opacity(if actions_pinned { 0.0 } else { 1.0 })
+                        .group_hover(row_group.clone(), |s| s.opacity(0.0))
                         .child(
-                            h_flex()
-                                .size_full()
-                                .justify_end()
-                                .items_center()
-                                .gap(tokens.spacing.md)
-                                .opacity(if is_armed || is_editing_this_key {
-                                    0.0
-                                } else {
-                                    1.0
-                                })
-                                .group_hover(row_group.clone(), |s| s.opacity(0.0))
-                                .child(
-                                    div()
-                                        .whitespace_nowrap()
-                                        .text_color(cue_color)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .zp_tabular_nums()
-                                        .child(cue_text),
-                                )
-                                .child(
-                                    div()
-                                        .min_w(px_to_rems(56.0))
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .text_right()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.mono, &fonts)
-                                        .zp_tabular_nums()
-                                        .child(req_text),
-                                ),
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(cue_color)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(cue_text),
                         )
                         .child(
-                            h_flex()
-                                .absolute()
-                                .inset_0()
-                                .justify_end()
-                                .items_center()
-                                .gap(tokens.spacing.xs)
-                                .opacity(if is_armed || is_editing_this_key {
-                                    1.0
-                                } else {
-                                    0.0
-                                })
-                                .group_hover(row_group, |s| s.opacity(1.0))
-                                .when(is_failover, |this| {
-                                    this.child(register_test_target(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "models-key-up-{}",
-                                                key.id
-                                            )))
-                                            .child(
-                                                ZpButton::new(SharedString::from(format!(
-                                                    "models-key-up-btn-{key_uid}"
-                                                )))
-                                                .small()
-                                                .ghost()
-                                                .fixed_width(px(38.0))
-                                                .disabled(idx == 0)
-                                                .label("上移")
-                                                .on_click(move |_, _, cx| {
-                                                    view_for_up.update(cx, |this, cx| {
-                                                        this.move_key_up(&up_pool, up_key_id, cx);
-                                                    });
-                                                }),
-                                            ),
-                                    ))
-                                })
-                                .child(register_test_target(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "models-key-edit-label-{}",
-                                            key.id
-                                        )))
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "models-key-edit-label-btn-{key_uid}"
-                                            )))
-                                            .small()
-                                            .ghost()
-                                            .fixed_width(px(38.0))
-                                            .selected(matches!(
-                                                active_editor.map(|e| e.mode),
-                                                Some(KeyInlineEditorMode::Label)
-                                            ))
-                                            .label("备注")
-                                            .tooltip("编辑备注")
-                                            .on_click(move |_, window, cx| {
-                                                view_for_label.update(cx, |this, cx| {
-                                                    this.open_key_inline_editor(
-                                                        KeyInlineEditorState {
-                                                            plugin: label_plugin.clone(),
-                                                            pool: label_pool.clone(),
-                                                            key_id: label_key_id,
-                                                            mode: KeyInlineEditorMode::Label,
-                                                            error: None,
-                                                        },
-                                                        current_key_label.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                        ),
-                                ))
-                                .child(register_test_target(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "models-key-rotate-{}",
-                                            key.id
-                                        )))
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "models-key-rotate-btn-{key_uid}"
-                                            )))
-                                            .small()
-                                            .ghost()
-                                            .fixed_width(px(38.0))
-                                            .selected(matches!(
-                                                active_editor.map(|e| e.mode),
-                                                Some(KeyInlineEditorMode::RotateSecret)
-                                            ))
-                                            .label("轮换")
-                                            .tooltip("轮换密钥")
-                                            .on_click(move |_, window, cx| {
-                                                view_for_rotate.update(cx, |this, cx| {
-                                                    this.open_key_inline_editor(
-                                                        KeyInlineEditorState {
-                                                            plugin: rotate_plugin.clone(),
-                                                            pool: rotate_pool.clone(),
-                                                            key_id: rotate_key_id,
-                                                            mode: KeyInlineEditorMode::RotateSecret,
-                                                            error: None,
-                                                        },
-                                                        rotate_current_label.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                        ),
-                                ))
-                                .child(register_test_target(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "models-key-toggle-{}",
-                                            key.id
-                                        )))
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "models-key-toggle-btn-{key_uid}"
-                                            )))
-                                            .small()
-                                            .ghost()
-                                            .fixed_width(px(38.0))
-                                            .label(if is_disabled { "启用" } else { "停用" })
-                                            .on_click(move |_, _, cx| {
-                                                store_for_toggle.update(cx, |s, cx| {
-                                                    s.set_pool_key_disabled(
-                                                        &toggle_plugin,
-                                                        &toggle_pool,
-                                                        toggle_key_id,
-                                                        !is_disabled,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                        ),
-                                ))
-                                .child(register_test_target(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "models-key-remove-{}",
-                                            key.id
-                                        )))
-                                        .child(
-                                            ZpButton::new(SharedString::from(format!(
-                                                "models-key-remove-btn-{key_uid}"
-                                            )))
-                                            .small()
-                                            .with_variant(if is_armed {
-                                                crate::ui::components::ZpButtonVariant::Danger
-                                            } else {
-                                                crate::ui::components::ZpButtonVariant::Ghost
-                                            })
-                                            .confirm_pending(is_armed)
-                                            .fixed_width(px(64.0))
-                                            .label(if is_armed { "确认移除" } else { "移除" })
-                                            .on_click(move |_, _, cx| {
-                                                store_for_remove.update(cx, |s, cx| {
-                                                    s.trigger_danger_action(
-                                                        remove_action.clone(),
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                        ),
-                                )),
+                            div()
+                                .min_w(px_to_rems(44.0))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .text_right()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
+                                .child(req_text),
                         ),
+                )
+                // 5. 悬停/键盘聚焦浮层操作胶囊（绝对定位右对齐，静止零宽度占位，零按钮裁切）
+                .child(
+                    h_flex()
+                        .absolute()
+                        .right(tokens.spacing.xl)
+                        .top_0()
+                        .bottom_0()
+                        .pl(tokens.spacing.sm)
+                        .bg(if actions_pinned { c.slab } else { row_hover_bg })
+                        .justify_end()
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .opacity(if actions_pinned { 1.0 } else { 0.0 })
+                        .group_hover(row_group, |s| s.opacity(1.0).bg(row_hover_bg))
+                        .when(is_failover, |this| {
+                            this.child(register_test_target(
+                                div()
+                                    .id(SharedString::from(format!("models-key-up-{}", key.id)))
+                                    .child(
+                                        ZpButton::new(SharedString::from(format!(
+                                            "models-key-up-btn-{key_uid}"
+                                        )))
+                                        .small()
+                                        .ghost()
+                                        .fixed_width(action_btn_w)
+                                        .disabled(idx == 0)
+                                        .label("上移")
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                view_for_up.update(cx, |this, cx| {
+                                                    this.move_key_up(&up_pool, up_key_id, cx);
+                                                });
+                                            },
+                                        ),
+                                    ),
+                            ))
+                        })
+                        .child(register_test_target(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "models-key-edit-label-{}",
+                                    key.id
+                                )))
+                                .child(
+                                    ZpButton::new(SharedString::from(format!(
+                                        "models-key-edit-label-btn-{key_uid}"
+                                    )))
+                                    .small()
+                                    .ghost()
+                                    .fixed_width(action_btn_w)
+                                    .selected(matches!(
+                                        active_editor.map(|e| e.mode),
+                                        Some(KeyInlineEditorMode::Label)
+                                    ))
+                                    .label("备注")
+                                    .tooltip("编辑备注")
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            view_for_label.update(cx, |this, cx| {
+                                                this.open_key_inline_editor(
+                                                    KeyInlineEditorState {
+                                                        plugin: label_plugin.clone(),
+                                                        pool: label_pool.clone(),
+                                                        key_id: label_key_id,
+                                                        mode: KeyInlineEditorMode::Label,
+                                                        error: None,
+                                                    },
+                                                    current_key_label.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                ),
+                        ))
+                        .child(register_test_target(
+                            div()
+                                .id(SharedString::from(format!("models-key-rotate-{}", key.id)))
+                                .child(
+                                    ZpButton::new(SharedString::from(format!(
+                                        "models-key-rotate-btn-{key_uid}"
+                                    )))
+                                    .small()
+                                    .ghost()
+                                    .fixed_width(action_btn_w)
+                                    .selected(matches!(
+                                        active_editor.map(|e| e.mode),
+                                        Some(KeyInlineEditorMode::RotateSecret)
+                                    ))
+                                    .label("轮换")
+                                    .tooltip("轮换密钥")
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            view_for_rotate.update(cx, |this, cx| {
+                                                this.open_key_inline_editor(
+                                                    KeyInlineEditorState {
+                                                        plugin: rotate_plugin.clone(),
+                                                        pool: rotate_pool.clone(),
+                                                        key_id: rotate_key_id,
+                                                        mode: KeyInlineEditorMode::RotateSecret,
+                                                        error: None,
+                                                    },
+                                                    rotate_current_label.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                ),
+                        ))
+                        .child(register_test_target(
+                            div()
+                                .id(SharedString::from(format!("models-key-remove-{}", key.id)))
+                                .child(
+                                    ZpButton::new(SharedString::from(format!(
+                                        "models-key-remove-btn-{key_uid}"
+                                    )))
+                                    .small()
+                                    .with_variant(if is_armed {
+                                        ZpButtonVariant::Danger
+                                    } else {
+                                        ZpButtonVariant::Ghost
+                                    })
+                                    .confirm_pending(is_armed)
+                                    .fixed_width(remove_btn_w)
+                                    .label(if is_armed { "确认移除" } else { "移除" })
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_for_remove.update(cx, |s, cx| {
+                                                s.trigger_danger_action(remove_action.clone(), cx);
+                                            });
+                                        },
+                                    ),
+                                ),
+                        )),
                 );
 
             let inline_editor_panel = active_editor.map(|ed| {
@@ -4370,7 +4802,7 @@ impl ModelsView {
                             .p(tokens.spacing.sm)
                             .rounded(tokens.radius.md)
                             .bg(c.bench)
-                            .border_1()
+                            .border_t_1()
                             .border_color(c.line)
                             .gap(tokens.spacing.xs)
                             .child(
@@ -4435,9 +4867,141 @@ impl ModelsView {
             );
         }
 
-        let show_demo_429_toggle = model.is_demo() && pool.pool == "anthropic";
-        let demo_429_active = model.is_demo_429_simulated();
         let store_for_demo_429 = self.store.clone();
+        let view_for_toggle_add = cx.entity().clone();
+        let add_btn_plugin = pool.plugin.clone();
+        let add_btn_pool = pool.pool.clone();
+        let add_open_now = self.add_key_open;
+
+        // 行内折叠 `+ 添加密钥` 表单（API Key 供应商常驻可用，未匹配输入条时附带供应商选择器以防明文丢失）
+        let add_key_panel = (supports_api_key && self.add_key_open).then(|| {
+            let active_target_pool = self
+                .add_key_target_pool
+                .as_ref()
+                .map(|(_, pid)| pid.as_str())
+                .unwrap_or(pool.pool.as_str());
+            let picker_chips: Vec<_> = picker_pools
+                .into_iter()
+                .map(|(p_plugin, p_pool, p_label)| {
+                    let selected = p_pool == active_target_pool;
+                    let view_for_pick = cx.entity().clone();
+                    let pick_plugin = p_plugin.clone();
+                    let pick_pool = p_pool.clone();
+                    register_test_target(
+                        div()
+                            .id(SharedString::from(format!("models-add-key-pick-{p_pool}")))
+                            .child(
+                                ZpButton::new(SharedString::from(format!(
+                                    "models-add-key-pick-btn-{p_pool}"
+                                )))
+                                .small()
+                                .selected(selected)
+                                .label(p_label)
+                                .on_click(move |_, _, cx| {
+                                    view_for_pick.update(cx, |this, cx| {
+                                        this.select_add_key_target_pool(
+                                            &pick_plugin,
+                                            &pick_pool,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                            ),
+                    )
+                })
+                .collect();
+
+            let view_for_cancel = cx.entity().clone();
+            let view_for_submit = cx.entity().clone();
+            let add_err = self.add_key_error.clone();
+
+            v_flex()
+                .id("models-add-key-form")
+                .w_full()
+                .px(tokens.spacing.xl)
+                .pb(tokens.spacing.sm)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .p(tokens.spacing.sm)
+                        .rounded(tokens.radius.md)
+                        .bg(c.bench)
+                        .border_t_1()
+                        .border_color(c.line)
+                        .gap(tokens.spacing.xs)
+                        .when(!picker_chips.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_color(c.ink_3)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child("选择目标供应商"),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap(tokens.spacing.xs)
+                                    .children(picker_chips),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("API Key（密文输入，经本机网关加密写入）"),
+                        )
+                        .child(ZpInput::new(
+                            "models-add-key-secret-input",
+                            &self.add_key_secret_input,
+                        ))
+                        .child(ZpInput::new(
+                            "models-add-key-label-input",
+                            &self.add_key_label_input,
+                        ))
+                        .when_some(add_err, |this, err| {
+                            this.child(
+                                div()
+                                    .id("models-add-key-error")
+                                    .text_color(c.err_fg)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child(err),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .child(register_test_target(
+                                    div().id("models-add-key-cancel-wrap").child(
+                                        ZpButton::new("models-add-key-cancel")
+                                            .small()
+                                            .ghost()
+                                            .label("取消")
+                                            .on_click(move |_, window, cx| {
+                                                view_for_cancel.update(cx, |this, cx| {
+                                                    this.close_add_key_form(window, cx);
+                                                });
+                                            }),
+                                    ),
+                                ))
+                                .child(register_test_target(
+                                    div().id("models-add-key-submit-wrap").child(
+                                        ZpButton::new("models-add-key-submit")
+                                            .small()
+                                            .primary()
+                                            .label("添加密钥")
+                                            .on_click(move |_, window, cx| {
+                                                view_for_submit.update(cx, |this, cx| {
+                                                    this.submit_add_key(window, cx);
+                                                });
+                                            }),
+                                    ),
+                                )),
+                        ),
+                )
+        });
 
         v_flex()
             .w_full()
@@ -4463,13 +5027,39 @@ impl ModelsView {
                         h_flex()
                             .items_baseline()
                             .gap(tokens.spacing.sm)
+                            .when(supports_api_key, |this| {
+                                this.child(register_test_target(
+                                    div().id("models-drawer-add-key-toggle-wrap").child(
+                                        ZpButton::new("models-drawer-add-key-toggle")
+                                            .small()
+                                            .ghost()
+                                            .icon(IconName::Plus)
+                                            .selected(add_open_now)
+                                            .label("添加密钥")
+                                            .on_click(move |_, window, cx| {
+                                                view_for_toggle_add.update(cx, |this, cx| {
+                                                    if this.add_key_open {
+                                                        this.close_add_key_form(window, cx);
+                                                    } else {
+                                                        this.open_add_key_form(
+                                                            &add_btn_plugin,
+                                                            &add_btn_pool,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                            }),
+                                    ),
+                                ))
+                            })
                             .when(show_demo_429_toggle, |this| {
                                 this.child(register_test_target(
                                     div().id("models-drawer-demo-429-wrap").child(
                                         ZpButton::new("models-drawer-demo-429")
                                             .small()
                                             .ghost()
-                                            .fixed_width(px(68.0))
+                                            .fixed_width(px_to_rems(68.0).to_pixels(rem_size))
                                             .label(if demo_429_active {
                                                 "恢复正常"
                                             } else {
@@ -4497,6 +5087,7 @@ impl ModelsView {
                             ),
                     ),
             )
+            .when_some(add_key_panel, |this, panel| this.child(panel))
             .when(key_rows.is_empty(), |this| {
                 this.child(
                     div()
@@ -4582,10 +5173,19 @@ impl ModelsView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child(fb_text),
+                                    .min_w_0()
+                                    .max_w(px_to_rems(160.0))
+                                    .child(
+                                        OverflowTooltipText::new(
+                                            SharedString::from(format!(
+                                                "models-route-fb-{}",
+                                                route.model_id
+                                            )),
+                                            fb_text,
+                                        )
+                                        .role(tokens.typography.label)
+                                        .color(c.ink_3),
+                                    ),
                             ),
                     )
                     .child(if route.agents.is_empty() {
@@ -4596,11 +5196,15 @@ impl ModelsView {
                             .into_any_element()
                     } else {
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .flex_wrap()
                             .items_center()
                             .gap(tokens.spacing.md)
                             .children(route.agents.iter().map(|(agent_id, agent_name)| {
                                 h_flex()
+                                    .min_w_0()
+                                    .max_w(px_to_rems(160.0))
                                     .items_center()
                                     .gap(tokens.spacing.xs)
                                     .child(
@@ -4611,11 +5215,16 @@ impl ModelsView {
                                             .flex_shrink_0(),
                                     )
                                     .child(
-                                        div()
-                                            .whitespace_nowrap()
-                                            .text_color(c.ink_2)
-                                            .zp_text(tokens.typography.control, &fonts)
-                                            .child(agent_name.clone()),
+                                        OverflowTooltipText::new(
+                                            SharedString::from(format!(
+                                                "models-route-agent-{}-{agent_id}",
+                                                route.model_id
+                                            )),
+                                            agent_name.clone(),
+                                        )
+                                        .role(tokens.typography.control)
+                                        .color(c.ink_2)
+                                        .flex_1(),
                                     )
                             }))
                             .into_any_element()
@@ -4670,11 +5279,13 @@ impl ModelsView {
     fn render_drawer_models_section(
         &self,
         pool: &PoolStatus,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let rem_size = window.rem_size();
         let reduced_motion = cx.reduce_motion();
         let model = self.store.read(cx).model();
 
@@ -4707,135 +5318,229 @@ impl ModelsView {
             .map_or_else(|| pool.pool.clone(), |e| e.provider_id.clone());
         let provider_lit_key = format!("provider:{}", pool.pool);
 
-        let known_peers = model.known_remote_peer_ids();
-        let mut model_rows = Vec::new();
-        if let Some(ref e) = entry {
-            for item in &e.models {
-                let checked = item.enabled;
-                let store_for_toggle = self.store.clone();
-                let plugin_id = e.plugin_id.clone();
-                let provider_id = e.provider_id.clone();
-                let model_id = item.id.clone();
-                let row_uid = SharedString::from(format!("{}:{}", provider_id, item.id));
-                let remote_split =
-                    split_remote_node_model(&item.id, &known_peers, item.owned_by.as_deref());
-                let remote_peer = remote_split.map(|(peer, _)| peer.to_string());
-                let short_id = match remote_split {
-                    Some((_, model_part)) => model_part.to_string(),
-                    None => strip_model_display_noise(&item.id, Some(&pool.pool)),
-                };
-                let raw_name = item.name.trim();
-                let name_uses_id = raw_name.is_empty() || raw_name == item.id;
-                let (display_name, display_name_full) = if name_uses_id {
-                    (short_id.clone(), item.id.clone())
-                } else {
-                    (raw_name.to_string(), raw_name.to_string())
-                };
-                let show_id_sub = !name_uses_id && display_name != short_id;
-                let limit_summary = item
-                    .limit
-                    .as_ref()
-                    .and_then(|l| l.context)
-                    .map(format_token_limit);
-
-                let checkbox = ZpCheckbox::new(
-                    SharedString::from(format!("models-visibility-cb-{row_uid}")),
-                    checked,
-                )
-                .focusable(false);
-
-                model_rows.push(register_test_target(
-                    div()
-                        .id(SharedString::from(format!(
-                            "models-visibility-row-{row_uid}"
-                        )))
-                        .w_full()
-                        .min_h(tokens.height.command_item)
-                        .px(tokens.spacing.xl)
-                        .py(tokens.spacing.xs)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.sm)
-                        .hover(move |s| s.bg(c.hover))
-                        .active(move |s| s.bg(c.pressed))
-                        .on_click(move |_, _, cx| {
-                            store_for_toggle.update(cx, |s, cx| {
-                                s.set_provider_model_enabled(
-                                    &plugin_id,
-                                    &provider_id,
-                                    &model_id,
-                                    !checked,
-                                    cx,
-                                );
-                            });
-                        })
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap(tokens.spacing.sm)
-                                .child(checkbox)
-                                .when_some(remote_peer, |this, peer| {
-                                    this.child(render_remote_node_marker(&peer, cx))
-                                })
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(tokens.spacing.xxs)
-                                        .child(
-                                            OverflowTooltipText::new(
-                                                SharedString::from(format!(
-                                                    "models-vis-name-{row_uid}"
-                                                )),
-                                                display_name,
-                                            )
-                                            .full_text(display_name_full)
-                                            .role(if name_uses_id {
-                                                tokens.typography.mono
-                                            } else {
-                                                tokens.typography.name
-                                            })
-                                            .color(if checked { c.ink } else { c.ink_3 })
-                                            .w_full(),
-                                        )
-                                        .when(show_id_sub, |this| {
-                                            this.child(
-                                                OverflowTooltipText::new(
-                                                    SharedString::from(format!(
-                                                        "models-vis-id-{row_uid}"
-                                                    )),
-                                                    short_id,
-                                                )
-                                                .full_text(item.id.clone())
-                                                .role(tokens.typography.mono)
-                                                .color(c.ink_3)
-                                                .w_full(),
-                                            )
-                                        }),
-                                ),
-                        )
-                        .when_some(limit_summary, |this, lim| {
-                            this.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(lim),
-                            )
-                        }),
-                ));
-            }
-        }
+        let known_peers = Rc::new(model.known_remote_peer_ids());
+        let entry_rc = entry.clone().map(Rc::new);
+        let pool_name_for_list = pool.pool.clone();
 
         let fetch_error = entry
             .as_ref()
             .filter(|e| e.status == ProviderModelFetchStatus::Error)
             .and_then(|e| e.error.clone());
+
+        let models_list_body = if total_count == 0 {
+            div()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.xs)
+                .text_color(c.ink_3)
+                .zp_text(tokens.typography.body, &fonts)
+                .child("暂未获取模型列表")
+                .into_any_element()
+        } else {
+            let visible_rows = total_count.min(8) as f32;
+            let row_h = px_to_rems(44.0);
+            let list_h = px_to_rems(visible_rows * 44.0);
+            let entry_for_list = entry_rc.clone();
+            let peers_for_list = known_peers.clone();
+
+            let virtual_models = uniform_list(
+                SharedString::from(format!("models-visibility-list-{}", pool.pool)),
+                total_count,
+                cx.processor(move |this, range: Range<usize>, window, cx| {
+                    let tokens = zp_tokens(cx);
+                    let c = tokens.colors;
+                    let fonts = zp_fonts(cx);
+                    let focus_stroke_width = tokens.layout.focus_stroke_width;
+                    let Some(ref e) = entry_for_list else {
+                        return Vec::new();
+                    };
+
+                    let mut rows = Vec::with_capacity(range.len());
+                    for ix in range {
+                        let Some(item) = e.models.get(ix) else {
+                            continue;
+                        };
+                        let checked = item.enabled;
+                        let store_for_row = this.store.clone();
+                        let store_for_cb = this.store.clone();
+                        let plugin_id = e.plugin_id.clone();
+                        let provider_id = e.provider_id.clone();
+                        let model_id = item.id.clone();
+                        let row_uid = SharedString::from(format!("{}:{}", provider_id, item.id));
+                        let remote_split = split_remote_node_model(
+                            &item.id,
+                            &peers_for_list,
+                            item.owned_by.as_deref(),
+                        );
+                        let remote_peer = remote_split.map(|(peer, _)| peer.to_string());
+                        let short_id = match remote_split {
+                            Some((_, model_part)) => model_part.to_string(),
+                            None => strip_model_display_noise(&item.id, Some(&pool_name_for_list)),
+                        };
+                        let raw_name = item.name.trim();
+                        let name_uses_id = raw_name.is_empty() || raw_name == item.id;
+                        let (display_name, display_name_full) = if name_uses_id {
+                            (short_id.clone(), item.id.clone())
+                        } else {
+                            (raw_name.to_string(), raw_name.to_string())
+                        };
+                        let show_id_sub = !name_uses_id && display_name != short_id;
+                        let limit_summary = item
+                            .limit
+                            .as_ref()
+                            .and_then(|l| l.context)
+                            .map(format_token_limit);
+
+                        let cb_plugin = plugin_id.clone();
+                        let cb_provider = provider_id.clone();
+                        let cb_model = model_id.clone();
+                        let checkbox = ZpCheckbox::new(
+                            SharedString::from(format!("models-visibility-cb-{row_uid}")),
+                            checked,
+                        )
+                        .accessibility_label(display_name.clone())
+                        .on_toggle(move |_, _, cx| {
+                            store_for_cb.update(cx, |s, cx| {
+                                s.set_provider_model_enabled(
+                                    &cb_plugin,
+                                    &cb_provider,
+                                    &cb_model,
+                                    !checked,
+                                    cx,
+                                );
+                            });
+                        });
+
+                        let row_fh = window
+                            .use_keyed_state(
+                                SharedString::from(format!("models-visibility-fh-{row_uid}")),
+                                cx,
+                                |_, cx| cx.focus_handle().tab_stop(true),
+                            )
+                            .read(cx)
+                            .clone();
+
+                        rows.push(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "models-visibility-row-{row_uid}"
+                                )))
+                                .key_context(MODELS_CONTROL_KEY_CONTEXT)
+                                .w_full()
+                                .h(row_h)
+                                .px(tokens.spacing.xl)
+                                .py(tokens.spacing.xs)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(tokens.spacing.sm)
+                                .test_support()
+                                .track_focus(&row_fh)
+                                .focus_visible(move |s| {
+                                    s.shadow(inset_focus_shadow(c.ink, focus_stroke_width))
+                                })
+                                .hover(move |s| s.bg(c.hover))
+                                .active(move |s| s.bg(c.pressed))
+                                .on_click(move |_, _, cx| {
+                                    store_for_row.update(cx, |s, cx| {
+                                        s.set_provider_model_enabled(
+                                            &plugin_id,
+                                            &provider_id,
+                                            &model_id,
+                                            !checked,
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(tokens.spacing.sm)
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "models-visibility-cb-wrap-{row_uid}"
+                                                )))
+                                                .on_click(|_, _, cx| cx.stop_propagation())
+                                                .child(checkbox),
+                                        )
+                                        .when_some(remote_peer, |this, peer| {
+                                            this.child(render_remote_node_marker(&peer, cx))
+                                        })
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(tokens.spacing.xxs)
+                                                .child(
+                                                    OverflowTooltipText::new(
+                                                        SharedString::from(format!(
+                                                            "models-vis-name-{row_uid}"
+                                                        )),
+                                                        display_name,
+                                                    )
+                                                    .full_text(display_name_full)
+                                                    .role(if name_uses_id {
+                                                        tokens.typography.mono
+                                                    } else {
+                                                        tokens.typography.name
+                                                    })
+                                                    .color(if checked { c.ink } else { c.ink_3 })
+                                                    .w_full(),
+                                                )
+                                                .when(show_id_sub, |this| {
+                                                    this.child(
+                                                        OverflowTooltipText::new(
+                                                            SharedString::from(format!(
+                                                                "models-vis-id-{row_uid}"
+                                                            )),
+                                                            short_id,
+                                                        )
+                                                        .full_text(item.id.clone())
+                                                        .role(tokens.typography.mono)
+                                                        .color(c.ink_3)
+                                                        .w_full(),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                                .when_some(limit_summary, |this, lim| {
+                                    this.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.mono, &fonts)
+                                            .zp_tabular_nums()
+                                            .child(lim),
+                                    )
+                                })
+                                .into_any_element(),
+                        );
+                    }
+                    rows
+                }),
+            )
+            .track_scroll(&self.models_visibility_scroll_handle)
+            .w_full()
+            .h(list_h);
+
+            div()
+                .relative()
+                .w_full()
+                .h(list_h)
+                .child(virtual_models)
+                .when(total_count > 8, |this| {
+                    this.child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::vertical(&self.models_visibility_scroll_handle)
+                                .viewport_from_layout(),
+                        ),
+                    )
+                })
+                .into_any_element()
+        };
 
         v_flex()
             .w_full()
@@ -4873,7 +5578,7 @@ impl ModelsView {
                             ZpButton::new("models-drawer-refresh-models")
                                 .small()
                                 .ghost()
-                                .fixed_width(px(88.0))
+                                .fixed_width(px_to_rems(88.0).to_pixels(rem_size))
                                 .disabled(refreshing)
                                 .label(if refreshing {
                                     "刷新中…"
@@ -4910,35 +5615,27 @@ impl ModelsView {
                         .child(err),
                 )
             })
-            .when(model_rows.is_empty(), |this| {
-                this.child(
-                    div()
-                        .px(tokens.spacing.xl)
-                        .py(tokens.spacing.xs)
-                        .text_color(c.ink_3)
-                        .zp_text(tokens.typography.body, &fonts)
-                        .child("暂未获取模型列表"),
-                )
-            })
-            .children(model_rows)
+            .child(models_list_body)
     }
 
-    /// 抽屉底部内凹 `bench` 底栏：钥匙串安全说明（武装时切换实时影响警告）+ 固定宽两段确认「移除供应商」。
+    /// 抽屉底部内凹 `bench` 底栏：本机网关加密说明（武装时切换实时影响警告）+ 固定宽两段确认「移除供应商」。
     fn render_drawer_footer(
         &self,
         pool: &PoolStatus,
         routes: &[PoolRouteEntry],
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let rem_size = window.rem_size();
 
         let armed = self.armed_remove_provider.as_deref() == Some(pool.pool.as_str());
         let note_text = if armed {
             build_remove_provider_impact(routes)
         } else {
-            "密钥保存在系统钥匙串，不写入配置文件".to_string()
+            "密钥经本机网关加密保存，不写入 Agent 明文配置".to_string()
         };
         let note_color = if armed { c.warn_fg } else { c.ink_3 };
 
@@ -4967,7 +5664,7 @@ impl ModelsView {
                         } else {
                             crate::ui::components::ZpButtonVariant::Ghost
                         })
-                        .fixed_width(px(84.0))
+                        .fixed_width(px_to_rems(84.0).to_pixels(rem_size))
                         .label(if armed {
                             "确认移除"
                         } else {
@@ -4988,11 +5685,13 @@ impl ModelsView {
         &self,
         draft: &CustomProviderDraft,
         closing: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let rem_size = window.rem_size();
 
         let is_edit = draft.editing_id.is_some();
         let editing_id = draft.editing_id.clone();
@@ -5159,7 +5858,7 @@ impl ModelsView {
                                 crate::ui::components::ZpButtonVariant::Ghost
                             })
                             .confirm_pending(delete_armed)
-                            .fixed_width(px(88.0))
+                            .fixed_width(px_to_rems(88.0).to_pixels(rem_size))
                             .label(if delete_armed {
                                 "确认删除"
                             } else {
@@ -5223,7 +5922,7 @@ impl ModelsView {
             );
 
         let drawer = DetailDrawer::new("models-custom-provider-drawer", title)
-            .subtitle("provider-std 兼容上游")
+            .subtitle("自定义兼容供应商")
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
@@ -5247,11 +5946,13 @@ impl ModelsView {
     fn render_advanced_routing_drawer(
         &self,
         closing: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
+        let focus_stroke_width = tokens.layout.focus_stroke_width;
         let model = self.store.read(cx).model();
         let known_peers = model.known_remote_peer_ids();
         let available_targets = model.available_route_targets();
@@ -5264,7 +5965,7 @@ impl ModelsView {
             .trim()
             .to_string();
 
-        // 分区 1：全局默认路由（支持单色远程节点标记）
+        // 分区 1：全局默认路由（支持单色远程节点标记与完整键盘 Tab + Space/Enter 选择）
         let default_pick_chips: Vec<_> = available_targets
             .iter()
             .take(8)
@@ -5278,41 +5979,61 @@ impl ModelsView {
                     None => strip_model_display_noise(target, None),
                 };
                 let remote_peer = remote.map(|(p, _)| p.to_string());
+                let chip_fh = window
+                    .use_keyed_state(
+                        SharedString::from(format!("models-adv-default-pick-fh-{target}")),
+                        cx,
+                        |_, cx| cx.focus_handle().tab_stop(true),
+                    )
+                    .read(cx)
+                    .clone();
 
-                register_test_target(
-                    h_flex()
-                        .id(SharedString::from(format!(
-                            "models-adv-default-pick-{target}"
-                        )))
-                        .h(tokens.height.small_control)
-                        .px(tokens.spacing.sm)
-                        .rounded(tokens.radius.sm)
-                        .border_1()
-                        .border_color(if is_selected { c.ink } else { c.line })
-                        .bg(if is_selected { c.slab } else { c.bench })
-                        .items_center()
-                        .gap(tokens.spacing.xs)
-                        .hover(move |s| s.bg(c.hover_on(c.slab)))
-                        .on_click(move |_, window, cx| {
-                            view_for_pick.update(cx, |this, cx| {
-                                this.adv_default_route_input.update(cx, |input, cx| {
-                                    input.set_value(target_click.clone(), window, cx);
-                                });
-                                cx.notify();
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "models-adv-default-pick-{target}"
+                    )))
+                    .key_context(MODELS_CONTROL_KEY_CONTEXT)
+                    .h(tokens.height.small_control)
+                    .px(tokens.spacing.sm)
+                    .rounded(tokens.radius.sm)
+                    .border_1()
+                    .border_color(if is_selected { c.ink } else { c.line })
+                    .bg(if is_selected { c.slab } else { c.bench })
+                    .items_center()
+                    .gap(tokens.spacing.xs)
+                    .test_support()
+                    .track_focus(&chip_fh)
+                    .focus_visible(move |s| s.shadow(inset_focus_shadow(c.ink, focus_stroke_width)))
+                    .hover(move |s| s.bg(c.hover_on(c.slab)))
+                    .on_click(move |_, window, cx| {
+                        view_for_pick.update(cx, |this, cx| {
+                            this.adv_default_route_input.update(cx, |input, cx| {
+                                input.set_value(target_click.clone(), window, cx);
                             });
-                        })
-                        .when_some(remote_peer, |this, peer| {
-                            this.child(render_remote_node_marker(&peer, cx))
-                        })
-                        .child(
-                            div()
-                                .max_w(px_to_rems(180.0))
-                                .truncate()
-                                .text_color(if is_selected { c.ink } else { c.ink_2 })
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(display_text),
+                            cx.notify();
+                        });
+                    })
+                    .when_some(remote_peer, |this, peer| {
+                        this.child(render_remote_node_marker(&peer, cx))
+                    })
+                    .child(
+                        div().max_w(px_to_rems(180.0)).min_w_0().child(
+                            OverflowTooltipText::new(
+                                SharedString::from(format!(
+                                    "models-adv-default-pick-text-{target}"
+                                )),
+                                display_text,
+                            )
+                            .full_text(target.clone())
+                            .role(tokens.typography.mono)
+                            .color(if is_selected {
+                                c.ink
+                            } else {
+                                c.ink_2
+                            }),
                         ),
-                )
+                    )
+                    .into_any_element()
             })
             .collect();
 
@@ -5519,7 +6240,9 @@ impl ModelsView {
                 };
 
                 let view_for_cz = cx.entity().clone();
+                let view_for_cz_cb = cx.entity().clone();
                 let view_for_pt = cx.entity().clone();
+                let view_for_pt_cb = cx.entity().clone();
 
                 v_flex()
                     .id(SharedString::from(format!(
@@ -5573,13 +6296,31 @@ impl ModelsView {
                                         });
                                     })
                                     .child(
-                                        ZpCheckbox::new(
-                                            SharedString::from(format!(
-                                                "models-adv-cross-zone-cb-{ix}"
-                                            )),
-                                            allow_cross_zone,
-                                        )
-                                        .focusable(false),
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "models-adv-cross-zone-cb-wrap-{ix}"
+                                            )))
+                                            .on_click(|_, _, cx| cx.stop_propagation())
+                                            .child(
+                                                ZpCheckbox::new(
+                                                    SharedString::from(format!(
+                                                        "models-adv-cross-zone-cb-{ix}"
+                                                    )),
+                                                    allow_cross_zone,
+                                                )
+                                                .accessibility_label("跨安全域备用")
+                                                .on_toggle(move |_, _, cx| {
+                                                    view_for_cz_cb.update(cx, |this, cx| {
+                                                        if let Some(r) =
+                                                            this.adv_router_draft.routes.get_mut(ix)
+                                                        {
+                                                            r.allow_cross_zone_fallback =
+                                                                !r.allow_cross_zone_fallback;
+                                                            cx.notify();
+                                                        }
+                                                    });
+                                                }),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -5608,13 +6349,31 @@ impl ModelsView {
                                         });
                                     })
                                     .child(
-                                        ZpCheckbox::new(
-                                            SharedString::from(format!(
-                                                "models-adv-proto-trans-cb-{ix}"
-                                            )),
-                                            allow_proto_trans,
-                                        )
-                                        .focusable(false),
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "models-adv-proto-trans-cb-wrap-{ix}"
+                                            )))
+                                            .on_click(|_, _, cx| cx.stop_propagation())
+                                            .child(
+                                                ZpCheckbox::new(
+                                                    SharedString::from(format!(
+                                                        "models-adv-proto-trans-cb-{ix}"
+                                                    )),
+                                                    allow_proto_trans,
+                                                )
+                                                .accessibility_label("允许协议转换")
+                                                .on_toggle(move |_, _, cx| {
+                                                    view_for_pt_cb.update(cx, |this, cx| {
+                                                        if let Some(r) =
+                                                            this.adv_router_draft.routes.get_mut(ix)
+                                                        {
+                                                            r.allow_protocol_translation =
+                                                                !r.allow_protocol_translation;
+                                                            cx.notify();
+                                                        }
+                                                    });
+                                                }),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -5822,6 +6581,29 @@ impl Render for ModelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_animations_for_frame(window, cx);
 
+        // 双入口上下文总线（Loop A/B）：承接来自工作台跳转的聚焦请求与 `⌘K` 粘贴直通载荷
+        let should_focus_intake = self
+            .store
+            .update(cx, |s, cx| s.take_focus_intake_for(NavTab::Models, cx));
+        if should_focus_intake {
+            let intake_fh = self.intake_input.read(cx).focus_handle(cx);
+            window.focus(&intake_fh, cx);
+        }
+        let queued_paste = {
+            let model = self.store.read(cx).model();
+            model.active_tab == NavTab::Models && model.queued_paste_payload().is_some()
+        }
+        .then(|| {
+            self.store
+                .update(cx, |s, cx| s.take_queued_paste_payload(cx))
+        })
+        .flatten();
+        if let Some(payload) = queued_paste {
+            self.intake_input
+                .update(cx, |input, cx| input.set_value(payload, window, cx));
+            self.submit_intake(window, cx);
+        }
+
         let filter_focused = self
             .filter_input
             .read(cx)
@@ -5955,15 +6737,15 @@ impl Render for ModelsView {
                     .child(self.render_pool_list(window, cx))
                     .when_some(drawer_render, |this, (pool_id, closing)| {
                         this.when_some(
-                            self.render_detail_drawer(&pool_id, closing, cx),
+                            self.render_detail_drawer(&pool_id, closing, window, cx),
                             |this, drawer| this.child(drawer),
                         )
                     })
                     .when_some(custom_render, |this, (draft, closing)| {
-                        this.child(self.render_custom_provider_drawer(&draft, closing, cx))
+                        this.child(self.render_custom_provider_drawer(&draft, closing, window, cx))
                     })
                     .when_some(adv_render, |this, closing| {
-                        this.child(self.render_advanced_routing_drawer(closing, cx))
+                        this.child(self.render_advanced_routing_drawer(closing, window, cx))
                     })
                     .when_some(self.render_intake_feedback_overlay(cx), |this, overlay| {
                         this.child(overlay)
@@ -6599,7 +7381,7 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. 44px 页面内输入条提交 Anthropic 密钥 -> 自动识别并打开 anthropic 抽屉，且浮动提示胶囊不挤压输入框
+            // 1. 44px 页面内输入条提交 Anthropic 密钥 -> 真实入池写入并打开 anthropic 抽屉，且浮动提示胶囊不挤压输入框
             let intake_w_before = window.find("models-intake-input").bounds().size.width;
             view.update(cx, |v, cx| {
                 v.intake_input.update(cx, |input, cx| {
@@ -6612,6 +7394,15 @@ mod tests {
                 store.read(cx).model().models_drawer_pool.as_deref(),
                 Some("anthropic")
             );
+            {
+                let pool = store
+                    .read(cx)
+                    .model()
+                    .find_pool("anthropic")
+                    .expect("anthropic 池应存在");
+                assert_eq!(pool.keys.len(), 4, "输入条提交应真实写入第 4 把密钥");
+                assert!(pool.keys[3].masked.ends_with("1234"));
+            }
             assert!(view.read(cx).intake_feedback.is_some());
             assert!(window.try_find("models-intake-feedback-pill").is_some());
             let intake_w_after = window.find("models-intake-input").bounds().size.width;
@@ -6636,7 +7427,7 @@ mod tests {
             window.click("models-drawer-demo-429-wrap", cx);
             assert!(!store.read(cx).model().is_demo_429_simulated());
 
-            // 验证 failover 初始计量竖条：[Active, Standby, Disabled]
+            // 验证 failover 初始计量竖条：[Active, Standby, Disabled, Standby]
             {
                 let model = store.read(cx).model();
                 let pool = model.find_pool("anthropic").expect("anthropic 池应存在");
@@ -6646,25 +7437,27 @@ mod tests {
                         KeySegmentState::Active,
                         KeySegmentState::Standby,
                         KeySegmentState::Disabled,
+                        KeySegmentState::Standby,
                     ]
                 );
             }
 
-            // 2. 点击「上移」将 Key #2 移到第 1 位
+            // 2. 点击「上移」将 Key #2 持久化移到第 1 位（真实更新 pool.keys 优先级而非视图覆盖）
             window.click("models-key-up-2", cx);
-            assert_eq!(
-                view.read(cx)
-                    .key_order_overrides
-                    .get("anthropic")
-                    .map(Vec::as_slice),
-                Some(&[2, 1, 3][..])
-            );
+            {
+                let model = store.read(cx).model();
+                let pool = model.find_pool("anthropic").expect("anthropic 池应存在");
+                let ordered_ids: Vec<u64> = pool.keys.iter().map(|k| k.id).collect();
+                assert_eq!(ordered_ids, vec![2, 1, 3, 4]);
+                assert_eq!(pool.keys[0].priority, 0);
+                assert_eq!(pool.keys[1].priority, 1);
+            }
 
             // 3. 点击抽屉「测试连通」触发 1.4s live 亮起强度
             window.click("models-drawer-probe-wrap", cx);
             assert!(view.read(cx).watched_lit_intensity("probe:anthropic", cx) > 0.5);
 
-            // 4. 切换路由策略为均衡轮询（round_robin）-> 计量竖条立刻变为 [Active, Active, Disabled]
+            // 4. 切换路由策略为均衡轮询（round_robin）-> 计量竖条立刻变为 [Active, Active, Disabled, Active]
             store.update(cx, |s, cx| {
                 s.set_pool_strategy("provider-std", "anthropic", "round_robin", cx);
             });
@@ -6679,25 +7472,16 @@ mod tests {
                         KeySegmentState::Active,
                         KeySegmentState::Active,
                         KeySegmentState::Disabled,
+                        KeySegmentState::Active,
                     ]
                 );
             }
 
-            // 5. 停用 Key #2 -> 计量竖条变为 [Active, Disabled, Disabled]，可用密钥数减少
-            window.click("models-key-toggle-2", cx);
-            {
-                let model = store.read(cx).model();
-                let pool = model.find_pool("anthropic").expect("anthropic 池应存在");
-                assert_eq!(
-                    model.pool_meter_segments(pool),
-                    vec![
-                        KeySegmentState::Active,
-                        KeySegmentState::Disabled,
-                        KeySegmentState::Disabled,
-                    ]
-                );
-                assert_eq!(model.pool_available_key_counts(pool), (1, 3));
-            }
+            // 5. 诚实移除无后端字段支撑的内存假「停用/启用」按钮
+            assert!(
+                window.try_find("models-key-toggle-2").is_none(),
+                "无后端 API 支撑的停用/启用按钮必须彻底移除"
+            );
 
             // 6. 不可逆删除密钥两段点击确认（Topmost First：第一次点击武装，按 Esc 解除而不关抽屉）
             let action = DangerAction::RemovePoolKey {
@@ -6715,7 +7499,7 @@ mod tests {
                     .expect("anthropic 池应存在")
                     .keys
                     .len(),
-                3
+                4
             );
 
             // 按 Esc 仅解除危险二次确认，抽屉保持打开
@@ -6738,7 +7522,7 @@ mod tests {
                     .expect("anthropic 池应存在")
                     .keys
                     .len(),
-                2
+                3
             );
 
             // 验证 store.trigger_danger_action 返回值语义
@@ -7336,5 +8120,457 @@ mod tests {
             assert!(adv_drawer.bounds().size.width <= px(468.0));
         })
         .expect("run worst-case batch 3 drawers test");
+    }
+
+    #[gpui_kit::test]
+    async fn stage2_live_intake_add_key_unmatched_prefill_inline_form_and_priority_persistence(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::hub::Request as HubRequest;
+        use crate::session::{Command, Update};
+        use tokio::sync::mpsc::unbounded_channel;
+        use zenpie_api::UpdatePoolKeyRequest;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_models_keys(cx);
+        });
+
+        let (cmd_tx, mut cmd_rx) = unbounded_channel::<Command>();
+        let (upd_tx, upd_rx) = unbounded_channel::<Update>();
+        let store =
+            cx.new(|cx| DesktopStore::from_live_channel(NavTab::Models, cmd_tx, upd_rx, cx));
+
+        upd_tx
+            .send(Update::KeyPools(vec![
+                PoolStatus {
+                    plugin: "provider-std".into(),
+                    pool: "anthropic".into(),
+                    strategy: "failover".into(),
+                    keys: vec![
+                        PoolKeyStatus {
+                            id: 1,
+                            label: "Primary".into(),
+                            masked: "sk-a••••1111".into(),
+                            health: "healthy".into(),
+                            cooldown_secs: None,
+                            weight: 1,
+                            priority: 0,
+                        },
+                        PoolKeyStatus {
+                            id: 2,
+                            label: "Backup".into(),
+                            masked: "sk-a••••2222".into(),
+                            health: "healthy".into(),
+                            cooldown_secs: None,
+                            weight: 1,
+                            priority: 1,
+                        },
+                    ],
+                },
+                PoolStatus {
+                    plugin: "provider-std".into(),
+                    pool: "openai".into(),
+                    strategy: "failover".into(),
+                    keys: Vec::new(),
+                },
+            ]))
+            .expect("send live keypools");
+        cx.run_until_parked();
+
+        let store_clone = store.clone();
+        let (handle, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| ModelsView::new(store_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open live models window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Live 模式输入条命中已知前缀 -> 真实派发 HubRequest::AddPoolKey 到 zenpied
+            view.update(cx, |v, cx| {
+                v.intake_input.update(cx, |input, cx| {
+                    input.set_value("sk-ant-api03-livekey8899", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            window.click("models-intake-submit-wrap", cx);
+            assert!(matches!(
+                cmd_rx.try_recv().expect("AddPoolKey cmd"),
+                Command::HubRequest { ref request, .. }
+                    if matches!(
+                        **request,
+                        HubRequest::AddPoolKey {
+                            ref plugin,
+                            ref pool,
+                            ref req,
+                        } if plugin == "provider-std"
+                            && pool == "anthropic"
+                            && req.secret == "sk-ant-api03-livekey8899"
+                    )
+            ));
+            assert_eq!(
+                store.read(cx).model().models_drawer_pool.as_deref(),
+                Some("anthropic")
+            );
+
+            // 等待抽屉进场停稳，验证 Live 优先级上移真实派发 UpdatePoolKey { priority: Some(..), .. }
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            window.click("models-key-up-2", cx);
+            let mut saw_prio_zero = false;
+            let mut saw_prio_one = false;
+            while let Ok(cmd) = cmd_rx.try_recv() {
+                if let Command::HubRequest { request, .. } = cmd
+                    && let HubRequest::UpdatePoolKey {
+                        key_id,
+                        req:
+                            UpdatePoolKeyRequest {
+                                priority: Some(p), ..
+                            },
+                        ..
+                    } = *request
+                {
+                    if key_id == 2 && p == 0 {
+                        saw_prio_zero = true;
+                    }
+                    if key_id == 1 && p == 1 {
+                        saw_prio_one = true;
+                    }
+                }
+            }
+            assert!(
+                saw_prio_zero && saw_prio_one,
+                "上移应持久化交换两把密钥的 priority"
+            );
+
+            // 2. 抽屉内点击 `+ 添加密钥` 展开行内表单并写入密钥
+            window.click("models-drawer-add-key-toggle-wrap", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).add_key_open);
+            view.update(cx, |v, cx| {
+                v.add_key_secret_input.update(cx, |input, cx| {
+                    input.set_value("sk-ant-inline-3344", window, cx);
+                });
+                v.add_key_label_input.update(cx, |input, cx| {
+                    input.set_value("行内新增 Key", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            window.click("models-add-key-submit-wrap", cx);
+            assert!(matches!(
+                cmd_rx.try_recv().expect("inline AddPoolKey cmd"),
+                Command::HubRequest { ref request, .. }
+                    if matches!(
+                        **request,
+                        HubRequest::AddPoolKey { ref pool, ref req, .. }
+                            if pool == "anthropic"
+                                && req.label == "行内新增 Key"
+                                && req.secret == "sk-ant-inline-3344"
+                    )
+            ));
+            assert!(!view.read(cx).add_key_open);
+
+            // 3. 未命中已知前缀的密钥 -> 绝不丢失明文，自动预填至抽屉表单并允许切换目标供应商后提交
+            view.update(cx, |v, cx| {
+                v.intake_input.update(cx, |input, cx| {
+                    input.set_value("opaque-custom-secret-7788", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            window.click("models-intake-submit-wrap", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).add_key_open);
+            assert!(view.read(cx).add_key_from_unmatched_intake);
+            assert_eq!(
+                view.read(cx).add_key_secret_input.read(cx).value().as_ref(),
+                "opaque-custom-secret-7788"
+            );
+            window.click("models-add-key-pick-openai", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                view.read(cx).add_key_secret_input.read(cx).value().as_ref(),
+                "opaque-custom-secret-7788",
+                "切换目标供应商不得丢失已粘贴明文"
+            );
+            window.click("models-add-key-submit-wrap", cx);
+            assert!(matches!(
+                cmd_rx.try_recv().expect("unmatched picked AddPoolKey cmd"),
+                Command::HubRequest { ref request, .. }
+                    if matches!(
+                        **request,
+                        HubRequest::AddPoolKey { ref pool, ref req, .. }
+                            if pool == "openai" && req.secret == "opaque-custom-secret-7788"
+                    )
+            ));
+        })
+        .expect("run live intake/inline/priority test");
+    }
+
+    #[gpui_kit::test]
+    async fn stage2_dual_entry_loop_a_b_diff_cta_virtualization_and_keyboard_a11y(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use zenpie_api::{ProviderModelItem, ProviderModelsEntry};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_models_keys(cx);
+        });
+
+        let mut ds = DemoDataset::for_mode(DemoMode::Normal);
+        // 为 anthropic 注入 200 个模型以校验抽屉「模型可见性」uniform_list 虚拟化
+        if let Some(entry) = ds
+            .provider_models
+            .providers
+            .iter_mut()
+            .find(|p| p.provider_id == "anthropic")
+        {
+            for i in 0..200usize {
+                entry.models.push(ProviderModelItem {
+                    id: format!("claude-virtual-model-{i:03}"),
+                    name: format!("Claude Virtual {i:03}"),
+                    owned_by: Some("anthropic".into()),
+                    protocols: vec!["anthropic".into()],
+                    enabled: i % 2 == 0,
+                    ..ProviderModelItem::default()
+                });
+            }
+            entry.enabled_count = entry.models.iter().filter(|m| m.enabled).count();
+        } else {
+            ds.provider_models
+                .providers
+                .push(ProviderModelsEntry::default());
+        }
+
+        let store = cx.new(|cx| DesktopStore::from_demo_dataset(ds, NavTab::Models, cx));
+        let store_clone = store.clone();
+        let (handle, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| ModelsView::new(store_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open stage2 dual-entry window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            // 记录 pending == 0 时策略分段的 X 坐标，确保待写入按钮显隐 0.0px 偏移
+            let strategy_x_before = window.find("models-global-strategy").bounds().origin.x;
+            assert!(
+                window
+                    .try_find("models-page-head-preview-diff-wrap")
+                    .is_none()
+            );
+
+            // 1. Loop A：从工作台带来源 Agent (claude) 跳入模型页 -> 自动聚焦 44px 输入条
+            store.update(cx, |s, cx| {
+                s.jump_to_intake_for_agent("claude", NavTab::Models, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                view.read(cx)
+                    .intake_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "jump_to_intake_for_agent 应自动聚焦模型页 44px 输入条"
+            );
+
+            // 粘贴 MiniMax 密钥 -> 真实入池并自动绑定至来源 Agent (claude)，清空 intake_origin_agent，页头亮起「待写入 1 处 · 预览 Diff」
+            view.update(cx, |v, cx| {
+                v.intake_input.update(cx, |input, cx| {
+                    input.set_value("mm-cn-autokey5566", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            window.click("models-intake-submit-wrap", cx);
+            window.render_frame(cx);
+
+            assert_eq!(store.read(cx).model().intake_origin_agent(), None);
+            assert_eq!(store.read(cx).model().total_pending_write_count(), 1);
+            assert!(
+                window
+                    .try_find("models-page-head-preview-diff-wrap")
+                    .is_some()
+            );
+
+            // 验证页头待写入 Diff 按钮出现时右侧策略分段 0.0px 偏移
+            let strategy_x_after = window.find("models-global-strategy").bounds().origin.x;
+            assert_eq!(
+                strategy_x_before, strategy_x_after,
+                "待写入 Diff 按钮显隐不得引发页头控件水平偏移"
+            );
+
+            // 验证可交互 AgentStrip 芯片已将 minimax-cn 上的 claude 标记为 PendingWrite
+            let minimax_chips = pool_interactive_agent_chips(store.read(cx).model(), "minimax-cn");
+            assert!(
+                minimax_chips
+                    .iter()
+                    .any(|c| c.id.as_ref() == "claude" && c.state == AgentChipState::PendingWrite)
+            );
+            assert!(!minimax_chips.iter().any(|c| c.id.as_ref() == "dsh"));
+
+            // 点击页头「待写入 1 处 · 预览 Diff」一步打开 SyncDiffModal
+            window.click("models-page-head-preview-diff-wrap", cx);
+            window.render_frame(cx);
+            assert!(store.read(cx).model().sync_diff_modal.is_some());
+            store.update(cx, |s, cx| s.close_sync_diff_modal(cx));
+
+            // 2. Loop B：`⌘K` 粘贴直通载荷在 ModelsView::render 中自动填入并提交入池
+            let ant_keys_before = store
+                .read(cx)
+                .model()
+                .find_pool("anthropic")
+                .expect("anthropic")
+                .keys
+                .len();
+            store.update(cx, |s, cx| {
+                s.queue_paste_payload("sk-ant-api03-cmdkpaste4455".into(), NavTab::Models, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().queued_paste_payload(), None);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_pool("anthropic")
+                    .expect("anthropic")
+                    .keys
+                    .len(),
+                ant_keys_before + 1
+            );
+
+            // 3. 200+ 模型可见性 uniform_list 虚拟化验证：首屏行挂载，尾部第 199 项未挂载
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find("models-visibility-row-anthropic:claude-sonnet-4-6")
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find("models-visibility-row-anthropic:claude-virtual-model-199")
+                    .is_none(),
+                "200+ 模型可见性列表经 uniform_list 虚拟化后首屏不应挂载第 199 项"
+            );
+
+            // 键盘无障碍验证：通过真实 Tab 键序抵达可见性行并按 Space 切换启用态
+            let enabled_before = store
+                .read(cx)
+                .model()
+                .provider_models()
+                .providers
+                .iter()
+                .find(|p| p.provider_id == "anthropic")
+                .and_then(|e| e.models.iter().find(|m| m.id == "claude-sonnet-4-6"))
+                .expect("claude-sonnet-4-6")
+                .enabled;
+            let root_fh = view.read(cx).focus_handle(cx);
+            window.focus(&root_fh, cx);
+            let mut reached_vis_row = false;
+            for _ in 0..80 {
+                window.press("tab", cx);
+                if window
+                    .find("models-visibility-row-anthropic:claude-sonnet-4-6")
+                    .focused()
+                    == Some(true)
+                {
+                    reached_vis_row = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_vis_row,
+                "模型可见性行必须位于真实键盘 Tab 链上（tab_stop(true)）"
+            );
+            window.press("space", cx);
+            let enabled_after = store
+                .read(cx)
+                .model()
+                .provider_models()
+                .providers
+                .iter()
+                .find(|p| p.provider_id == "anthropic")
+                .and_then(|e| e.models.iter().find(|m| m.id == "claude-sonnet-4-6"))
+                .expect("claude-sonnet-4-6")
+                .enabled;
+            assert_ne!(enabled_before, enabled_after, "Space 键应切换模型可见性");
+
+            // 4. 高级路由目标芯片键盘无障碍：从默认路由输入框按 Tab 抵达芯片，按 Enter 填入全局默认路由
+            window.click("models-open-advanced-routing-wrap", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(300));
+            window.render_frame(cx);
+            let target_model = store
+                .read(cx)
+                .model()
+                .available_route_targets()
+                .into_iter()
+                .next()
+                .expect("至少存在一个可选路由目标");
+            view.update(cx, |v, cx| {
+                v.adv_default_route_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            });
+            let default_input_fh = view
+                .read(cx)
+                .adv_default_route_input
+                .read(cx)
+                .focus_handle(cx);
+            window.focus(&default_input_fh, cx);
+            let chip_id = SharedString::from(format!("models-adv-default-pick-{target_model}"));
+            let mut reached_chip = false;
+            for _ in 0..10 {
+                window.press("tab", cx);
+                if window.find(chip_id.clone()).focused() == Some(true) {
+                    reached_chip = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_chip,
+                "高级路由目标芯片必须位于真实键盘 Tab 链上（tab_stop(true)）"
+            );
+            window.press("enter", cx);
+            assert_eq!(
+                view.read(cx)
+                    .adv_default_route_input
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                target_model.as_str()
+            );
+        })
+        .expect("run stage2 dual-entry, virtualization & a11y test");
     }
 }
