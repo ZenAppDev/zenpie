@@ -93,15 +93,11 @@ impl StoreMode {
     }
 }
 
-/// 通过 `⌘K` 命令面板或顶栏系统入口打开的次级系统抽屉分区（不增加第 4 个顶层导航页签）。
+/// 通过 `⌘K` 命令面板或顶栏齿轮打开的低频静态系统设置抽屉分区（插件已升格顶层页签，运行日志已并入全画布运行控制台）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemSection {
-    /// 插件中心（已安装插件、独占槽位与索引目录）。
-    Plugins,
     /// 本机网络与代理探测。
     Network,
-    /// 网关与桌面端诊断日志。
-    Logs,
     /// 跨设备 Git 配置同步。
     Sync,
     /// 远程节点与访问凭据。
@@ -112,21 +108,12 @@ pub enum SystemSection {
 
 impl SystemSection {
     /// 全部分区（固定展示顺序）。
-    pub const ALL: [Self; 6] = [
-        Self::Plugins,
-        Self::Network,
-        Self::Logs,
-        Self::Sync,
-        Self::Federation,
-        Self::Updates,
-    ];
+    pub const ALL: [Self; 4] = [Self::Network, Self::Sync, Self::Federation, Self::Updates];
 
     /// 稳定业务标识。
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Plugins => "plugins",
             Self::Network => "network",
-            Self::Logs => "logs",
             Self::Sync => "sync",
             Self::Federation => "federation",
             Self::Updates => "updates",
@@ -136,14 +123,104 @@ impl SystemSection {
     /// 正式中文界面标题。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Plugins => "插件管理",
             Self::Network => "网络代理",
-            Self::Logs => "运行日志",
             Self::Sync => "跨设备同步",
             Self::Federation => "远程节点",
             Self::Updates => "应用更新",
         }
     }
+}
+
+/// 顶栏右侧状态胶囊承载的全画布「运行控制台」页内二级页签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RuntimeConsoleTab {
+    /// 请求记录与路由跳链瀑布流。
+    #[default]
+    Traces,
+    /// 网关与桌面端诊断运行日志。
+    Logs,
+}
+
+impl RuntimeConsoleTab {
+    /// 全部二级页签（固定顺序）。
+    pub const ALL: [Self; 2] = [Self::Traces, Self::Logs];
+
+    /// 稳定业务标识。
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Traces => "traces",
+            Self::Logs => "logs",
+        }
+    }
+
+    /// 正式中文界面标签。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Traces => "请求记录",
+            Self::Logs => "运行日志",
+        }
+    }
+
+    /// 从分段标识解析。
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "logs" => Self::Logs,
+            _ => Self::Traces,
+        }
+    }
+}
+
+/// 跨页粗略 → 具体钻取前压栈的返回上下文（支持 `← 返回` 与 `⌘[` 原路还原）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavReturnContext {
+    /// 跳转前所在顶级业务页签。
+    pub tab: NavTab,
+    /// 跳转前是否位于全画布运行控制台及其二级页签。
+    pub runtime_console_tab: Option<RuntimeConsoleTab>,
+    /// 跳转前工作台选中的 Agent ID。
+    pub selected_agent_id: Option<String>,
+    /// 跳转前模型页打开的密钥池抽屉。
+    pub models_drawer_pool: Option<String>,
+    /// 跳转前能力页选中的条目集合。
+    pub capabilities_selected_ids: Vec<String>,
+    /// 跳转前能力页抽屉是否打开。
+    pub capabilities_drawer_open: bool,
+    /// 返回按钮展示的来源页面中文名（如 `"工作台"`、`"模型"`、`"运行控制台"`）。
+    pub source_label: String,
+}
+
+/// 单个待写入原生配置的脏 Agent 摘要（供全局悬浮暂存台与多 Agent `SyncDiffModal` 切换栏共用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirtyAgentSummary {
+    /// 规范化短 ID（如 `"opencode"`）。
+    pub agent_id: String,
+    /// 对应 Agent 插件 ID（如 `"agent-opencode"`）。
+    pub plugin_id: String,
+    /// 展示名（如 `"OpenCode"`）。
+    pub name: String,
+    /// 归属该 Agent 的待写入变更项数（至少为 1）。
+    pub change_count: usize,
+    /// 是否为解绑预览（切换为 `Private` 且存在已同步基线）。
+    pub is_unsync: bool,
+    /// 是否正处于外部手改漂移冲突态。
+    pub has_drift: bool,
+}
+
+/// 最近一次落盘成功的完成态通知（供全局悬浮暂存台 4s 完成态展示与一键回滚）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastAppliedSyncNotice {
+    /// 规范化 Agent 短 ID。
+    pub agent_id: String,
+    /// Agent 插件 ID。
+    pub plugin_id: String,
+    /// Agent 展示名。
+    pub agent_name: String,
+    /// 生成的快照 ID。
+    pub snapshot_id: String,
+    /// 是否为解除接管。
+    pub is_unsync: bool,
+    /// 完成时间戳（Unix 毫秒）。
+    pub applied_at_ms: u64,
 }
 
 /// 需要两次点击确认的不可逆操作（`DESIGN.md` Buttons / Interaction Convention #4）。
@@ -518,8 +595,26 @@ pub struct DesktopModel {
     pub(super) last_error: Option<String>,
 
     // ---- 导航与跨页上下文 ----
-    /// 当前激活顶层页签（`工作台 | 模型 | 能力`）。
+    /// 当前激活顶层页签（`工作台 | 模型 | 能力 | 插件`）。
     pub active_tab: NavTab,
+    /// 顶栏右侧状态胶囊承载的全画布「运行控制台」是否展开（非顶级业务页签）。
+    pub runtime_console_open: bool,
+    /// 运行控制台当前页内二级页签（`请求记录 | 运行日志`）。
+    pub runtime_console_tab: RuntimeConsoleTab,
+    /// 从天体仪或其他入口钻取至运行控制台时要求聚焦并展开的 `request_id`。
+    pub(super) focused_trace_request_id: Option<String>,
+    /// 跨页钻取返回栈（支持 `← 返回` 与 `⌘[` 还原离开前完整现场）。
+    pub(super) nav_back_stack: Vec<NavReturnContext>,
+    /// 顶层插件页当前打开的详情抽屉对应的插件 ID（`None` 表示抽屉关闭）。
+    pub(super) plugins_drawer_id: Option<String>,
+    /// 最近一次落盘完成态快照（驱动全局悬浮暂存台完成态 `Applied` 与快捷回滚）。
+    pub(super) last_applied_sync: Option<LastAppliedSyncNotice>,
+    /// 全局规则上次落盘基线内容（用于一键撤销暂存还原 `AGENTS.md`）。
+    pub(super) synced_global_rules_content: String,
+    /// 各 Agent 上次落盘时的 `AGENTS.md` 内容基线（用于逐 Agent 精准判定规则脏态与多 Agent 连续确认）。
+    pub(super) synced_rules_by_agent: BTreeMap<String, String>,
+    /// 初始发现的默认 Agent 排序（供侧栏「恢复默认排序」使用）。
+    pub(super) default_agent_order: Vec<String>,
     /// 当前选中的 Agent 规范化短标识（如 `"claude"`）。
     pub selected_agent_id: Option<String>,
     /// 模型页当前打开的详情抽屉对应的密钥池名称。
@@ -664,6 +759,15 @@ impl DesktopModel {
             quit_requested: false,
             last_error: None,
             active_tab: initial_tab,
+            runtime_console_open: false,
+            runtime_console_tab: RuntimeConsoleTab::Traces,
+            focused_trace_request_id: None,
+            nav_back_stack: Vec::new(),
+            plugins_drawer_id: None,
+            last_applied_sync: None,
+            synced_global_rules_content: String::new(),
+            synced_rules_by_agent: BTreeMap::new(),
+            default_agent_order: Vec::new(),
             selected_agent_id: None,
             models_drawer_pool: None,
             capabilities_selected_ids: Vec::new(),
@@ -849,7 +953,14 @@ impl DesktopModel {
         model.prefs.agents_probed = true;
         model.selected_agent_id = selected_agent_id;
         model.gateway_status = Some(dataset.gateway_status);
+        model.default_agent_order = dataset.agents.iter().map(|a| a.agent_id.clone()).collect();
         model.agents = dataset.agents;
+        model.synced_global_rules_content = model.global_rules.content.clone();
+        model.synced_rules_by_agent = model
+            .agents
+            .iter()
+            .map(|a| (a.agent_id.clone(), model.global_rules.content.clone()))
+            .collect();
         model.local_agent_ids = local_agent_ids;
         model.provider_capabilities = dataset.providers;
         model.provider_models = dataset.provider_models;
@@ -1053,6 +1164,10 @@ impl DesktopModel {
         if self.system_drawer.is_some() {
             return true;
         }
+        if self.runtime_console_open {
+            return self.runtime_console_tab == RuntimeConsoleTab::Traces
+                && self.expanded_trace_id.is_some();
+        }
         match self.active_tab {
             NavTab::Workbench => self.trace_drawer_open,
             NavTab::Models => {
@@ -1066,6 +1181,7 @@ impl DesktopModel {
                     || self.search_drawer_open
                     || self.intake_drawer.is_some()
             }
+            NavTab::Plugins => self.plugins_drawer_id.is_some() || self.pending_approval.is_some(),
         }
     }
 
@@ -1701,10 +1817,9 @@ impl DesktopModel {
         })
     }
 
-    /// 计算顶部三个导航页签的待处理提示点（`NavBadges`）。
+    /// 计算顶部四个业务导航页签的待处理提示点（`NavBadges`）。
     pub fn nav_badges(&self) -> NavBadges {
-        let has_pending_writes =
-            self.pending_write_count() > 0 || self.managed_agents().iter().any(|a| a.pending_sync);
+        let has_pending_writes = self.total_staged_changes_count() > 0;
 
         let mut models_tone: Option<StatusTone> = None;
         for kp in &self.keypools {
@@ -1720,12 +1835,22 @@ impl DesktopModel {
             }
         }
 
+        let has_plugin_notice = self.pending_approval.is_some()
+            || self
+                .local_plugins
+                .installed
+                .iter()
+                .any(|p| !p.pending_reasons.is_empty());
+
         let mut badges = NavBadges::default();
         if has_pending_writes {
             badges.workbench = Some(StatusTone::Warn);
             badges.capabilities = Some(StatusTone::Warn);
         }
         badges.models = models_tone;
+        if has_plugin_notice {
+            badges.plugins = Some(StatusTone::Warn);
+        }
         badges
     }
 
@@ -1882,12 +2007,15 @@ impl DesktopModel {
         self.search_drawer_open = false;
         self.intake_drawer = None;
         self.trace_drawer_open = false;
+        self.plugins_drawer_id = None;
         self.pending_danger_confirm = None;
     }
 
-    /// 切换顶层页签（保留各页上下文，不清空另一页选中态）。
+    /// 切换顶层页签（保留各页上下文，不清空另一页选中态；自动退出运行控制台）。
     pub fn set_active_tab(&mut self, tab: NavTab) {
         self.active_tab = tab;
+        self.runtime_console_open = false;
+        self.system_drawer = None;
         self.pending_danger_confirm = None;
     }
 
@@ -1897,6 +2025,7 @@ impl DesktopModel {
         self.intake_origin_agent = (!norm.is_empty()).then_some(norm);
         self.focus_intake_tab = Some(tab);
         self.close_all_right_drawers();
+        self.runtime_console_open = false;
         self.command_palette_open = false;
         self.active_tab = tab;
     }
@@ -1906,6 +2035,7 @@ impl DesktopModel {
         self.queued_paste_payload = Some(payload);
         self.focus_intake_tab = Some(target_tab);
         self.close_all_right_drawers();
+        self.runtime_console_open = false;
         self.command_palette_open = false;
         self.active_tab = target_tab;
     }
@@ -1915,33 +2045,20 @@ impl DesktopModel {
         &self,
         preferred_agent_id: Option<&str>,
     ) -> Option<String> {
-        let is_pending = |raw: &str| -> Option<String> {
+        let dirty = self.dirty_agents_summary();
+        let is_dirty = |raw: &str| -> Option<String> {
             let norm = normalize_agent_id(raw);
-            let agent = self.find_agent(&norm)?;
-            if agent.is_managed()
-                && (self.agent_pending_count(&agent.agent_id) > 0 || agent.pending_sync)
-            {
-                Some(agent.agent_id.clone())
-            } else {
-                None
-            }
+            dirty
+                .iter()
+                .find(|d| d.agent_id == norm)
+                .map(|d| d.agent_id.clone())
         };
 
         preferred_agent_id
-            .and_then(is_pending)
-            .or_else(|| self.intake_origin_agent.as_deref().and_then(is_pending))
-            .or_else(|| self.selected_agent_id.as_deref().and_then(is_pending))
-            .or_else(|| {
-                self.pending_assignments
-                    .iter()
-                    .find_map(|p| is_pending(&p.agent_id))
-            })
-            .or_else(|| {
-                self.managed_agents()
-                    .into_iter()
-                    .find(|a| a.pending_sync)
-                    .map(|a| a.agent_id.clone())
-            })
+            .and_then(is_dirty)
+            .or_else(|| self.intake_origin_agent.as_deref().and_then(is_dirty))
+            .or_else(|| self.selected_agent_id.as_deref().and_then(is_dirty))
+            .or_else(|| dirty.first().map(|d| d.agent_id.clone()))
     }
 
     /// 从任意页签立即为待写入 Agent 开启 `SyncDiffModal`（不强切页签，直接就地弹出确认面板）。
@@ -1950,11 +2067,16 @@ impl DesktopModel {
         preferred_agent_id: Option<&str>,
     ) -> Option<(String, AgentSyncPolicy)> {
         let target_id = self.resolve_pending_sync_agent_id(preferred_agent_id)?;
+        let is_unsync = self
+            .dirty_agents_summary()
+            .into_iter()
+            .find(|d| d.agent_id == target_id)
+            .is_some_and(|d| d.is_unsync);
         self.command_palette_open = false;
         self.system_drawer = None;
         self.pending_danger_confirm = None;
         let _ = self.select_agent(&target_id);
-        self.begin_plan_agent_sync(&target_id, false)
+        self.begin_plan_agent_sync(&target_id, is_unsync)
     }
 
     /// 在工作台选中指定 Agent（支持短 id 或插件 id）。
@@ -1969,6 +2091,7 @@ impl DesktopModel {
     /// 跨页跳转（Interaction Convention #8）：点击工作台计量竖条或天体仪密钥池行星后，
     /// 切换到 `NavTab::Models` 并直接打开该供应商密钥池的详情抽屉。
     pub fn open_pool_in_models(&mut self, pool_id: &str) {
+        self.push_nav_return();
         let preserved_oauth = self
             .oauth_flow
             .as_ref()
@@ -1976,6 +2099,7 @@ impl DesktopModel {
             .then(|| self.oauth_flow.take())
             .flatten();
         self.close_all_right_drawers();
+        self.runtime_console_open = false;
         self.active_tab = NavTab::Models;
         self.models_drawer_pool = Some(pool_id.to_string());
         self.oauth_flow = preserved_oauth;
@@ -2066,6 +2190,16 @@ impl DesktopModel {
             self.system_drawer = None;
             return true;
         }
+        if self.runtime_console_open {
+            if self.runtime_console_tab == RuntimeConsoleTab::Traces
+                && self.expanded_trace_id.is_some()
+            {
+                self.expanded_trace_id = None;
+                return true;
+            }
+            self.close_runtime_console();
+            return true;
+        }
         // 关闭当前页可见详情抽屉；若当前页无抽屉但另一页有遗留抽屉时不误关隐藏上下文，
         // 仅针对当前激活页签关闭对应抽屉。
         match self.active_tab {
@@ -2104,6 +2238,12 @@ impl DesktopModel {
             NavTab::Workbench => {
                 if self.trace_drawer_open {
                     self.trace_drawer_open = false;
+                    return true;
+                }
+            }
+            NavTab::Plugins => {
+                if self.plugins_drawer_id.is_some() {
+                    self.plugins_drawer_id = None;
                     return true;
                 }
             }
@@ -2925,13 +3065,22 @@ impl DesktopModel {
         self.show_toast("已保存联网搜索源配置", StatusTone::Neutral);
     }
 
-    /// 保存全局规则文本。
+    /// 保存全局规则文本（并标记启用同步规则的已接管 Agent 为待写入）。
     pub fn save_global_rules_local(&mut self, content: String) {
+        let changed = content != self.synced_global_rules_content;
         self.global_rules.bytes = content.len();
         self.global_rules.exists = true;
         self.global_rules.content = content;
+        if changed {
+            for agent in &mut self.agents {
+                if agent.is_managed() && agent.policy.sync_rules {
+                    agent.pending_sync = true;
+                }
+            }
+            self.recompute_pending_assignments();
+        }
         self.mark_event_lit("rules");
-        self.show_toast("已保存全局规则", StatusTone::Neutral);
+        self.show_toast("已保存全局指令（AGENTS.md）", StatusTone::Neutral);
     }
 
     /// 保存桌面端本地偏好配置。
@@ -3074,6 +3223,17 @@ impl DesktopModel {
         self.demo_previews.remove(&session.plugin_id);
         self.sync_diff_modal = None;
         self.recompute_pending_assignments();
+        if self.dirty_agents_summary().is_empty() {
+            self.synced_global_rules_content = self.global_rules.content.clone();
+        }
+        self.last_applied_sync = Some(LastAppliedSyncNotice {
+            agent_id: norm_agent.clone(),
+            plugin_id: session.plugin_id.clone(),
+            agent_name: session.agent_name.clone(),
+            snapshot_id: snapshot_id.clone(),
+            is_unsync: session.is_unsync,
+            applied_at_ms: self.now_ms(),
+        });
         self.mark_event_lit(format!("agent:{norm_agent}"));
 
         let action = if session.is_unsync {
@@ -3085,6 +3245,8 @@ impl DesktopModel {
             format!("{action}：{}（快照 {snapshot_id}）", session.agent_name),
             StatusTone::Live,
         );
+        // 若仍有其他待写入 Agent，无缝切至下一位供连续审阅
+        let _ = self.advance_sync_diff_to_next_dirty_agent();
         Some(snapshot_id)
     }
 
@@ -3473,6 +3635,7 @@ impl DesktopModel {
             }
             Update::DesktopPrefs(prefs) => {
                 self.prefs = prefs;
+                self.apply_prefs_agent_order();
             }
             Update::Approval(model) => {
                 self.pending_approval = Some(model);
@@ -3481,6 +3644,14 @@ impl DesktopModel {
                 self.ingest_live_agents(rows);
             }
             Update::GlobalRules(rules) => {
+                if self.synced_global_rules_content.is_empty() && !self.global_rules.exists {
+                    self.synced_global_rules_content = rules.content.clone();
+                    for agent in &self.agents {
+                        self.synced_rules_by_agent
+                            .entry(agent.agent_id.clone())
+                            .or_insert_with(|| rules.content.clone());
+                    }
+                }
                 self.global_rules = rules;
             }
             Update::AgentPreview { plugin_id, preview } => {
@@ -3553,6 +3724,9 @@ impl DesktopModel {
                 let agent_name = self
                     .find_agent(&norm)
                     .map_or_else(|| plugin_id.clone(), |a| a.name.clone());
+                let was_unsync = self.sync_diff_modal.as_ref().is_some_and(|m| {
+                    (m.plugin_id == plugin_id || m.agent_id == norm) && m.is_unsync
+                });
                 self.mark_agent_synced_baseline(&norm, Some(snapshot.clone()));
                 if self
                     .sync_diff_modal
@@ -3562,6 +3736,17 @@ impl DesktopModel {
                     self.sync_diff_modal = None;
                 }
                 self.recompute_pending_assignments();
+                if self.dirty_agents_summary().is_empty() {
+                    self.synced_global_rules_content = self.global_rules.content.clone();
+                }
+                self.last_applied_sync = Some(LastAppliedSyncNotice {
+                    agent_id: norm.clone(),
+                    plugin_id,
+                    agent_name: agent_name.clone(),
+                    snapshot_id: snapshot.clone(),
+                    is_unsync: was_unsync,
+                    applied_at_ms: self.now_ms(),
+                });
                 self.mark_event_lit(format!("agent:{norm}"));
                 let toast = self.show_toast(
                     format!("已写入 {agent_name} 配置（快照 {snapshot}）"),
@@ -3779,6 +3964,9 @@ impl DesktopModel {
             })
             .collect();
 
+        self.default_agent_order = self.agents.iter().map(|a| a.agent_id.clone()).collect();
+        self.apply_prefs_agent_order();
+
         // 若当前选中项已失效或未选中，自动落到首个已接管 Agent（或首个 Agent）
         let valid_selection = self
             .selected_agent_id
@@ -3832,6 +4020,9 @@ impl DesktopModel {
             self.synced_policies
                 .entry(norm.clone())
                 .or_insert_with(|| agent.policy.clone());
+            self.synced_rules_by_agent
+                .entry(norm.clone())
+                .or_insert_with(|| self.global_rules.content.clone());
             for row in &self.matrix_rows {
                 if !self
                     .eligibility
@@ -3879,6 +4070,8 @@ impl DesktopModel {
             self.synced_policies
                 .insert(norm_agent.to_string(), agent.policy.clone());
         }
+        self.synced_rules_by_agent
+            .insert(norm_agent.to_string(), self.global_rules.content.clone());
     }
 
     pub(super) fn recompute_pending_assignments(&mut self) {
@@ -4278,7 +4471,21 @@ impl DesktopStore {
                                 .detach();
                                 continue;
                             }
+                            let was_synced_in_modal = matches!(&update, Update::AgentSynced { .. })
+                                && store.model.sync_diff_modal.is_some();
                             emitted.extend(store.model.apply_update(update));
+                            if was_synced_in_modal
+                                && store.model.sync_diff_modal.is_none()
+                                && let Some((plugin_id, policy, is_unsync)) =
+                                    store.model.advance_sync_diff_to_next_dirty_agent()
+                            {
+                                if is_unsync {
+                                    store.send_command(Command::PlanAgentUnsync { plugin_id });
+                                } else {
+                                    store
+                                        .send_command(Command::PlanAgentSync { plugin_id, policy });
+                                }
+                            }
                         }
                         for ev in emitted {
                             cx.emit(ev);
@@ -4336,10 +4543,19 @@ impl DesktopStore {
 
     // ---------------------------------------------------------------- 导航与浮层
 
-    /// 切换顶层导航页签。
+    /// 切换顶层导航页签（同步退出运行控制台，并在切换至插件页时按需同步插件状态）。
     pub fn set_active_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
-        if self.model.active_tab != tab {
+        let changed = self.model.active_tab != tab
+            || self.model.runtime_console_open
+            || self.model.system_drawer.is_some();
+        if changed {
             self.model.set_active_tab(tab);
+            if tab == NavTab::Plugins && !self.model.is_demo() {
+                self.send_command(Command::SyncPlugins {
+                    force: false,
+                    mark_seen: true,
+                });
+            }
             cx.notify();
         }
     }
@@ -4412,7 +4628,16 @@ impl DesktopStore {
             return false;
         };
         if !self.model.is_demo() {
-            self.send_command(Command::PlanAgentSync { plugin_id, policy });
+            let is_unsync = self
+                .model
+                .sync_diff_modal
+                .as_ref()
+                .is_some_and(|m| m.is_unsync);
+            if is_unsync {
+                self.send_command(Command::PlanAgentUnsync { plugin_id });
+            } else {
+                self.send_command(Command::PlanAgentSync { plugin_id, policy });
+            }
         }
         cx.notify();
         true
@@ -4467,12 +4692,7 @@ impl DesktopStore {
             .open_system_drawer_with_instant_swap(section, instant_swap);
         if !self.model.is_demo() {
             match section {
-                SystemSection::Plugins => self.send_command(Command::SyncPlugins {
-                    force: false,
-                    mark_seen: true,
-                }),
                 SystemSection::Network => self.send_command(Command::LoadNetworkConfig),
-                SystemSection::Logs => self.send_command(Command::LoadLogFiles),
                 SystemSection::Sync => self.send_command(Command::SyncFetch),
                 SystemSection::Federation | SystemSection::Updates => {}
             }
@@ -5459,7 +5679,7 @@ pub fn agent_short_label(agent_id: &str, name: &str) -> String {
     }
 }
 
-fn apply_agent_visibility(
+pub(crate) fn apply_agent_visibility(
     assignment: &mut zenpie_decl::Assignment,
     norm_agent: &str,
     assign: bool,
@@ -5519,7 +5739,10 @@ fn apply_agent_visibility(
     }
 }
 
-fn sync_mcp_config_assignment(mcp_config: &mut McpConfigDto, assignment: &zenpie_decl::Assignment) {
+pub(crate) fn sync_mcp_config_assignment(
+    mcp_config: &mut McpConfigDto,
+    assignment: &zenpie_decl::Assignment,
+) {
     if let Some(existing) = mcp_config
         .assignments
         .iter_mut()
@@ -5649,7 +5872,8 @@ mod tests {
         assert_eq!(empty.nav_badges(), NavBadges::default());
 
         // 系统抽屉标签与不可逆动作文案统一校验
-        assert_eq!(SystemSection::Logs.label(), "运行日志");
+        assert_eq!(SystemSection::Network.label(), "网络代理");
+        assert_eq!(SystemSection::Sync.label(), "跨设备同步");
         assert_eq!(SystemSection::Federation.label(), "远程节点");
         assert_eq!(SystemSection::Updates.label(), "应用更新");
         assert_eq!(
@@ -6482,7 +6706,7 @@ mod tests {
         let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
 
         // 1. 双入口上下文总线：从工作台带来源 Agent 跳往模型页，关闭抽屉并置自动聚焦标志
-        model.open_system_drawer(SystemSection::Plugins);
+        model.open_system_drawer(SystemSection::Network);
         assert!(model.has_any_right_drawer_open());
         model.jump_to_intake_for_agent("agent-claude", NavTab::Models);
         assert_eq!(model.active_tab, NavTab::Models);

@@ -5,11 +5,14 @@ pub mod components;
 pub mod gallery;
 pub mod models;
 pub mod orrery_hero;
+pub mod plugins_view;
+pub mod runtime_console;
 pub mod shell;
 pub mod state;
 mod state_capabilities;
 mod state_drift;
 mod state_models;
+mod state_navigation;
 mod state_system;
 mod state_workbench;
 pub mod sync_modal;
@@ -30,11 +33,15 @@ pub use components::{
 pub use gallery::GalleryView;
 pub use models::{ModelsView, bind_models_keys};
 pub use orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
+pub use plugins_view::{PluginsFilter, PluginsView, bind_plugins_keys};
+pub use runtime_console::RuntimeConsoleView;
 pub use shell::{AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys, parse_orrery_pose};
 pub use state::{
-    CustomProviderDraft, DesktopModel, DesktopStore, IntakeDraftState, IntakeTab, OAuthFlowStage,
-    OAuthFlowState, StoreEvent, StoreMode, SystemSection, TraceFilter,
+    CustomProviderDraft, DesktopModel, DesktopStore, DirtyAgentSummary, IntakeDraftState,
+    IntakeTab, LastAppliedSyncNotice, NavReturnContext, OAuthFlowStage, OAuthFlowState,
+    RuntimeConsoleTab, StoreEvent, StoreMode, SystemSection, TraceFilter,
 };
+pub use state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 pub use sync_modal::SyncDiffModal;
 pub use system_drawer::SystemDrawerView;
 pub use workbench::{ToolCategoryFilter, WorkbenchView, bind_workbench_keys};

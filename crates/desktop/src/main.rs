@@ -40,7 +40,7 @@ use desktop::orrery::CameraPose;
 use desktop::tokens::{ThemeMode, size};
 use desktop::ui::{
     AppShell, AppShellOptions, DesktopStore, GalleryView, NavTab, bind_capabilities_keys,
-    bind_models_keys, bind_shell_keys, bind_workbench_keys, parse_orrery_pose,
+    bind_models_keys, bind_plugins_keys, bind_shell_keys, bind_workbench_keys, parse_orrery_pose,
 };
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::tooltip::TooltipDefaults;
@@ -55,7 +55,7 @@ const USAGE: &str = "\
   --demo                                  以离线演示模式启动，不连接本机 zenpied
   --gallery                               启动 M1 基础组件与 Token 验收画廊
   --worst-case                            启用极端测试数据
-  --page <workbench|models|capabilities>  初始打开页签
+  --page <workbench|models|capabilities|plugins>  初始打开页签
   --orrery <expanded|operational>         天体仪 Hero 初始镜头姿态（344px 展开 / 86px 操作）
   --size <WxH>                            初始窗口尺寸（如 1400x880）
   --minimized                             启动时驻留系统托盘，不立即弹出主窗口（若无可用托盘则正常打开）
@@ -70,6 +70,7 @@ actions!(
         OpenWorkbench,
         OpenModels,
         OpenCapabilities,
+        OpenPlugins,
         CloseWindow,
         QuitZenPie,
     ]
@@ -1593,6 +1594,7 @@ fn install_native_menus(cx: &mut App) {
         MenuItem::action("工作台", OpenWorkbench),
         MenuItem::action("模型", OpenModels),
         MenuItem::action("能力", OpenCapabilities),
+        MenuItem::action("插件", OpenPlugins),
         MenuItem::separator(),
         MenuItem::action("关闭窗口", CloseWindow),
         MenuItem::action("退出 ZenPie", QuitZenPie),
@@ -1604,6 +1606,7 @@ fn install_native_menus(cx: &mut App) {
         MenuItem::action("工作台", OpenWorkbench),
         MenuItem::action("模型", OpenModels),
         MenuItem::action("能力", OpenCapabilities),
+        MenuItem::action("插件", OpenPlugins),
         MenuItem::separator(),
         MenuItem::action("退出 ZenPie", QuitZenPie),
     ]);
@@ -1946,6 +1949,7 @@ fn main() -> ExitCode {
         bind_workbench_keys(cx);
         bind_models_keys(cx);
         bind_capabilities_keys(cx);
+        bind_plugins_keys(cx);
         install_native_menus(cx);
 
         let tray = if LifecyclePolicy::should_init_tray(args.gallery, args.exit_after.is_some()) {
@@ -2000,6 +2004,10 @@ fn main() -> ExitCode {
         let st_caps = Rc::clone(&runtime_state);
         cx.on_action(move |_: &OpenCapabilities, cx| {
             show_or_reopen_workbench(&st_caps, Some(NavTab::Capabilities), cx);
+        });
+        let st_plugins = Rc::clone(&runtime_state);
+        cx.on_action(move |_: &OpenPlugins, cx| {
+            show_or_reopen_workbench(&st_plugins, Some(NavTab::Plugins), cx);
         });
         let st_close = Rc::clone(&runtime_state);
         cx.on_action(move |_: &CloseWindow, cx| {

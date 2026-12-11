@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::base::{
     Button as BaseButton, Checkbox as BaseCheckbox, CheckboxIndicator as BaseCheckboxIndicator,
-    Easing, ElementExt as _, Presence, StyledExt as _, TooltipDefaults, Transition, transition,
+    Easing, ElementExt as _, Popover as BasePopover, Presence, StyledExt as _, TooltipDefaults,
+    Transition, transition,
 };
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -23,11 +24,12 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Axis, Bounds, BoxShadow, ClickEvent, ElementId, Entity, Focusable as _, Font,
-    FontFeatures, FontStyle, Global, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, Rgba, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TestSupportExt as _, TextRun,
-    Toggled, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, size, svg,
+    Anchor, AnyElement, App, Axis, Bounds, BoxShadow, ClickEvent, ElementId, Entity,
+    Focusable as _, Font, FontFeatures, FontStyle, Global, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TestSupportExt as _,
+    TextRun, Toggled, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px,
+    size, svg,
 };
 
 use crate::theme::{ZpTextStyled as _, tabular_nums_features, zp_fonts, zp_tokens};
@@ -3695,13 +3697,20 @@ impl AgentChip {
     }
 }
 
+/// `AgentStrip` 默认最多直接展示的槽位数（超出时优先展示活跃/待同步项并收拢至交互式 `+N` 弹层）。
+pub const MAX_VISIBLE_AGENT_CHIPS: usize = 6;
+
 /// 能力页与模型页 Agent 分配条（`DESIGN.md` Agent Strip 节：22px 无框单色品牌图标、右上角 `warn` 方点、不支持显示无框 7×1px 短横线）。
 ///
-/// 当 `on_toggle` 为 `None`（只读态，例如模型页路由归属展示）时不渲染按钮悬停态，避免误导用户可点击。
+/// - 当 `agents.len() > max_visible` 时，在保持原有 `agent_order` 相对顺序的前提下，
+///   将活跃/待同步（`Assigned | PendingWrite | PendingRemove`）优先前置，
+///   其余项收拢为交互式 `+N` 弹层触发器，点击即可在原位一步切换任意 Agent 分配而无需打开侧抽屉；
+/// - 当 `on_toggle` 为 `None`（只读态）时不渲染按钮悬停态，避免误导用户可点击。
 #[derive(IntoElement)]
 pub struct AgentStrip {
     id: ElementId,
     agents: Vec<AgentChip>,
+    max_visible: usize,
     on_toggle: Option<SelectHandler>,
 }
 
@@ -3711,8 +3720,15 @@ impl AgentStrip {
         Self {
             id: id.into(),
             agents,
+            max_visible: MAX_VISIBLE_AGENT_CHIPS,
             on_toggle: None,
         }
+    }
+
+    /// 设置最多直接展示的 Agent 槽位数（下限 `2`，超出时末尾 1 格用于交互式 `+N` 弹层）。
+    pub fn max_visible(mut self, max: usize) -> Self {
+        self.max_visible = max.max(2);
+        self
     }
 
     /// 注册单格切换回调（不支持项不触发；提供回调后各交互格自动获得键盘焦点与 Space/Enter 切换）。
@@ -3737,6 +3753,20 @@ pub(crate) fn agent_chip_tooltip(full_name: &str, state: &AgentChipState) -> Sha
     }
 }
 
+fn is_chip_priority_active(state: &AgentChipState) -> bool {
+    matches!(
+        state,
+        AgentChipState::Assigned | AgentChipState::PendingWrite | AgentChipState::PendingRemove
+    )
+}
+
+fn is_chip_pending(state: &AgentChipState) -> bool {
+    matches!(
+        state,
+        AgentChipState::PendingWrite | AgentChipState::PendingRemove
+    )
+}
+
 impl RenderOnce for AgentStrip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -3745,9 +3775,47 @@ impl RenderOnce for AgentStrip {
         let strip_id = self.id.clone();
         let on_toggle = self.on_toggle;
         let focus_stroke_width = tokens.layout.focus_stroke_width;
+        let max_visible = self.max_visible.max(2);
 
-        let mut rendered_chips = Vec::with_capacity(self.agents.len());
-        for chip in self.agents {
+        let all_agents = self.agents;
+        let has_overflow = all_agents.len() > max_visible;
+        let (visible_chips, overflow_chips): (Vec<AgentChip>, Vec<AgentChip>) = if !has_overflow {
+            (all_agents.clone(), Vec::new())
+        } else {
+            let visible_cap = max_visible.saturating_sub(1).max(1);
+            let mut active_indices = Vec::new();
+            let mut rest_indices = Vec::new();
+            for (idx, chip) in all_agents.iter().enumerate() {
+                if is_chip_priority_active(&chip.state) {
+                    active_indices.push(idx);
+                } else {
+                    rest_indices.push(idx);
+                }
+            }
+            let mut visible_indices = Vec::with_capacity(visible_cap);
+            for idx in active_indices.into_iter().chain(rest_indices) {
+                if visible_indices.len() < visible_cap {
+                    visible_indices.push(idx);
+                } else {
+                    break;
+                }
+            }
+            let visible = visible_indices
+                .iter()
+                .map(|&i| all_agents[i].clone())
+                .collect::<Vec<_>>();
+            let overflow = all_agents
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !visible_indices.contains(i))
+                .map(|(_, chip)| chip.clone())
+                .collect::<Vec<_>>();
+            (visible, overflow)
+        };
+
+        let mut rendered_chips =
+            Vec::with_capacity(visible_chips.len() + usize::from(has_overflow));
+        for chip in visible_chips {
             let chip_id = chip.id.clone();
             let handler = on_toggle.clone();
             let is_unsupported = matches!(chip.state, AgentChipState::Unsupported(_));
@@ -3838,6 +3906,287 @@ impl RenderOnce for AgentStrip {
             #[cfg(test)]
             let chip_el = chip_el.test_support();
             rendered_chips.push(chip_el.into_any_element());
+        }
+
+        if has_overflow {
+            let overflow_count = overflow_chips.len();
+            let overflow_has_pending = overflow_chips
+                .iter()
+                .any(|chip| is_chip_pending(&chip.state));
+            let overflow_names: Vec<&str> = overflow_chips
+                .iter()
+                .take(5)
+                .map(|chip| chip.full_name.as_ref())
+                .collect();
+            let overflow_tip = SharedString::from(if overflow_count > overflow_names.len() {
+                format!(
+                    "另外 {overflow_count} 个 Agent：{} 等（点击展开全部）",
+                    overflow_names.join("、")
+                )
+            } else {
+                format!(
+                    "另外 {overflow_count} 个 Agent：{}（点击展开全部）",
+                    overflow_names.join("、")
+                )
+            });
+
+            let open_state = window.use_keyed_state(
+                (strip_id.clone(), SharedString::from("overflow-open")),
+                cx,
+                |_, _| false,
+            );
+            let is_open = *open_state.read(cx);
+            let open_state_for_change = open_state.clone();
+            let vp = window.viewport_size();
+            let safe_bounds = Bounds::new(
+                point(px(12.0), px(12.0)),
+                size(
+                    (vp.width - px(24.0)).max(px(280.0)),
+                    (vp.height - px(24.0)).max(px(220.0)),
+                ),
+            );
+            let trigger_id = (strip_id.clone(), SharedString::from("overflow"));
+            let panel_id = (strip_id.clone(), SharedString::from("overflow-panel"));
+            let popover_id = (strip_id.clone(), SharedString::from("overflow-popover"));
+            let panel_strip_id = strip_id.clone();
+            let panel_agents = all_agents;
+            let panel_on_toggle = on_toggle;
+            let panel_has_toggle = panel_on_toggle.is_some();
+
+            let overflow_popover = BasePopover::new(popover_id)
+                .anchor(Anchor::BottomRight)
+                .offset(px(6.0))
+                .boundary(safe_bounds)
+                .open(is_open)
+                .on_open_change(move |next_open: &bool, _, cx| {
+                    let next = *next_open;
+                    open_state_for_change.update(cx, |cur, cx| {
+                        if *cur != next {
+                            *cur = next;
+                            cx.notify();
+                        }
+                    });
+                })
+                .trigger_with(move |pop_open, _window, cx| {
+                    let t = zp_tokens(cx);
+                    let tc = t.colors;
+                    let tf = zp_fonts(cx);
+                    let btn = div()
+                        .id(trigger_id.clone())
+                        .relative()
+                        .min_w(t.layout.agent_square_size)
+                        .h(t.layout.agent_square_size)
+                        .px(px(4.0))
+                        .rounded(t.radius.sm)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(if pop_open {
+                            tc.hover
+                        } else {
+                            tc.hover.opacity(0.0)
+                        })
+                        .hover(move |s| s.bg(tc.hover))
+                        .active(move |s| s.bg(tc.pressed))
+                        .text_color(if pop_open { tc.ink } else { tc.ink_2 })
+                        .zp_text(t.typography.mono, &tf)
+                        .font_features(tabular_nums_features())
+                        .when(!pop_open, |this| {
+                            let tip = overflow_tip.clone();
+                            this.on_hover(|hovered, _, cx| {
+                                if !*hovered {
+                                    zp_tooltip_mark_left(cx);
+                                }
+                            })
+                            .tooltip_show_delay(zp_tooltip_delay(cx))
+                            .tooltip(move |window, cx| {
+                                zp_tooltip_mark_shown(cx);
+                                Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                        })
+                        .child(format!("+{overflow_count}"))
+                        .when(overflow_has_pending, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .top(px(1.0))
+                                    .right(px(1.0))
+                                    .size(px(4.0))
+                                    .bg(tc.warn),
+                            )
+                        });
+                    #[cfg(test)]
+                    let btn = btn.test_support();
+                    btn.into_any_element()
+                })
+                .content(move |_pop_state, _window, cx| {
+                    let t = zp_tokens(cx);
+                    let tc = t.colors;
+                    let tf = zp_fonts(cx);
+                    let header_title = if panel_has_toggle {
+                        "分配给 Agent"
+                    } else {
+                        "已关联 Agent"
+                    };
+
+                    let mut rows = Vec::with_capacity(panel_agents.len());
+                    for chip in &panel_agents {
+                        let chip_id = chip.id.clone();
+                        let row_handler = panel_on_toggle.clone();
+                        let is_unsupported = matches!(chip.state, AgentChipState::Unsupported(_));
+                        let interactive = !is_unsupported && row_handler.is_some();
+                        let (fg, trailing): (Hsla, AnyElement) = match &chip.state {
+                            AgentChipState::Assigned => (
+                                tc.ink,
+                                Icon::new(IconName::Check)
+                                    .size(px_to_rems(12.0))
+                                    .text_color(tc.ink)
+                                    .into_any_element(),
+                            ),
+                            AgentChipState::Unassigned => {
+                                (tc.ink_2, div().w(px(12.0)).into_any_element())
+                            }
+                            AgentChipState::PendingWrite => (
+                                tc.ink,
+                                h_flex()
+                                    .items_center()
+                                    .gap(t.spacing.xs)
+                                    .child(div().size(px(4.0)).bg(tc.warn))
+                                    .child(
+                                        Icon::new(IconName::Check)
+                                            .size(px_to_rems(12.0))
+                                            .text_color(tc.ink),
+                                    )
+                                    .into_any_element(),
+                            ),
+                            AgentChipState::PendingRemove => (
+                                tc.ink_3,
+                                h_flex()
+                                    .items_center()
+                                    .gap(t.spacing.xs)
+                                    .child(div().size(px(4.0)).bg(tc.warn))
+                                    .child(
+                                        div()
+                                            .text_color(tc.ink_3)
+                                            .zp_text(t.typography.label, &tf)
+                                            .child("待移除"),
+                                    )
+                                    .into_any_element(),
+                            ),
+                            AgentChipState::Unsupported(_) => (
+                                tc.ink_3.opacity(0.65),
+                                div()
+                                    .text_color(tc.ink_3)
+                                    .zp_text(t.typography.label, &tf)
+                                    .child("不支持")
+                                    .into_any_element(),
+                            ),
+                        };
+
+                        let icon_el: AnyElement = if let Some(path) = chip.icon_path.clone() {
+                            svg()
+                                .path(path)
+                                .size(px_to_rems(14.0))
+                                .text_color(fg)
+                                .flex_shrink_0()
+                                .into_any_element()
+                        } else {
+                            div()
+                                .w(px_to_rems(14.0))
+                                .text_color(fg)
+                                .zp_text(t.typography.label, &tf)
+                                .child(chip.short_label.clone())
+                                .into_any_element()
+                        };
+
+                        let row_el = h_flex()
+                            .id((
+                                panel_strip_id.clone(),
+                                SharedString::from(format!("overflow-row:{}", chip.id)),
+                            ))
+                            .h(px_to_rems(28.0))
+                            .px(t.spacing.sm)
+                            .rounded(t.radius.sm)
+                            .items_center()
+                            .justify_between()
+                            .gap(t.spacing.sm)
+                            .when(interactive, |this| {
+                                this.hover(move |s| s.bg(tc.hover_on(tc.slab)))
+                                    .active(move |s| s.bg(tc.pressed_on(tc.slab)))
+                                    .when_some(row_handler, |this, cb| {
+                                        this.on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            zp_tooltip_suppress(cx);
+                                            cb(&chip_id, window, cx);
+                                        })
+                                    })
+                            })
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(t.spacing.sm)
+                                    .child(icon_el)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_color(fg)
+                                            .zp_text(t.typography.control, &tf)
+                                            .child(chip.full_name.clone()),
+                                    ),
+                            )
+                            .child(trailing);
+                        #[cfg(test)]
+                        let row_el = row_el.test_support();
+                        rows.push(row_el);
+                    }
+
+                    let panel = v_flex()
+                        .id(panel_id.clone())
+                        .w(px_to_rems(232.0))
+                        .bg(tc.slab)
+                        .rounded(t.radius.lg)
+                        .border_1()
+                        .border_color(tc.line_strong)
+                        .shadow(t.shadow.overlay_shadows())
+                        .p(t.spacing.xs)
+                        .gap(px(2.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .px(t.spacing.sm)
+                                .py(t.spacing.xs)
+                                .text_color(tc.ink_3)
+                                .zp_text(t.typography.label, &tf)
+                                .child(header_title),
+                        )
+                        .child(
+                            v_flex()
+                                .max_h(px_to_rems(276.0))
+                                .overflow_y_scrollbar()
+                                .gap(px(1.0))
+                                .children(rows),
+                        );
+                    #[cfg(test)]
+                    let panel = panel.test_support();
+                    panel.into_any_element()
+                });
+
+            rendered_chips.push(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(overflow_popover)
+                    .into_any_element(),
+            );
         }
 
         h_flex()

@@ -13,7 +13,9 @@ use crate::agent_sync::AgentSyncPolicy;
 use crate::session::Command;
 use crate::ui::components::StatusTone;
 use crate::ui::shell::NavTab;
-use crate::ui::state::{DesktopModel, DesktopStore, StoreEvent, SyncDiffSession};
+use crate::ui::state::{
+    DesktopModel, DesktopStore, RuntimeConsoleTab, StoreEvent, SyncDiffSession,
+};
 
 /// 外部漂移逐文件决议结果（实时模式回传后端重算预览所需的参数）。
 pub type DriftReplanArgs = (String, AgentSyncPolicy, BTreeSet<String>, BTreeSet<String>);
@@ -262,16 +264,15 @@ impl DesktopStore {
         }
     }
 
-    /// 通过 `⌘K` 命令面板直接打开工作台请求记录抽屉。
+    /// 通过 `⌘K` 命令面板直接打开全画布运行控制台「请求记录」页签。
     pub fn open_trace_drawer_command(&mut self, cx: &mut Context<Self>) {
-        self.model.active_tab = NavTab::Workbench;
-        self.model.system_drawer = None;
-        self.open_trace_drawer(None, cx);
+        self.open_runtime_console(RuntimeConsoleTab::Traces, None, cx);
     }
 
     /// 通过 `⌘K` 命令面板直接打开模型页高级路由抽屉。
     pub fn open_advanced_routing_command(&mut self, cx: &mut Context<Self>) {
         self.model.active_tab = NavTab::Models;
+        self.model.runtime_console_open = false;
         self.model.system_drawer = None;
         self.open_advanced_routing_drawer(cx);
     }
@@ -279,6 +280,7 @@ impl DesktopStore {
     /// 通过 `⌘K` 命令面板显式触发本机 Agent 配置目录只读探测。
     pub fn probe_local_agents_command(&mut self, cx: &mut Context<Self>) {
         self.model.active_tab = NavTab::Workbench;
+        self.model.runtime_console_open = false;
         self.model.system_drawer = None;
         self.probe_local_agents(cx);
     }

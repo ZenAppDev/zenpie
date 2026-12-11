@@ -24,6 +24,7 @@ use std::time::Instant;
 use gpui_kit::base::{Presence, Transition};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     Icon, IconName, Sizable as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
@@ -50,18 +51,17 @@ use crate::ui::components::{
     compact_latency_ms, smart_truncate_path,
 };
 use crate::ui::shell::NavTab;
-use crate::ui::state::{
-    DangerAction, DesktopModel, DesktopStore, IntakeDraftState, IntakeTab, SystemSection,
-};
+use crate::ui::state::{DangerAction, DesktopModel, DesktopStore, IntakeDraftState, IntakeTab};
 use crate::ui::state_capabilities::{
     DetectedIntake, SearchEngineRowDraft, build_five_engine_search_drafts, expand_local_skill_path,
     parse_auth_header_lines, remote_peer_attribution, reorder_search_engine,
     validate_search_engine_drafts,
 };
+use crate::ui::state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 
 const CAPABILITIES_KEY_CONTEXT: &str = "ZenPieCapabilities";
 const GROUP_HEADER_HEIGHT_PX: f32 = 32.0;
-const LIST_BLANK_TAIL_HEIGHT_PX: f32 = 32.0;
+const LIST_BLANK_TAIL_HEIGHT_PX: f32 = 8.0;
 const BATCH_SKIPPED_PREVIEW_CAP: usize = 50;
 
 const SMART_PASTE_TEMPLATE_MCP_JSON: &str = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"url\": \"https://mcp.example.com/mcp\"\n    }\n  }\n}";
@@ -106,10 +106,12 @@ pub enum CapabilityGroup {
     Search,
     /// 本机 Skills。
     Skills,
+    /// 跨 Agent 全局指令（`AGENTS.md`）。
+    Rules,
 }
 
 impl CapabilityGroup {
-    /// 分组渲染固定顺序。
+    /// 矩阵能力分组渲染固定顺序（`Rules` 作为顶层特殊规则分组在视图层追加）。
     pub const ALL: [Self; 3] = [Self::Mcp, Self::Search, Self::Skills];
 
     /// 稳定业务标识。
@@ -118,6 +120,7 @@ impl CapabilityGroup {
             Self::Mcp => "mcp",
             Self::Search => "search",
             Self::Skills => "skills",
+            Self::Rules => "rules",
         }
     }
 
@@ -127,6 +130,7 @@ impl CapabilityGroup {
             Self::Mcp => "MCP",
             Self::Search => "联网搜索",
             Self::Skills => "Skills",
+            Self::Rules => "规则",
         }
     }
 }
@@ -134,7 +138,7 @@ impl CapabilityGroup {
 /// 能力页分类筛选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CapabilityFilter {
-    /// 全部能力（MCP、联网搜索与 Skills）。
+    /// 全部能力（MCP、联网搜索、Skills 与规则）。
     #[default]
     All,
     /// 仅 MCP 服务。
@@ -143,6 +147,8 @@ pub enum CapabilityFilter {
     Search,
     /// 仅本机 Skills。
     Skills,
+    /// 仅跨 Agent 全局规则（`AGENTS.md`）。
+    Rules,
 }
 
 impl CapabilityFilter {
@@ -153,6 +159,7 @@ impl CapabilityFilter {
             Self::Mcp => "mcp",
             Self::Search => "search",
             Self::Skills => "skills",
+            Self::Rules => "rules",
         }
     }
 
@@ -163,6 +170,7 @@ impl CapabilityFilter {
             Self::Mcp => "MCP",
             Self::Search => "联网搜索",
             Self::Skills => "Skills",
+            Self::Rules => "规则",
         }
     }
 
@@ -172,6 +180,7 @@ impl CapabilityFilter {
             "mcp" => Self::Mcp,
             "search" => Self::Search,
             "skills" => Self::Skills,
+            "rules" => Self::Rules,
             _ => Self::All,
         }
     }
@@ -183,7 +192,37 @@ impl CapabilityFilter {
             Self::Mcp => capability_group(row) == CapabilityGroup::Mcp,
             Self::Search => capability_group(row) == CapabilityGroup::Search,
             Self::Skills => capability_group(row) == CapabilityGroup::Skills,
+            Self::Rules => false,
         }
+    }
+
+    /// 判断一等公民全局规则（`AGENTS.md`）是否满足当前分类与关键词筛选。
+    pub fn matches_global_rules(self, raw_query: &str, model: &DesktopModel) -> bool {
+        match self {
+            Self::Mcp | Self::Search | Self::Skills => return false,
+            Self::All => {
+                if model.matrix_rows().is_empty() && !model.global_rules().exists {
+                    return false;
+                }
+            }
+            Self::Rules => {}
+        }
+        let query = raw_query.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        let path_lc = model
+            .global_rules()
+            .path
+            .display()
+            .to_string()
+            .to_lowercase();
+        "全局指令（agents.md）".contains(&query)
+            || "agents.md".contains(&query)
+            || "规则".contains(&query)
+            || "rules".contains(&query)
+            || GLOBAL_RULES_CAPABILITY_ID.contains(&query)
+            || path_lc.contains(&query)
     }
 }
 
@@ -194,6 +233,7 @@ fn register_test_target<E: gpui_kit::TestSupportExt + IntoElement>(el: E) -> gpu
 #[derive(Debug, Clone)]
 enum DrawerSnapshot {
     Single(MatrixRow),
+    GlobalRules,
     Batch,
     SearchConfig,
     Intake,
@@ -206,6 +246,7 @@ enum CapListItem {
         count: usize,
     },
     Row(MatrixRow),
+    GlobalRules,
     BlankTail,
 }
 
@@ -249,6 +290,13 @@ pub struct CapabilitiesView {
     batch_skipped_expanded: bool,
     last_batch_selection_sig: Vec<String>,
     last_scrolled_highlight_id: Option<String>,
+    // 跨 Agent 全局规则（AGENTS.md）抽屉编辑状态
+    global_rules_editor: Entity<TextareaState>,
+    global_rules_editor_seeded: bool,
+    global_rules_last_synced: String,
+    // 冻结组内排序键：就地切换 AgentStrip 不跳行，仅在切换筛选/搜索/能力集合变更时重排
+    frozen_row_order: Vec<String>,
+    frozen_sort_sig: (CapabilityFilter, String, Vec<String>),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -303,12 +351,20 @@ impl CapabilitiesView {
                 .placeholder("可选鉴权头（每行 Header: Value）")
                 .rows(3)
         });
+        let global_rules_editor = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("编写跨 Agent 共享的全局指令（AGENTS.md Markdown）…")
+                .rows(14)
+        });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             this.sync_from_store(&store, cx);
             cx.notify();
         });
         let search_sub = cx.observe(&search_input, |_, _, cx| {
+            cx.notify();
+        });
+        let rules_editor_sub = cx.observe(&global_rules_editor, |_, _, cx| {
             cx.notify();
         });
         let smart_paste_sub = cx.observe(&smart_paste_input, |this, _, cx| {
@@ -378,9 +434,15 @@ impl CapabilitiesView {
             batch_skipped_expanded: false,
             last_batch_selection_sig: Vec::new(),
             last_scrolled_highlight_id: None,
+            global_rules_editor,
+            global_rules_editor_seeded: false,
+            global_rules_last_synced: String::new(),
+            frozen_row_order: Vec::new(),
+            frozen_sort_sig: (CapabilityFilter::All, String::new(), Vec::new()),
             _subscriptions: vec![
                 store_sub,
                 search_sub,
+                rules_editor_sub,
                 smart_paste_sub,
                 intake_sub,
                 catalog_sub,
@@ -926,15 +988,55 @@ impl CapabilitiesView {
         cx.notify();
     }
 
-    /// 计算当前筛选条件下的可见能力行列表（按 `MCP` / `联网搜索` / `Skills` 分组顺序排列，组内严格保序）。
+    /// 计算当前筛选条件下的可见能力行列表（与虚拟列表渲染顺序严格一致：组内启用优先、按冻结快照保序）。
     pub fn visible_rows(&self, cx: &App) -> Vec<MatrixRow> {
         let query = self.search_input.read(cx).value();
         let model = self.store.read(cx).model();
         let filtered = filter_capability_rows(model, self.filter, query.as_ref());
-        grouped_capability_rows(&filtered)
-            .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .collect()
+        let mut groups = grouped_capability_rows(&filtered);
+        let mut id_set: Vec<String> = groups
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
+            .collect();
+        id_set.sort();
+        let sig = (self.filter, query.trim().to_lowercase(), id_set);
+        if self.frozen_sort_sig == sig && !self.frozen_row_order.is_empty() {
+            let pos: HashMap<&str, usize> = self
+                .frozen_row_order
+                .iter()
+                .enumerate()
+                .map(|(ix, id)| (id.as_str(), ix))
+                .collect();
+            for (_, rows) in groups.iter_mut() {
+                rows.sort_by(|a, b| {
+                    let pa = pos
+                        .get(a.assignment.id.as_str())
+                        .copied()
+                        .unwrap_or(usize::MAX);
+                    let pb = pos
+                        .get(b.assignment.id.as_str())
+                        .copied()
+                        .unwrap_or(usize::MAX);
+                    pa.cmp(&pb)
+                        .then_with(|| a.assignment.id.cmp(&b.assignment.id))
+                });
+            }
+        } else {
+            for (_, rows) in groups.iter_mut() {
+                rows.sort_by(|a, b| {
+                    let a_on = is_row_assigned_to_any_managed(model, a);
+                    let b_on = is_row_assigned_to_any_managed(model, b);
+                    b_on.cmp(&a_on)
+                        .then_with(|| {
+                            capability_display_name(a, model)
+                                .to_lowercase()
+                                .cmp(&capability_display_name(b, model).to_lowercase())
+                        })
+                        .then_with(|| a.assignment.id.cmp(&b.assignment.id))
+                });
+            }
+        }
+        groups.into_iter().flat_map(|(_, rows)| rows).collect()
     }
 
     /// 返回当前可见能力行的稳定 ID 顺序（与界面视觉渲染顺序完全一致，供 Shift 范围选择与方向键使用）。
@@ -952,20 +1054,37 @@ impl CapabilitiesView {
         let groups = {
             let model = self.store.read(cx).model();
             let filtered = filter_capability_rows(model, self.filter, query.as_ref());
-            grouped_capability_rows(&filtered)
+            let mut groups = grouped_capability_rows(&filtered);
+            self.apply_frozen_sort_order(model, query.as_ref(), &mut groups);
+            groups
         };
-        let visible: Vec<String> = groups
+        let include_rules = self
+            .filter
+            .matches_global_rules(query.as_ref(), self.store.read(cx).model());
+        let mut visible: Vec<String> = groups
             .iter()
             .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
             .collect();
+        if include_rules {
+            visible.push(GLOBAL_RULES_CAPABILITY_ID.to_string());
+        }
         let moved = self
             .store
             .update(cx, |s, cx| s.move_selection(delta, &visible, cx));
         if let Some(ref target_id) = moved {
-            let flat = flatten_capability_items(&groups);
-            if let Some(ix) = flat.iter().position(
-                |item| matches!(item, CapListItem::Row(row) if row.assignment.id == *target_id),
-            ) {
+            let mut flat = flatten_capability_items(&groups);
+            if include_rules {
+                flat.push(CapListItem::GroupHeader {
+                    group: CapabilityGroup::Rules,
+                    count: 1,
+                });
+                flat.push(CapListItem::GlobalRules);
+            }
+            if let Some(ix) = flat.iter().position(|item| match item {
+                CapListItem::Row(row) => row.assignment.id == *target_id,
+                CapListItem::GlobalRules => target_id == GLOBAL_RULES_CAPABILITY_ID,
+                _ => false,
+            }) {
                 self.list_scroll_handle
                     .scroll_to_item(ix, ScrollStrategy::Top);
             }
@@ -1172,6 +1291,26 @@ impl CapabilitiesView {
             self.manual_mcp_seeded_url = None;
             self.registry_preview_key = None;
         }
+
+        // 4. 跨 Agent 全局规则（AGENTS.md）抽屉编辑器同步
+        let rules_drawer_open = {
+            let model = self.store.read(cx).model();
+            model.capabilities_drawer_open
+                && model.capabilities_selected_ids.len() == 1
+                && model.capabilities_selected_ids[0] == GLOBAL_RULES_CAPABILITY_ID
+        };
+        if rules_drawer_open {
+            let content = self.store.read(cx).model().global_rules().content.clone();
+            if !self.global_rules_editor_seeded || self.global_rules_last_synced != content {
+                self.global_rules_editor.update(cx, |ta, cx| {
+                    ta.set_value(content.clone(), window, cx);
+                });
+                self.global_rules_last_synced = content;
+                self.global_rules_editor_seeded = true;
+            }
+        } else {
+            self.global_rules_editor_seeded = false;
+        }
     }
 
     fn sync_lit_events(&mut self, store: &Entity<DesktopStore>, cx: &mut Context<Self>) {
@@ -1219,68 +1358,30 @@ impl CapabilitiesView {
     // ---------------------------------------------------------------- 1. PageHead (86px)
 
     fn render_page_head(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = zp_tokens(cx);
-        let c = tokens.colors;
-        let fonts = zp_fonts(cx);
         let model = self.store.read(cx).model();
         let (assigned_count, total_count) = capability_assigned_counts(model);
         let (managed_agents, total_agents) = model.managed_agent_count();
-        let pending_count = model.pending_write_count();
+        let nav_return_label = model.nav_return_label().map(ToString::to_string);
 
-        let store_diff = self.store.clone();
-        let pending_diff_btn = register_test_target(
-            h_flex()
-                .id("capabilities-pending-diff-btn")
-                .w(px_to_rems(168.0))
-                .h(tokens.height.control)
-                .flex_shrink_0()
-                .px(tokens.spacing.sm)
-                .rounded(tokens.radius.sm)
-                .border_1()
-                .items_center()
-                .justify_center()
-                .gap(tokens.spacing.xs)
-                .when(pending_count > 0, |el| {
-                    el.bg(c.warn_soft)
-                        .border_color(c.warn_line)
-                        .hover(move |s| s.bg(c.hover_on(c.warn_soft)))
-                        .active(move |s| s.bg(c.pressed_on(c.warn_soft)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let nav_back_btn = nav_return_label.map(|src| {
+            let store_back = self.store.clone();
+            register_test_target(
+                div().id("cap-nav-back-wrap").flex_shrink_0().child(
+                    ZpButton::new("cap-nav-back")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ArrowLeft)
+                        .label(format!("返回{src}"))
+                        .tooltip("返回跳转前页面（⌘[）")
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            store_diff.update(cx, |s, cx| {
-                                s.open_pending_sync_diff(None, cx);
+                            store_back.update(cx, |s, cx| {
+                                let _ = s.navigate_back(cx);
                             });
-                        })
-                })
-                .when(pending_count == 0, |el| {
-                    el.border_color(c.line.opacity(0.0))
-                })
-                .child(
-                    div()
-                        .size(tokens.layout.status_dot_size)
-                        .flex_shrink_0()
-                        .rounded(tokens.radius.full)
-                        .bg(c.warn)
-                        .opacity(if pending_count > 0 { 1.0 } else { 0.0 }),
-                )
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(if pending_count > 0 {
-                            c.warn_fg
-                        } else {
-                            c.ink_3
-                        })
-                        .zp_text(tokens.typography.label, &fonts)
-                        .zp_tabular_nums()
-                        .child(if pending_count > 0 {
-                            format!("待写入 {pending_count} 处 · 预览 Diff")
-                        } else {
-                            "待写入 0 处".to_string()
                         }),
                 ),
-        );
+            )
+        });
 
         let segments = vec![
             SegmentItem::new(CapabilityFilter::All.id(), CapabilityFilter::All.label()),
@@ -1292,6 +1393,10 @@ impl CapabilitiesView {
             SegmentItem::new(
                 CapabilityFilter::Skills.id(),
                 CapabilityFilter::Skills.label(),
+            ),
+            SegmentItem::new(
+                CapabilityFilter::Rules.id(),
+                CapabilityFilter::Rules.label(),
             ),
         ];
 
@@ -1333,7 +1438,7 @@ impl CapabilitiesView {
                 "接管的 Agent",
                 format!("{managed_agents} / {total_agents}"),
             ))
-            .control(pending_diff_btn)
+            .when_some(nav_back_btn, |ph, btn| ph.control(btn))
             .control(filter_segment)
             .control(filter_input)
             .control(search_config_btn)
@@ -1586,6 +1691,7 @@ impl CapabilitiesView {
                         ),
                 ))
             }
+            CapabilityGroup::Rules => None,
         };
 
         register_test_target(
@@ -1629,6 +1735,7 @@ impl CapabilitiesView {
         &self,
         row: &MatrixRow,
         visible_order: &[String],
+        max_visible_chips: usize,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let tokens = zp_tokens(cx);
@@ -1671,22 +1778,25 @@ impl CapabilitiesView {
         let agent_strip = div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(AgentStrip::new(strip_id, chips).on_toggle(
-                move |agent_id: &SharedString, _, cx| {
-                    store_for_strip.update(cx, |s, cx| {
-                        if s.model().newly_added_highlight_id() == Some(tool_id_for_strip.as_str())
-                        {
-                            s.set_newly_added_highlight(None, cx);
-                        }
-                        s.toggle_tool_assignment(
-                            agent_id.as_ref(),
-                            capability,
-                            &tool_id_for_strip,
-                            cx,
-                        );
-                    });
-                },
-            ));
+            .child(
+                AgentStrip::new(strip_id, chips)
+                    .max_visible(max_visible_chips)
+                    .on_toggle(move |agent_id: &SharedString, _, cx| {
+                        store_for_strip.update(cx, |s, cx| {
+                            if s.model().newly_added_highlight_id()
+                                == Some(tool_id_for_strip.as_str())
+                            {
+                                s.set_newly_added_highlight(None, cx);
+                            }
+                            s.toggle_tool_assignment(
+                                agent_id.as_ref(),
+                                capability,
+                                &tool_id_for_strip,
+                                cx,
+                            );
+                        });
+                    }),
+            );
 
         // 远程节点归属标记：单色服务器图标 + 等宽节点名（带 min_w_0 + max_w + OverflowTooltipText 防溢出），严禁彩色来源药丸
         let middle_slot = h_flex()
@@ -1948,6 +2058,363 @@ impl CapabilitiesView {
         )
     }
 
+    fn apply_frozen_sort_order(
+        &mut self,
+        model: &DesktopModel,
+        raw_query: &str,
+        groups: &mut [(CapabilityGroup, Vec<MatrixRow>)],
+    ) {
+        let mut id_set: Vec<String> = groups
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
+            .collect();
+        id_set.sort();
+        let sig = (self.filter, raw_query.trim().to_lowercase(), id_set);
+
+        if self.frozen_sort_sig != sig {
+            let mut ordered = Vec::new();
+            for (_, rows) in groups.iter_mut() {
+                rows.sort_by(|a, b| {
+                    let a_on = is_row_assigned_to_any_managed(model, a);
+                    let b_on = is_row_assigned_to_any_managed(model, b);
+                    b_on.cmp(&a_on)
+                        .then_with(|| {
+                            capability_display_name(a, model)
+                                .to_lowercase()
+                                .cmp(&capability_display_name(b, model).to_lowercase())
+                        })
+                        .then_with(|| a.assignment.id.cmp(&b.assignment.id))
+                });
+                ordered.extend(rows.iter().map(|r| r.assignment.id.clone()));
+            }
+            self.frozen_row_order = ordered;
+            self.frozen_sort_sig = sig;
+        } else {
+            let pos: HashMap<&str, usize> = self
+                .frozen_row_order
+                .iter()
+                .enumerate()
+                .map(|(ix, id)| (id.as_str(), ix))
+                .collect();
+            for (_, rows) in groups.iter_mut() {
+                rows.sort_by(|a, b| {
+                    let pa = pos
+                        .get(a.assignment.id.as_str())
+                        .copied()
+                        .unwrap_or(usize::MAX);
+                    let pb = pos
+                        .get(b.assignment.id.as_str())
+                        .copied()
+                        .unwrap_or(usize::MAX);
+                    pa.cmp(&pb)
+                        .then_with(|| a.assignment.id.cmp(&b.assignment.id))
+                });
+            }
+        }
+    }
+
+    fn render_global_rules_row(
+        &self,
+        max_visible_chips: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+
+        let rules = model.global_rules();
+        let subtitle = if rules.exists {
+            smart_truncate_path(&rules.path.display().to_string(), 48)
+        } else {
+            "~/.zenpie/config/AGENTS.md（尚未创建）".to_string()
+        };
+        let is_selected = model.is_capability_selected(GLOBAL_RULES_CAPABILITY_ID);
+        let chips: Vec<_> = model
+            .global_rules_agent_chips()
+            .into_iter()
+            .map(|chip| {
+                let path = agent_icon_path(chip.id.as_ref());
+                chip.icon_path(path)
+            })
+            .collect();
+        let any_synced = model
+            .managed_agents()
+            .into_iter()
+            .any(|a| a.policy.sync_rules);
+
+        let store_for_strip = self.store.clone();
+        let agent_strip = div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                AgentStrip::new("cap-strip-rules-global-rules", chips)
+                    .max_visible(max_visible_chips)
+                    .on_toggle(move |agent_id: &SharedString, _, cx| {
+                        store_for_strip.update(cx, |s, cx| {
+                            let _ = s.toggle_agent_global_rules_sync(agent_id.as_ref(), cx);
+                        });
+                    }),
+            );
+
+        let size_label = if rules.exists {
+            if rules.bytes >= 1024 {
+                format!("{:.1} KB", rules.bytes as f64 / 1024.0)
+            } else {
+                format!("{} B", rules.bytes)
+            }
+        } else {
+            "未创建".to_string()
+        };
+
+        let trailing = h_flex()
+            .items_baseline()
+            .gap(tokens.spacing.lg)
+            .child(
+                div()
+                    .w(px_to_rems(32.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .whitespace_nowrap()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child("常驻"),
+            )
+            .child(
+                div()
+                    .w(px_to_rems(60.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .whitespace_nowrap()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.mono, &fonts)
+                    .zp_tabular_nums()
+                    .child(size_label),
+            );
+
+        let store_for_row = self.store.clone();
+        let focus_for_row = self.focus_handle.clone();
+        let weak_for_row = cx.weak_entity();
+        let list_row = ListRow::new("cap-list-row-rules-global-rules", "全局指令（AGENTS.md）")
+            .subtitle(subtitle)
+            .leading_icon_path("icons/book-open.svg")
+            .selected(is_selected)
+            .unused(!any_synced)
+            .middle(agent_strip)
+            .trailing(trailing)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let _ = weak_for_row.update(cx, |view, _| {
+                    view.keyboard_nav_active = false;
+                });
+                window.focus(&focus_for_row, cx);
+                store_for_row.update(cx, |s, cx| {
+                    s.close_search_drawer(cx);
+                    s.close_intake_drawer(cx);
+                    s.click_capability_row(GLOBAL_RULES_CAPABILITY_ID, cx);
+                });
+            });
+
+        register_test_target(
+            div()
+                .id("cap-row-rules-global-rules")
+                .relative()
+                .w_full()
+                .h(tokens.height.list_row)
+                .child(list_row),
+        )
+    }
+
+    fn render_global_rules_drawer(
+        &self,
+        closing: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+        let rules = model.global_rules().clone();
+        let path_display = rules.path.display().to_string();
+        let managed = model.managed_agents();
+        let synced_count = managed.iter().filter(|a| a.policy.sync_rules).count();
+        let current_draft = self.global_rules_editor.read(cx).value().to_string();
+        let has_unsaved = current_draft != rules.content;
+
+        let mut agent_rows = v_flex().w_full();
+        for agent in &managed {
+            let aid = agent.agent_id.clone();
+            let aname = agent.name.clone();
+            let enabled = agent.policy.sync_rules;
+            let store_sw = self.store.clone();
+            let icon = agent_icon_path(&aid);
+            agent_rows = agent_rows.child(
+                h_flex()
+                    .id(SharedString::from(format!("cap-rules-agent-{aid}")))
+                    .w_full()
+                    .h(px_to_rems(36.0))
+                    .px(tokens.spacing.sm)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                svg()
+                                    .path(icon)
+                                    .size(px_to_rems(14.0))
+                                    .text_color(if enabled { c.ink } else { c.ink_3 })
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(if enabled { c.ink } else { c.ink_2 })
+                                    .zp_text(tokens.typography.body, &fonts)
+                                    .child(aname),
+                            ),
+                    )
+                    .child(
+                        Switch::new(SharedString::from(format!("cap-rules-switch-{aid}")))
+                            .small()
+                            .checked(enabled)
+                            .accessibility_label("切换同步全局指令")
+                            .on_change(move |_, _, cx| {
+                                store_sw.update(cx, |s, cx| {
+                                    let _ = s.toggle_agent_global_rules_sync(&aid, cx);
+                                });
+                            }),
+                    ),
+            );
+        }
+
+        let store_save = self.store.clone();
+        let editor_for_save = self.global_rules_editor.clone();
+        let footer = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .child(
+                div()
+                    .text_color(if has_unsaved { c.warn_fg } else { c.ink_3 })
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(if has_unsaved {
+                        "有未保存修改；保存后可在底部暂存条预览 Diff"
+                    } else {
+                        "已与本机 AGENTS.md 一致"
+                    }),
+            )
+            .child(register_test_target(
+                div().id("cap-save-global-rules-wrap").child(
+                    ZpButton::new("cap-save-global-rules")
+                        .primary()
+                        .label("保存规则")
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let next_content = editor_for_save.read(cx).value().to_string();
+                            store_save.update(cx, |s, cx| {
+                                s.save_global_rules(next_content, cx);
+                            });
+                        }),
+                ),
+            ));
+
+        let body = v_flex()
+            .id("cap-global-rules-body")
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.md)
+            .gap(tokens.spacing.lg)
+            .child(
+                h_flex()
+                    .w_full()
+                    .py(tokens.spacing.sm)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .zp_tabular_nums()
+                            .child(format!(
+                                "{} 字节 · 已同步 {synced_count} / {} 个 Agent",
+                                rules.bytes,
+                                managed.len()
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("同步至 Agent"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded(tokens.radius.md)
+                            .border_1()
+                            .border_color(c.line)
+                            .overflow_hidden()
+                            .child(agent_rows),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("Markdown 正文"),
+                    )
+                    .child(
+                        div()
+                            .id("cap-global-rules-editor-wrap")
+                            .w_full()
+                            .p(tokens.spacing.sm)
+                            .rounded(tokens.radius.md)
+                            .bg(c.slab)
+                            .border_1()
+                            .border_color(c.line_strong)
+                            .child(Textarea::new(&self.global_rules_editor)),
+                    ),
+            );
+
+        DetailDrawer::new("cap-global-rules-drawer", "全局指令（AGENTS.md）")
+            .icon_path("icons/book-open.svg")
+            .subtitle(smart_truncate_path(&path_display, 54))
+            .content_key("global-rules")
+            .instant_swap(self.keyboard_nav_active)
+            .closing(closing)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.close_drawer_direct(window, cx);
+            }))
+            .child(body)
+            .footer(footer)
+    }
+
     fn render_empty_state(&self, has_any_rows: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
@@ -2025,11 +2492,11 @@ impl CapabilitiesView {
                 )
                 .child(
                     ZpButton::new("capabilities-open-plugins")
-                        .label("管理插件")
+                        .label("前往插件页")
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             store_for_plugins.update(cx, |s, cx| {
-                                s.open_system_drawer(SystemSection::Plugins, cx);
+                                s.set_active_tab(NavTab::Plugins, cx);
                             });
                         }),
                 )
@@ -5047,24 +5514,35 @@ impl Render for CapabilitiesView {
         }
 
         let query = self.search_input.read(cx).value();
-        let (total_rows, filtered_rows, active_snapshot, highlight_id) = {
+        let (total_rows, filtered_rows, include_rules, active_snapshot, highlight_id) = {
             let model = self.store.read(cx).model();
             let total = model.matrix_rows().len();
             let filtered = filter_capability_rows(model, self.filter, query.as_ref());
+            let rules_match = self.filter.matches_global_rules(query.as_ref(), model);
             let snap = current_drawer_snapshot(model);
             let hl = model.newly_added_highlight_id().map(ToString::to_string);
-            (total, filtered, snap, hl)
+            (total, filtered, rules_match, snap, hl)
         };
 
-        let groups = grouped_capability_rows(&filtered_rows);
-        let visible_ids = Rc::new(
-            groups
-                .iter()
-                .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
-                .collect::<Vec<_>>(),
-        );
+        let mut groups = grouped_capability_rows(&filtered_rows);
+        {
+            let model = self.store.read(cx).model().clone();
+            self.apply_frozen_sort_order(&model, query.as_ref(), &mut groups);
+        }
+        let mut visible_ids_vec: Vec<String> = groups
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
+            .collect();
+        if include_rules {
+            visible_ids_vec.push(GLOBAL_RULES_CAPABILITY_ID.to_string());
+        }
+        let visible_ids = Rc::new(visible_ids_vec);
 
-        let list_body = if groups.is_empty() {
+        let drawer_open_now = active_snapshot.is_some();
+        let max_visible_chips =
+            responsive_agent_strip_cap(f32::from(window.viewport_size().width), drawer_open_now);
+
+        let list_body = if groups.is_empty() && !include_rules {
             if highlight_id.is_none() {
                 self.last_scrolled_highlight_id = None;
             }
@@ -5072,6 +5550,13 @@ impl Render for CapabilitiesView {
                 .into_any_element()
         } else {
             let mut flat_items = flatten_capability_items(&groups);
+            if include_rules {
+                flat_items.push(CapListItem::GroupHeader {
+                    group: CapabilityGroup::Rules,
+                    count: 1,
+                });
+                flat_items.push(CapListItem::GlobalRules);
+            }
             flat_items.push(CapListItem::BlankTail);
 
             match highlight_id {
@@ -5101,7 +5586,7 @@ impl Render for CapabilitiesView {
                 .map(|item| {
                     let h = match item {
                         CapListItem::GroupHeader { .. } => header_h,
-                        CapListItem::Row(_) => row_h,
+                        CapListItem::Row(_) | CapListItem::GlobalRules => row_h,
                         CapListItem::BlankTail => tail_h,
                     };
                     total_list_height += h;
@@ -5137,8 +5622,14 @@ impl Render for CapabilitiesView {
                                             CapListItem::GroupHeader { group, count } => this
                                                 .render_group_header(*group, *count, cx)
                                                 .into_any_element(),
-                                            CapListItem::Row(row) => {
-                                                this.render_list_row(row, &visible_ids_rc, cx)
+                                            CapListItem::Row(row) => this.render_list_row(
+                                                row,
+                                                &visible_ids_rc,
+                                                max_visible_chips,
+                                                cx,
+                                            ),
+                                            CapListItem::GlobalRules => {
+                                                this.render_global_rules_row(max_visible_chips, cx)
                                             }
                                             CapListItem::BlankTail => register_test_target(
                                                 div()
@@ -5199,6 +5690,10 @@ impl Render for CapabilitiesView {
                     self.render_single_drawer(&row, false, rem_size, cx)
                         .into_any_element(),
                 ),
+                Some(DrawerSnapshot::GlobalRules) => Some(
+                    self.render_global_rules_drawer(false, cx)
+                        .into_any_element(),
+                ),
                 Some(DrawerSnapshot::SearchConfig) => Some(
                     self.render_search_config_drawer(false, cx)
                         .into_any_element(),
@@ -5217,6 +5712,9 @@ impl Render for CapabilitiesView {
                     self.render_single_drawer(&row, true, rem_size, cx)
                         .into_any_element(),
                 ),
+                Some(DrawerSnapshot::GlobalRules) => {
+                    Some(self.render_global_rules_drawer(true, cx).into_any_element())
+                }
                 Some(DrawerSnapshot::SearchConfig) => Some(
                     self.render_search_config_drawer(true, cx)
                         .into_any_element(),
@@ -5473,6 +5971,21 @@ fn flatten_capability_items(groups: &[(CapabilityGroup, Vec<MatrixRow>)]) -> Vec
     out
 }
 
+fn responsive_agent_strip_cap(viewport_w: f32, drawer_open: bool) -> usize {
+    let eff = if drawer_open {
+        (viewport_w - 468.0).max(400.0)
+    } else {
+        viewport_w
+    };
+    if eff >= 1320.0 {
+        8
+    } else if eff >= 1120.0 {
+        6
+    } else {
+        4
+    }
+}
+
 fn current_drawer_snapshot(model: &DesktopModel) -> Option<DrawerSnapshot> {
     if model.intake_drawer().is_some() {
         return Some(DrawerSnapshot::Intake);
@@ -5486,10 +5999,14 @@ fn current_drawer_snapshot(model: &DesktopModel) -> Option<DrawerSnapshot> {
     if model.capabilities_selected_ids.len() > 1 {
         Some(DrawerSnapshot::Batch)
     } else if model.capabilities_selected_ids.len() == 1 {
-        model
-            .find_matrix_row_by_id(&model.capabilities_selected_ids[0])
-            .cloned()
-            .map(DrawerSnapshot::Single)
+        if model.capabilities_selected_ids[0] == GLOBAL_RULES_CAPABILITY_ID {
+            Some(DrawerSnapshot::GlobalRules)
+        } else {
+            model
+                .find_matrix_row_by_id(&model.capabilities_selected_ids[0])
+                .cloned()
+                .map(DrawerSnapshot::Single)
+        }
     } else {
         None
     }
@@ -6896,12 +7413,11 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. 记录页头「待写入 · 预览 Diff」固定槽位宽度（0px 位移验证）
-            let pending_btn_width_before = window
-                .find("capabilities-pending-diff-btn")
-                .bounds()
-                .size
-                .width;
+            // 1. 能力页页头不再重复渲染局部「预览 Diff」按钮（已收敛至 AppShell 全局悬浮暂存条）
+            assert!(
+                window.try_find("capabilities-pending-diff-btn").is_none(),
+                "能力页页头不得再重复渲染局部预览 Diff 按钮"
+            );
 
             // 2. 双入口 Loop A：从工作台 claude 的「+ 添加能力」跳入能力页 -> 自动聚焦 44px 输入条
             store.update(cx, |s, cx| {
@@ -6946,20 +7462,17 @@ mod tests {
                 "新增服务行应展示高亮标记"
             );
 
-            // 页头固定槽位宽度严格零位移，单击直达 SyncDiffModal
-            let pending_btn_width_after = window
-                .find("capabilities-pending-diff-btn")
-                .bounds()
-                .size
-                .width;
-            assert_eq!(
-                pending_btn_width_before, pending_btn_width_after,
-                "待写入数量变化时页头「预览 Diff」槽位宽度必须 0px 位移"
+            // 全局暂存模型准确汇聚待写入 Agent，调用统一入口直接弹出 SyncDiffModal
+            assert!(
+                !store.read(cx).model().dirty_agents_summary().is_empty(),
+                "新增服务分配后全局暂存汇总应包含待同步 Agent"
             );
-            window.click("capabilities-pending-diff-btn", cx);
+            store.update(cx, |s, cx| {
+                s.open_pending_sync_diff(None, cx);
+            });
             assert!(
                 store.read(cx).model().sync_diff_modal.is_some(),
-                "点击页头「待写入 N 处 · 预览 Diff」必须 1 次点击弹出 SyncDiffModal"
+                "调用统一待同步 Diff 入口必须弹出 SyncDiffModal"
             );
             store.update(cx, |s, cx| s.close_sync_diff_modal(cx));
 

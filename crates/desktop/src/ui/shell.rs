@@ -2,18 +2,18 @@
 //!
 //! 结构遵循 `DESIGN.md` Layout、Fixed Position、Topmost First 与 Navigation 规范：
 //! - 顶部 44px `TitleBar`（`bench` 底 + 底部 `line` 发丝线 + macOS 红绿灯留空），
-//!   左侧承载 ZenPie 官方单色 SVG 品牌标 + `"ZenPie"` 字标与 3 个顶层页签（`工作台` / `模型` / `能力`），绝不新增第 4 个页签；
-//! - 激活页签底部 `200ms ease-out` 滑动 `1.5px` `ink` 下划线（遵循 `reduced_motion`），
+//!   左侧承载 ZenPie 官方单色 SVG 品牌标 + `"ZenPie"` 字标与 4 个顶层页签（`工作台` / `模型` / `能力` / `插件`）；
+//! - 激活页签底部 `200ms ease-out` 滑动 `1.5px` `ink` 下划线（遵循 `reduced_motion`，打开全画布运行控制台时收起左栏激活态），
 //!   右上角按 `DesktopModel::nav_badges()` 以绝对定位固定槽显示 `5px` `warn` / `err` 提示点并附带描述性 Tooltip；
 //! - 右侧克制无噪控件：仅演示模式下显示幽灵样式 `常规数据` / `极端数据` 切换（无边框，实时模式隐藏）、`⌘K` 命令面板、`1px` 竖线分隔、
-//!   固定 `82px` 网关状态指示器（`• 运行中` / `• 故障转移` / `• 未连接`，经 `gpui_kit::base::Popover` + `Presence` 展开 `280px` 状态浮层）、
-//!   纯图标动作导向主题切换（浅色显示月亮切深色，深色显示太阳切浅色）与纯图标系统抽屉入口（`系统与诊断`）；
-//! - 主内容区按页签切换并经 `AnyView::cached` 隔离静止页视图：工作台为天体仪 `OrreryHeroView` + `WorkbenchView`（双向联动悬停游标/收起姿态），
-//!   模型页为 `ModelsView`，能力页为 `CapabilitiesView`；
-//! - 全局浮层严格按 Z-order 叠加：当前页与页内 468px 抽屉 → `SystemDrawerView` → 网关状态 `Popover` → `SyncDiffModal`（Proof Sheet，带 `scrim`）→ `Command` 命令面板（`scrim` + `FocusTrapElement`，0ms 开关）→ `Toast`（`Presence` 驱动 220ms 进 / 140ms 出 + 非错误 3.5s 悬停暂停）；
-//! - `Esc` 严格遵循 `The Topmost First Rule` 经 `DesktopStore::handle_escape()` 逐层关闭并归还焦点。
+//!   固定 `86px` 网关状态胶囊（`• 运行中` / `• 故障转移` / `• 未连接`，单击直接切换全画布 `RuntimeConsoleView`「请求记录 | 运行日志」）、
+//!   纯图标动作导向主题切换（浅色显示月亮切深色，深色显示太阳切浅色）与纯图标系统设置抽屉入口（`网络 / 同步 / 远程节点 / 更新`）；
+//! - 主内容区按页签或全画布运行控制台切换并经 `AnyView::cached` 隔离静止页视图：工作台为天体仪 `OrreryHeroView` + `WorkbenchView`（双向联动悬停游标/收起姿态，单击调用记录直达运行控制台瀑布流），
+//!   模型页为 `ModelsView`，能力页为 `CapabilitiesView`，插件页为 `PluginsView`，运行控制台为 `RuntimeConsoleView`；
+//! - 全局浮层严格按 Z-order 叠加：当前页与页内 468px 抽屉 → 透明外击弹回遮罩 + `SystemDrawerView` → 全局悬浮 `预览 Diff` 暂存台（5 态状态机）→ `SyncDiffModal`（Proof Sheet，带 `scrim`）→ `Command` 命令面板（`scrim` + `FocusTrapElement`，0ms 开关）→ `Toast`（`Presence` 驱动 220ms 进 / 140ms 出 + 非错误 3.5s 悬停暂停）；
+//! - `Esc` 严格遵循 `The Topmost First Rule` 经 `DesktopStore::handle_escape()` 逐层关闭并归还焦点，`⌘[` / `Alt+←` 沿跨页返回栈原路返回。
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{
-    ElementExt as _, FocusTrapElement as _, IndexPath, POPUP_PRIORITY, Popover as BasePopover,
-    Presence, PresencePhase, Transition, transition,
+    ElementExt as _, FocusTrapElement as _, IndexPath, Presence, PresencePhase, Transition,
+    transition,
 };
 use gpui_kit::component::command::{
     Command as KitCommand, CommandGroup, CommandItem, CommandState,
@@ -31,29 +31,33 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Action, Anchor, AnyElement, AnyView, App, AppContext as _, AsyncApp, Bounds, BoxShadow,
-    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Subscription, Task, TestSupportExt as _, Window, actions, deferred,
-    div, point, px, size, svg,
+    Action, AnyView, App, AppContext as _, AsyncApp, Bounds, BoxShadow, Context, Entity,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Subscription, Task, TestSupportExt as _, Window, actions, div, px,
+    svg,
 };
 
 use crate::demo::{DEMO_REFERENCE_NOW_MS, DemoMode};
 use crate::federation::TraceRow;
-use crate::icons::ZENPIE_MARK_ICON;
+use crate::icons::{ZENPIE_MARK_ICON, agent_icon_path};
 use crate::orrery::{AgentOrreryMeta, CameraPose, NodeStatus, OrrerySceneInput, RouteRequest};
 use crate::theme::{ZpTextStyled as _, apply_theme, zp_fonts, zp_mode, zp_tokens};
 use crate::tokens::{ThemeMode, px_to_rems};
 use crate::ui::capabilities::CapabilitiesView;
 use crate::ui::components::{
-    CommandPaletteItem, KeySegmentState, OverflowTooltipText, POPOVER_SLIDE_OFFSET_PX, StatusTone,
-    ZpButton, concentric_inner_radius, crisp_exit_easing, opacity_leads_motion,
-    responsive_drawer_width, use_smooth_hover_with_motion, zp_tooltip_delay, zp_tooltip_mark_left,
-    zp_tooltip_mark_shown, zp_tooltip_suppress,
+    CommandPaletteItem, KeySegmentState, OverflowTooltipText, StatusTone, ZpButton,
+    crisp_exit_easing, opacity_leads_motion, responsive_drawer_width, use_smooth_hover_with_motion,
+    zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown, zp_tooltip_suppress,
 };
 use crate::ui::models::ModelsView;
 use crate::ui::orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
-use crate::ui::state::{DesktopModel, DesktopStore, StoreEvent, StoreMode, SystemSection};
+use crate::ui::plugins_view::PluginsView;
+use crate::ui::runtime_console::RuntimeConsoleView;
+use crate::ui::state::{
+    DesktopModel, DesktopStore, DirtyAgentSummary, LastAppliedSyncNotice, RuntimeConsoleTab,
+    StoreEvent, StoreMode, SystemSection,
+};
 use crate::ui::sync_modal::SyncDiffModal;
 use crate::ui::system_drawer::SystemDrawerView;
 use crate::ui::workbench::{WorkbenchEvent, WorkbenchView};
@@ -75,6 +79,9 @@ const TOAST_EXIT_DURATION: Duration = Duration::from_millis(140);
 /// 离线演示模式专属低频静默路由发射周期（4.6s，与参考原型一致；实时模式永不启用）。
 const DEMO_ROUTE_INTERVAL: Duration = Duration::from_millis(4_600);
 
+/// 落盘完成态悬浮暂存台自动收起时长（4s）。
+const APPLIED_SYNC_BAR_DURATION: Duration = Duration::from_secs(4);
+
 /// 演示模式合成路由起始 ID，避开真实追踪窗口的低序号。
 const DEMO_ROUTE_SEQ_START: u64 = 10_000;
 
@@ -86,6 +93,9 @@ actions!(
         SwitchWorkbench,
         SwitchModels,
         SwitchCapabilities,
+        SwitchPlugins,
+        NavigateBack,
+        OpenStagingDiff,
         ToggleTheme,
     ]
 );
@@ -97,8 +107,17 @@ pub fn bind_shell_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", ToggleCommandPalette, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-1", SwitchWorkbench, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-1", SwitchWorkbench, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-2", SwitchModels, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-2", SwitchModels, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-3", SwitchCapabilities, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-3", SwitchCapabilities, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("cmd-4", SwitchPlugins, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-4", SwitchPlugins, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("cmd-[", NavigateBack, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("alt-left", NavigateBack, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("cmd-shift-d", OpenStagingDiff, Some(SHELL_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-d", OpenStagingDiff, Some(SHELL_KEY_CONTEXT)),
     ]);
 }
 
@@ -111,7 +130,7 @@ pub fn parse_orrery_pose(raw: &str) -> Option<CameraPose> {
     }
 }
 
-/// 顶栏三个核心导航页签（遵循 `The Agent-First Rule`，不为 MCP/Skills/CLI 单开顶层页签）。
+/// 顶栏四个核心导航页签（`工作台 / 模型 / 能力 / 插件`；运行态观测由右侧状态胶囊全画布控制台承载）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NavTab {
     /// 工作台（以 Agent 为核心实体）。
@@ -119,13 +138,20 @@ pub enum NavTab {
     Workbench,
     /// 模型（密钥池与路由资源库）。
     Models,
-    /// 能力（MCP / Skills / CLI 资源库）。
+    /// 能力（MCP / 联网搜索 / Skills / 规则资源库）。
     Capabilities,
+    /// 插件（内置中枢、独占能力槽位、双宿主已装插件与远端目录）。
+    Plugins,
 }
 
 impl NavTab {
     /// 全部顶层页签（按固定顺序排列）。
-    pub const ALL: [Self; 3] = [Self::Workbench, Self::Models, Self::Capabilities];
+    pub const ALL: [Self; 4] = [
+        Self::Workbench,
+        Self::Models,
+        Self::Capabilities,
+        Self::Plugins,
+    ];
 
     /// 稳定业务标识。
     pub const fn id(self) -> &'static str {
@@ -133,6 +159,7 @@ impl NavTab {
             Self::Workbench => "workbench",
             Self::Models => "models",
             Self::Capabilities => "capabilities",
+            Self::Plugins => "plugins",
         }
     }
 
@@ -142,6 +169,7 @@ impl NavTab {
             Self::Workbench => "工作台",
             Self::Models => "模型",
             Self::Capabilities => "能力",
+            Self::Plugins => "插件",
         }
     }
 
@@ -151,6 +179,7 @@ impl NavTab {
             "workbench" => Some(Self::Workbench),
             "models" => Some(Self::Models),
             "capabilities" => Some(Self::Capabilities),
+            "plugins" => Some(Self::Plugins),
             _ => None,
         }
     }
@@ -166,6 +195,8 @@ pub struct NavBadges {
     pub models: Option<StatusTone>,
     /// 能力页提示点（如待写入变更）。
     pub capabilities: Option<StatusTone>,
+    /// 插件页提示点（如待权限审批、异常或可更新插件）。
+    pub plugins: Option<StatusTone>,
 }
 
 impl NavBadges {
@@ -175,6 +206,7 @@ impl NavBadges {
             NavTab::Workbench => self.workbench,
             NavTab::Models => self.models,
             NavTab::Capabilities => self.capabilities,
+            NavTab::Plugins => self.plugins,
         }
     }
 }
@@ -261,7 +293,7 @@ enum GatewayHealth {
 #[derive(Debug, Clone, Default)]
 struct NavTabBounds {
     container: Bounds<Pixels>,
-    items: [Bounds<Pixels>; 3],
+    items: [Bounds<Pixels>; 4],
     measured: bool,
 }
 
@@ -500,6 +532,17 @@ fn nav_badge_tooltip(model: &DesktopModel, tab: NavTab, tone: StatusTone) -> Sha
                 SharedString::from("能力分配待写入")
             }
         }
+        NavTab::Plugins => {
+            if model.pending_approval().is_some() {
+                SharedString::from("有插件变更等待权限确认")
+            } else {
+                match tone {
+                    StatusTone::Err => SharedString::from("存在异常插件"),
+                    StatusTone::Warn => SharedString::from("有插件可更新或待确认"),
+                    StatusTone::Live | StatusTone::Neutral => SharedString::from("插件状态更新"),
+                }
+            }
+        }
     }
 }
 
@@ -680,12 +723,16 @@ struct ShellCommandGroup {
     items: Vec<ShellCommandDef>,
 }
 
+/// 全局悬浮 `预览 Diff` 暂存台的 5 态内容快照（供 `Presence` 140ms 退场期保留真实内容）。
 #[derive(Clone)]
-struct GatewayPopoverSnapshot {
-    health: GatewayHealth,
-    rate_limited_keys: usize,
-    gw_status: Option<zenpie_api::Status>,
-    key_counts: Option<(usize, usize)>,
+enum StagingBarSnapshot {
+    Dirty {
+        agents: Vec<DirtyAgentSummary>,
+        total_changes: usize,
+        has_drift: bool,
+    },
+    Applying,
+    Applied(LastAppliedSyncNotice),
 }
 
 /// ZenPie 桌面端主窗口壳视图。
@@ -695,16 +742,14 @@ pub struct AppShell {
     workbench: Entity<WorkbenchView>,
     models: Entity<ModelsView>,
     capabilities: Entity<CapabilitiesView>,
+    plugins: Entity<PluginsView>,
+    runtime_console: Entity<RuntimeConsoleView>,
     system_drawer: Entity<SystemDrawerView>,
     options: AppShellOptions,
     focus_handle: FocusHandle,
     palette_focus_handle: FocusHandle,
     command_state: Entity<CommandState>,
     last_palette_query: SharedString,
-    gateway_popover_open: bool,
-    gateway_popover_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    gateway_popover_flipped_above: Rc<Cell<bool>>,
-    gateway_popover_last_snapshot: Option<GatewayPopoverSnapshot>,
     orrery_seeded: bool,
     orrery_dirty: bool,
     demo_route_seq: u64,
@@ -720,6 +765,9 @@ pub struct AppShell {
     toast_remaining: Duration,
     toast_timer_started_at: Option<Instant>,
     toast_auto_dismiss_task: Option<Task<()>>,
+    last_staging_snapshot: Option<StagingBarSnapshot>,
+    last_seen_applied_at_ms: u64,
+    applied_sync_clear_task: Option<Task<()>>,
     tab_switch_from_keyboard: bool,
     reduced_motion_override: Option<bool>,
     _subscriptions: Vec<Subscription>,
@@ -729,7 +777,6 @@ impl fmt::Debug for AppShell {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppShell")
             .field("options", &self.options)
-            .field("gateway_popover_open", &self.gateway_popover_open)
             .field("orrery_dirty", &self.orrery_dirty)
             .field("has_shell_toast", &self.shell_toast.is_some())
             .field("toast_exiting", &self.toast_exiting)
@@ -785,9 +832,7 @@ impl AppShell {
                     let tool_id = tool_id.to_string();
                     let _ = weak_for_tool.update(cx, |this, cx| {
                         this.store.update(cx, |s, cx| {
-                            s.set_active_tab(NavTab::Capabilities, cx);
-                            s.select_single(&tool_id, cx);
-                            s.open_capabilities_drawer(cx);
+                            s.open_capability_in_capabilities(&tool_id, cx);
                         });
                     });
                 });
@@ -804,6 +849,8 @@ impl AppShell {
         });
         let models = cx.new(|cx| ModelsView::new(store.clone(), window, cx));
         let capabilities = cx.new(|cx| CapabilitiesView::new(store.clone(), window, cx));
+        let plugins = cx.new(|cx| PluginsView::new(store.clone(), window, cx));
+        let runtime_console = cx.new(|cx| RuntimeConsoleView::new(store.clone(), window, cx));
         let system_drawer = cx.new(|cx| SystemDrawerView::new(store.clone(), cx));
 
         let last_store_toast_id = store.read(cx).model().toast.as_ref().map_or(0, |t| t.id);
@@ -817,16 +864,14 @@ impl AppShell {
             workbench,
             models,
             capabilities,
+            plugins,
+            runtime_console,
             system_drawer,
             options,
             focus_handle,
             palette_focus_handle,
             command_state,
             last_palette_query: SharedString::default(),
-            gateway_popover_open: false,
-            gateway_popover_last_bounds: Rc::new(Cell::new(None)),
-            gateway_popover_flipped_above: Rc::new(Cell::new(false)),
-            gateway_popover_last_snapshot: None,
             orrery_seeded: false,
             orrery_dirty: false,
             demo_route_seq: DEMO_ROUTE_SEQ_START,
@@ -842,6 +887,9 @@ impl AppShell {
             toast_remaining: TOAST_AUTO_DISMISS_DURATION,
             toast_timer_started_at: None,
             toast_auto_dismiss_task: None,
+            last_staging_snapshot: None,
+            last_seen_applied_at_ms: 0,
+            applied_sync_clear_task: None,
             tab_switch_from_keyboard: false,
             reduced_motion_override: None,
             _subscriptions: subscriptions,
@@ -915,6 +963,12 @@ impl AppShell {
             }
             OrreryHeroEvent::AgentHovered(opt_id) => {
                 this.sync_orrery_hover_preview(opt_id.as_deref(), false, cx);
+            }
+            OrreryHeroEvent::CallRecordClicked(req_id) => {
+                let req_id = req_id.clone();
+                this.store.update(cx, |s, cx| {
+                    s.open_runtime_console(RuntimeConsoleTab::Traces, Some(req_id), cx);
+                });
             }
             _ => {}
         });
@@ -992,20 +1046,38 @@ impl AppShell {
         combined
     }
 
-    /// 仅同步壳层浮层互斥与 Toast 生命周期（不依赖天体仪是否在当前页可见）。
+    /// 仅同步壳层浮层互斥、落盘完成态倒计时与 Toast 生命周期（不依赖天体仪是否在当前页可见）。
     fn sync_shell_overlay_and_toast_from_store(&mut self, cx: &mut Context<Self>) {
-        let (store_toast, has_higher_overlay) = {
+        let (store_toast, applied_at_ms) = {
             let model = self.store.read(cx).model();
             (
                 model.toast.clone(),
-                model.command_palette_open
-                    || model.sync_diff_modal.is_some()
-                    || model.system_drawer.is_some(),
+                model.last_applied_sync().map(|n| n.applied_at_ms),
             )
         };
 
-        if has_higher_overlay && self.gateway_popover_open {
-            self.gateway_popover_open = false;
+        match applied_at_ms {
+            Some(ts) if ts != self.last_seen_applied_at_ms => {
+                self.last_seen_applied_at_ms = ts;
+                self.applied_sync_clear_task =
+                    Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+                        cx.background_executor()
+                            .timer(APPLIED_SYNC_BAR_DURATION)
+                            .await;
+                        let _ = this.update(cx, |shell, cx| {
+                            if shell.last_seen_applied_at_ms == ts {
+                                shell
+                                    .store
+                                    .update(cx, |s, cx| s.clear_last_applied_sync(cx));
+                                shell.applied_sync_clear_task = None;
+                            }
+                        });
+                    }));
+            }
+            None if self.applied_sync_clear_task.is_some() => {
+                self.applied_sync_clear_task = None;
+            }
+            _ => {}
         }
 
         match store_toast {
@@ -1084,12 +1156,12 @@ impl AppShell {
         let model = self.store.read(cx).model();
         !model.is_agents_probed()
             || model.active_tab != NavTab::Workbench
+            || model.is_runtime_console_open()
             || self.effective_reduced_motion(cx)
             || self.orrery.read(cx).is_reduced_motion()
             || model.command_palette_open
             || model.sync_diff_modal.is_some()
             || model.system_drawer.is_some()
-            || self.gateway_popover_open
     }
 
     /// 仅在 `--demo` 模式下启动 4.6s 低频平静演示路由定时器（实时模式严格永不启用）。
@@ -1197,10 +1269,11 @@ impl AppShell {
                 };
                 let ts_ms = DEMO_REFERENCE_NOW_MS
                     .saturating_add(next_seq.saturating_sub(DEMO_ROUTE_SEQ_START) * 4_600);
+                let request_id = format!("demo-route-{next_seq}");
                 let record = OrreryCallRecord::new(
-                    format!("demo-route-{next_seq}"),
-                    agent_label,
-                    target_label,
+                    request_id.clone(),
+                    agent_label.clone(),
+                    target_label.clone(),
                     latency_ms,
                     status,
                 )
@@ -1209,15 +1282,33 @@ impl AppShell {
                 let request = RouteRequest {
                     id: next_seq,
                     agent_id: agent.id.clone(),
-                    pool_id,
-                    tool_id,
+                    pool_id: pool_id.clone(),
+                    tool_id: tool_id.clone(),
                     status,
                 };
-                Some((request, record))
+                Some((
+                    request,
+                    record,
+                    (
+                        request_id,
+                        agent_label,
+                        target_label,
+                        pool_id,
+                        latency_ms,
+                        tool_id.is_some(),
+                        status == NodeStatus::Warn,
+                        ts_ms,
+                    ),
+                ))
             }
         };
 
-        let Some((request, record)) = built else {
+        let Some((
+            request,
+            record,
+            (req_id, agent_lbl, target_lbl, pool_id, latency_ms, is_tool, is_warn, ts_ms),
+        )) = built
+        else {
             return false;
         };
         self.demo_route_seq = next_seq;
@@ -1225,6 +1316,11 @@ impl AppShell {
             .orrery
             .update(cx, |hero, cx| hero.launch_route(request, cx));
         if launched {
+            self.store.update(cx, |s, cx| {
+                s.record_demo_synthetic_trace(
+                    req_id, agent_lbl, target_lbl, pool_id, latency_ms, is_tool, is_warn, ts_ms, cx,
+                );
+            });
             self.demo_call_records.insert(0, record);
             self.demo_call_records.truncate(MAX_ORRERY_RECENT_CALLS);
             let recent = self.combined_recent_calls(self.store.read(cx).model());
@@ -1342,7 +1438,17 @@ impl AppShell {
         &self.capabilities
     }
 
-    /// 获取系统抽屉视图句柄。
+    /// 获取顶层插件页视图句柄。
+    pub fn plugins(&self) -> &Entity<PluginsView> {
+        &self.plugins
+    }
+
+    /// 获取全画布运行控制台视图句柄。
+    pub fn runtime_console(&self) -> &Entity<RuntimeConsoleView> {
+        &self.runtime_console
+    }
+
+    /// 获取系统设置抽屉视图句柄。
     pub fn system_drawer(&self) -> &Entity<SystemDrawerView> {
         &self.system_drawer
     }
@@ -1350,6 +1456,11 @@ impl AppShell {
     /// 当前激活页签。
     pub fn active_tab(&self, cx: &App) -> NavTab {
         self.store.read(cx).model().active_tab
+    }
+
+    /// 当前全画布运行控制台是否处于打开态。
+    pub fn is_runtime_console_open(&self, cx: &App) -> bool {
+        self.store.read(cx).model().is_runtime_console_open()
     }
 
     /// 是否处于离线演示模式。
@@ -1360,11 +1471,6 @@ impl AppShell {
     /// 当前命令面板是否打开。
     pub fn is_palette_open(&self, cx: &App) -> bool {
         self.store.read(cx).model().command_palette_open
-    }
-
-    /// 当前顶栏网关状态浮层是否打开。
-    pub fn is_gateway_popover_open(&self) -> bool {
-        self.gateway_popover_open
     }
 
     /// 当前 Toast 是否处于 140ms `Presence` 退场动画阶段。
@@ -1388,31 +1494,8 @@ impl AppShell {
         cx.notify();
     }
 
-    /// 设置顶栏网关状态紧凑浮层开关。
-    pub fn set_gateway_popover_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.gateway_popover_open != open {
-            self.gateway_popover_open = open;
-            cx.notify();
-        }
-    }
-
-    /// 切换顶栏网关状态紧凑浮层开关。
-    pub fn toggle_gateway_popover(&mut self, cx: &mut Context<Self>) {
-        self.gateway_popover_open = !self.gateway_popover_open;
-        cx.notify();
-    }
-
-    /// 关闭顶栏网关状态紧凑浮层。
-    pub fn close_gateway_popover(&mut self, cx: &mut Context<Self>) {
-        if self.gateway_popover_open {
-            self.gateway_popover_open = false;
-            cx.notify();
-        }
-    }
-
     /// 切换顶层页签。
     pub fn set_active_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
-        self.gateway_popover_open = false;
         self.store.update(cx, |s, cx| s.set_active_tab(tab, cx));
     }
 
@@ -1447,6 +1530,9 @@ impl AppShell {
         });
         let new_models = cx.new(|cx| ModelsView::new(new_store.clone(), window, cx));
         let new_capabilities = cx.new(|cx| CapabilitiesView::new(new_store.clone(), window, cx));
+        let new_plugins = cx.new(|cx| PluginsView::new(new_store.clone(), window, cx));
+        let new_runtime_console =
+            cx.new(|cx| RuntimeConsoleView::new(new_store.clone(), window, cx));
         let new_system_drawer = cx.new(|cx| SystemDrawerView::new(new_store.clone(), cx));
 
         let subscriptions = Self::build_subscriptions(
@@ -1461,11 +1547,15 @@ impl AppShell {
         self.workbench = new_workbench;
         self.models = new_models;
         self.capabilities = new_capabilities;
+        self.plugins = new_plugins;
+        self.runtime_console = new_runtime_console;
         self.system_drawer = new_system_drawer;
         self.options.demo_mode = true;
         self.options.worst_case = next_demo == DemoMode::WorstCase;
-        self.gateway_popover_open = false;
         self.last_store_toast_id = 0;
+        self.last_staging_snapshot = None;
+        self.last_seen_applied_at_ms = 0;
+        self.applied_sync_clear_task = None;
         self.demo_call_records.clear();
         self.demo_route_cursor = 0;
         self._subscriptions = subscriptions;
@@ -1491,9 +1581,6 @@ impl AppShell {
     /// 打开或关闭命令面板（0ms 立即切换，关闭时焦点归还壳体）。
     pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next_open = !self.is_palette_open(cx);
-        if next_open {
-            self.gateway_popover_open = false;
-        }
         self.store
             .update(cx, |s, cx| s.set_command_palette_open(next_open, cx));
         if next_open {
@@ -1521,11 +1608,6 @@ impl AppShell {
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.is_palette_open(cx) {
             self.close_palette(window, cx);
-            return true;
-        }
-        if self.gateway_popover_open {
-            self.close_gateway_popover(cx);
-            window.focus(&self.focus_handle, cx);
             return true;
         }
         let sync_applying = {
@@ -1608,10 +1690,14 @@ impl AppShell {
         let (store_mode, pending_count, demo_429_active) = {
             let s = self.store.read(cx);
             let m = s.model();
-            (s.mode(), m.pending_write_count(), m.is_demo_429_simulated())
+            (
+                s.mode(),
+                m.total_staged_changes_count(),
+                m.is_demo_429_simulated(),
+            )
         };
         let diff_label = if pending_count > 0 {
-            format!("预览待写入 Diff（{pending_count} 项）")
+            format!("预览待写入 Diff（{pending_count} 处）")
         } else {
             "预览配置同步 Diff".to_string()
         };
@@ -1621,6 +1707,7 @@ impl AppShell {
             let icon = match target_tab {
                 NavTab::Models => LucideIcon::Cpu,
                 NavTab::Capabilities => LucideIcon::Wrench,
+                NavTab::Plugins => LucideIcon::Plug,
                 NavTab::Workbench => LucideIcon::Sparkles,
             };
             groups.push(ShellCommandGroup {
@@ -1674,11 +1761,21 @@ impl AppShell {
                             "能力",
                             "mcp",
                             "skills",
+                            "规则",
                             "导航",
                         ]),
                         icon: LucideIcon::Wrench,
                         shortcut: Some("⌘3"),
                         action: Some(Box::new(SwitchCapabilities)),
+                    },
+                    ShellCommandDef {
+                        id: "nav-plugins",
+                        label: "前往插件".into(),
+                        category: "导航",
+                        keywords: kw(&["nav-plugins", "plugins", "插件", "槽位", "目录", "导航"]),
+                        icon: LucideIcon::Plug,
+                        shortcut: Some("⌘4"),
+                        action: Some(Box::new(SwitchPlugins)),
                     },
                 ],
             },
@@ -1969,6 +2066,7 @@ impl AppShell {
                     let msg = match target_tab {
                         NavTab::Models => "已转入模型页识别配置",
                         NavTab::Capabilities => "已转入能力页识别配置",
+                        NavTab::Plugins => "已转入插件页",
                         NavTab::Workbench => "已转入工作台",
                     };
                     self.show_toast(msg, StatusTone::Neutral, cx);
@@ -1977,6 +2075,7 @@ impl AppShell {
             "nav-workbench" => self.set_active_tab(NavTab::Workbench, cx),
             "nav-models" => self.set_active_tab(NavTab::Models, cx),
             "nav-capabilities" => self.set_active_tab(NavTab::Capabilities, cx),
+            "nav-plugins" => self.set_active_tab(NavTab::Plugins, cx),
             "toggle-orrery-pose" => {
                 self.set_active_tab(NavTab::Workbench, cx);
                 let next_pose = self.orrery.update(cx, |hero, cx| {
@@ -1990,17 +2089,12 @@ impl AppShell {
                 self.show_toast(label, StatusTone::Neutral, cx);
             }
             "preview-diff" => {
-                let target_agent = primary_diff_agent_id(self.store.read(cx).model());
-                if let Some(agent_id) = target_agent {
-                    self.store
-                        .update(cx, |s, cx| s.open_agent_diff(&agent_id, cx));
-                } else {
-                    self.show_toast("暂无已接管的 Agent，无法预览变更", StatusTone::Warn, cx);
-                }
+                self.open_staging_diff(cx);
             }
             "open-traces" => {
-                self.store
-                    .update(cx, |s, cx| s.open_trace_drawer_command(cx));
+                self.store.update(cx, |s, cx| {
+                    s.open_runtime_console(RuntimeConsoleTab::Traces, None, cx);
+                });
             }
             "open-advanced-routing" => {
                 self.store
@@ -2018,9 +2112,7 @@ impl AppShell {
                 self.store.update(cx, |s, cx| s.refresh_provider_quotas(cx));
             }
             "system-plugins" => {
-                self.store.update(cx, |s, cx| {
-                    s.open_system_drawer_with_instant_swap(SystemSection::Plugins, true, cx);
-                });
+                self.set_active_tab(NavTab::Plugins, cx);
             }
             "system-network" => {
                 self.store.update(cx, |s, cx| {
@@ -2029,7 +2121,7 @@ impl AppShell {
             }
             "system-logs" => {
                 self.store.update(cx, |s, cx| {
-                    s.open_system_drawer_with_instant_swap(SystemSection::Logs, true, cx);
+                    s.open_runtime_console(RuntimeConsoleTab::Logs, None, cx);
                 });
             }
             "system-sync" => {
@@ -2061,23 +2153,44 @@ impl AppShell {
         }
     }
 
-    fn render_topbar(
-        &self,
-        gateway_popover_open: bool,
-        gw_progress: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    /// 打开待写入配置的 `SyncDiffModal`（优先脏 Agent，否则回退至主受管 Agent）。
+    pub fn open_staging_diff(&mut self, cx: &mut Context<Self>) {
+        let opened = self
+            .store
+            .update(cx, |s, cx| s.open_pending_sync_diff(None, cx));
+        if opened {
+            return;
+        }
+        let target_agent = primary_diff_agent_id(self.store.read(cx).model());
+        if let Some(agent_id) = target_agent {
+            self.store
+                .update(cx, |s, cx| s.open_agent_diff(&agent_id, cx));
+        } else {
+            self.show_toast("暂无已接管的 Agent，无法预览变更", StatusTone::Warn, cx);
+        }
+    }
+
+    fn render_topbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let theme_mode = zp_mode(cx);
         let reduced_motion = self.effective_reduced_motion(cx);
-        let (active_tab, badges, badge_tips, store_mode, gateway_health, rate_limited_keys) = {
+        let (
+            active_tab,
+            runtime_console_open,
+            badges,
+            badge_tips,
+            store_mode,
+            gateway_health,
+            rate_limited_keys,
+            gw_status,
+            key_counts,
+        ) = {
             let s = self.store.read(cx);
             let m = s.model();
             let badges = m.nav_badges();
-            let tips: [Option<SharedString>; 3] = [
+            let tips: [Option<SharedString>; 4] = [
                 badges
                     .workbench
                     .map(|t| nav_badge_tooltip(m, NavTab::Workbench, t)),
@@ -2087,9 +2200,22 @@ impl AppShell {
                 badges
                     .capabilities
                     .map(|t| nav_badge_tooltip(m, NavTab::Capabilities, t)),
+                badges
+                    .plugins
+                    .map(|t| nav_badge_tooltip(m, NavTab::Plugins, t)),
             ];
             let (gw_health, limited_cnt) = compute_gateway_health(m);
-            (m.active_tab, badges, tips, s.mode(), gw_health, limited_cnt)
+            (
+                m.active_tab,
+                m.is_runtime_console_open(),
+                badges,
+                tips,
+                s.mode(),
+                gw_health,
+                limited_cnt,
+                m.gateway_status().cloned(),
+                aggregate_key_counts(m),
+            )
         };
 
         // 动作导向图标与悬停提示：浅色态显示月亮（点击切深色），深色态显示太阳（点击切浅色）
@@ -2106,44 +2232,54 @@ impl AppShell {
             StoreMode::Live => None,
         };
 
+        let endpoint_part = gw_status
+            .as_ref()
+            .map(|gw| gw.inference_addr.as_str())
+            .unwrap_or("未连接");
+        let keys_part = key_counts
+            .map(|(avail, total)| format!("密钥 {avail}/{total}"))
+            .unwrap_or_else(|| "密钥 —".to_string());
+        let uptime_part = gw_status
+            .as_ref()
+            .map(|gw| format!(" · 运行 {}", format_uptime(gw.uptime_secs)))
+            .unwrap_or_default();
+        let console_hint = if runtime_console_open {
+            "点击返回原页面"
+        } else {
+            "点击打开运行控制台（请求记录 / 运行日志）"
+        };
+
         let (gw_dot_color, gw_text_color, gw_hover_color, gw_label, gw_tip) = match gateway_health {
             GatewayHealth::Running => (
                 c.live,
                 c.ink_2,
                 c.ink,
                 "运行中",
-                SharedString::from("网关运行中，点击查看状态"),
+                SharedString::from(format!(
+                    "网关运行中 · {endpoint_part} · {keys_part}{uptime_part} · {console_hint}"
+                )),
             ),
             GatewayHealth::Failover => (
                 c.warn,
                 c.warn_fg,
                 c.warn_fg,
                 "故障转移",
-                SharedString::from(format!("{rate_limited_keys} 把密钥触发 429 限流")),
+                SharedString::from(format!(
+                    "{rate_limited_keys} 把密钥触发 429 限流 · {endpoint_part} · {keys_part} · {console_hint}"
+                )),
             ),
             GatewayHealth::Disconnected => (
                 c.err,
                 c.err_fg,
                 c.err_fg,
                 "未连接",
-                SharedString::from("本机网关未连接"),
+                SharedString::from(format!("本机网关未连接 · {console_hint}")),
             ),
         };
 
-        // 顶栏网关状态紧凑 Popover（gpui_kit::base::Popover + Presence，280px 宽，自动视口钳制/翻转与焦点恢复）
-        let gw_popover_snapshot = GatewayPopoverSnapshot {
-            health: gateway_health,
-            rate_limited_keys,
-            gw_status: self.store.read(cx).model().gateway_status().cloned(),
-            key_counts: aggregate_key_counts(self.store.read(cx).model()),
-        };
-        let gw_last_bounds = self.gateway_popover_last_bounds.clone();
-        let gw_flipped_cell = self.gateway_popover_flipped_above.clone();
-        let gw_flipped_for_content = self.gateway_popover_flipped_above.get();
-        let weak_for_gw_popover = cx.weak_entity();
         let gw_hover = use_smooth_hover_with_motion(
             "topbar-gateway-status",
-            !gateway_popover_open,
+            !runtime_console_open,
             reduced_motion,
             window,
             cx,
@@ -2154,108 +2290,78 @@ impl AppShell {
             })
             .read(cx)
             .clone();
-        let viewport = window.viewport_size();
-        let topbar_h = tokens.height.topbar.to_pixels(window.rem_size());
-        let safe_bounds = Bounds::new(
-            point(px(16.0), topbar_h + px(8.0)),
-            size(
-                (viewport.width - px(32.0)).max(px(200.0)),
-                (viewport.height - topbar_h - px(24.0)).max(px(160.0)),
-            ),
-        );
-        let gateway_popover = BasePopover::new("topbar-gateway-popover")
-            .anchor(Anchor::TopRight)
-            .offset(px(6.0))
-            .boundary(safe_bounds)
-            .open(gateway_popover_open)
-            .on_position(move |resolved, trigger_bounds| {
-                gw_last_bounds.set(Some(resolved.bounds));
-                gw_flipped_cell.set(resolved.bounds.origin.y < trigger_bounds.origin.y);
+        let gw_tip_delay = zp_tooltip_delay(cx);
+        let gw_hover_cb = gw_hover.on_hover();
+        let focus_stroke_width = tokens.layout.focus_stroke_width;
+        let gw_bg = if runtime_console_open {
+            c.slab
+        } else {
+            gw_hover.overlay_bg(c.hover)
+        };
+        let gw_fg = if runtime_console_open {
+            c.ink
+        } else {
+            gw_hover.lerp_color(gw_text_color, gw_hover_color)
+        };
+        let gateway_console_btn = h_flex()
+            .id("topbar-gateway-status")
+            .test_support()
+            .track_focus(&gw_trigger_focus)
+            .focus_visible(move |s| {
+                s.shadow(vec![
+                    BoxShadow::new(px(0.0), px(0.0), c.ink)
+                        .blur_radius(px(0.0))
+                        .spread_radius(focus_stroke_width)
+                        .inset(),
+                ])
             })
-            .on_open_change(cx.listener(|this, open: &bool, _window, cx| {
-                this.set_gateway_popover_open(*open, cx);
+            .w(px_to_rems(86.0))
+            .h(tokens.height.small_control)
+            .px(tokens.spacing.sm)
+            .rounded(tokens.radius.md)
+            .border_1()
+            .border_color(if runtime_console_open {
+                c.line_strong
+            } else {
+                c.bench.opacity(0.0)
+            })
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .gap(tokens.spacing.xs)
+            .whitespace_nowrap()
+            .bg(gw_bg)
+            .text_color(gw_fg)
+            .zp_text(tokens.typography.control, &fonts)
+            .on_hover(move |hovered, window, cx| {
+                gw_hover_cb(hovered, window, cx);
+                if !*hovered {
+                    zp_tooltip_mark_left(cx);
+                }
+            })
+            .active(move |s| s.bg(c.pressed))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                zp_tooltip_suppress(cx);
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.toggle_runtime_console(cx));
             }))
-            .trigger_with(move |is_open, _window, cx| {
-                let tokens = zp_tokens(cx);
-                let c = tokens.colors;
-                let fonts = zp_fonts(cx);
-                let tip = gw_tip.clone();
-                let gw_tip_delay = zp_tooltip_delay(cx);
-                let gw_hover_cb = gw_hover.on_hover();
-                let focus_stroke_width = tokens.layout.focus_stroke_width;
-                let trigger_bg = if is_open {
-                    c.hover
-                } else {
-                    gw_hover.overlay_bg(c.hover)
-                };
-                let trigger_fg = if is_open {
-                    gw_hover_color
-                } else {
-                    gw_hover.lerp_color(gw_text_color, gw_hover_color)
-                };
-                h_flex()
-                    .id("topbar-gateway-status")
-                    .test_support()
-                    .track_focus(&gw_trigger_focus)
-                    .focus_visible(move |s| {
-                        s.shadow(vec![
-                            BoxShadow::new(px(0.0), px(0.0), c.ink)
-                                .blur_radius(px(0.0))
-                                .spread_radius(focus_stroke_width)
-                                .inset(),
-                        ])
-                    })
-                    .w(px_to_rems(82.0))
-                    .h(tokens.height.small_control)
-                    .px(tokens.spacing.sm)
-                    .rounded(tokens.radius.md)
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .gap(tokens.spacing.xs)
-                    .whitespace_nowrap()
-                    .bg(trigger_bg)
-                    .text_color(trigger_fg)
-                    .zp_text(tokens.typography.control, &fonts)
-                    .on_hover(move |hovered, window, cx| {
-                        gw_hover_cb(hovered, window, cx);
-                        if !is_open && !*hovered {
-                            zp_tooltip_mark_left(cx);
-                        }
-                    })
-                    .active(move |s| s.bg(c.pressed))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        zp_tooltip_suppress(cx);
-                    })
-                    .when(!is_open, |this| {
-                        this.tooltip_show_delay(gw_tip_delay)
-                            .tooltip(move |window, cx| {
-                                zp_tooltip_mark_shown(cx);
-                                Tooltip::new(tip.clone()).build(window, cx)
-                            })
-                    })
-                    .child(
-                        div()
-                            .size(tokens.layout.status_dot_size)
-                            .rounded(tokens.radius.full)
-                            .flex_shrink_0()
-                            .bg(gw_dot_color),
-                    )
-                    .child(gw_label)
-                    .into_any_element()
+            .tooltip_show_delay(gw_tip_delay)
+            .tooltip(move |window, cx| {
+                zp_tooltip_mark_shown(cx);
+                Tooltip::new(gw_tip.clone()).build(window, cx)
             })
-            .content(move |_pop_state, _window, pop_cx| {
-                render_gateway_popover_content(
-                    &gw_popover_snapshot,
-                    gw_progress,
-                    gw_flipped_for_content,
-                    Some(&weak_for_gw_popover),
-                    pop_cx,
-                )
-            });
+            .child(
+                div()
+                    .size(tokens.layout.status_dot_size)
+                    .rounded(tokens.radius.full)
+                    .flex_shrink_0()
+                    .bg(gw_dot_color),
+            )
+            .child(gw_label);
 
-        // 顶栏 3 个页签的 200ms ease-out 滑动 1.5px 下划线（对齐 SegmentedUnderline）
+        // 顶栏 4 个页签的 200ms ease-out 滑动 1.5px 下划线（进入运行控制台时收起左栏激活下划线）
         let active_ix = NavTab::ALL
             .iter()
             .position(|&tab| tab == active_tab)
@@ -2266,15 +2372,17 @@ impl AppShell {
             })
             .read(cx)
             .clone();
-        let measured_active = {
-            let b = nav_bounds_rc.borrow();
-            let item_b = b.items[active_ix];
-            if b.container.size.width > px(0.0) && item_b.size.width > px(0.0) {
-                Some((item_b.origin.x - b.container.origin.x, item_b.size.width))
-            } else {
-                None
-            }
-        };
+        let measured_active = (!runtime_console_open)
+            .then(|| {
+                let b = nav_bounds_rc.borrow();
+                let item_b = b.items[active_ix];
+                if b.container.size.width > px(0.0) && item_b.size.width > px(0.0) {
+                    Some((item_b.origin.x - b.container.origin.x, item_b.size.width))
+                } else {
+                    None
+                }
+            })
+            .flatten();
         let underline_duration = if reduced_motion || self.tab_switch_from_keyboard {
             Duration::ZERO
         } else {
@@ -2339,7 +2447,7 @@ impl AppShell {
                                     .child("ZenPie"),
                             ),
                     )
-                    // 3 个顶层导航页签（滑动 1.5px 下划线 + 绝对定位固定槽 5px 提示点，零邻项推挤）
+                    // 4 个顶层导航页签（滑动 1.5px 下划线 + 绝对定位固定槽 5px 提示点，零邻项推挤）
                     .child(
                         h_flex()
                             .id("topbar-nav-tabs")
@@ -2358,7 +2466,7 @@ impl AppShell {
                                 }
                             })
                             .children(NavTab::ALL.into_iter().enumerate().map(|(ix, tab)| {
-                                let active = tab == active_tab;
+                                let active = !runtime_console_open && tab == active_tab;
                                 let tab_id = SharedString::from(format!("topbar-tab-{}", tab.id()));
                                 let tab_hover = use_smooth_hover_with_motion(
                                     tab_id.clone(),
@@ -2527,8 +2635,8 @@ impl AppShell {
                             .bg(c.line)
                             .flex_shrink_0(),
                     )
-                    // 锁定 82px 网关状态指示器 + Popover（运行中 / 故障转移 / 未连接 切换零左推）
-                    .child(gateway_popover)
+                    // 锁定 86px 网关运行状态胶囊（单击直接切换全画布运行控制台：请求记录 | 运行日志）
+                    .child(gateway_console_btn)
                     // 纯图标主题切换（浅色显示月亮切深色，深色显示太阳切浅色）
                     .child(
                         ZpButton::new("topbar-theme-toggle")
@@ -2540,23 +2648,22 @@ impl AppShell {
                                 let _ = this.toggle_theme(cx);
                             })),
                     )
-                    // 纯图标系统与诊断抽屉入口（抽屉打开时抑制触发器 Tooltip，避免遮挡抽屉标题栏）
+                    // 纯图标系统设置抽屉入口（网络 / 同步 / 远程节点 / 更新）
                     .child(
                         ZpButton::new("topbar-system-drawer")
                             .icon_only()
                             .smooth_hover(true)
                             .icon(IconName::Settings)
                             .when(self.store.read(cx).model().system_drawer.is_none(), |btn| {
-                                btn.tooltip("系统与诊断")
+                                btn.tooltip("系统设置")
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.gateway_popover_open = false;
                                 let is_open = this.store.read(cx).model().system_drawer.is_some();
                                 this.store.update(cx, |s, cx| {
                                     if is_open {
                                         s.close_system_drawer(cx);
                                     } else {
-                                        s.open_system_drawer(SystemSection::Plugins, cx);
+                                        s.open_system_drawer(SystemSection::Network, cx);
                                     }
                                 });
                             })),
@@ -2659,8 +2766,23 @@ impl AppShell {
             )
     }
 
-    fn render_active_page(&self, active_tab: NavTab) -> impl IntoElement {
+    fn render_active_page(
+        &self,
+        active_tab: NavTab,
+        runtime_console_open: bool,
+    ) -> impl IntoElement {
         let cached_style = StyleRefinement::default().size_full();
+        if runtime_console_open {
+            return div()
+                .id("shell-page-runtime-console")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(AnyView::from(self.runtime_console.clone()).cached(cached_style))
+                .into_any_element();
+        }
         match active_tab {
             NavTab::Workbench => v_flex()
                 .id("shell-page-workbench")
@@ -2704,332 +2826,238 @@ impl AppShell {
                 .overflow_hidden()
                 .child(AnyView::from(self.capabilities.clone()).cached(cached_style))
                 .into_any_element(),
+            NavTab::Plugins => div()
+                .id("shell-page-plugins")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(AnyView::from(self.plugins.clone()).cached(cached_style))
+                .into_any_element(),
         }
     }
-}
 
-/// 顶栏网关状态紧凑浮层内容（280px 宽，正文与底栏统一 12px 水平内边距对齐，透明领先位移展开 + 同心内圆角）。
-fn render_gateway_popover_content(
-    snapshot: &GatewayPopoverSnapshot,
-    progress: f32,
-    flipped_above: bool,
-    weak_shell: Option<&gpui_kit::WeakEntity<AppShell>>,
-    cx: &mut App,
-) -> AnyElement {
-    let health = snapshot.health;
-    let rate_limited_keys = snapshot.rate_limited_keys;
-    let gw_status = snapshot.gw_status.as_ref();
-    let key_counts = snapshot.key_counts;
-    let interactive = weak_shell.is_some();
+    fn render_staging_bar(
+        &self,
+        snapshot: StagingBarSnapshot,
+        interactive: bool,
+        progress: f32,
+        right_inset: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let opacity = if interactive {
+            opacity_leads_motion(progress)
+        } else {
+            progress
+        };
+        let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
 
-    let tokens = zp_tokens(cx);
-    let c = tokens.colors;
-    let fonts = zp_fonts(cx);
-    let opacity = if interactive {
-        opacity_leads_motion(progress)
-    } else {
-        progress
-    };
-    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
-    let slide_px = if flipped_above {
-        POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
-    } else {
-        -POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
-    };
-    // 同心内圆角：外圆角 8px（lg）- 底栏纵向内边距 4px（xs）= 4px（sm）
-    let inner_btn_radius = concentric_inner_radius(tokens.radius.lg, px(4.0), tokens.radius.sm);
+        let (bg, border, dot_color) = match &snapshot {
+            StagingBarSnapshot::Dirty {
+                has_drift: true, ..
+            } => (c.warn_soft, c.warn_line, c.warn),
+            StagingBarSnapshot::Dirty {
+                has_drift: false, ..
+            } => (c.slab, c.line_strong, c.warn),
+            StagingBarSnapshot::Applying => (c.slab, c.line_strong, c.ink_3),
+            StagingBarSnapshot::Applied(_) => (c.slab, c.line_strong, c.live),
+        };
 
-    let (dot_color, title_color, title_label) = match health {
-        GatewayHealth::Running => (c.live, c.ink, "运行中"),
-        GatewayHealth::Failover => (c.warn, c.warn_fg, "故障转移"),
-        GatewayHealth::Disconnected => (c.err, c.err_fg, "未连接"),
-    };
-    let version_label = gw_status
-        .map(|gw| format!("v{}", gw.version))
-        .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
-    let endpoint_label = gw_status
-        .map(|gw| gw.inference_addr.clone())
-        .unwrap_or_else(|| "未连接".to_string());
-    let keys_label = match key_counts {
-        Some((avail, total)) => format!("{avail} / {total}"),
-        None => "—".to_string(),
-    };
-    let uptime_label = gw_status.map(|gw| format_uptime(gw.uptime_secs));
+        let bar_id = if interactive {
+            "shell-staging-bar"
+        } else {
+            "shell-staging-bar-exiting"
+        };
 
-    let id_prefix = if interactive {
-        "shell-gateway-popover"
-    } else {
-        "shell-gateway-popover-exiting"
-    };
-
-    let footer = if let Some(weak_shell) = weak_shell {
-        let weak_fed = weak_shell.clone();
-        let weak_logs = weak_shell.clone();
-        h_flex()
+        let mut pill = h_flex()
+            .id(bar_id)
+            .relative()
+            .top(px(14.0 * (1.0 - progress)))
+            .opacity(opacity)
+            .h(px_to_rems(40.0))
             .px(tokens.spacing.md)
-            .py(tokens.spacing.xs)
+            .rounded(tokens.radius.lg)
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .shadow(shadows)
             .items_center()
-            .justify_between()
-            .gap(tokens.spacing.xs)
+            .gap(tokens.spacing.sm)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
-                    .id("gateway-popover-federation-slot")
-                    .test_support()
+                    .size(tokens.layout.status_dot_size)
+                    .rounded(tokens.radius.full)
+                    .flex_shrink_0()
+                    .bg(dot_color),
+            );
+
+        match snapshot {
+            StagingBarSnapshot::Dirty {
+                agents,
+                total_changes,
+                has_drift,
+            } => {
+                let visible_icons = agents.iter().take(4);
+                let overflow_agents = agents.len().saturating_sub(4);
+                let status_text = if has_drift {
+                    format!("存在外部改动冲突 · {total_changes} 处待处理")
+                } else {
+                    format!("{total_changes} 处配置待写入")
+                };
+                let preview_label = if has_drift {
+                    "处理冲突 Diff"
+                } else {
+                    "预览 Diff"
+                };
+
+                pill = pill
                     .child(
-                        ZpButton::new("gateway-popover-federation")
+                        h_flex()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .children(visible_icons.map(|agent| {
+                                svg()
+                                    .path(agent_icon_path(&agent.plugin_id))
+                                    .size(px_to_rems(13.0))
+                                    .text_color(c.ink_2)
+                                    .flex_shrink_0()
+                            }))
+                            .when(overflow_agents > 0, |this| {
+                                this.child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .zp_tabular_nums()
+                                        .child(format!("+{overflow_agents}")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(if has_drift { c.warn_fg } else { c.ink })
+                            .zp_text(tokens.typography.control, &fonts)
+                            .zp_tabular_nums()
+                            .child(status_text),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.0))
+                            .h(px_to_rems(14.0))
+                            .bg(c.line)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        ZpButton::new("shell-staging-discard")
                             .ghost()
                             .small()
-                            .radius(inner_btn_radius)
-                            .label("远程节点")
-                            .on_click(move |_, _, cx| {
-                                let _ = weak_fed.update(cx, |this, cx| {
-                                    this.gateway_popover_open = false;
-                                    this.store.update(cx, |s, cx| {
-                                        s.open_system_drawer(SystemSection::Federation, cx);
-                                    });
-                                });
-                            }),
-                    ),
-            )
-            .child(
-                div().id("gateway-popover-logs-slot").test_support().child(
-                    ZpButton::new("gateway-popover-logs")
-                        .ghost()
-                        .small()
-                        .radius(inner_btn_radius)
-                        .label("运行日志")
-                        .on_click(move |_, _, cx| {
-                            let _ = weak_logs.update(cx, |this, cx| {
-                                this.gateway_popover_open = false;
+                            .label("撤销暂存")
+                            .disabled(!interactive)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store
+                                    .update(cx, |s, cx| s.discard_all_staged_changes(cx));
+                            })),
+                    )
+                    .child(
+                        ZpButton::new("shell-staging-preview")
+                            .primary()
+                            .small()
+                            .label(preview_label)
+                            .disabled(!interactive)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_staging_diff(cx);
+                            })),
+                    );
+            }
+            StagingBarSnapshot::Applying => {
+                pill = pill.child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(c.ink_2)
+                        .zp_text(tokens.typography.control, &fonts)
+                        .child("正在写入配置…"),
+                );
+            }
+            StagingBarSnapshot::Applied(notice) => {
+                let done_text = if notice.is_unsync {
+                    format!("已解除接管 {}", notice.agent_name)
+                } else {
+                    format!("已写入 {}", notice.agent_name)
+                };
+                let rollback_plugin = notice.plugin_id.clone();
+                let rollback_snap = notice.snapshot_id.clone();
+
+                pill = pill
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(c.ink)
+                            .zp_text(tokens.typography.control, &fonts)
+                            .child(done_text),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.0))
+                            .h(px_to_rems(14.0))
+                            .bg(c.line)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        ZpButton::new("shell-staging-rollback")
+                            .ghost()
+                            .small()
+                            .label("还原快照")
+                            .disabled(!interactive)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let pid = rollback_plugin.clone();
+                                let sid = rollback_snap.clone();
                                 this.store.update(cx, |s, cx| {
-                                    s.open_system_drawer(SystemSection::Logs, cx);
+                                    let _ = s.rollback_agent_sync(&pid, Some(sid), cx);
+                                    s.clear_last_applied_sync(cx);
                                 });
-                            });
-                        }),
-                ),
-            )
-            .into_any_element()
-    } else {
-        h_flex()
-            .px(tokens.spacing.md)
-            .py(tokens.spacing.xs)
-            .items_center()
-            .justify_between()
-            .gap(tokens.spacing.xs)
-            .child(
-                div()
-                    .h(tokens.height.small_control)
-                    .px(tokens.spacing.sm)
-                    .flex()
-                    .items_center()
-                    .text_color(c.ink_2)
-                    .zp_text(tokens.typography.control, &fonts)
-                    .child("远程节点"),
-            )
-            .child(
-                div()
-                    .h(tokens.height.small_control)
-                    .px(tokens.spacing.sm)
-                    .flex()
-                    .items_center()
-                    .text_color(c.ink_2)
-                    .zp_text(tokens.typography.control, &fonts)
-                    .child("运行日志"),
-            )
-            .into_any_element()
-    };
-
-    let root = v_flex()
-        .id(id_prefix)
-        .relative()
-        .top(px(slide_px))
-        .opacity(opacity)
-        .w(tokens.layout.popover_width)
-        .bg(c.slab)
-        .rounded(tokens.radius.lg)
-        .shadow(shadows)
-        .overflow_hidden()
-        // 状态头（12px 水平内边距）
-        .child(
-            h_flex()
-                .px(tokens.spacing.md)
-                .py(tokens.spacing.sm)
-                .border_b_1()
-                .border_color(c.line)
-                .items_center()
-                .justify_between()
-                .gap(tokens.spacing.sm)
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            div()
-                                .size(tokens.layout.status_dot_size)
-                                .rounded(tokens.radius.full)
-                                .flex_shrink_0()
-                                .bg(dot_color),
-                        )
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(title_color)
-                                .zp_text(tokens.typography.name, &fonts)
-                                .child(title_label),
-                        ),
-                )
-                .child(
-                    OverflowTooltipText::new(
-                        SharedString::from(format!("{id_prefix}-version")),
-                        version_label,
+                            })),
                     )
-                    .role(tokens.typography.mono)
-                    .color(c.ink_3)
-                    .tabular_nums(true)
-                    .tooltip_enabled(interactive)
-                    .max_w(px_to_rems(132.0)),
-                ),
-        )
-        // 关键事实行（12px 水平内边距）
-        .child(
-            v_flex()
-                .px(tokens.spacing.md)
-                .py(tokens.spacing.sm)
-                .gap(tokens.spacing.xs)
-                .border_b_1()
-                .border_color(c.line)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .gap(tokens.spacing.sm)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("网关地址"),
-                        )
-                        .child(
-                            OverflowTooltipText::new(
-                                SharedString::from(format!("{id_prefix}-endpoint")),
-                                endpoint_label,
-                            )
-                            .role(tokens.typography.mono)
-                            .color(if gw_status.is_some() {
-                                c.ink_2
-                            } else {
-                                c.err_fg
-                            })
-                            .tabular_nums(true)
-                            .tooltip_enabled(interactive)
-                            .max_w(px_to_rems(188.0)),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("可用密钥"),
-                        )
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(if rate_limited_keys > 0 {
-                                    c.warn_fg
-                                } else {
-                                    c.ink_2
-                                })
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .zp_tabular_nums()
-                                .child(keys_label),
-                        ),
-                )
-                .when(rate_limited_keys > 0, |this| {
-                    this.child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child("限流状态"),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.warn_fg)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(format!("{rate_limited_keys} 把密钥冷却中")),
-                            ),
-                    )
-                })
-                .when_some(uptime_label, |this, up| {
-                    this.child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child("运行时长"),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_2)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(up),
-                            ),
-                    )
-                }),
-        )
-        // 底部快捷跳转（与正文严格对齐 12px 水平内边距，按钮采用同心 4px 内圆角）
-        .child(footer);
+                    .child(
+                        ZpButton::new("shell-staging-dismiss")
+                            .icon_only()
+                            .icon(IconName::Close)
+                            .disabled(!interactive)
+                            .tooltip("关闭提示")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.clear_last_applied_sync(cx));
+                            })),
+                    );
+            }
+        }
 
-    if interactive {
-        root.test_support().into_any_element()
-    } else {
-        root.into_any_element()
-    }
-}
+        let pill_el = if interactive {
+            pill.test_support().into_any_element()
+        } else {
+            pill.into_any_element()
+        };
 
-/// 网关状态浮层关闭时的 110ms 非交互退场残影（保留关闭前真实内容快照，消除空白方框闪烁，零 hitbox/焦点占位）。
-fn render_gateway_popover_exit_ghost(
-    bounds: Bounds<Pixels>,
-    snapshot: &GatewayPopoverSnapshot,
-    progress: f32,
-    flipped_above: bool,
-    cx: &mut App,
-) -> AnyElement {
-    deferred(
         div()
+            .id(if interactive {
+                "shell-staging-wrap"
+            } else {
+                "shell-staging-wrap-exiting"
+            })
             .absolute()
-            .left(bounds.origin.x)
-            .top(bounds.origin.y)
-            .child(render_gateway_popover_content(
-                snapshot,
-                progress,
-                flipped_above,
-                None,
-                cx,
-            )),
-    )
-    .with_priority(POPUP_PRIORITY)
-    .into_any_element()
+            .left_0()
+            .right(right_inset)
+            .bottom(tokens.spacing.lg)
+            .flex()
+            .justify_center()
+            .child(pill_el)
+    }
 }
 
 impl Focusable for AppShell {
@@ -3045,69 +3073,89 @@ impl Render for AppShell {
         let m = tokens.motion;
         let reduced_motion = self.effective_reduced_motion(cx);
 
-        let (active_tab, system_drawer_open, has_right_drawer_open, sync_modal_open, palette_open) = {
+        let (
+            active_tab,
+            runtime_console_open,
+            system_drawer_open,
+            has_right_drawer_open,
+            sync_modal_open,
+            sync_applying,
+            palette_open,
+            dirty_agents,
+            total_staged_changes,
+            last_applied_sync,
+        ) = {
             let model = self.store.read(cx).model();
+            let dirty = model.dirty_agents_summary();
+            let total: usize = dirty.iter().map(|d| d.change_count).sum();
             (
                 model.active_tab,
+                model.is_runtime_console_open(),
                 model.system_drawer.is_some(),
                 model.has_any_right_drawer_open(),
                 model.sync_diff_modal.is_some(),
+                model.sync_diff_modal.as_ref().is_some_and(|s| s.applying),
                 model.command_palette_open,
+                dirty,
+                total,
+                model.last_applied_sync().cloned(),
             )
         };
         let right_overlay_open = has_right_drawer_open || sync_modal_open;
-        let toast_right_inset = if right_overlay_open {
+        let overlay_right_inset = if right_overlay_open {
             responsive_drawer_width(window, cx)
         } else {
             px(0.0)
         };
-        let toast_bottom = if right_overlay_open {
-            px_to_rems(72.0)
-        } else {
-            tokens.spacing.xl
-        };
 
-        let gateway_popover_open = self.gateway_popover_open && !palette_open && !sync_modal_open;
-        if gateway_popover_open {
-            let model = self.store.read(cx).model();
-            let (gw_health, limited_cnt) = compute_gateway_health(model);
-            self.gateway_popover_last_snapshot = Some(GatewayPopoverSnapshot {
-                health: gw_health,
-                rate_limited_keys: limited_cnt,
-                gw_status: model.gateway_status().cloned(),
-                key_counts: aggregate_key_counts(model),
-            });
-        }
-        let gw_presence_dur = if reduced_motion {
-            Duration::ZERO
-        } else if gateway_popover_open {
-            m.popover_enter
+        // 全局悬浮 `预览 Diff` 暂存台 5 态状态机（Clean / Dirty / Conflict / Reviewing|Applying / Applied）
+        let live_staging_snapshot = if palette_open || (sync_modal_open && !sync_applying) {
+            None
+        } else if sync_applying {
+            Some(StagingBarSnapshot::Applying)
+        } else if !dirty_agents.is_empty() {
+            let has_drift = dirty_agents.iter().any(|d| d.has_drift);
+            Some(StagingBarSnapshot::Dirty {
+                agents: dirty_agents,
+                total_changes: total_staged_changes,
+                has_drift,
+            })
         } else {
-            m.popover_exit
+            last_applied_sync.map(StagingBarSnapshot::Applied)
         };
-        let gw_presence_easing = if gateway_popover_open {
+        if let Some(ref snap) = live_staging_snapshot {
+            self.last_staging_snapshot = Some(snap.clone());
+        }
+        let staging_present = live_staging_snapshot.is_some();
+        let staging_dur = if reduced_motion {
+            Duration::ZERO
+        } else if staging_present {
+            m.toast_enter
+        } else {
+            TOAST_EXIT_DURATION
+        };
+        let staging_easing = if staging_present {
             m.gpui_ease_out()
         } else {
             crisp_exit_easing()
         };
-        let gw_presence = Presence::new("shell-gateway-popover-presence", gateway_popover_open)
-            .transition(Transition::new(gw_presence_dur).easing(gw_presence_easing))
+        let staging_presence = Presence::new("shell-staging-presence", staging_present)
+            .transition(Transition::new(staging_dur).easing(staging_easing))
             .sample(window, cx);
-        let gw_progress = gw_presence.progress.clamp(0.0, 1.0);
-        let gw_flipped = self.gateway_popover_flipped_above.get();
-        if !gw_presence.should_render() {
-            self.gateway_popover_last_snapshot = None;
+        if !staging_presence.should_render() {
+            self.last_staging_snapshot = None;
         }
-        let gw_exit_ghost = (!gateway_popover_open && gw_presence.should_render())
-            .then(|| {
-                let bounds = self.gateway_popover_last_bounds.get()?;
-                let snap = self.gateway_popover_last_snapshot.clone()?;
-                Some((bounds, snap))
-            })
-            .flatten()
-            .map(|(bounds, snap)| {
-                render_gateway_popover_exit_ghost(bounds, &snap, gw_progress, gw_flipped, cx)
-            });
+        let staging_progress = staging_presence.progress.clamp(0.0, 1.0);
+        let rendered_staging = staging_presence
+            .should_render()
+            .then(|| live_staging_snapshot.or_else(|| self.last_staging_snapshot.clone()))
+            .flatten();
+
+        let toast_bottom = if right_overlay_open || rendered_staging.is_some() {
+            px_to_rems(68.0)
+        } else {
+            tokens.spacing.xl
+        };
 
         // Toast 由 gpui_kit::base::Presence 原生驱动进出场（220ms ease-out 进 / 140ms ease-out 出，可中途打断）
         let active_toast = self.active_toast(cx);
@@ -3189,12 +3237,24 @@ impl Render for AppShell {
                 this.tab_switch_from_keyboard = true;
                 this.set_active_tab(NavTab::Capabilities, cx);
             }))
+            .on_action(cx.listener(|this, _: &SwitchPlugins, _, cx| {
+                this.tab_switch_from_keyboard = true;
+                this.set_active_tab(NavTab::Plugins, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavigateBack, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    let _ = s.navigate_back(cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &OpenStagingDiff, _, cx| {
+                this.open_staging_diff(cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
                 let _ = this.toggle_theme(cx);
             }))
-            // 1. 44px 固定顶栏（内嵌 BasePopover 网关状态浮层）
-            .child(self.render_topbar(gateway_popover_open, gw_progress, window, cx))
-            // 2. 主体视口（AnyView::cached 隔离页面 + 页内抽屉 → 系统抽屉）
+            // 1. 44px 固定顶栏（4 顶层页签 + 右侧运行状态控制台胶囊 + 主题 + 系统设置）
+            .child(self.render_topbar(window, cx))
+            // 2. 主体视口（AnyView::cached 隔离页面 / 运行控制台 + 外击弹回遮罩 + 系统设置抽屉）
             .child(
                 div()
                     .id("shell-body")
@@ -3206,7 +3266,24 @@ impl Render for AppShell {
                     .flex_col()
                     .overflow_hidden()
                     .bg(c.bench)
-                    .child(self.render_active_page(active_tab))
+                    .child(self.render_active_page(active_tab, runtime_console_open))
+                    // 设置抽屉打开时点击主界面任意区域自动弹回（Light-Dismiss，不误触底层控件）
+                    .when(system_drawer_open, |this| {
+                        this.child(
+                            div()
+                                .id("shell-system-drawer-backdrop")
+                                .test_support()
+                                .absolute()
+                                .inset_0()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| s.close_system_drawer(cx));
+                                    }),
+                                ),
+                        )
+                    })
                     .when(system_drawer_open, |this| {
                         this.child(
                             div()
@@ -3217,6 +3294,12 @@ impl Render for AppShell {
                                 .right_0()
                                 .bottom_0()
                                 .flex()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(|_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .child(self.system_drawer.clone()),
                         )
                     })
@@ -3233,8 +3316,16 @@ impl Render for AppShell {
                         )
                     }),
             )
-            // 3. 顶栏网关状态浮层 110ms 非交互退场残影
-            .when_some(gw_exit_ghost, |this, ghost| this.child(ghost))
+            // 3. 全局底部悬浮 `预览 Diff` 暂存台（5 态状态机，跨全应用一致心智）
+            .when_some(rendered_staging, |this, snap| {
+                this.child(self.render_staging_bar(
+                    snap,
+                    staging_present,
+                    staging_progress,
+                    overlay_right_inset,
+                    cx,
+                ))
+            })
             // 4. 全局 SyncDiffModal（Proof Sheet，带 scrim 遮罩与 180ms Presence 退场，叠于抽屉之上）
             .child(
                 SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
@@ -3245,7 +3336,7 @@ impl Render for AppShell {
             .when(palette_open, |this| {
                 this.child(self.render_command_palette(cx))
             })
-            // 6. 全局底部居中 28px Toast（最高 Z 层级；右侧存在抽屉或 SyncDiffModal 时水平居中于左侧无遮挡区并抬高至 72px）
+            // 6. 全局底部居中 28px Toast（最高 Z 层级；悬浮暂存台或抽屉打开时自动抬高至 68px 零重叠）
             .when_some(rendered_toast, |this, (msg, tone)| {
                 let dot_color = match tone {
                     StatusTone::Neutral => None,
@@ -3259,7 +3350,7 @@ impl Render for AppShell {
                         .test_support()
                         .absolute()
                         .left_0()
-                        .right(toast_right_inset)
+                        .right(overlay_right_inset)
                         .bottom(toast_bottom)
                         .flex()
                         .justify_center()
@@ -3326,6 +3417,7 @@ mod tests {
             NavTab::from_cli_str("capabilities"),
             Some(NavTab::Capabilities)
         );
+        assert_eq!(NavTab::from_cli_str("plugins"), Some(NavTab::Plugins));
         assert_eq!(NavTab::from_cli_str("unknown"), None);
 
         assert_eq!(parse_orrery_pose("expanded"), Some(CameraPose::Expanded));
@@ -3526,15 +3618,29 @@ mod tests {
                 assert!(orrery.read(cx).ttft_ms().is_some());
                 assert!(orrery.read(cx).key_counts().is_some());
 
-                // 点击网关状态指示器应展开紧凑状态浮层，按 Esc 关闭
+                // 点击网关状态指示器应切换全画布运行控制台，按 Esc 关闭返回原页
                 window.click("topbar-gateway-status", cx);
                 window.render_frame(cx);
-                assert!(shell.read(cx).is_gateway_popover_open());
-                assert!(window.try_find("shell-gateway-popover").is_some());
+                assert!(
+                    shell
+                        .read(cx)
+                        .store()
+                        .read(cx)
+                        .model()
+                        .is_runtime_console_open()
+                );
+                assert!(window.try_find("shell-page-runtime-console").is_some());
                 assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
                 window.render_frame(cx);
-                assert!(!shell.read(cx).is_gateway_popover_open());
-                assert!(window.try_find("shell-gateway-popover").is_none());
+                assert!(
+                    !shell
+                        .read(cx)
+                        .store()
+                        .read(cx)
+                        .model()
+                        .is_runtime_console_open()
+                );
+                assert!(window.try_find("shell-page-runtime-console").is_none());
 
                 // 2. 点击顶栏模型页签并渲染
                 window.click("topbar-tab-models", cx);
@@ -3716,7 +3822,7 @@ mod tests {
                     Some(first_pool_id.as_str())
                 );
                 // 单抽屉互斥：打开系统抽屉自动关闭模型页抽屉
-                s.open_system_drawer(SystemSection::Plugins, cx);
+                s.open_system_drawer(SystemSection::Network, cx);
                 s.plan_agent_sync("claude", cx);
             });
             shell.update(cx, |s, cx| s.toggle_palette(window, cx));
@@ -3726,7 +3832,7 @@ mod tests {
             assert!(store.read(cx).model().sync_diff_modal.is_some());
             assert_eq!(
                 store.read(cx).model().system_drawer,
-                Some(SystemSection::Plugins)
+                Some(SystemSection::Network)
             );
             assert!(store.read(cx).model().models_drawer_pool.is_none());
             assert!(window.try_find("shell-system-drawer-overlay").is_some());
@@ -3917,18 +4023,34 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(orrery.read(cx).pose(), CameraPose::Expanded);
 
-            // 点击网关状态浮层中的「远程节点」应关闭浮层并打开 SystemDrawer::Federation
+            // 点击顶栏网关状态胶囊直接切换全画布运行控制台（请求记录 | 运行日志），再按 Esc 返回原页面
             window.click("topbar-gateway-status", cx);
             window.render_frame(cx);
-            assert!(shell.read(cx).is_gateway_popover_open());
-            window.click("gateway-popover-federation-slot", cx);
+            assert!(shell.read(cx).is_runtime_console_open(cx));
+            assert!(window.try_find("shell-page-runtime-console").is_some());
+            assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
             window.render_frame(cx);
-            assert!(!shell.read(cx).is_gateway_popover_open());
+            assert!(!shell.read(cx).is_runtime_console_open(cx));
+            assert!(window.try_find("shell-page-workbench").is_some());
+
+            // 打开系统设置抽屉后，点击主内容区外击遮罩应自动弹回抽屉
+            let store_h = shell.read(cx).store().clone();
+            store_h.update(cx, |s, cx| {
+                s.open_system_drawer(SystemSection::Federation, cx);
+            });
+            window.render_frame(cx);
             assert_eq!(
                 shell.read(cx).store().read(cx).model().system_drawer,
                 Some(SystemSection::Federation)
             );
-            assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
+            assert!(window.try_find("shell-system-drawer-backdrop").is_some());
+            let backdrop_bounds = window.find("shell-system-drawer-backdrop").bounds();
+            let outside_pt = point(
+                backdrop_bounds.origin.x + px(40.0),
+                backdrop_bounds.origin.y + px(80.0),
+            );
+            window.pointer_down(outside_pt, MouseButton::Left, cx);
+            window.pointer_up(outside_pt, MouseButton::Left, cx);
             window.render_frame(cx);
             assert!(
                 shell
@@ -3937,7 +4059,8 @@ mod tests {
                     .read(cx)
                     .model()
                     .system_drawer
-                    .is_none()
+                    .is_none(),
+                "点击主界面任意区域应自动弹回系统设置抽屉"
             );
 
             // 验证工作台键盘导航（bind_workbench_keys）已接通：聚焦工作台后按 ↓ 切换选中 Agent
@@ -4334,8 +4457,8 @@ mod tests {
             let caps_tab_before = window.find("topbar-tab-capabilities").bounds();
             let gw_btn_before = window.find("topbar-gateway-status").bounds();
             assert!(
-                (f32::from(gw_btn_before.size.width) - 82.0).abs() < 1.5,
-                "网关状态按钮应锁定 82px 宽度，实际 {}",
+                (f32::from(gw_btn_before.size.width) - 86.0).abs() < 1.5,
+                "网关状态按钮应锁定 86px 宽度，实际 {}",
                 f32::from(gw_btn_before.size.width)
             );
 
@@ -4373,21 +4496,16 @@ mod tests {
             assert_eq!(models_tab_before.origin.x, models_tab_after.origin.x);
             assert_eq!(caps_tab_before.origin.x, caps_tab_after.origin.x);
             assert_eq!(gw_btn_before.origin.x, gw_btn_after.origin.x);
-            assert!((f32::from(gw_btn_after.size.width) - 82.0).abs() < 1.5);
+            assert!((f32::from(gw_btn_after.size.width) - 86.0).abs() < 1.5);
 
-            // 3. 点击顶栏网关状态按钮展开 BasePopover：校验 280px 规范宽度
+            // 3. 点击顶栏网关状态按钮切换全画布运行控制台并支持 Esc 返回
             window.click("topbar-gateway-status", cx);
             window.render_frame(cx);
-            assert!(shell.read(cx).is_gateway_popover_open());
-            let popover_bounds = window.find("shell-gateway-popover").bounds();
-            assert!(
-                (f32::from(popover_bounds.size.width) - 280.0).abs() < 1.5,
-                "网关 Popover 应为 DESIGN.md:242 的 280px，实际 {}",
-                f32::from(popover_bounds.size.width)
-            );
+            assert!(shell.read(cx).is_runtime_console_open(cx));
+            assert!(window.try_find("shell-page-runtime-console").is_some());
             assert!(shell.update(cx, |s, cx| s.handle_escape(window, cx)));
             window.render_frame(cx);
-            assert!(!shell.read(cx).is_gateway_popover_open());
+            assert!(!shell.read(cx).is_runtime_console_open(cx));
 
             // 4. 再次执行 toggle-demo-429 应恢复正常路由状态
             shell.update(cx, |s, cx| s.run_command("toggle-demo-429", window, cx));
@@ -4580,12 +4698,16 @@ mod tests {
 
             let store = shell.read(cx).store().clone();
             shell.update(cx, |s, cx| s.run_command("open-traces", window, cx));
-            assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);
-            assert!(store.read(cx).model().is_trace_drawer_open());
+            assert!(store.read(cx).model().is_runtime_console_open());
+            assert_eq!(
+                store.read(cx).model().runtime_console_tab(),
+                RuntimeConsoleTab::Traces
+            );
 
             shell.update(cx, |s, cx| {
                 s.run_command("open-advanced-routing", window, cx);
             });
+            assert!(!store.read(cx).model().is_runtime_console_open());
             assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
             assert!(store.read(cx).model().is_advanced_routing_drawer_open());
 
@@ -4597,15 +4719,25 @@ mod tests {
             assert!(store.update(cx, |s, cx| s.handle_escape(cx)));
             assert!(!store.read(cx).model().is_search_drawer_open());
 
+            shell.update(cx, |s, cx| s.run_command("nav-plugins", window, cx));
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Plugins);
+
             shell.update(cx, |s, cx| s.run_command("probe-local-agents", window, cx));
             assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);
             assert!(store.read(cx).model().is_agents_probed());
 
-            // ⌘K 打开系统分区应标记 system_drawer_instant_swap = true（0ms 直切）
+            // ⌘K 打开运行日志应进入全画布运行控制台的 Logs 页签
             shell.update(cx, |s, cx| s.run_command("system-logs", window, cx));
+            assert!(store.read(cx).model().is_runtime_console_open());
+            assert_eq!(
+                store.read(cx).model().runtime_console_tab(),
+                RuntimeConsoleTab::Logs
+            );
+            // ⌘K 打开系统分区应标记 system_drawer_instant_swap = true（0ms 直切）
+            shell.update(cx, |s, cx| s.run_command("system-network", window, cx));
             assert_eq!(
                 store.read(cx).model().system_drawer,
-                Some(SystemSection::Logs)
+                Some(SystemSection::Network)
             );
             assert!(store.read(cx).model().system_drawer_instant_swap());
 
@@ -4790,8 +4922,8 @@ mod tests {
             assert_eq!(store.read(cx).model().agent_pending_count("pi"), 0);
             assert_eq!(store.read(cx).model().agent_pending_count("zed"), 0);
 
-            // 点击 3：1 次点击页头「待写入 1 处 · 预览 Diff」就地弹出 codex 的 SyncDiffModal
-            window.click("capabilities-pending-diff-btn", cx);
+            // 点击 3：1 次点击全局悬浮暂存条「预览 Diff」就地弹出 codex 的 SyncDiffModal
+            window.click("shell-staging-preview", cx);
             window.render_frame(cx);
             assert_eq!(
                 store
@@ -4871,8 +5003,8 @@ mod tests {
                     .is_some_and(|a| a.pending_sync)
             );
 
-            // 1 次点击页头「待写入 1 处 · 预览 Diff」就地打开 codex 的 SyncDiffModal
-            window.click("models-page-head-preview-diff-wrap", cx);
+            // 1 次点击全局悬浮暂存台「预览 Diff」就地打开 codex 的 SyncDiffModal
+            window.click("shell-staging-preview", cx);
             window.render_frame(cx);
             assert_eq!(
                 store
@@ -4943,8 +5075,8 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(store.read(cx).model().agent_pending_count("claude"), 1);
 
-            // 点击 3：1 次点击页头「待写入 1 处 · 预览 Diff」就地打开 claude 的 SyncDiffModal（0 折返）
-            window.click("capabilities-pending-diff-btn", cx);
+            // 点击 3：1 次点击全局悬浮暂存条「预览 Diff」就地打开 claude 的 SyncDiffModal（0 折返）
+            window.click("shell-staging-preview", cx);
             window.render_frame(cx);
             assert_eq!(store.read(cx).model().active_tab, NavTab::Capabilities);
             assert_eq!(
@@ -5017,8 +5149,8 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(store.read(cx).model().total_pending_write_count(), 1);
 
-            // 点击 3：1 次点击页头「待写入 1 处 · 预览 Diff」就地弹出 codex 的 SyncDiffModal（0 折返）
-            window.click("models-page-head-preview-diff-wrap", cx);
+            // 点击 3：1 次点击全局悬浮暂存台「预览 Diff」就地弹出 codex 的 SyncDiffModal（0 折返）
+            window.click("shell-staging-preview", cx);
             window.render_frame(cx);
             assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
             assert_eq!(
@@ -5033,5 +5165,133 @@ mod tests {
             assert!(window.try_find("sync-diff-modal").is_some());
         })
         .expect("Loop B models ⌘K paste flow");
+    }
+
+    #[gpui_kit::test]
+    async fn plugins_tab_orrery_call_drilldown_and_global_staging_bar_state_machine(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_shell_keys(cx);
+            bind_workbench_keys(cx);
+            bind_models_keys(cx);
+            bind_capabilities_keys(cx);
+            crate::ui::plugins_view::bind_plugins_keys(cx);
+        });
+
+        let opts = AppShellOptions::new()
+            .with_initial_tab(NavTab::Workbench)
+            .demo_mode(true);
+        let (handle, shell) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| AppShell::new(opts, window, cx)),
+                )
+            })
+            .await
+            .expect("open AppShell");
+
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |s, cx| s.set_reduced_motion(Some(true), cx));
+            let store = shell.read(cx).store().clone();
+            window.render_frame(cx);
+
+            // 1. 顶层「插件」页签点击即切至 PluginsView（⌘4 同级独立视图）
+            assert!(window.try_find("topbar-tab-plugins").is_some());
+            window.click("topbar-tab-plugins", cx);
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Plugins);
+            assert!(window.try_find("shell-page-plugins").is_some());
+
+            // 2. 切回工作台并发射一条演示合成路由，触发 CallRecordClicked 应直达运行控制台并支持 ⌘[ 返回
+            window.click("topbar-tab-workbench", cx);
+            window.render_frame(cx);
+            assert!(shell.update(cx, |s, cx| s.emit_demo_route(Some("claude"), None, cx)));
+            let synthetic_id = format!("demo-route-{}", shell.read(cx).demo_route_seq);
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .trace_rows()
+                    .iter()
+                    .any(|r| r.request_id == synthetic_id),
+                "演示合成路由必须同步写入 trace_rows 以便点击后立即聚焦瀑布流"
+            );
+            let orrery_h = shell.read(cx).orrery().clone();
+            orrery_h.update(cx, |_, cx| {
+                cx.emit(OrreryHeroEvent::CallRecordClicked(synthetic_id.clone()));
+            });
+        })
+        .expect("emit CallRecordClicked from orrery");
+
+        cx.update_window(handle, |_, window, cx| {
+            let store = shell.read(cx).store().clone();
+            window.render_frame(cx);
+            assert!(store.read(cx).model().is_runtime_console_open());
+            assert_eq!(
+                store.read(cx).model().runtime_console_tab(),
+                RuntimeConsoleTab::Traces
+            );
+            assert!(window.try_find("shell-page-runtime-console").is_some());
+
+            // NavigateBack 原路返回工作台
+            store.update(cx, |s, cx| {
+                assert!(s.navigate_back(cx));
+            });
+            window.render_frame(cx);
+            assert!(!store.read(cx).model().is_runtime_console_open());
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);
+
+            // 3. 全局悬浮暂存台 5 态：Clean 隐藏 -> Dirty 出现 -> Reviewing 隐藏 -> Applied 展示并可关闭 -> Discard 清零
+            assert!(window.try_find("shell-staging-bar").is_none());
+            store.update(cx, |s, cx| {
+                assert!(s.toggle_agent_global_rules_sync("opencode", cx));
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("shell-staging-bar").is_some());
+            assert!(window.try_find("shell-staging-preview").is_some());
+            assert!(window.try_find("shell-staging-discard").is_some());
+
+            // Reviewing 态：打开 SyncDiffModal 时隐藏悬浮条
+            window.click("shell-staging-preview", cx);
+            window.render_frame(cx);
+            assert!(store.read(cx).model().sync_diff_modal.is_some());
+            assert!(window.try_find("shell-staging-bar").is_none());
+
+            // Applied 态：应用落盘后转为完成态并展示「还原快照」
+            assert!(store.update(cx, |s, cx| s.apply_sync_diff(cx)));
+            window.render_frame(cx);
+            assert!(store.read(cx).model().sync_diff_modal.is_none());
+            assert!(window.try_find("shell-staging-bar").is_some());
+            assert!(window.try_find("shell-staging-rollback").is_some());
+
+            // 点击关闭按钮回到 Clean 态
+            window.click("shell-staging-dismiss", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("shell-staging-bar").is_none());
+
+            // 再次制造脏态并点「撤销暂存」应一键清零
+            store.update(cx, |s, cx| {
+                assert!(s.toggle_agent_global_rules_sync("opencode", cx));
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("shell-staging-discard").is_some());
+            window.click("shell-staging-discard", cx);
+            window.render_frame(cx);
+            assert_eq!(store.read(cx).model().total_staged_changes_count(), 0);
+            assert!(window.try_find("shell-staging-bar").is_none());
+        })
+        .expect("plugins tab, orrery drilldown, and staging bar state machine");
     }
 }

@@ -34,8 +34,24 @@ struct BrandIcons;
 gpui_kit::assets::icon_assets!(
     LucideFallbackAssets,
     [
-        Terminal, Box, Globe, Search, BookOpen, FileCode, Cpu, Sparkles, Plug, Wrench, Database,
-        Layers, Command,
+        Terminal,
+        Box,
+        Globe,
+        Search,
+        BookOpen,
+        FileCode,
+        Cpu,
+        Sparkles,
+        Plug,
+        Wrench,
+        Database,
+        Layers,
+        Command,
+        LayoutGrid,
+        List,
+        Grid3x3,
+        GripVertical,
+        ArrowUpRight,
     ]
 );
 

@@ -47,7 +47,7 @@ use crate::icons::agent_icon_path;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{OverflowTooltipText, StatusTone, ZpButton, opacity_leads_motion};
-use crate::ui::state::{DesktopModel, DesktopStore, SyncDiffSession};
+use crate::ui::state::{DesktopModel, DesktopStore, DirtyAgentSummary, SyncDiffSession};
 
 type DismissCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -90,6 +90,7 @@ struct SyncModalRenderSnapshot {
     semantic_rows: Vec<SemanticChangeRow>,
     agent_config_path: Option<String>,
     has_snapshot: bool,
+    dirty_agents: Vec<DirtyAgentSummary>,
 }
 
 /// Proof Sheet 顶部语义变更摘要的单条记录。
@@ -334,6 +335,33 @@ pub fn build_semantic_changes(
                     StatusTone::Neutral
                 },
             });
+        }
+
+        if agent.private_state.has_any_private() {
+            let mut private_items: Vec<String> = Vec::new();
+            private_items.extend(agent.private_state.private_mcp_names.iter().cloned());
+            private_items.extend(agent.private_state.private_skill_names.iter().cloned());
+            if agent.private_state.has_private_rules {
+                private_items.push("AGENTS.md".to_string());
+            }
+            if !private_items.is_empty() {
+                let joined = private_items.join("、");
+                let (detail, tone) = match agent.policy.mode {
+                    AgentOwnershipMode::FullTakeover => (
+                        format!("完全接管覆盖（{joined}，写入前自动备份）"),
+                        StatusTone::Warn,
+                    ),
+                    AgentOwnershipMode::Merge | AgentOwnershipMode::Private => {
+                        (format!("保留不动（{joined}）"), StatusTone::Neutral)
+                    }
+                };
+                rows.push(SemanticChangeRow {
+                    label: "本机既有配置".to_string(),
+                    detail,
+                    detail_is_mono: false,
+                    tone,
+                });
+            }
         }
     }
 
@@ -1316,11 +1344,13 @@ impl RenderOnce for SyncDiffModal {
                     .or_else(|| model.find_agent(&session.agent_id));
                 let agent_config_path = agent.and_then(|a| a.config_path.clone());
                 let has_snapshot = agent.is_some_and(|a| a.last_snapshot.is_some());
+                let dirty_agents = model.dirty_agents_summary();
                 SyncModalRenderSnapshot {
                     session,
                     semantic_rows,
                     agent_config_path,
                     has_snapshot,
+                    dirty_agents,
                 }
             })
         };
@@ -1376,6 +1406,7 @@ impl RenderOnce for SyncDiffModal {
             semantic_rows,
             agent_config_path,
             has_snapshot,
+            dirty_agents,
         } = snapshot;
         let render_modal_id = if closing {
             ElementId::from("sync-diff-modal-exiting")
@@ -1733,6 +1764,97 @@ impl RenderOnce for SyncDiffModal {
                     )
                     .child(close_btn),
             )
+            // 1b. 多脏 Agent 切换栏（存在 2 个及以上待写入 Agent 时显式平铺，支持单模态连续审阅）
+            .when(dirty_agents.len() > 1, |this| {
+                let switch_store = store.clone();
+                let current_agent_id = session.agent_id.clone();
+                let switch_modal_id = render_modal_id.clone();
+                let fonts_dirty = fonts.clone();
+                this.child({
+                    let bar = h_flex()
+                        .id((render_modal_id.clone(), "dirty-agents-bar"))
+                        .w_full()
+                        .h(px_to_rems(36.0))
+                        .flex_shrink_0()
+                        .px(tokens.spacing.xl)
+                        .gap(tokens.spacing.md)
+                        .bg(c.bench)
+                        .border_b_1()
+                        .border_color(c.line)
+                        .items_center()
+                        .overflow_hidden()
+                        .children(dirty_agents.into_iter().map(move |dirty| {
+                            let is_current = dirty.agent_id == current_agent_id;
+                            let target_id = dirty.agent_id.clone();
+                            let st = switch_store.clone();
+                            let btn_id = (
+                                switch_modal_id.clone(),
+                                SharedString::from(format!("dirty-agent:{}", dirty.agent_id)),
+                            );
+                            let tab_el = h_flex()
+                                .id(btn_id)
+                                .relative()
+                                .h_full()
+                                .px(tokens.spacing.xs)
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .flex_shrink_0()
+                                .text_color(if is_current { c.ink } else { c.ink_3 })
+                                .zp_text(tokens.typography.control, &fonts_dirty)
+                                .when(!is_current && !applying && !closing, |el| {
+                                    el.hover(move |s| s.text_color(c.ink_2)).on_click(
+                                        move |_, _, cx| {
+                                            let id = target_id.clone();
+                                            st.update(cx, |s, cx| {
+                                                let _ = s.open_pending_sync_diff(Some(&id), cx);
+                                            });
+                                        },
+                                    )
+                                })
+                                .child(
+                                    svg()
+                                        .path(agent_icon_path(&dirty.plugin_id))
+                                        .size(px_to_rems(12.0))
+                                        .text_color(if is_current { c.ink } else { c.ink_3 })
+                                        .flex_shrink_0(),
+                                )
+                                .child(div().whitespace_nowrap().child(dirty.name))
+                                .child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .text_color(if dirty.has_drift {
+                                            c.warn_fg
+                                        } else {
+                                            c.ink_3
+                                        })
+                                        .zp_text(tokens.typography.mono, &fonts_dirty)
+                                        .zp_tabular_nums()
+                                        .child(dirty.change_count.to_string()),
+                                )
+                                .when(is_current, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .right_0()
+                                            .bottom_0()
+                                            .h(tokens.layout.underline_height)
+                                            .bg(c.ink),
+                                    )
+                                });
+                            if closing {
+                                tab_el.into_any_element()
+                            } else {
+                                tab_el.test_support().into_any_element()
+                            }
+                        }));
+                    if closing {
+                        bar.into_any_element()
+                    } else {
+                        bar.test_support().into_any_element()
+                    }
+                })
+            })
             // 2a. 外部手改漂移（Drift）逐文件决议横幅（克制 warn 色调，提供保留手改 / 确认覆盖两项显式按钮）
             .when_some(drift_banner, |this, banner| this.child(banner))
             // 2b. 可选事实错误横幅（非漂移冲突时使用 AA 对比度 err_fg）

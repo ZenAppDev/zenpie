@@ -21,47 +21,51 @@
 //!     底部无框安静 `保留本机` 行（横向可滚 + `ScrollEdgeFade`）；
 //! - 零 `DesktopModel::clone()`，严禁 `unsafe`、`.unwrap()` 与裸 hex/rgb 字面量。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{
     ElementExt as _, POPUP_PRIORITY, Popover as BasePopover, Presence, Transition,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, ClipboardItem, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window, actions, deferred, div, point, px, size, svg, uniform_list,
+    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, ClipboardItem, Context,
+    DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render,
+    ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, TestSupportExt as _, UniformListScrollHandle, Window, actions, deferred, div,
+    point, px, size, svg, uniform_list,
 };
 use zenpie_api::{LoadMode, ModelPolicyDto, PoolStatus};
 
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::demo::{AssignmentSyncState, DemoAgent};
-use crate::federation::TraceRow;
 use crate::icons::{ZENPIE_MARK_ICON, agent_icon_path, provider_icon_path, tool_icon_path};
 use crate::matrix::{Capability, MatrixRow, SEARCH_TOOLS};
 use crate::orrery::math::NodeStatus;
+use crate::prefs::WorkbenchToolsViewMode;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    CheckboxGridCell, DetailDrawer, FilterInput, KeySegmentState, MeterSegments,
-    OverflowTooltipText, POPOVER_SLIDE_OFFSET_PX, ScrollEdgeFade, SegmentItem, SegmentedUnderline,
-    StatusTone, ZpButton, ZpButtonVariant, ZpCheckbox, compact_latency_ms, compact_tps_label,
-    crisp_exit_easing, format_local_hms, opacity_leads_motion, responsive_drawer_width,
-    smart_truncate_path, smooth_hover_progress, smooth_lerp_hsla, strip_model_display_noise,
-    use_smooth_hover, zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown,
+    CheckboxGridCell, FilterInput, KeySegmentState, MeterSegments, OverflowTooltipText,
+    POPOVER_SLIDE_OFFSET_PX, SegmentItem, SegmentedUnderline, ZpButton, ZpButtonVariant,
+    ZpCheckbox, compact_latency_ms, crisp_exit_easing, opacity_leads_motion,
+    responsive_drawer_width, smart_truncate_path, smooth_hover_progress, smooth_lerp_hsla,
+    strip_model_display_noise, use_smooth_hover, zp_tooltip_delay, zp_tooltip_mark_left,
+    zp_tooltip_mark_shown,
 };
 use crate::ui::orrery_hero::{OrreryHeroEvent, OrreryHeroView};
 use crate::ui::shell::NavTab;
-use crate::ui::state::{DesktopModel, DesktopStore, TraceFilter};
+use crate::ui::state::{DesktopModel, DesktopStore, RuntimeConsoleTab};
+use crate::ui::state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 use crate::ui::sync_modal::SyncDiffModal;
 
 const WORKBENCH_KEY_CONTEXT: &str = "ZenPieWorkbench";
@@ -72,8 +76,8 @@ const MAX_ROUTING_METER_SEGMENTS: usize = 8;
 /// 工具网格向下滚动超过该阈值时自动请求收起展开态天体仪 Hero。
 const HERO_COLLAPSE_SCROLL_THRESHOLD_PX: f32 = 12.0;
 
-/// 悬浮模型选择器估算总高度（38px 搜索栏 + 224px 列表体 + 36px 底部快捷接入栏 + 12px 间距余量），用于上下自动翻转。
-const MODEL_PICKER_FLIP_HEIGHT_PX: f32 = 310.0;
+/// 悬浮二维模型选择器估算总高度（36px 维度切换条 + 38px 搜索栏 + 224px 列表体 + 36px 底部快捷接入栏 + 12px 余量），用于上下自动翻转。
+const MODEL_PICKER_FLIP_HEIGHT_PX: f32 = 346.0;
 
 /// 悬浮策略面板估算总高度（含 4 维度同步开关、上下文上限、思考强度与全局规则入口），用于上下自动翻转。
 const POLICY_POPOVER_FLIP_HEIGHT_PX: f32 = 300.0;
@@ -89,20 +93,77 @@ const NARROW_DETAIL_WIDTH_THRESHOLD_PX: f32 = 560.0;
 
 actions!(
     zenpie_workbench,
-    [SelectPrevAgent, SelectNextAgent, DismissWorkbenchOverlay]
+    [
+        SelectPrevAgent,
+        SelectNextAgent,
+        MoveAgentUp,
+        MoveAgentDown,
+        DismissWorkbenchOverlay,
+    ]
 );
 
-/// 注册工作台键盘导航快捷键（`↑` / `↓` 切换 Agent 或移动模型选择器高亮，`Esc` 收起悬浮浮层或全局规则抽屉）。
+/// 注册工作台键盘导航快捷键（`↑` / `↓` 切换 Agent 或移动模型选择器高亮，`⌥↑` / `⌥↓` 调整 Agent 排序，`Esc` 收起悬浮浮层）。
 pub fn bind_workbench_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevAgent, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextAgent, Some(WORKBENCH_KEY_CONTEXT)),
+        KeyBinding::new("alt-up", MoveAgentUp, Some(WORKBENCH_KEY_CONTEXT)),
+        KeyBinding::new("alt-down", MoveAgentDown, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new(
             "escape",
             DismissWorkbenchOverlay,
             Some(WORKBENCH_KEY_CONTEXT),
         ),
     ]);
+}
+
+/// 侧栏 Agent 拖拽排序载体。
+#[derive(Clone)]
+struct DraggedAgentRow {
+    agent_id: String,
+    plugin_id: String,
+    name: String,
+}
+
+/// 侧栏 Agent 拖拽时跟随光标的轻量残影芯片（遵循单色无装饰原则）。
+struct DraggedAgentGhost {
+    plugin_id: String,
+    name: String,
+}
+
+impl Render for DraggedAgentGhost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        h_flex()
+            .w(px_to_rems(196.0))
+            .h(px_to_rems(36.0))
+            .px(tokens.spacing.md)
+            .gap(tokens.spacing.sm)
+            .rounded(tokens.radius.md)
+            .bg(c.slab)
+            .border_1()
+            .border_color(c.line_strong)
+            .shadow(tokens.shadow.overlay_shadows())
+            .items_center()
+            .child(
+                svg()
+                    .path(agent_icon_path(&self.plugin_id))
+                    .size(px_to_rems(14.0))
+                    .text_color(c.ink)
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(c.ink)
+                    .zp_text(tokens.typography.name, &fonts)
+                    .child(self.name.clone()),
+            )
+    }
 }
 
 /// 工作台向 `AppShell` 发出的跨视图语义事件契约。
@@ -167,7 +228,7 @@ pub fn is_search_row(row: &MatrixRow) -> bool {
 /// 工作台工具网格分类筛选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToolCategoryFilter {
-    /// 全部能力（MCP + 联网搜索 + Skills）。
+    /// 全部能力（MCP + 联网搜索 + Skills + 规则）。
     #[default]
     All,
     /// 仅通用 MCP 服务（不含联网搜索）。
@@ -176,6 +237,8 @@ pub enum ToolCategoryFilter {
     Search,
     /// 仅本机 Skills。
     Skills,
+    /// 全局规则（`AGENTS.md`）。
+    Rules,
 }
 
 impl ToolCategoryFilter {
@@ -186,6 +249,7 @@ impl ToolCategoryFilter {
             Self::Mcp => "mcp",
             Self::Search => "search",
             Self::Skills => "skills",
+            Self::Rules => "rules",
         }
     }
 
@@ -196,6 +260,7 @@ impl ToolCategoryFilter {
             Self::Mcp => "MCP",
             Self::Search => "联网搜索",
             Self::Skills => "Skills",
+            Self::Rules => "规则",
         }
     }
 
@@ -205,18 +270,34 @@ impl ToolCategoryFilter {
             "mcp" => Self::Mcp,
             "search" => Self::Search,
             "skills" => Self::Skills,
+            "rules" => Self::Rules,
             _ => Self::All,
         }
     }
 
-    /// 校验矩阵行是否匹配当前分类（`All == Mcp + Search + Skills` 互斥完备）。
+    /// 校验矩阵行是否匹配当前分类（`All == Mcp + Search + Skills + Rules` 互斥完备）。
     pub fn matches_row(self, row: &MatrixRow) -> bool {
         match self {
             Self::All => true,
             Self::Mcp => row.capability == Capability::Mcp && !is_search_row(row),
             Self::Search => is_search_row(row),
             Self::Skills => row.capability == Capability::Skills,
+            Self::Rules => false,
         }
+    }
+
+    /// 校验「全局指令（`AGENTS.md`）」是否匹配当前分类与搜索关键词。
+    pub fn matches_global_rules(self, query: &str) -> bool {
+        if !matches!(self, Self::All | Self::Rules) {
+            return false;
+        }
+        let needle = query.trim().to_lowercase();
+        needle.is_empty()
+            || "global-rules".contains(&needle)
+            || "agents.md".contains(&needle)
+            || "全局指令".contains(&needle)
+            || "全局规则".contains(&needle)
+            || "规则".contains(&needle)
     }
 }
 
@@ -774,8 +855,9 @@ struct DetailHeaderData {
     active: bool,
     mode: AgentOwnershipMode,
     config_path: Option<String>,
-    has_pending: bool,
-    is_unsync_action: bool,
+    has_snapshot: bool,
+    nav_return_label: Option<String>,
+    preserved_summary: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -829,6 +911,8 @@ struct ModelPickerData {
     agent_id: String,
     plugin_id: String,
     current_override: Option<String>,
+    active_primary_display: String,
+    active_backup_display: String,
     providers: Vec<ModelPickerProviderItem>,
     entries: Rc<Vec<PickerEntry>>,
     provider_filter_active: bool,
@@ -851,45 +935,31 @@ struct PolicyPanelData {
     global_rules_bytes: usize,
 }
 
-#[derive(Debug, Clone)]
-struct GlobalRulesDrawerData {
-    path_str: String,
-    exists: bool,
-    bytes: usize,
-}
-
-#[derive(Debug, Clone)]
-struct TraceDrawerData {
-    filter: TraceFilter,
-    all_count: usize,
-    error_count: usize,
-    fallback_count: usize,
-    rows: Rc<Vec<TraceRow>>,
-    expanded_id: Option<String>,
+/// 工作台能力列表项：统一承载矩阵能力行与一等能力「全局指令（`AGENTS.md`）」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkbenchCapabilityItem {
+    Matrix(usize),
+    GlobalRules,
 }
 
 struct SelectedAgentSnapshot {
     header: DetailHeaderData,
     routing: RoutingStripData,
     model_picker: Option<ModelPickerData>,
-    backup_picker: Option<ModelPickerData>,
     policy_panel: Option<PolicyPanelData>,
     assigned_count: usize,
     eligible_count: usize,
-    filtered_tool_indices: Rc<Vec<usize>>,
-    preserved_items: Vec<String>,
+    ordered_items: Rc<Vec<WorkbenchCapabilityItem>>,
 }
 
 struct WorkbenchRenderSnapshot {
     is_demo: bool,
     agents_probed: bool,
     total_key_count: usize,
+    has_custom_agent_order: bool,
+    tools_view_mode: WorkbenchToolsViewMode,
     sidebar_rows: Vec<SidebarAgentRowData>,
     selected: Option<SelectedAgentSnapshot>,
-    global_rules: Option<GlobalRulesDrawerData>,
-    trace_drawer: Option<TraceDrawerData>,
-    trace_drawer_open: bool,
-    trace_error_count: usize,
 }
 
 fn build_picker_entries(
@@ -966,22 +1036,21 @@ impl WorkbenchRenderSnapshot {
         tool_category: ToolCategoryFilter,
         filter_query: &str,
         model_picker_open: bool,
+        model_picker_target: ModelPickerTarget,
         model_picker_provider: Option<&str>,
         model_picker_query: &str,
-        backup_picker_open: bool,
-        backup_picker_provider: Option<&str>,
-        backup_picker_query: &str,
         policy_panel_open: bool,
-        rules_panel_visible: bool,
-        trace_search_query: &str,
+        frozen_sort_keys: &mut Vec<String>,
+        frozen_sort_ctx: &mut Option<(String, ToolCategoryFilter, String, usize)>,
     ) -> Self {
         let is_demo = model.is_demo();
         let agents_probed = model.is_agents_probed();
         let total_key_count = model.total_configured_key_count();
+        let has_custom_agent_order = model.has_custom_agent_order();
+        let tools_view_mode = model.workbench_tools_view();
         let selected_id = model.selected_agent_id.as_deref();
         let default_route = model.router_config().default_route.as_deref();
-        let (trace_all_count, trace_error_count, trace_fallback_count) = model.trace_counts();
-        let trace_drawer_open = model.is_trace_drawer_open();
+        let nav_return_label = model.nav_return_label().map(str::to_string);
 
         let sidebar_rows: Vec<SidebarAgentRowData> = model
             .agents()
@@ -1077,10 +1146,12 @@ impl WorkbenchRenderSnapshot {
             .collect();
 
         let selected = model.selected_agent().map(|agent| {
-            let pending_count = model.agent_pending_count(&agent.agent_id);
-            let has_pending = agent.is_managed() && (pending_count > 0 || agent.pending_sync);
-            let is_unsync_action =
-                agent.policy.mode == AgentOwnershipMode::Private && agent.last_snapshot.is_some();
+            let mut preserved_items = agent.private_state.private_mcp_names.clone();
+            if let Some(rules_path) = agent.rules_support.global_path.as_deref() {
+                preserved_items.push(short_rules_filename(rules_path).to_string());
+            }
+            let preserved_summary =
+                (!preserved_items.is_empty()).then(|| preserved_items.join("、"));
 
             let header = DetailHeaderData {
                 agent_id: agent.agent_id.clone(),
@@ -1090,8 +1161,9 @@ impl WorkbenchRenderSnapshot {
                 active: agent.active,
                 mode: agent.policy.mode,
                 config_path: agent.config_path.clone(),
-                has_pending,
-                is_unsync_action,
+                has_snapshot: agent.last_snapshot.is_some(),
+                nav_return_label: nav_return_label.clone(),
+                preserved_summary,
             };
 
             let active_model = agent.policy.default_model.as_deref().or(default_route);
@@ -1228,43 +1300,37 @@ impl WorkbenchRenderSnapshot {
                     model_picker_provider.filter(|pid| providers.iter().any(|p| p.id == *pid));
                 let filtered_models =
                     filter_model_options(&all_options, effective_provider, model_picker_query);
-                let entries = build_picker_entries(
-                    default_route,
-                    filtered_models,
-                    effective_provider,
-                    model_picker_query,
-                );
+                let (entries, current_override) = match model_picker_target {
+                    ModelPickerTarget::Primary => (
+                        build_picker_entries(
+                            default_route,
+                            filtered_models,
+                            effective_provider,
+                            model_picker_query,
+                        ),
+                        agent.policy.default_model.clone(),
+                    ),
+                    ModelPickerTarget::Backup => (
+                        build_backup_picker_entries(
+                            active_model,
+                            filtered_models,
+                            effective_provider,
+                            model_picker_query,
+                        ),
+                        agent.policy.backup_model.clone(),
+                    ),
+                };
                 Some(ModelPickerData {
-                    target: ModelPickerTarget::Primary,
+                    target: model_picker_target,
                     agent_id: agent.agent_id.clone(),
                     plugin_id: agent.plugin_id.clone(),
-                    current_override: agent.policy.default_model.clone(),
-                    providers,
-                    entries: Rc::new(entries),
-                    provider_filter_active: effective_provider.is_some(),
-                })
-            } else {
-                None
-            };
-
-            let backup_picker = if backup_picker_open {
-                let all_options = available_model_options(model);
-                let providers = model_picker_providers(model, &all_options);
-                let effective_provider =
-                    backup_picker_provider.filter(|pid| providers.iter().any(|p| p.id == *pid));
-                let filtered_models =
-                    filter_model_options(&all_options, effective_provider, backup_picker_query);
-                let entries = build_backup_picker_entries(
-                    active_model,
-                    filtered_models,
-                    effective_provider,
-                    backup_picker_query,
-                );
-                Some(ModelPickerData {
-                    target: ModelPickerTarget::Backup,
-                    agent_id: agent.agent_id.clone(),
-                    plugin_id: agent.plugin_id.clone(),
-                    current_override: agent.policy.backup_model.clone(),
+                    current_override,
+                    active_primary_display: routing.active_model_display.clone(),
+                    active_backup_display: if routing.backup_model.is_some() {
+                        routing.backup_model_display.clone()
+                    } else {
+                        "自动".to_string()
+                    },
                     providers,
                     entries: Rc::new(entries),
                     provider_filter_active: effective_provider.is_some(),
@@ -1351,8 +1417,93 @@ impl WorkbenchRenderSnapshot {
 
             let all_rows = model.matrix_rows();
             let filtered_indices = filter_tool_row_indices(all_rows, tool_category, filter_query);
-            let mut assigned_count = 0usize;
-            let mut eligible_count = 0usize;
+            let mut matched_items: Vec<WorkbenchCapabilityItem> = filtered_indices
+                .into_iter()
+                .map(WorkbenchCapabilityItem::Matrix)
+                .collect();
+            if tool_category.matches_global_rules(filter_query) {
+                matched_items.push(WorkbenchCapabilityItem::GlobalRules);
+            }
+
+            // 稳定冻结排序：已启用优先 → 分类顺序 → 名称，仅在切换 Agent/分类/搜索/集合规模变化时重排，
+            // 原地点击勾选框绝不跳行（避免光标下条目突然移走）。
+            let sort_ctx = (
+                agent.agent_id.clone(),
+                tool_category,
+                filter_query.trim().to_ascii_lowercase(),
+                matched_items.len(),
+            );
+            let item_key = |item: WorkbenchCapabilityItem| -> String {
+                match item {
+                    WorkbenchCapabilityItem::Matrix(ix) => all_rows.get(ix).map_or_else(
+                        || format!("matrix:{ix}"),
+                        |r| format!("{}:{}", r.capability.slot(), r.assignment.id),
+                    ),
+                    WorkbenchCapabilityItem::GlobalRules => {
+                        format!("rules:{GLOBAL_RULES_CAPABILITY_ID}")
+                    }
+                }
+            };
+            if frozen_sort_ctx.as_ref() != Some(&sort_ctx) {
+                matched_items.sort_by(|&a, &b| {
+                    let sort_tuple = |item: WorkbenchCapabilityItem| -> (u8, u8, String, String) {
+                        match item {
+                            WorkbenchCapabilityItem::Matrix(ix) => {
+                                let Some(row) = all_rows.get(ix) else {
+                                    return (2, 9, String::new(), String::new());
+                                };
+                                let (st, _) = model.assignment_state(&agent.agent_id, row);
+                                let enabled_rank = match st {
+                                    AssignmentSyncState::Synced
+                                    | AssignmentSyncState::PendingWrite => 0,
+                                    AssignmentSyncState::Unassigned
+                                    | AssignmentSyncState::PendingRemove => 1,
+                                    AssignmentSyncState::Unsupported => 2,
+                                };
+                                let cat_rank = if row.capability == Capability::Mcp {
+                                    if is_search_row(row) { 1 } else { 0 }
+                                } else {
+                                    2
+                                };
+                                let label = if row.assignment.label.trim().is_empty() {
+                                    row.assignment.id.to_ascii_lowercase()
+                                } else {
+                                    row.assignment.label.to_ascii_lowercase()
+                                };
+                                (enabled_rank, cat_rank, label, item_key(item))
+                            }
+                            WorkbenchCapabilityItem::GlobalRules => {
+                                let enabled_rank = if agent.policy.sync_rules { 0 } else { 1 };
+                                (
+                                    enabled_rank,
+                                    3,
+                                    "全局指令（agents.md）".to_string(),
+                                    item_key(item),
+                                )
+                            }
+                        }
+                    };
+                    sort_tuple(a).cmp(&sort_tuple(b))
+                });
+                *frozen_sort_keys = matched_items.iter().copied().map(&item_key).collect();
+                *frozen_sort_ctx = Some(sort_ctx);
+            } else {
+                let rank_map: HashMap<&str, usize> = frozen_sort_keys
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, k)| (k.as_str(), ix))
+                    .collect();
+                matched_items.sort_by_key(|&item| {
+                    let key = item_key(item);
+                    (
+                        rank_map.get(key.as_str()).copied().unwrap_or(usize::MAX),
+                        key,
+                    )
+                });
+            }
+
+            let mut assigned_count = usize::from(agent.policy.sync_rules);
+            let mut eligible_count = 1usize; // 全局指令（AGENTS.md）对所有受管 Agent 可用
             for row in all_rows {
                 let (sync_state, _) = model.assignment_state(&agent.agent_id, row);
                 if sync_state != AssignmentSyncState::Unsupported {
@@ -1366,63 +1517,25 @@ impl WorkbenchRenderSnapshot {
                 }
             }
 
-            let mut preserved_items = agent.private_state.private_mcp_names.clone();
-            if let Some(rules_path) = agent.rules_support.global_path.as_deref() {
-                preserved_items.push(short_rules_filename(rules_path).to_string());
-            }
-
             SelectedAgentSnapshot {
                 header,
                 routing,
                 model_picker,
-                backup_picker,
                 policy_panel,
                 assigned_count,
                 eligible_count,
-                filtered_tool_indices: Rc::new(filtered_indices),
-                preserved_items,
+                ordered_items: Rc::new(matched_items),
             }
         });
-
-        let global_rules = if rules_panel_visible {
-            let rules = model.global_rules();
-            Some(GlobalRulesDrawerData {
-                path_str: rules.path.display().to_string(),
-                exists: rules.exists,
-                bytes: rules.bytes,
-            })
-        } else {
-            None
-        };
-
-        let trace_drawer = if trace_drawer_open {
-            let rows: Vec<TraceRow> = model
-                .filtered_trace_rows(trace_search_query)
-                .into_iter()
-                .cloned()
-                .collect();
-            Some(TraceDrawerData {
-                filter: model.trace_filter(),
-                all_count: trace_all_count,
-                error_count: trace_error_count,
-                fallback_count: trace_fallback_count,
-                rows: Rc::new(rows),
-                expanded_id: model.expanded_trace_id().map(str::to_string),
-            })
-        } else {
-            None
-        };
 
         Self {
             is_demo,
             agents_probed,
             total_key_count,
+            has_custom_agent_order,
+            tools_view_mode,
             sidebar_rows,
             selected,
-            global_rules,
-            trace_drawer,
-            trace_drawer_open,
-            trace_error_count,
         }
     }
 }
@@ -1430,10 +1543,12 @@ impl WorkbenchRenderSnapshot {
 struct ToolCellViewData {
     slot_id: SharedString,
     cell_id: SharedString,
+    inspect_id: SharedString,
     agent_id: String,
-    capability: Capability,
+    capability: Option<Capability>,
     tool_id: String,
     label: String,
+    detail_summary: String,
     checked: bool,
     pending_sync: bool,
     icon_path: &'static str,
@@ -1469,17 +1584,45 @@ fn build_tool_cell_data(model: &DesktopModel, agent_id: &str, row: &MatrixRow) -
         row.capability.slot(),
         row.assignment.id
     ));
+    let inspect_id = SharedString::from(format!("wb-tool-inspect:{}", row.assignment.id));
     let is_skill = row.capability == Capability::Skills;
     let is_search = is_search_row(row);
     let icon_path = tool_icon_path(&row.assignment.id, is_skill, is_search);
+    let detail_summary = if row.capability == Capability::Mcp {
+        model
+            .mcp_servers()
+            .iter()
+            .find(|srv| srv.id == row.assignment.id)
+            .map(|srv| {
+                if !srv.url.trim().is_empty() {
+                    srv.url.clone()
+                } else {
+                    row.assignment.id.clone()
+                }
+            })
+            .unwrap_or_else(|| row.assignment.id.clone())
+    } else {
+        model
+            .skills()
+            .iter()
+            .find(|sk| sk.id == row.assignment.id)
+            .and_then(|sk| {
+                (!sk.summary.trim().is_empty())
+                    .then(|| sk.summary.clone())
+                    .or_else(|| (!sk.source_path.trim().is_empty()).then(|| sk.source_path.clone()))
+            })
+            .unwrap_or_else(|| row.assignment.id.clone())
+    };
 
     ToolCellViewData {
         slot_id,
         cell_id,
+        inspect_id,
         agent_id: agent_id.to_string(),
-        capability: row.capability,
+        capability: Some(row.capability),
         tool_id: row.assignment.id.clone(),
         label,
+        detail_summary,
         checked,
         pending_sync,
         icon_path,
@@ -1487,6 +1630,81 @@ fn build_tool_cell_data(model: &DesktopModel, agent_id: &str, row: &MatrixRow) -
         trailing_meta: tool_trailing_meta(model, row),
         unsupported_reason,
     }
+}
+
+fn build_global_rules_cell_data(model: &DesktopModel, agent_id: &str) -> ToolCellViewData {
+    let chips = model.global_rules_agent_chips();
+    let chip_state = chips
+        .iter()
+        .find(|c| c.id.as_ref() == agent_id)
+        .map(|c| c.state.clone());
+    let checked = model
+        .find_agent(agent_id)
+        .is_some_and(|a| a.policy.sync_rules);
+    let pending_sync = matches!(
+        chip_state,
+        Some(
+            crate::ui::components::AgentChipState::PendingWrite
+                | crate::ui::components::AgentChipState::PendingRemove
+        )
+    );
+    let rules = model.global_rules();
+    let detail_summary = if rules.exists {
+        format!(
+            "{} · {} 字节",
+            smart_truncate_path(&rules.path.display().to_string(), 40),
+            rules.bytes
+        )
+    } else {
+        "~/.zenpie/config/AGENTS.md（尚未创建）".to_string()
+    };
+
+    ToolCellViewData {
+        slot_id: SharedString::from(format!(
+            "wb-tool-cell:{agent_id}:rules:{GLOBAL_RULES_CAPABILITY_ID}"
+        )),
+        cell_id: SharedString::from(format!(
+            "wb-tool:{agent_id}:rules:{GLOBAL_RULES_CAPABILITY_ID}"
+        )),
+        inspect_id: SharedString::from(format!("wb-tool-inspect:{GLOBAL_RULES_CAPABILITY_ID}")),
+        agent_id: agent_id.to_string(),
+        capability: None,
+        tool_id: GLOBAL_RULES_CAPABILITY_ID.to_string(),
+        label: "全局指令（AGENTS.md）".to_string(),
+        detail_summary,
+        checked,
+        pending_sync,
+        icon_path: "icons/book-open.svg",
+        load_mode: "常驻",
+        trailing_meta: Some("规则".to_string()),
+        unsupported_reason: None,
+    }
+}
+
+fn dispatch_tool_toggle(
+    store: &Entity<DesktopStore>,
+    weak_view: &gpui_kit::WeakEntity<WorkbenchView>,
+    agent_id: &str,
+    capability: Option<Capability>,
+    tool_id: &str,
+    is_demo: bool,
+    cx: &mut App,
+) {
+    match capability {
+        Some(cap) => {
+            store.update(cx, |s, cx| {
+                s.toggle_tool_assignment(agent_id, cap, tool_id, cx);
+            });
+        }
+        None => {
+            store.update(cx, |s, cx| {
+                let _ = s.toggle_agent_global_rules_sync(agent_id, cx);
+            });
+        }
+    }
+    let _ = weak_view.update(cx, |view, cx| {
+        view.emit_tool_toggled(agent_id, tool_id, is_demo, cx);
+    });
 }
 
 fn build_tool_slot(
@@ -1514,12 +1732,9 @@ fn build_tool_slot(
         let capability = data.capability;
         let tool_id = data.tool_id;
         cell = cell.on_toggle(move |_, _, cx| {
-            store.update(cx, |s, cx| {
-                s.toggle_tool_assignment(&agent_id, capability, &tool_id, cx);
-            });
-            let _ = weak_view.update(cx, |view, cx| {
-                view.emit_tool_toggled(&agent_id, &tool_id, is_demo, cx);
-            });
+            dispatch_tool_toggle(
+                &store, &weak_view, &agent_id, capability, &tool_id, is_demo, cx,
+            );
         });
     }
 
@@ -1532,6 +1747,231 @@ fn build_tool_slot(
             this.border_r_1().border_color(color)
         })
         .child(cell)
+}
+
+fn build_tool_list_row(
+    data: ToolCellViewData,
+    store: &Entity<DesktopStore>,
+    weak_view: &gpui_kit::WeakEntity<WorkbenchView>,
+    is_demo: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let tokens = zp_tokens(cx);
+    let c = tokens.colors;
+    let fonts = zp_fonts(cx);
+    let disabled = data.unsupported_reason.is_some();
+    let store_toggle = store.clone();
+    let weak_toggle = weak_view.clone();
+    let store_inspect = store.clone();
+    let agent_id = data.agent_id.clone();
+    let capability = data.capability;
+    let tool_id_toggle = data.tool_id.clone();
+    let tool_id_inspect = data.tool_id.clone();
+    let inspect_id = data.inspect_id.clone();
+    let row_group = SharedString::from(format!("wb-list-row-grp:{}", data.tool_id));
+
+    h_flex()
+        .id(data.slot_id)
+        .group(row_group.clone())
+        .test_support()
+        .w_full()
+        .h(px_to_rems(52.0))
+        .flex_shrink_0()
+        .px(tokens.spacing.xl)
+        .gap(tokens.spacing.md)
+        .bg(c.slab)
+        .border_b_1()
+        .border_color(c.line)
+        .items_center()
+        .when(disabled, |this| this.opacity(0.5))
+        .when(!disabled, |this| {
+            this.hover(move |s| s.bg(c.hover_on(c.slab)))
+                .on_click(move |_, _, cx| {
+                    dispatch_tool_toggle(
+                        &store_toggle,
+                        &weak_toggle,
+                        &agent_id,
+                        capability,
+                        &tool_id_toggle,
+                        is_demo,
+                        cx,
+                    );
+                })
+        })
+        .child(
+            ZpCheckbox::new(data.cell_id, data.checked)
+                .focusable(false)
+                .disabled(disabled),
+        )
+        .child(
+            svg()
+                .path(data.icon_path)
+                .size(px_to_rems(15.0))
+                .text_color(if data.checked { c.ink } else { c.ink_3 })
+                .flex_shrink_0(),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if data.checked { c.ink } else { c.ink_2 })
+                                .zp_text(tokens.typography.name, &fonts)
+                                .child(data.label),
+                        )
+                        .when(data.pending_sync, |this| {
+                            this.child(
+                                div()
+                                    .size(px(5.0))
+                                    .rounded(tokens.radius.full)
+                                    .bg(c.warn)
+                                    .flex_shrink_0(),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.mono, &fonts)
+                        .child(data.detail_summary),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(tokens.spacing.md)
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child(data.load_mode),
+                )
+                .when_some(data.trailing_meta, |this, meta| {
+                    this.child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .zp_tabular_nums()
+                            .child(meta),
+                    )
+                })
+                .child(
+                    div()
+                        .id(inspect_id)
+                        .test_support()
+                        .size(px_to_rems(26.0))
+                        .rounded(tokens.radius.sm)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(c.ink_3)
+                        .hover(move |s| s.bg(c.hover).text_color(c.ink))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            store_inspect.update(cx, |s, cx| {
+                                s.open_capability_in_capabilities(&tool_id_inspect, cx);
+                            });
+                        })
+                        .child(Icon::new(LucideIcon::ArrowUpRight).size(px_to_rems(13.0))),
+                ),
+        )
+}
+
+fn build_tool_tile_slot(
+    data: ToolCellViewData,
+    store: &Entity<DesktopStore>,
+    weak_view: &gpui_kit::WeakEntity<WorkbenchView>,
+    is_demo: bool,
+    right_border: Option<Hsla>,
+    cx: &App,
+) -> impl IntoElement {
+    let tokens = zp_tokens(cx);
+    let c = tokens.colors;
+    let fonts = zp_fonts(cx);
+    let disabled = data.unsupported_reason.is_some();
+    let store_toggle = store.clone();
+    let weak_toggle = weak_view.clone();
+    let agent_id = data.agent_id;
+    let capability = data.capability;
+    let tool_id = data.tool_id;
+
+    h_flex()
+        .id(data.slot_id)
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .h(px_to_rems(40.0))
+        .px(tokens.spacing.md)
+        .gap(tokens.spacing.sm)
+        .bg(c.slab)
+        .border_b_1()
+        .border_color(c.line)
+        .when_some(right_border, |this, color| {
+            this.border_r_1().border_color(color)
+        })
+        .items_center()
+        .when(disabled, |this| this.opacity(0.5))
+        .when(!disabled, |this| {
+            this.hover(move |s| s.bg(c.hover_on(c.slab)))
+                .on_click(move |_, _, cx| {
+                    dispatch_tool_toggle(
+                        &store_toggle,
+                        &weak_toggle,
+                        &agent_id,
+                        capability,
+                        &tool_id,
+                        is_demo,
+                        cx,
+                    );
+                })
+        })
+        .child(
+            ZpCheckbox::new(data.cell_id, data.checked)
+                .focusable(false)
+                .disabled(disabled),
+        )
+        .child(
+            svg()
+                .path(data.icon_path)
+                .size(px_to_rems(13.0))
+                .text_color(if data.checked { c.ink } else { c.ink_3 })
+                .flex_shrink_0(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if data.checked { c.ink } else { c.ink_2 })
+                .zp_text(tokens.typography.control, &fonts)
+                .child(data.label),
+        )
+        .when(data.pending_sync, |this| {
+            this.child(
+                div()
+                    .size(px(5.0))
+                    .rounded(tokens.radius.full)
+                    .bg(c.warn)
+                    .flex_shrink_0(),
+            )
+        })
 }
 
 // ============================================================================
@@ -1559,12 +1999,16 @@ pub struct WorkbenchView {
     filter_was_focused: bool,
     tool_category: ToolCategoryFilter,
     sidebar_scroll_handle: ScrollHandle,
+    sidebar_row_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    drag_drop_target: Option<(String, bool)>,
     tools_scroll_handle: UniformListScrollHandle,
-    priv_foot_scroll_handle: ScrollHandle,
+    frozen_tool_keys: Vec<String>,
+    frozen_sort_ctx: Option<(String, ToolCategoryFilter, String, usize)>,
     scroll_collapsed_emitted: bool,
-    popover_scroll_baseline: Option<(Pixels, Pixels, Pixels)>,
+    popover_scroll_baseline: Option<(Pixels, Pixels)>,
     hovered_agent_id: Option<String>,
     model_picker_open: bool,
+    model_picker_target: ModelPickerTarget,
     model_picker_search: Entity<InputState>,
     model_picker_provider: Option<String>,
     model_picker_highlighted_ix: usize,
@@ -1573,26 +2017,11 @@ pub struct WorkbenchView {
     model_picker_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     model_picker_last_snapshot: Option<PickerExitSnapshot>,
     model_picker_trigger_focus: FocusHandle,
-    backup_picker_open: bool,
-    backup_picker_search: Entity<InputState>,
-    backup_picker_provider: Option<String>,
-    backup_picker_highlighted_ix: usize,
-    backup_picker_scroll_handle: UniformListScrollHandle,
-    backup_picker_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
-    backup_picker_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    backup_picker_last_snapshot: Option<PickerExitSnapshot>,
-    backup_picker_trigger_focus: FocusHandle,
     pool_meter_focus: FocusHandle,
     policy_panel_open: bool,
     policy_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     policy_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     policy_last_snapshot: Option<PolicyExitSnapshot>,
-    rules_panel_open: bool,
-    last_global_rules_snapshot: Option<GlobalRulesDrawerData>,
-    global_rules_editor: Entity<TextareaState>,
-    trace_search_input: Entity<InputState>,
-    trace_list_scroll_handle: UniformListScrollHandle,
-    last_trace_drawer_snapshot: Option<TraceDrawerData>,
     focus_handle: FocusHandle,
     render_sync_modal: bool,
     _subscriptions: Vec<Subscription>,
@@ -1604,11 +2033,9 @@ impl fmt::Debug for WorkbenchView {
             .field("tool_category", &self.tool_category)
             .field("hovered_agent_id", &self.hovered_agent_id)
             .field("model_picker_open", &self.model_picker_open)
+            .field("model_picker_target", &self.model_picker_target)
             .field("model_picker_provider", &self.model_picker_provider)
-            .field("backup_picker_open", &self.backup_picker_open)
-            .field("backup_picker_provider", &self.backup_picker_provider)
             .field("policy_panel_open", &self.policy_panel_open)
-            .field("rules_panel_open", &self.rules_panel_open)
             .field("render_sync_modal", &self.render_sync_modal)
             .finish()
     }
@@ -1625,25 +2052,10 @@ impl WorkbenchView {
     pub fn new(store: Entity<DesktopStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let model_picker_trigger_focus = cx.focus_handle().tab_stop(true);
-        let backup_picker_trigger_focus = cx.focus_handle().tab_stop(true);
         let pool_meter_focus = cx.focus_handle().tab_stop(true);
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选能力"));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选能力…"));
         let model_picker_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型或供应商"));
-        let backup_picker_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索备用模型或远程节点"));
-        let trace_search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型、Agent 或错误"));
-        let initial_rules_content = store.read(cx).model().global_rules().content.clone();
-        let global_rules_editor = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx)
-                .placeholder("在此编辑全局规则（AGENTS.md）…")
-                .rows(14);
-            if !initial_rules_content.is_empty() {
-                state.set_value(initial_rules_content, window, cx);
-            }
-            state
-        });
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型、供应商或远程节点"));
 
         let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
         let filter_obs = cx.observe(&filter_input, |_, _, cx| cx.notify());
@@ -1676,27 +2088,6 @@ impl WorkbenchView {
                 }
             },
         );
-        let backup_search_obs = cx.observe(&backup_picker_search, |this, _, cx| {
-            this.backup_picker_highlighted_ix = 0;
-            cx.notify();
-        });
-        let backup_search_ev = cx.subscribe_in(
-            &backup_picker_search,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) && this.backup_picker_open {
-                    this.confirm_backup_picker_selection(window, cx);
-                }
-            },
-        );
-        let trace_search_obs = cx.observe(&trace_search_input, |this, _, cx| {
-            this.trace_list_scroll_handle
-                .0
-                .borrow()
-                .base_handle
-                .set_offset(point(px(0.0), px(0.0)));
-            cx.notify();
-        });
 
         Self {
             store,
@@ -1704,12 +2095,16 @@ impl WorkbenchView {
             filter_was_focused: false,
             tool_category: ToolCategoryFilter::All,
             sidebar_scroll_handle: ScrollHandle::new(),
+            sidebar_row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            drag_drop_target: None,
             tools_scroll_handle: UniformListScrollHandle::new(),
-            priv_foot_scroll_handle: ScrollHandle::new(),
+            frozen_tool_keys: Vec::new(),
+            frozen_sort_ctx: None,
             scroll_collapsed_emitted: false,
             popover_scroll_baseline: None,
             hovered_agent_id: None,
             model_picker_open: false,
+            model_picker_target: ModelPickerTarget::Primary,
             model_picker_search,
             model_picker_provider: None,
             model_picker_highlighted_ix: 0,
@@ -1718,26 +2113,11 @@ impl WorkbenchView {
             model_picker_last_bounds: Rc::new(Cell::new(None)),
             model_picker_last_snapshot: None,
             model_picker_trigger_focus,
-            backup_picker_open: false,
-            backup_picker_search,
-            backup_picker_provider: None,
-            backup_picker_highlighted_ix: 0,
-            backup_picker_scroll_handle: UniformListScrollHandle::new(),
-            backup_picker_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
-            backup_picker_last_bounds: Rc::new(Cell::new(None)),
-            backup_picker_last_snapshot: None,
-            backup_picker_trigger_focus,
             pool_meter_focus,
             policy_panel_open: false,
             policy_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
             policy_last_bounds: Rc::new(Cell::new(None)),
             policy_last_snapshot: None,
-            rules_panel_open: false,
-            last_global_rules_snapshot: None,
-            global_rules_editor,
-            trace_search_input,
-            trace_list_scroll_handle: UniformListScrollHandle::new(),
-            last_trace_drawer_snapshot: None,
             focus_handle,
             render_sync_modal: true,
             _subscriptions: vec![
@@ -1746,18 +2126,18 @@ impl WorkbenchView {
                 filter_ev_sub,
                 picker_search_obs,
                 picker_search_ev,
-                backup_search_obs,
-                backup_search_ev,
-                trace_search_obs,
             ],
         }
     }
 
-    /// 绑定上方天体仪 `OrreryHeroView`：点击天体仪底部真实调用记录行时，直接打开工作台「请求记录」抽屉并展开对应请求。
+    /// 绑定上方天体仪 `OrreryHeroView`：点击天体仪底部真实调用记录行时，直接打开全画布运行控制台并定位对应请求。
     pub fn bind_orrery(&mut self, orrery: &Entity<OrreryHeroView>, cx: &mut Context<Self>) {
         let sub = cx.subscribe(orrery, |this, _, ev: &OrreryHeroEvent, cx| {
             if let OrreryHeroEvent::CallRecordClicked(request_id) = ev {
-                this.open_trace_drawer(Some(request_id.clone()), cx);
+                let req_id = request_id.clone();
+                this.store.update(cx, |s, cx| {
+                    s.open_runtime_console(RuntimeConsoleTab::Traces, Some(req_id), cx);
+                });
             }
         });
         self._subscriptions.push(sub);
@@ -1817,21 +2197,19 @@ impl WorkbenchView {
         self.scroll_collapsed_emitted = false;
     }
 
-    fn current_scroll_offsets(&self) -> (Pixels, Pixels, Pixels) {
+    fn current_scroll_offsets(&self) -> (Pixels, Pixels) {
         let tools_y = self.tools_scroll_handle.0.borrow().base_handle.offset().y;
         let sidebar_y = self.sidebar_scroll_handle.offset().y;
-        let priv_x = self.priv_foot_scroll_handle.offset().x;
-        (tools_y, sidebar_y, priv_x)
+        (tools_y, sidebar_y)
     }
 
     fn check_scroll_collapse(&mut self, cx: &mut Context<Self>) {
-        if (self.model_picker_open || self.backup_picker_open || self.policy_panel_open)
-            && let Some((base_tools_y, base_sidebar_y, base_priv_x)) = self.popover_scroll_baseline
+        if (self.model_picker_open || self.policy_panel_open)
+            && let Some((base_tools_y, base_sidebar_y)) = self.popover_scroll_baseline
         {
-            let (cur_tools_y, cur_sidebar_y, cur_priv_x) = self.current_scroll_offsets();
+            let (cur_tools_y, cur_sidebar_y) = self.current_scroll_offsets();
             if (cur_tools_y - base_tools_y).abs() > px(2.0)
                 || (cur_sidebar_y - base_sidebar_y).abs() > px(2.0)
-                || (cur_priv_x - base_priv_x).abs() > px(2.0)
             {
                 self.popover_scroll_baseline = None;
                 self.dismiss_inline_overlays(cx);
@@ -1871,7 +2249,6 @@ impl WorkbenchView {
     ) {
         window.focus(&self.focus_handle, cx);
         self.model_picker_open = false;
-        self.backup_picker_open = false;
         self.policy_panel_open = false;
         self.reset_tools_scroll();
         let is_demo = self.store.update(cx, |s, cx| {
@@ -1909,9 +2286,7 @@ impl WorkbenchView {
         }
         self.model_picker_open = open;
         if open {
-            self.backup_picker_open = false;
             self.policy_panel_open = false;
-            self.rules_panel_open = false;
             self.model_picker_provider = None;
             self.model_picker_search
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1923,9 +2298,23 @@ impl WorkbenchView {
             self.model_picker_highlighted_ix = self.initial_model_picker_highlight_ix(cx);
             self.popover_scroll_baseline = Some(self.current_scroll_offsets());
             cx.emit(WorkbenchEvent::RequestCollapseHero);
-        } else if !self.policy_panel_open && !self.backup_picker_open {
+        } else if !self.policy_panel_open {
             self.popover_scroll_baseline = None;
         }
+        cx.notify();
+    }
+
+    fn set_model_picker_target(&mut self, target: ModelPickerTarget, cx: &mut Context<Self>) {
+        if self.model_picker_target == target {
+            return;
+        }
+        self.model_picker_target = target;
+        self.model_picker_scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.0), px(0.0)));
+        self.model_picker_highlighted_ix = self.initial_model_picker_highlight_ix(cx);
         cx.notify();
     }
 
@@ -1934,16 +2323,33 @@ impl WorkbenchView {
         let Some(agent) = model.selected_agent() else {
             return 0;
         };
-        let Some(override_slug) = agent.policy.default_model.as_deref() else {
-            return 0;
-        };
         let default_route = model.router_config().default_route.as_deref();
         let options = available_model_options(model);
-        let entries = build_picker_entries(default_route, options, None, "");
-        entries
-            .iter()
-            .position(|entry| matches!(entry, PickerEntry::Model(opt) if opt.slug == override_slug))
-            .unwrap_or(0)
+        match self.model_picker_target {
+            ModelPickerTarget::Primary => {
+                let Some(override_slug) = agent.policy.default_model.as_deref() else {
+                    return 0;
+                };
+                let entries = build_picker_entries(default_route, options, None, "");
+                entries
+                    .iter()
+                    .position(|entry| matches!(entry, PickerEntry::Model(opt) if opt.slug == override_slug))
+                    .unwrap_or(0)
+            }
+            ModelPickerTarget::Backup => {
+                let Some(backup_slug) = agent.policy.backup_model.as_deref() else {
+                    return 0;
+                };
+                let active_primary = agent.policy.default_model.as_deref().or(default_route);
+                let entries = build_backup_picker_entries(active_primary, options, None, "");
+                entries
+                    .iter()
+                    .position(
+                        |entry| matches!(entry, PickerEntry::Model(opt) if opt.slug == backup_slug),
+                    )
+                    .unwrap_or(0)
+            }
+        }
     }
 
     fn current_picker_entries(&self, cx: &App) -> Vec<PickerEntry> {
@@ -1957,7 +2363,17 @@ impl WorkbenchView {
             .as_deref()
             .filter(|pid| providers.iter().any(|p| p.id == *pid));
         let filtered = filter_model_options(&all_options, effective_provider, &query);
-        build_picker_entries(default_route, filtered, effective_provider, &query)
+        match self.model_picker_target {
+            ModelPickerTarget::Primary => {
+                build_picker_entries(default_route, filtered, effective_provider, &query)
+            }
+            ModelPickerTarget::Backup => {
+                let active_primary = model
+                    .selected_agent()
+                    .and_then(|a| a.policy.default_model.as_deref().or(default_route));
+                build_backup_picker_entries(active_primary, filtered, effective_provider, &query)
+            }
+        }
     }
 
     fn move_model_picker_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1990,7 +2406,14 @@ impl WorkbenchView {
             .selected_agent()
             .map(|a| a.plugin_id.clone());
         if let Some(plugin_id) = plugin_id {
-            self.apply_selected_model(&plugin_id, chosen, window, cx);
+            match self.model_picker_target {
+                ModelPickerTarget::Primary => {
+                    self.apply_selected_model(&plugin_id, chosen, window, cx);
+                }
+                ModelPickerTarget::Backup => {
+                    self.apply_selected_backup_model(&plugin_id, chosen, window, cx);
+                }
+            }
         }
     }
 
@@ -2016,114 +2439,6 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    fn close_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model_picker_open {
-            self.model_picker_open = false;
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
-        }
-    }
-
-    fn set_backup_picker_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.backup_picker_open == open {
-            return;
-        }
-        self.backup_picker_open = open;
-        if open {
-            self.model_picker_open = false;
-            self.policy_panel_open = false;
-            self.rules_panel_open = false;
-            self.backup_picker_provider = None;
-            self.backup_picker_search
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            self.backup_picker_scroll_handle
-                .0
-                .borrow()
-                .base_handle
-                .set_offset(point(px(0.0), px(0.0)));
-            self.backup_picker_highlighted_ix = self.initial_backup_picker_highlight_ix(cx);
-            self.popover_scroll_baseline = Some(self.current_scroll_offsets());
-            cx.emit(WorkbenchEvent::RequestCollapseHero);
-        } else if !self.policy_panel_open && !self.model_picker_open {
-            self.popover_scroll_baseline = None;
-        }
-        cx.notify();
-    }
-
-    fn initial_backup_picker_highlight_ix(&self, cx: &App) -> usize {
-        let model = self.store.read(cx).model();
-        let Some(agent) = model.selected_agent() else {
-            return 0;
-        };
-        let Some(backup_slug) = agent.policy.backup_model.as_deref() else {
-            return 0;
-        };
-        let active_primary = agent
-            .policy
-            .default_model
-            .as_deref()
-            .or(model.router_config().default_route.as_deref());
-        let options = available_model_options(model);
-        let entries = build_backup_picker_entries(active_primary, options, None, "");
-        entries
-            .iter()
-            .position(|entry| matches!(entry, PickerEntry::Model(opt) if opt.slug == backup_slug))
-            .unwrap_or(0)
-    }
-
-    fn current_backup_picker_entries(&self, cx: &App) -> Vec<PickerEntry> {
-        let query = self.backup_picker_search.read(cx).value().to_string();
-        let model = self.store.read(cx).model();
-        let active_primary = model.selected_agent().and_then(|a| {
-            a.policy
-                .default_model
-                .as_deref()
-                .or(model.router_config().default_route.as_deref())
-        });
-        let all_options = available_model_options(model);
-        let providers = model_picker_providers(model, &all_options);
-        let effective_provider = self
-            .backup_picker_provider
-            .as_deref()
-            .filter(|pid| providers.iter().any(|p| p.id == *pid));
-        let filtered = filter_model_options(&all_options, effective_provider, &query);
-        build_backup_picker_entries(active_primary, filtered, effective_provider, &query)
-    }
-
-    fn move_backup_picker_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.current_backup_picker_entries(cx).len();
-        if len == 0 {
-            return;
-        }
-        let current = self.backup_picker_highlighted_ix.min(len - 1) as isize;
-        let next = (current + delta).rem_euclid(len as isize) as usize;
-        self.backup_picker_highlighted_ix = next;
-        self.backup_picker_scroll_handle
-            .scroll_to_item(next, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    fn confirm_backup_picker_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = self.current_backup_picker_entries(cx);
-        if entries.is_empty() {
-            return;
-        }
-        let ix = self.backup_picker_highlighted_ix.min(entries.len() - 1);
-        let chosen = match &entries[ix] {
-            PickerEntry::InheritDefault { .. } | PickerEntry::AutoBackup { .. } => None,
-            PickerEntry::Model(opt) => Some(opt.slug.clone()),
-        };
-        let plugin_id = self
-            .store
-            .read(cx)
-            .model()
-            .selected_agent()
-            .map(|a| a.plugin_id.clone());
-        if let Some(plugin_id) = plugin_id {
-            self.apply_selected_backup_model(&plugin_id, chosen, window, cx);
-        }
-    }
-
     fn apply_selected_backup_model(
         &mut self,
         plugin_id: &str,
@@ -2131,7 +2446,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.backup_picker_open = false;
+        self.model_picker_open = false;
         self.store.update(cx, |s, cx| {
             if let Some(cur) = s.model().find_agent(plugin_id).cloned() {
                 s.save_agent_primary_and_backup_models(
@@ -2146,9 +2461,9 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    fn close_backup_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.backup_picker_open {
-            self.backup_picker_open = false;
+    fn close_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_picker_open {
+            self.model_picker_open = false;
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
@@ -2161,88 +2476,24 @@ impl WorkbenchView {
         self.policy_panel_open = open;
         if open {
             self.model_picker_open = false;
-            self.backup_picker_open = false;
-            self.rules_panel_open = false;
             self.popover_scroll_baseline = Some(self.current_scroll_offsets());
             cx.emit(WorkbenchEvent::RequestCollapseHero);
-        } else if !self.model_picker_open && !self.backup_picker_open {
+        } else if !self.model_picker_open {
             self.popover_scroll_baseline = None;
         }
         cx.notify();
     }
 
-    fn open_global_rules_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.model_picker_open = false;
-        self.backup_picker_open = false;
-        self.policy_panel_open = false;
-        self.store.update(cx, |s, cx| {
-            s.close_trace_drawer(cx);
-            s.close_system_drawer(cx);
-        });
-        let content = self.store.read(cx).model().global_rules().content.clone();
-        self.global_rules_editor
-            .update(cx, |editor, cx| editor.set_value(content, window, cx));
-        self.rules_panel_open = true;
-        cx.notify();
+    /// 键盘快捷键 `⌥↑` / `⌥↓` 微调当前选中 Agent 的侧栏顺序（同步天体仪与全应用 `AgentStrip`）。
+    pub fn move_selected_agent_order(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(agent_id) = self.store.read(cx).model().selected_agent_id.clone() else {
+            return false;
+        };
+        self.store
+            .update(cx, |s, cx| s.move_agent_by_offset(&agent_id, delta, cx))
     }
 
-    fn toggle_global_rules_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rules_panel_open {
-            self.close_global_rules_drawer(window, cx);
-        } else {
-            self.open_global_rules_drawer(window, cx);
-        }
-    }
-
-    /// 打开工作台「请求记录」468px 滑出抽屉（可选聚焦并展开指定 `request_id`）。
-    pub fn open_trace_drawer(&mut self, focus_request_id: Option<String>, cx: &mut Context<Self>) {
-        self.model_picker_open = false;
-        self.backup_picker_open = false;
-        self.policy_panel_open = false;
-        self.rules_panel_open = false;
-        self.store.update(cx, |s, cx| {
-            s.open_trace_drawer(focus_request_id, cx);
-        });
-        cx.emit(WorkbenchEvent::RequestCollapseHero);
-        cx.notify();
-    }
-
-    /// 切换工作台「请求记录」抽屉开关状态。
-    pub fn toggle_trace_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.read(cx).model().is_trace_drawer_open() {
-            self.close_trace_drawer(window, cx);
-        } else {
-            self.open_trace_drawer(None, cx);
-        }
-    }
-
-    /// 关闭工作台「请求记录」抽屉并归还焦点。
-    pub fn close_trace_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.read(cx).model().is_trace_drawer_open() {
-            self.store.update(cx, |s, cx| s.close_trace_drawer(cx));
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
-        }
-    }
-
-    fn close_global_rules_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.rules_panel_open {
-            return;
-        }
-        self.rules_panel_open = false;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    fn save_global_rules_from_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let content = self.global_rules_editor.read(cx).value().to_string();
-        self.store.update(cx, |s, cx| {
-            s.save_global_rules(content, cx);
-        });
-        self.close_global_rules_drawer(window, cx);
-    }
-
-    /// 方向键 `↑` / `↓` 按侧栏固定顺序移动选中的 Agent（绝不重排）。
+    /// 方向键 `↑` / `↓` 按侧栏顺序移动选中的 Agent。
     pub fn move_agent_selection(&mut self, delta: isize, cx: &mut Context<Self>) -> Option<String> {
         let (agent_ids, current_id, is_demo) = {
             let model = self.store.read(cx).model();
@@ -2267,7 +2518,6 @@ impl WorkbenchView {
         };
         let target_id = agent_ids[next_ix].clone();
         self.model_picker_open = false;
-        self.backup_picker_open = false;
         self.policy_panel_open = false;
         self.reset_tools_scroll();
         self.store.update(cx, |s, cx| {
@@ -2283,17 +2533,11 @@ impl WorkbenchView {
         Some(target_id)
     }
 
-    /// 收起工作台内已展开的模型选择器、备用模型选择器、按 Agent 策略浮层或全局规则抽屉。
+    /// 收起工作台内已展开的二维模型选择器或按 Agent 策略浮层。
     pub fn dismiss_inline_overlays(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.model_picker_open
-            || self.backup_picker_open
-            || self.policy_panel_open
-            || self.rules_panel_open
-        {
+        if self.model_picker_open || self.policy_panel_open {
             self.model_picker_open = false;
-            self.backup_picker_open = false;
             self.policy_panel_open = false;
-            self.rules_panel_open = false;
             cx.notify();
             true
         } else {
@@ -2307,6 +2551,7 @@ impl WorkbenchView {
         &self,
         rows: &[SidebarAgentRowData],
         agents_probed: bool,
+        has_custom_agent_order: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2315,6 +2560,8 @@ impl WorkbenchView {
         let fonts = zp_fonts(cx);
         let row_count = rows.len();
         let store_for_probe = self.store.clone();
+        let sidebar_row_bounds = self.sidebar_row_bounds.clone();
+        let drag_drop_target = self.drag_drop_target.clone();
 
         let list_scroll = v_flex()
             .id("workbench-agent-list")
@@ -2401,10 +2648,26 @@ impl WorkbenchView {
 
                 let agent_id_for_click = row.agent_id.clone();
                 let agent_id_for_hover = row.agent_id.clone();
+                let agent_id_for_bounds = row.agent_id.clone();
+                let agent_id_for_move = row.agent_id.clone();
+                let agent_id_for_drop = row.agent_id.clone();
+                let bounds_map_prepaint = sidebar_row_bounds.clone();
+                let drop_above = drag_drop_target
+                    .as_ref()
+                    .is_some_and(|(tid, after)| tid == &row.agent_id && !*after);
+                let drop_below = drag_drop_target
+                    .as_ref()
+                    .is_some_and(|(tid, after)| tid == &row.agent_id && *after);
+                let drag_payload = DraggedAgentRow {
+                    agent_id: row.agent_id.clone(),
+                    plugin_id: row.plugin_id.clone(),
+                    name: row.name.clone(),
+                };
                 let icon_path = agent_icon_path(&row.plugin_id);
                 let row_id = SharedString::from(format!("wb-agent-row:{}", row.plugin_id));
                 let is_hovered =
                     !is_selected && self.hovered_agent_id.as_deref() == Some(row.agent_id.as_str());
+                let show_grip = self.hovered_agent_id.as_deref() == Some(row.agent_id.as_str());
                 let hover_t = smooth_hover_progress(row_id.clone(), is_hovered, window, cx);
 
                 let row_bg = if is_selected {
@@ -2490,13 +2753,15 @@ impl WorkbenchView {
                     .id(row_id)
                     .group("wb-agent-row")
                     .test_support()
+                    .relative()
                     .w_full()
                     .h(tokens.height.list_row)
                     .flex_shrink_0()
-                    .px(tokens.spacing.xl)
+                    .pl(tokens.spacing.md)
+                    .pr(tokens.spacing.xl)
                     .bg(row_bg)
                     .items_center()
-                    .gap(tokens.spacing.md)
+                    .gap(tokens.spacing.sm)
                     // 统一保留底部 1px 发丝线（选中首行同步补齐顶线），消除末行悬空于 bench 留白之上的失衡感
                     .border_b_1()
                     .border_color(c.line)
@@ -2507,12 +2772,99 @@ impl WorkbenchView {
                     .when(!is_selected, |this| {
                         this.active(move |s| s.bg(c.pressed_on(c.bench)))
                     })
+                    .on_prepaint(move |bounds, _, _| {
+                        bounds_map_prepaint
+                            .borrow_mut()
+                            .insert(agent_id_for_bounds.clone(), bounds);
+                    })
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         this.handle_sidebar_row_hover(&agent_id_for_hover, *hovered, cx);
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_sidebar_agent(&agent_id_for_click, window, cx);
                     }))
+                    .on_drag(drag_payload, |dragged, _, _, cx| {
+                        let plugin_id = dragged.plugin_id.clone();
+                        let name = dragged.name.clone();
+                        cx.new(|_| DraggedAgentGhost { plugin_id, name })
+                    })
+                    .on_drag_move(cx.listener(
+                        move |this, ev: &DragMoveEvent<DraggedAgentRow>, _, cx| {
+                            if ev.drag(cx).agent_id == agent_id_for_move {
+                                return;
+                            }
+                            let maybe_bounds = this
+                                .sidebar_row_bounds
+                                .borrow()
+                                .get(&agent_id_for_move)
+                                .copied();
+                            if let Some(bounds) = maybe_bounds
+                                && bounds.contains(&ev.event.position)
+                            {
+                                let place_after = ev.event.position.y > bounds.center().y;
+                                let next = Some((agent_id_for_move.clone(), place_after));
+                                if this.drag_drop_target != next {
+                                    this.drag_drop_target = next;
+                                    cx.notify();
+                                }
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedAgentRow, _, cx| {
+                        let place_after = this
+                            .drag_drop_target
+                            .as_ref()
+                            .filter(|(tid, _)| tid == &agent_id_for_drop)
+                            .is_some_and(|(_, after)| *after);
+                        this.drag_drop_target = None;
+                        this.store.update(cx, |s, cx| {
+                            let _ = s.reorder_agent(
+                                &dragged.agent_id,
+                                &agent_id_for_drop,
+                                place_after,
+                                cx,
+                            );
+                        });
+                        cx.notify();
+                    }))
+                    // 拖拽插入指示线（2px ink 横线，上沿或下沿）
+                    .when(drop_above, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(tokens.spacing.md)
+                                .right(tokens.spacing.md)
+                                .h(px(2.0))
+                                .bg(c.ink),
+                        )
+                    })
+                    .when(drop_below, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(tokens.spacing.md)
+                                .right(tokens.spacing.md)
+                                .h(px(2.0))
+                                .bg(c.ink),
+                        )
+                    })
+                    // 低打扰悬停拖拽把手（平时透明保持静谧，悬停显现）
+                    .child(
+                        div()
+                            .w(px_to_rems(10.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(if show_grip { 0.8 } else { 0.0 })
+                            .child(
+                                Icon::new(LucideIcon::GripVertical)
+                                    .size(px_to_rems(11.0))
+                                    .text_color(c.ink_4),
+                            ),
+                    )
                     .child(
                         svg()
                             .path(icon_path)
@@ -2549,8 +2901,7 @@ impl WorkbenchView {
             .child(Scrollbar::vertical(&self.sidebar_scroll_handle).viewport_from_layout());
 
         let store_for_rescan = self.store.clone();
-        let rules_active = self.rules_panel_open;
-        // 左侧 16px (lg) + 按钮内边距 8px (sm) = 24px，使「全局规则」图标与上方 Agent 行左缘精确齐平
+        let store_for_reset_order = self.store.clone();
         let sidebar_footer = h_flex()
             .id("workbench-sidebar-footer")
             .test_support()
@@ -2564,30 +2915,27 @@ impl WorkbenchView {
             .items_center()
             .justify_between()
             .gap(tokens.spacing.sm)
-            .child(
-                h_flex()
-                    .id("wb-global-rules-btn")
+            .child(if has_custom_agent_order {
+                div()
+                    .id("wb-reset-agent-order-slot")
                     .test_support()
-                    .h(tokens.height.control)
-                    .px(tokens.spacing.sm)
-                    .rounded(tokens.radius.md)
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .whitespace_nowrap()
-                    .text_color(if rules_active { c.ink } else { c.ink_2 })
-                    .when(rules_active, |this| this.bg(c.hover))
-                    .hover(move |s| s.bg(c.hover).text_color(c.ink))
-                    .zp_text(tokens.typography.control, &fonts)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_global_rules_drawer(window, cx);
-                    }))
                     .child(
-                        Icon::new(IconName::FileText)
-                            .size(px_to_rems(13.0))
-                            .text_color(if rules_active { c.ink } else { c.ink_3 }),
+                        ZpButton::new("wb-reset-agent-order")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RotateCw)
+                            .label("恢复默认排序")
+                            .tooltip("恢复初始发现顺序并同步天体仪")
+                            .on_click(move |_, _, cx| {
+                                store_for_reset_order.update(cx, |s, cx| {
+                                    let _ = s.reset_agent_order(cx);
+                                });
+                            }),
                     )
-                    .child("全局规则"),
-            )
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            })
             .child(
                 div().id("wb-rescan-slot").test_support().child(
                     ZpButton::new("wb-rescan")
@@ -2624,15 +2972,12 @@ impl WorkbenchView {
     fn render_detail_header(
         &self,
         header: &DetailHeaderData,
-        trace_drawer_open: bool,
-        trace_error_count: usize,
         is_narrow: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
-        let diff_btn_width = px_to_rems(88.0).to_pixels(window.rem_size());
 
         let mode_items = vec![
             SegmentItem::new(
@@ -2649,72 +2994,20 @@ impl WorkbenchView {
             ),
         ];
         let active_mode_id = takeover_segment_id(header.mode);
+        let takeover_tip = header.preserved_summary.as_ref().map(|items| {
+            SharedString::from(format!(
+                "合并接管：保留本机既有配置（{items}）；完全接管：由 ZenPie 独占覆盖并自动备份快照"
+            ))
+        });
+        let takeover_tip_delay = zp_tooltip_delay(cx);
 
         let store_for_mode = self.store.clone();
         let plugin_id_for_mode = header.plugin_id.clone();
-
-        let store_for_diff = self.store.clone();
-        let plugin_id_for_diff = header.plugin_id.clone();
-        let is_unsync_action = header.is_unsync_action;
-
-        let diff_variant = if header.has_pending || is_unsync_action {
-            ZpButtonVariant::Primary
-        } else {
-            ZpButtonVariant::Ghost
-        };
-        let diff_label = if is_unsync_action {
-            "预览解绑"
-        } else {
-            "预览 Diff"
-        };
+        let store_for_back = self.store.clone();
+        let store_for_rollback = self.store.clone();
+        let plugin_id_for_rollback = header.plugin_id.clone();
 
         let icon_color = if header.is_managed { c.ink } else { c.ink_3 };
-
-        let diff_slot = h_flex()
-            .id("wb-preview-diff-slot")
-            .test_support()
-            .w(px_to_rems(96.0))
-            .flex_shrink_0()
-            .justify_end()
-            .child(
-                ZpButton::new(SharedString::from(format!(
-                    "wb-preview-diff:{}",
-                    header.plugin_id
-                )))
-                .with_variant(diff_variant)
-                .fixed_width(diff_btn_width)
-                .label(diff_label)
-                .on_click(move |_, _, cx| {
-                    store_for_diff.update(cx, |s, cx| {
-                        if is_unsync_action {
-                            s.plan_agent_unsync(&plugin_id_for_diff, cx);
-                        } else {
-                            s.plan_agent_sync(&plugin_id_for_diff, cx);
-                        }
-                    });
-                }),
-            );
-
-        let traces_slot = div()
-            .id("wb-traces-open-slot")
-            .test_support()
-            .flex_shrink_0()
-            .child(
-                ZpButton::new("wb-traces-open")
-                    .ghost()
-                    .small()
-                    .selected(trace_drawer_open)
-                    .icon(IconName::SquareTerminal)
-                    .label("请求记录")
-                    .tooltip(if trace_error_count > 0 {
-                        format!("查看请求记录（{trace_error_count} 条异常）")
-                    } else {
-                        "查看请求记录与路由跳链".to_string()
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_trace_drawer(window, cx);
-                    })),
-            );
 
         h_flex()
             .id("workbench-detail-header")
@@ -2734,6 +3027,28 @@ impl WorkbenchView {
                     .min_w_0()
                     .items_center()
                     .gap(tokens.spacing.sm)
+                    .when_some(header.nav_return_label.clone(), |this, src| {
+                        let st_back = store_for_back.clone();
+                        this.child(
+                            div()
+                                .id("wb-nav-back-slot")
+                                .test_support()
+                                .flex_shrink_0()
+                                .child(
+                                    ZpButton::new("wb-nav-back")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::ArrowLeft)
+                                        .label(format!("返回{src}"))
+                                        .tooltip("返回来源页面（⌘[）")
+                                        .on_click(move |_, _, cx| {
+                                            st_back.update(cx, |s, cx| {
+                                                let _ = s.navigate_back(cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                    })
                     .child(
                         svg()
                             .path(agent_icon_path(&header.plugin_id))
@@ -2823,6 +3138,18 @@ impl WorkbenchView {
                             .id("wb-takeover-mode-slot")
                             .test_support()
                             .flex_shrink_0()
+                            .when_some(takeover_tip, |this, tip| {
+                                this.on_hover(|hovered, _, cx| {
+                                    if !*hovered {
+                                        zp_tooltip_mark_left(cx);
+                                    }
+                                })
+                                .tooltip_show_delay(takeover_tip_delay)
+                                .tooltip(move |window, cx| {
+                                    zp_tooltip_mark_shown(cx);
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                            })
                             .child(
                                 SegmentedUnderline::new(
                                     SharedString::from(format!(
@@ -2863,8 +3190,27 @@ impl WorkbenchView {
                                 ),
                             ),
                     )
-                    .child(traces_slot)
-                    .child(diff_slot),
+                    .when(header.has_snapshot, |this| {
+                        this.child(
+                            div().id("wb-rollback-snapshot-slot").test_support().child(
+                                ZpButton::new("wb-rollback-snapshot")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Undo2)
+                                    .label("还原快照")
+                                    .tooltip("还原该 Agent 接入前的配置快照")
+                                    .on_click(move |_, _, cx| {
+                                        store_for_rollback.update(cx, |s, cx| {
+                                            let _ = s.rollback_agent_sync(
+                                                &plugin_id_for_rollback,
+                                                None,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            ),
+                        )
+                    }),
             )
     }
 
@@ -2939,18 +3285,29 @@ impl WorkbenchView {
         let has_active_model = routing.has_active_model;
         let active_model_display = routing.active_model_display.clone();
         let active_model_full = routing.active_model_full.clone();
+        let explicit_backup = routing.backup_model.is_some();
+        let backup_remote_node = routing.backup_remote_node.clone();
+        let backup_icon_source = routing.backup_icon_source.clone();
+        let backup_display = routing.backup_model_display.clone();
+        let backup_full = routing.backup_model_full.clone();
+        let fallback_pool_display = routing.fallback_pool.as_ref().map(|fb| fb.display.clone());
+        let has_no_backup_at_all = !explicit_backup && fallback_pool_display.is_none();
         let picker_search_focus = self.model_picker_search.read(cx).focus_handle(cx);
         let picker_search_entity = self.model_picker_search.clone();
         let picker_scroll = self.model_picker_scroll_handle.clone();
         let picker_data = selected.model_picker.clone();
         let picker_highlighted_ix = self.model_picker_highlighted_ix;
         let picker_provider_filter = self.model_picker_provider.clone();
+        let picker_target = self.model_picker_target;
         let weak_for_picker = cx.weak_entity();
         let weak_for_picker_key = cx.weak_entity();
+        let weak_for_primary_seg = cx.weak_entity();
+        let weak_for_backup_seg = cx.weak_entity();
         let store_for_picker = self.store.clone();
         let picker_trigger_focus = self.model_picker_trigger_focus.clone();
         let picker_is_open = self.model_picker_open;
 
+        // 1. 一体化主/备二维模型复合触发器 + 单个 408px 二维 Popover
         let model_picker_popover = BasePopover::new("wb-model-picker-popover")
             .anchor(picker_anchor)
             .offset(px(6.0))
@@ -2966,9 +3323,14 @@ impl WorkbenchView {
             .trigger_with(move |is_open, _window, cx| {
                 let tokens = zp_tokens(cx);
                 let c = tokens.colors;
+                let fonts = zp_fonts(cx);
                 let border_color = if is_open { c.ink } else { c.line_strong };
                 let text_color = if has_active_model { c.ink } else { c.ink_3 };
                 let weak_key = weak_for_picker_key.clone();
+                let weak_prim = weak_for_primary_seg.clone();
+                let weak_bkp = weak_for_backup_seg.clone();
+                let primary_active = is_open && picker_target == ModelPickerTarget::Primary;
+                let backup_active = is_open && picker_target == ModelPickerTarget::Backup;
 
                 h_flex()
                     .id("wb-model-picker-trigger")
@@ -2982,19 +3344,15 @@ impl WorkbenchView {
                                 .inset(),
                         ])
                     })
-                    .w(px_to_rems(224.0))
+                    .w(px_to_rems(356.0))
                     .h(px_to_rems(32.0))
                     .flex_shrink_0()
-                    .px(px_to_rems(10.0))
-                    .gap(tokens.spacing.sm)
                     .bg(c.slab)
                     .rounded(tokens.radius.md)
                     .border_1()
                     .border_color(border_color)
+                    .overflow_hidden()
                     .items_center()
-                    .justify_between()
-                    .hover(move |s| s.bg(c.hover_on(c.slab)))
-                    .active(move |s| s.bg(c.pressed_on(c.slab)))
                     .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
                             cx.stop_propagation();
@@ -3006,12 +3364,35 @@ impl WorkbenchView {
                     .on_prepaint(move |bounds, _, _| {
                         trigger_bounds_cell.set(bounds);
                     })
+                    // 左半区：主模型槽
                     .child(
                         h_flex()
+                            .id("wb-model-picker-primary-seg")
+                            .test_support()
                             .flex_1()
                             .min_w_0()
-                            .items_center()
+                            .h_full()
+                            .px(px_to_rems(10.0))
                             .gap(tokens.spacing.xs)
+                            .items_center()
+                            .bg(if primary_active { c.hover } else { c.slab })
+                            .hover(move |s| s.bg(c.hover_on(c.slab)))
+                            .active(move |s| s.bg(c.pressed_on(c.slab)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = weak_prim.update(cx, |view, cx| {
+                                    if view.model_picker_open
+                                        && view.model_picker_target == ModelPickerTarget::Backup
+                                    {
+                                        cx.stop_propagation();
+                                        view.set_model_picker_target(
+                                            ModelPickerTarget::Primary,
+                                            cx,
+                                        );
+                                    } else {
+                                        view.model_picker_target = ModelPickerTarget::Primary;
+                                    }
+                                });
+                            })
                             .child(if primary_remote_node.is_some() {
                                 Icon::new(IconName::HardDrive)
                                     .size(px_to_rems(14.0))
@@ -3031,7 +3412,7 @@ impl WorkbenchView {
                                         .id("wb-primary-remote-node")
                                         .test_support()
                                         .min_w_0()
-                                        .max_w(px_to_rems(72.0))
+                                        .max_w(px_to_rems(64.0))
                                         .flex_shrink_0()
                                         .child(
                                             OverflowTooltipText::new(
@@ -3056,14 +3437,147 @@ impl WorkbenchView {
                                 .flex_1(),
                             ),
                     )
+                    // 中央 1px 竖向发丝分隔线
                     .child(
-                        Icon::new(if is_open {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px_to_rems(12.0))
-                        .text_color(c.ink_3),
+                        div()
+                            .w(px(1.0))
+                            .h(px_to_rems(16.0))
+                            .bg(c.line)
+                            .flex_shrink_0(),
+                    )
+                    // 右半区：备用模型槽（点击直接展开同一弹层的「备用模型」维度）
+                    .child(
+                        h_flex()
+                            .id("wb-model-picker-backup-seg")
+                            .test_support()
+                            .w(px_to_rems(152.0))
+                            .h_full()
+                            .flex_shrink_0()
+                            .px(tokens.spacing.sm)
+                            .gap(tokens.spacing.xs)
+                            .items_center()
+                            .justify_between()
+                            .bg(if backup_active {
+                                c.hover
+                            } else if explicit_backup {
+                                c.slab
+                            } else {
+                                c.bench
+                            })
+                            .hover(move |s| s.bg(c.hover_on(c.slab)))
+                            .active(move |s| s.bg(c.pressed_on(c.slab)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = weak_bkp.update(cx, |view, cx| {
+                                    if view.model_picker_open
+                                        && view.model_picker_target == ModelPickerTarget::Primary
+                                    {
+                                        cx.stop_propagation();
+                                        view.set_model_picker_target(ModelPickerTarget::Backup, cx);
+                                    } else {
+                                        view.model_picker_target = ModelPickerTarget::Backup;
+                                    }
+                                });
+                            })
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(tokens.spacing.xs)
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_color(c.ink_3)
+                                            .zp_text(tokens.typography.label, &fonts)
+                                            .child("备用"),
+                                    )
+                                    .when(explicit_backup, |this| {
+                                        let icon_src =
+                                            backup_icon_source.clone().unwrap_or_default();
+                                        this.child(if backup_remote_node.is_some() {
+                                            Icon::new(IconName::HardDrive)
+                                                .size(px_to_rems(12.0))
+                                                .text_color(c.ink_2)
+                                                .into_any_element()
+                                        } else {
+                                            svg()
+                                                .path(provider_icon_path(&icon_src))
+                                                .size(px_to_rems(12.0))
+                                                .text_color(c.ink_2)
+                                                .flex_shrink_0()
+                                                .into_any_element()
+                                        })
+                                        .when_some(backup_remote_node.clone(), |row, peer_id| {
+                                            row.child(
+                                                div()
+                                                    .id("wb-backup-remote-node")
+                                                    .test_support()
+                                                    .min_w_0()
+                                                    .max_w(px_to_rems(48.0))
+                                                    .flex_shrink_0()
+                                                    .child(
+                                                        OverflowTooltipText::new(
+                                                            "wb-backup-remote-node-text",
+                                                            peer_id,
+                                                        )
+                                                        .role(tokens.typography.mono)
+                                                        .color(c.ink_3)
+                                                        .tooltip_enabled(!is_open),
+                                                    ),
+                                            )
+                                        })
+                                        .child(
+                                            OverflowTooltipText::new(
+                                                "wb-backup-trigger-label",
+                                                backup_display.clone(),
+                                            )
+                                            .full_text(backup_full.clone())
+                                            .role(tokens.typography.mono)
+                                            .color(c.ink)
+                                            .tooltip_enabled(!is_open)
+                                            .flex_1(),
+                                        )
+                                    })
+                                    .when(!explicit_backup && !has_no_backup_at_all, |this| {
+                                        let label = fallback_pool_display
+                                            .clone()
+                                            .unwrap_or_else(|| "自动".to_string());
+                                        this.child(
+                                            OverflowTooltipText::new(
+                                                "wb-fallback-pool-label",
+                                                label,
+                                            )
+                                            .full_text(AUTO_BACKUP_MODEL_LABEL)
+                                            .role(tokens.typography.control)
+                                            .color(c.ink_2)
+                                            .tooltip_enabled(!is_open)
+                                            .flex_1(),
+                                        )
+                                    })
+                                    .when(has_no_backup_at_all, |this| {
+                                        this.child(
+                                            div()
+                                                .id("wb-fallback-empty")
+                                                .test_support()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .whitespace_nowrap()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .child("自动"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Icon::new(if is_open {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .size(px_to_rems(12.0))
+                                .text_color(c.ink_3),
+                            ),
                     )
                     .into_any_element()
             })
@@ -3182,248 +3696,7 @@ impl WorkbenchView {
                 .into_any_element()
         };
 
-        // 3. 固定 184px 备用模型选择器 Popover（默认「自动（同名跨供应商）」，支持跨供应商与远程节点显式备用模型）
-        let backup_presence = Presence::new("wb-backup-picker-presence", self.backup_picker_open)
-            .transition(
-                Transition::new(if self.backup_picker_open {
-                    m.popover_enter
-                } else {
-                    m.popover_exit
-                })
-                .easing(if self.backup_picker_open {
-                    m.gpui_ease_out()
-                } else {
-                    crisp_exit_easing()
-                }),
-            )
-            .sample(window, cx);
-        let backup_progress = backup_presence.progress.clamp(0.0, 1.0);
-
-        let backup_trigger_bounds = self.backup_picker_trigger_bounds.get();
-        let backup_flip_above = backup_trigger_bounds.size.height > px(0.0)
-            && (viewport.height - backup_trigger_bounds.bottom()) < px(MODEL_PICKER_FLIP_HEIGHT_PX)
-            && (backup_trigger_bounds.top() - topbar_h)
-                > (viewport.height - backup_trigger_bounds.bottom());
-        let backup_anchor = if backup_flip_above {
-            Anchor::BottomLeft
-        } else {
-            Anchor::TopLeft
-        };
-
-        if let Some(ref data) = selected.backup_picker {
-            self.backup_picker_last_snapshot = Some(PickerExitSnapshot {
-                data: data.clone(),
-                provider_filter: self.backup_picker_provider.clone(),
-                highlighted_ix: self.backup_picker_highlighted_ix,
-                flipped_above: backup_flip_above,
-            });
-        } else if !backup_presence.should_render() {
-            self.backup_picker_last_snapshot = None;
-        }
-
-        let backup_trigger_bounds_cell = self.backup_picker_trigger_bounds.clone();
-        let backup_last_bounds = self.backup_picker_last_bounds.clone();
-        let backup_search_focus = self.backup_picker_search.read(cx).focus_handle(cx);
-        let backup_search_entity = self.backup_picker_search.clone();
-        let backup_scroll = self.backup_picker_scroll_handle.clone();
-        let backup_data = selected.backup_picker.clone();
-        let backup_highlighted_ix = self.backup_picker_highlighted_ix;
-        let backup_provider_filter = self.backup_picker_provider.clone();
-        let weak_for_backup = cx.weak_entity();
-        let weak_for_backup_key = cx.weak_entity();
-        let store_for_backup = self.store.clone();
-        let backup_trigger_focus = self.backup_picker_trigger_focus.clone();
-        let backup_is_open = self.backup_picker_open;
-
-        let explicit_backup = routing.backup_model.is_some();
-        let backup_remote_node = routing.backup_remote_node.clone();
-        let backup_icon_source = routing.backup_icon_source.clone();
-        let backup_display = routing.backup_model_display.clone();
-        let backup_full = routing.backup_model_full.clone();
-        let fallback_pool_display = routing.fallback_pool.as_ref().map(|fb| fb.display.clone());
-        let has_no_backup_at_all = !explicit_backup && fallback_pool_display.is_none();
-
-        let fallback_slot = BasePopover::new("wb-backup-model-picker-popover")
-            .anchor(backup_anchor)
-            .offset(px(6.0))
-            .boundary(safe_bounds)
-            .open(backup_is_open)
-            .track_focus(&backup_search_focus)
-            .on_position(move |resolved, _| {
-                backup_last_bounds.set(Some(resolved.bounds));
-            })
-            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
-                this.set_backup_picker_open(*open, window, cx);
-            }))
-            .trigger_with(move |is_open, _window, cx| {
-                let tokens = zp_tokens(cx);
-                let c = tokens.colors;
-                let fonts = zp_fonts(cx);
-                let border_color = if is_open {
-                    c.ink
-                } else if explicit_backup {
-                    c.line_strong
-                } else {
-                    c.line
-                };
-                let weak_key = weak_for_backup_key.clone();
-
-                h_flex()
-                    .id("wb-backup-model-picker-trigger")
-                    .test_support()
-                    .track_focus(&backup_trigger_focus)
-                    .focus_visible(move |s| {
-                        s.shadow(vec![
-                            BoxShadow::new(px(0.0), px(0.0), c.ink)
-                                .blur_radius(px(0.0))
-                                .spread_radius(focus_stroke_width)
-                                .inset(),
-                        ])
-                    })
-                    .w(px_to_rems(184.0))
-                    .h(px_to_rems(32.0))
-                    .flex_shrink_0()
-                    .px(tokens.spacing.sm)
-                    .gap(tokens.spacing.xs)
-                    .bg(if explicit_backup || is_open {
-                        c.slab
-                    } else {
-                        c.bench
-                    })
-                    .rounded(tokens.radius.md)
-                    .border_1()
-                    .border_color(border_color)
-                    .items_center()
-                    .justify_between()
-                    .hover(move |s| s.bg(c.hover_on(c.slab)))
-                    .active(move |s| s.bg(c.pressed_on(c.slab)))
-                    .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            let _ = weak_key.update(cx, |view, cx| {
-                                view.set_backup_picker_open(!view.backup_picker_open, window, cx);
-                            });
-                        }
-                    })
-                    .on_prepaint(move |bounds, _, _| {
-                        backup_trigger_bounds_cell.set(bounds);
-                    })
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(tokens.spacing.xs)
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child("备用"),
-                            )
-                            .when(explicit_backup, |this| {
-                                let icon_src = backup_icon_source.clone().unwrap_or_default();
-                                this.child(if backup_remote_node.is_some() {
-                                    Icon::new(IconName::HardDrive)
-                                        .size(px_to_rems(12.0))
-                                        .text_color(c.ink_2)
-                                        .into_any_element()
-                                } else {
-                                    svg()
-                                        .path(provider_icon_path(&icon_src))
-                                        .size(px_to_rems(12.0))
-                                        .text_color(c.ink_2)
-                                        .flex_shrink_0()
-                                        .into_any_element()
-                                })
-                                .when_some(backup_remote_node.clone(), |row, peer_id| {
-                                    row.child(
-                                        div()
-                                            .id("wb-backup-remote-node")
-                                            .test_support()
-                                            .min_w_0()
-                                            .max_w(px_to_rems(60.0))
-                                            .flex_shrink_0()
-                                            .child(
-                                                OverflowTooltipText::new(
-                                                    "wb-backup-remote-node-text",
-                                                    peer_id,
-                                                )
-                                                .role(tokens.typography.mono)
-                                                .color(c.ink_3)
-                                                .tooltip_enabled(!is_open),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    OverflowTooltipText::new(
-                                        "wb-backup-trigger-label",
-                                        backup_display.clone(),
-                                    )
-                                    .full_text(backup_full.clone())
-                                    .role(tokens.typography.mono)
-                                    .color(c.ink)
-                                    .tooltip_enabled(!is_open)
-                                    .flex_1(),
-                                )
-                            })
-                            .when(!explicit_backup && !has_no_backup_at_all, |this| {
-                                let label = fallback_pool_display
-                                    .clone()
-                                    .unwrap_or_else(|| "自动".to_string());
-                                this.child(
-                                    OverflowTooltipText::new("wb-fallback-pool-label", label)
-                                        .full_text(AUTO_BACKUP_MODEL_LABEL)
-                                        .role(tokens.typography.control)
-                                        .color(c.ink_2)
-                                        .tooltip_enabled(!is_open)
-                                        .flex_1(),
-                                )
-                            })
-                            .when(has_no_backup_at_all, |this| {
-                                this.child(
-                                    div()
-                                        .id("wb-fallback-empty")
-                                        .test_support()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .whitespace_nowrap()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .child("自动"),
-                                )
-                            }),
-                    )
-                    .child(
-                        Icon::new(if is_open {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px_to_rems(12.0))
-                        .text_color(c.ink_3),
-                    )
-                    .into_any_element()
-            })
-            .content(move |_pop_state, window, pop_cx| {
-                render_model_picker_popover_content(
-                    backup_data.as_ref(),
-                    &backup_search_entity,
-                    &backup_scroll,
-                    backup_provider_filter.as_deref(),
-                    backup_highlighted_ix,
-                    backup_progress,
-                    backup_flip_above,
-                    false,
-                    &store_for_backup,
-                    &weak_for_backup,
-                    window,
-                    pop_cx,
-                )
-            });
-
-        // 4. 悬浮「策略」Popover（锚定在右侧策略按钮，160ms ease-out 进 / 110ms ease-out 出，零工具网格纵向推挤）
+        // 3. 悬浮「策略」Popover（锚定在右侧策略按钮，160ms ease-out 进 / 110ms ease-out 出，零工具网格纵向推挤）
         let policy_presence = Presence::new("wb-policy-popover-presence", self.policy_panel_open)
             .transition(
                 Transition::new(if self.policy_panel_open {
@@ -3538,30 +3811,6 @@ impl WorkbenchView {
                 );
                 render_popover_exit_overlay(bounds, content)
             });
-        let backup_exit_ghost = (!self.backup_picker_open && backup_presence.should_render())
-            .then(|| {
-                let bounds = self.backup_picker_last_bounds.get()?;
-                let snap = self.backup_picker_last_snapshot.clone()?;
-                Some((bounds, snap))
-            })
-            .flatten()
-            .map(|(bounds, snap)| {
-                let content = render_model_picker_popover_content(
-                    Some(&snap.data),
-                    &self.backup_picker_search,
-                    &self.backup_picker_scroll_handle,
-                    snap.provider_filter.as_deref(),
-                    snap.highlighted_ix,
-                    backup_progress,
-                    snap.flipped_above,
-                    true,
-                    &self.store,
-                    &cx.weak_entity(),
-                    window,
-                    cx,
-                );
-                render_popover_exit_overlay(bounds, content)
-            });
         let policy_exit_ghost = (!self.policy_panel_open && policy_presence.should_render())
             .then(|| {
                 let bounds = self.policy_last_bounds.get()?;
@@ -3600,14 +3849,12 @@ impl WorkbenchView {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(tokens.spacing.md)
+                    .gap(tokens.spacing.sm)
                     .child(model_picker_popover)
-                    .child(primary_meter_slot)
-                    .child(fallback_slot),
+                    .child(primary_meter_slot),
             )
             .child(policy_popover)
             .when_some(picker_exit_ghost, |this, ghost| this.child(ghost))
-            .when_some(backup_exit_ghost, |this, ghost| this.child(ghost))
             .when_some(policy_exit_ghost, |this, ghost| this.child(ghost))
     }
 
@@ -3742,12 +3989,15 @@ impl WorkbenchView {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_tools_section(
         &self,
         selected: &SelectedAgentSnapshot,
+        tools_view_mode: WorkbenchToolsViewMode,
         total_key_count: usize,
         is_demo: bool,
         is_narrow: bool,
+        detail_effective_w: Pixels,
         filter_query: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -3764,7 +4014,7 @@ impl WorkbenchView {
         let store_for_add_cap = self.store.clone();
         let agent_id_for_empty_caps = selected.header.agent_id.clone();
 
-        // 4 档安静分类页签（左缘精确对齐 x=24px，无数字噪声）
+        // 5 档安静分类页签（左缘精确对齐 x=24px，纳入一等「规则」分类）
         let category_items = vec![
             SegmentItem::new(
                 ToolCategoryFilter::All.id(),
@@ -3782,7 +4032,84 @@ impl WorkbenchView {
                 ToolCategoryFilter::Skills.id(),
                 ToolCategoryFilter::Skills.label(),
             ),
+            SegmentItem::new(
+                ToolCategoryFilter::Rules.id(),
+                ToolCategoryFilter::Rules.label(),
+            ),
         ];
+
+        let view_btn = |id: &'static str,
+                        mode: WorkbenchToolsViewMode,
+                        icon: LucideIcon,
+                        tip: &'static str| {
+            let active = tools_view_mode == mode;
+            let st = self.store.clone();
+            let weak = cx.weak_entity();
+            let tip_delay = zp_tooltip_delay(cx);
+            div()
+                .id(id)
+                .test_support()
+                .size(px_to_rems(24.0))
+                .rounded(tokens.radius.sm)
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(if active { c.slab } else { c.bench.opacity(0.0) })
+                .when(active, |this| this.border_1().border_color(c.line_strong))
+                .text_color(if active { c.ink } else { c.ink_3 })
+                .when(!active, |this| {
+                    this.hover(move |s| s.bg(c.hover).text_color(c.ink_2))
+                })
+                .on_hover(|hovered, _, cx| {
+                    if !*hovered {
+                        zp_tooltip_mark_left(cx);
+                    }
+                })
+                .tooltip_show_delay(tip_delay)
+                .tooltip(move |window, cx| {
+                    zp_tooltip_mark_shown(cx);
+                    Tooltip::new(tip).build(window, cx)
+                })
+                .on_click(move |_, _, cx| {
+                    st.update(cx, |s, cx| s.set_workbench_tools_view(mode, cx));
+                    let _ = weak.update(cx, |view, cx| {
+                        view.reset_tools_scroll();
+                        cx.notify();
+                    });
+                })
+                .child(Icon::new(icon).size(px_to_rems(13.0)))
+        };
+
+        let view_switcher = h_flex()
+            .id("wb-tools-view-switcher")
+            .test_support()
+            .h(px_to_rems(28.0))
+            .p(px(2.0))
+            .gap(px(2.0))
+            .rounded(tokens.radius.md)
+            .bg(c.bench)
+            .border_1()
+            .border_color(c.line)
+            .items_center()
+            .flex_shrink_0()
+            .child(view_btn(
+                "wb-tools-view-grid",
+                WorkbenchToolsViewMode::Grid,
+                LucideIcon::LayoutGrid,
+                "双列网格视图",
+            ))
+            .child(view_btn(
+                "wb-tools-view-list",
+                WorkbenchToolsViewMode::List,
+                LucideIcon::List,
+                "单列详情列表视图",
+            ))
+            .child(view_btn(
+                "wb-tools-view-tiles",
+                WorkbenchToolsViewMode::Tiles,
+                LucideIcon::Grid3x3,
+                "紧凑平铺视图",
+            ));
 
         let add_cap_btn = if is_narrow {
             ZpButton::new("wb-tools-add-capability")
@@ -3808,6 +4135,7 @@ impl WorkbenchView {
                 })
         };
 
+        // 遵循接近性原则：左侧聚合「分类页签 + 12px 间距 + 搜索框」，右侧聚合「计数 + macOS Finder 三档视图切换 + 添加能力」
         let toolbar = h_flex()
             .id("workbench-tools-toolbar")
             .w_full()
@@ -3821,24 +4149,42 @@ impl WorkbenchView {
             .justify_between()
             .gap(tokens.spacing.md)
             .child(
-                div()
-                    .id("wb-tool-category-slot")
-                    .test_support()
-                    .flex_shrink_0()
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(tokens.spacing.md)
                     .child(
-                        SegmentedUnderline::new(
-                            "wb-tool-category",
-                            category_items,
-                            self.tool_category.id(),
-                        )
-                        .on_select(cx.listener(
-                            |this, seg_id: &SharedString, _, cx| {
-                                this.set_tool_category(
-                                    ToolCategoryFilter::from_id(seg_id.as_ref()),
-                                    cx,
-                                );
-                            },
-                        )),
+                        div()
+                            .id("wb-tool-category-slot")
+                            .test_support()
+                            .flex_shrink_0()
+                            .child(
+                                SegmentedUnderline::new(
+                                    "wb-tool-category",
+                                    category_items,
+                                    self.tool_category.id(),
+                                )
+                                .on_select(cx.listener(
+                                    |this, seg_id: &SharedString, _, cx| {
+                                        this.set_tool_category(
+                                            ToolCategoryFilter::from_id(seg_id.as_ref()),
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("wb-tool-filter-slot")
+                            .test_support()
+                            .w(px_to_rems(if is_narrow { 116.0 } else { 172.0 }))
+                            .flex_shrink_0()
+                            .child(
+                                FilterInput::filter("workbench-tool-filter", &self.filter_input)
+                                    .prefix_icon(None),
+                            ),
                     ),
             )
             .child(
@@ -3846,13 +4192,6 @@ impl WorkbenchView {
                     .flex_shrink_0()
                     .items_center()
                     .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .id("wb-tools-add-capability-slot")
-                            .test_support()
-                            .flex_shrink_0()
-                            .child(add_cap_btn),
-                    )
                     .child(
                         div()
                             .flex_shrink_0()
@@ -3865,24 +4204,22 @@ impl WorkbenchView {
                                 selected.assigned_count, selected.eligible_count
                             )),
                     )
+                    .child(view_switcher)
                     .child(
                         div()
-                            .id("wb-tool-filter-slot")
+                            .id("wb-tools-add-capability-slot")
                             .test_support()
-                            .w(px_to_rems(if is_narrow { 112.0 } else { 152.0 }))
-                            .child(
-                                FilterInput::filter("workbench-tool-filter", &self.filter_input)
-                                    .prefix_icon(None),
-                            ),
+                            .flex_shrink_0()
+                            .child(add_cap_btn),
                     ),
             );
 
         let has_active_filter =
             !filter_query.trim().is_empty() || self.tool_category != ToolCategoryFilter::All;
         let store_for_caps = self.store.clone();
-        let filtered_indices = selected.filtered_tool_indices.clone();
+        let ordered_items = selected.ordered_items.clone();
 
-        let grid_area = if filtered_indices.is_empty() {
+        let grid_area = if ordered_items.is_empty() {
             v_flex()
                 .id("workbench-tools-empty")
                 .test_support()
@@ -3933,8 +4270,26 @@ impl WorkbenchView {
                 })
                 .into_any_element()
         } else {
-            let cols = if is_narrow { 1 } else { 2 };
-            let row_count = filtered_indices.len().div_ceil(cols);
+            let cols = match tools_view_mode {
+                WorkbenchToolsViewMode::List => 1,
+                WorkbenchToolsViewMode::Grid => {
+                    if is_narrow {
+                        1
+                    } else {
+                        2
+                    }
+                }
+                WorkbenchToolsViewMode::Tiles => {
+                    if is_narrow {
+                        1
+                    } else if detail_effective_w < px(760.0) {
+                        2
+                    } else {
+                        3
+                    }
+                }
+            };
+            let row_count = ordered_items.len().div_ceil(cols);
             let store = self.store.clone();
             let weak_view = cx.weak_entity();
             let agent_id = selected.header.agent_id.clone();
@@ -3945,67 +4300,88 @@ impl WorkbenchView {
                 move |range: Range<usize>, _window, cx| {
                     let tokens = zp_tokens(cx);
                     let line_color = tokens.colors.line;
-                    let row_height = tokens.height.grid_cell;
+                    let row_height = match tools_view_mode {
+                        WorkbenchToolsViewMode::Grid => tokens.height.grid_cell,
+                        WorkbenchToolsViewMode::List => px_to_rems(52.0),
+                        WorkbenchToolsViewMode::Tiles => px_to_rems(40.0),
+                    };
 
-                    let visible_rows: Vec<(ToolCellViewData, Option<ToolCellViewData>)> = {
+                    let visible_rows: Vec<Vec<Option<ToolCellViewData>>> = {
                         let store_ref = store.read(cx);
                         let model = store_ref.model();
                         let all_rows = model.matrix_rows();
+                        let resolve = |item: WorkbenchCapabilityItem| -> Option<ToolCellViewData> {
+                            match item {
+                                WorkbenchCapabilityItem::Matrix(ix) => all_rows
+                                    .get(ix)
+                                    .map(|r| build_tool_cell_data(model, &agent_id, r)),
+                                WorkbenchCapabilityItem::GlobalRules => {
+                                    Some(build_global_rules_cell_data(model, &agent_id))
+                                }
+                            }
+                        };
                         range
-                            .filter_map(|row_ix| {
-                                let left_ix = *filtered_indices.get(row_ix * cols)?;
-                                let left_row = all_rows.get(left_ix)?;
-                                let left_data = build_tool_cell_data(model, &agent_id, left_row);
-                                let right_data = if cols == 2 {
-                                    filtered_indices
-                                        .get(row_ix * 2 + 1)
-                                        .and_then(|&rix| all_rows.get(rix))
-                                        .map(|right_row| {
-                                            build_tool_cell_data(model, &agent_id, right_row)
-                                        })
-                                } else {
-                                    None
-                                };
-                                Some((left_data, right_data))
+                            .map(|row_ix| {
+                                (0..cols)
+                                    .map(|col| {
+                                        ordered_items
+                                            .get(row_ix * cols + col)
+                                            .copied()
+                                            .and_then(resolve)
+                                    })
+                                    .collect()
                             })
                             .collect()
                     };
 
                     visible_rows
                         .into_iter()
-                        .map(|(left, right)| {
-                            if cols == 1 {
-                                let single_slot =
-                                    build_tool_slot(left, &store, &weak_view, is_demo, None);
-                                h_flex()
-                                    .w_full()
-                                    .h(row_height)
-                                    .flex_shrink_0()
-                                    .items_stretch()
-                                    .child(single_slot)
-                            } else {
-                                let left_slot = build_tool_slot(
-                                    left,
-                                    &store,
-                                    &weak_view,
-                                    is_demo,
-                                    Some(line_color),
-                                );
-                                // 奇数末行留白：不画空边框占位格
-                                let right_slot = if let Some(right_data) = right {
-                                    build_tool_slot(right_data, &store, &weak_view, is_demo, None)
+                        .map(|cells| match tools_view_mode {
+                            WorkbenchToolsViewMode::List => {
+                                if let Some(Some(data)) = cells.into_iter().next() {
+                                    build_tool_list_row(data, &store, &weak_view, is_demo, cx)
                                         .into_any_element()
                                 } else {
-                                    div().flex_1().min_w_0().into_any_element()
-                                };
-
+                                    div().w_full().h(row_height).into_any_element()
+                                }
+                            }
+                            WorkbenchToolsViewMode::Grid => {
+                                let total_cols = cells.len();
                                 h_flex()
                                     .w_full()
                                     .h(row_height)
                                     .flex_shrink_0()
                                     .items_stretch()
-                                    .child(left_slot)
-                                    .child(right_slot)
+                                    .children(cells.into_iter().enumerate().map(|(col_ix, opt)| {
+                                        let rb = (col_ix + 1 < total_cols).then_some(line_color);
+                                        if let Some(data) = opt {
+                                            build_tool_slot(data, &store, &weak_view, is_demo, rb)
+                                                .into_any_element()
+                                        } else {
+                                            div().flex_1().min_w_0().into_any_element()
+                                        }
+                                    }))
+                                    .into_any_element()
+                            }
+                            WorkbenchToolsViewMode::Tiles => {
+                                let total_cols = cells.len();
+                                h_flex()
+                                    .w_full()
+                                    .h(row_height)
+                                    .flex_shrink_0()
+                                    .items_stretch()
+                                    .children(cells.into_iter().enumerate().map(|(col_ix, opt)| {
+                                        let rb = (col_ix + 1 < total_cols).then_some(line_color);
+                                        if let Some(data) = opt {
+                                            build_tool_tile_slot(
+                                                data, &store, &weak_view, is_demo, rb, cx,
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            div().flex_1().min_w_0().into_any_element()
+                                        }
+                                    }))
+                                    .into_any_element()
                             }
                         })
                         .collect()
@@ -4030,74 +4406,6 @@ impl WorkbenchView {
                 .into_any_element()
         };
 
-        let preserved_empty = selected.preserved_items.is_empty();
-        let priv_foot = h_flex()
-            .id("workbench-priv-foot")
-            .test_support()
-            .w_full()
-            .h(tokens.height.dense_row)
-            .flex_shrink_0()
-            .px(tokens.spacing.xl)
-            .bg(c.bench)
-            .border_t_1()
-            .border_color(c.line)
-            .items_center()
-            .gap(tokens.spacing.sm)
-            .child(
-                Icon::new(IconName::FileText)
-                    .size(px_to_rems(12.0))
-                    .text_color(c.ink_4),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child("保留本机"),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .id("wb-priv-foot-scroll")
-                            .w_full()
-                            .overflow_x_scroll()
-                            .track_scroll(&self.priv_foot_scroll_handle)
-                            .on_scroll(cx.listener(|this, _, _, cx| {
-                                this.check_scroll_collapse(cx);
-                            }))
-                            .items_center()
-                            .gap(tokens.spacing.sm)
-                            .when(preserved_empty, |this| {
-                                this.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(c.ink_4)
-                                        .zp_text(tokens.typography.mono, &fonts)
-                                        .child("—"),
-                                )
-                            })
-                            .children(selected.preserved_items.iter().map(|item| {
-                                div()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .child(item.clone())
-                            })),
-                    )
-                    .child(
-                        ScrollEdgeFade::horizontal(c.bench)
-                            .id("wb-priv-foot-fade")
-                            .from_scroll_handle(&self.priv_foot_scroll_handle),
-                    ),
-            );
-
         v_flex()
             .id("workbench-tools-section")
             .test_support()
@@ -4107,7 +4415,6 @@ impl WorkbenchView {
             .overflow_hidden()
             .child(toolbar)
             .child(grid_area)
-            .child(priv_foot)
             .into_any_element()
     }
 
@@ -4117,6 +4424,7 @@ impl WorkbenchView {
         &mut self,
         snapshot: &WorkbenchRenderSnapshot,
         is_narrow: bool,
+        detail_effective_w: Pixels,
         filter_query: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -4170,19 +4478,6 @@ impl WorkbenchView {
                                 .text_color(c.ink)
                                 .zp_text(tokens.typography.title, &fonts)
                                 .child("工作台"),
-                        )
-                        .child(
-                            div().id("wb-traces-open-slot").test_support().child(
-                                ZpButton::new("wb-traces-open")
-                                    .ghost()
-                                    .small()
-                                    .selected(snapshot.trace_drawer_open)
-                                    .icon(IconName::SquareTerminal)
-                                    .label("请求记录")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_trace_drawer(window, cx);
-                                    })),
-                            ),
                         ),
                 )
                 .child(
@@ -4274,16 +4569,9 @@ impl WorkbenchView {
             .h_full()
             .overflow_hidden()
             .bg(c.bench)
-            // 1. 固定 56px 详情标题栏（含安静「请求记录」入口与固定宽度「预览 Diff」）
-            .child(self.render_detail_header(
-                &selected.header,
-                snapshot.trace_drawer_open,
-                snapshot.trace_error_count,
-                is_narrow,
-                window,
-                cx,
-            ))
-            // 2. 固定 48px 单行路由条（仅在受管态展示，含主模型 + 备用模型选择器与策略 Popover）
+            // 1. 固定 56px 详情标题栏（接管方式 + 可选返回按钮 / 还原快照）
+            .child(self.render_detail_header(&selected.header, is_narrow, window, cx))
+            // 2. 固定 48px 单行路由条（仅在受管态展示，含一体化二维主/备模型选择器、邻接密钥池计量条与策略 Popover）
             .when(selected.header.is_managed, |this| {
                 this.child(self.render_routing_strip(selected, window, cx))
             })
@@ -4349,973 +4637,18 @@ impl WorkbenchView {
                     )
                 },
             )
-            // 3. 虚拟化工具网格区 + 底部保留本机栏（或未接管状态）
+            // 3. 虚拟化工具三视图区（双列网格 / 单列详情列表 / 紧凑平铺，或未接管状态）
             .child(self.render_tools_section(
                 selected,
+                snapshot.tools_view_mode,
                 snapshot.total_key_count,
                 snapshot.is_demo,
                 is_narrow,
+                detail_effective_w,
                 filter_query,
                 cx,
             ))
             .into_any_element()
-    }
-
-    // ---------------------------------------------------------------- 非推挤右侧滑出「全局规则」抽屉
-
-    fn render_global_rules_drawer(
-        &self,
-        data: &GlobalRulesDrawerData,
-        closing: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let tokens = zp_tokens(cx);
-        let c = tokens.colors;
-        let fonts = zp_fonts(cx);
-
-        let subtitle = smart_truncate_path(&data.path_str, 48);
-        let status_text = if data.exists {
-            format!("{} 字节", data.bytes)
-        } else {
-            "尚未创建".to_string()
-        };
-
-        let editor_section = v_flex()
-            .w_full()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.lg)
-            .gap(tokens.spacing.md)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("规则内容（AGENTS.md）"),
-                    )
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.mono, &fonts)
-                            .zp_tabular_nums()
-                            .child(status_text.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .id("wb-global-rules-editor-slot")
-                    .w_full()
-                    .zp_text(tokens.typography.mono, &fonts)
-                    .child(
-                        Textarea::new(&self.global_rules_editor)
-                            .h(px_to_rems(320.0))
-                            .bordered(true)
-                            .appearance(true),
-                    ),
-            );
-
-        let footer = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(tokens.spacing.sm)
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .zp_tabular_nums()
-                    .child(status_text),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        ZpButton::new("wb-global-rules-cancel")
-                            .ghost()
-                            .label("取消")
-                            .disabled(closing)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_global_rules_drawer(window, cx);
-                            })),
-                    )
-                    .child(maybe_test_target(
-                        div()
-                            .id(if closing {
-                                "wb-global-rules-save-slot-exiting"
-                            } else {
-                                "wb-global-rules-save-slot"
-                            })
-                            .child(
-                                ZpButton::new("wb-global-rules-save")
-                                    .primary()
-                                    .label("保存全局规则")
-                                    .disabled(closing)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_global_rules_from_drawer(window, cx);
-                                    })),
-                            ),
-                        !closing,
-                    )),
-            );
-
-        let drawer = DetailDrawer::new("wb-global-rules-drawer", "全局规则")
-            .icon_path("icons/book-open.svg")
-            .subtitle(subtitle)
-            .closing(closing)
-            .on_close(cx.listener(|this, _, window, cx| {
-                this.close_global_rules_drawer(window, cx);
-            }))
-            .child(editor_section)
-            .footer(footer);
-
-        maybe_test_target(
-            div()
-                .id(if closing {
-                    "workbench-global-rules-panel-exiting"
-                } else {
-                    "workbench-global-rules-panel"
-                })
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .h_full()
-                .child(drawer),
-            !closing,
-        )
-    }
-
-    // ---------------------------------------------------------------- 非推挤右侧 468px「请求记录」抽屉
-
-    fn render_trace_drawer(
-        &self,
-        data: &TraceDrawerData,
-        search_query: &str,
-        closing: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let tokens = zp_tokens(cx);
-        let c = tokens.colors;
-        let fonts = zp_fonts(cx);
-
-        let mut errors_seg = SegmentItem::new("errors", "异常").count(data.error_count);
-        if data.error_count > 0 {
-            errors_seg = errors_seg.status_dot(StatusTone::Err);
-        }
-        let mut fallback_seg = SegmentItem::new("fallback", "触发备用").count(data.fallback_count);
-        if data.fallback_count > 0 {
-            fallback_seg = fallback_seg.status_dot(StatusTone::Warn);
-        }
-        let filter_items = vec![
-            SegmentItem::new("all", "全部").count(data.all_count),
-            errors_seg,
-            fallback_seg,
-        ];
-        let active_filter_id = match data.filter {
-            TraceFilter::All => "all",
-            TraceFilter::Errors => "errors",
-            TraceFilter::Fallback => "fallback",
-        };
-        let store_for_filter = self.store.clone();
-        let has_active_filter = data.filter != TraceFilter::All || !search_query.trim().is_empty();
-
-        let filter_bar = v_flex()
-            .id(if closing {
-                "wb-trace-filter-bar-exiting"
-            } else {
-                "wb-trace-filter-bar"
-            })
-            .w_full()
-            .flex_shrink_0()
-            .px(tokens.spacing.xl)
-            .py(tokens.spacing.md)
-            .gap(tokens.spacing.sm)
-            .bg(c.slab)
-            .border_b_1()
-            .border_color(c.line)
-            .child(maybe_test_target(
-                div()
-                    .id(if closing {
-                        "wb-trace-filter-slot-exiting"
-                    } else {
-                        "wb-trace-filter-slot"
-                    })
-                    .child(
-                        SegmentedUnderline::new("wb-trace-filter", filter_items, active_filter_id)
-                            .on_select(move |seg_id: &SharedString, _, cx| {
-                                let next = match seg_id.as_ref() {
-                                    "errors" => TraceFilter::Errors,
-                                    "fallback" => TraceFilter::Fallback,
-                                    _ => TraceFilter::All,
-                                };
-                                store_for_filter.update(cx, |s, cx| s.set_trace_filter(next, cx));
-                            }),
-                    ),
-                !closing,
-            ))
-            .child(maybe_test_target(
-                div()
-                    .id(if closing {
-                        "wb-trace-search-slot-exiting"
-                    } else {
-                        "wb-trace-search-slot"
-                    })
-                    .w_full()
-                    .child(FilterInput::filter(
-                        "wb-trace-search",
-                        &self.trace_search_input,
-                    )),
-                !closing,
-            ));
-
-        let expanded_row = data
-            .expanded_id
-            .as_deref()
-            .and_then(|eid| data.rows.iter().find(|row| row.request_id == eid).cloned());
-
-        // 依据视口高度为虚拟化请求列表分配稳定高度：有展开详情时分屏展示（列表在上 + 详情在下），避免嵌套双滚动条
-        let rem_size = window.rem_size();
-        let drawer_chrome_h = tokens.height.list_row.to_pixels(rem_size)
-            + px_to_rems(96.0).to_pixels(rem_size)
-            + tokens.height.topbar.to_pixels(rem_size);
-        let available_body_h = (window.viewport_size().height - drawer_chrome_h).max(px(220.0));
-        let trace_list_h = if expanded_row.is_some() {
-            (available_body_h * 0.44).clamp(px(136.0), px(280.0))
-        } else {
-            available_body_h
-        };
-
-        let list_body = if data.rows.is_empty() {
-            let store_for_clear = self.store.clone();
-            maybe_test_target(
-                v_flex()
-                    .id(if closing {
-                        "wb-trace-empty-exiting"
-                    } else {
-                        "wb-trace-empty"
-                    })
-                    .w_full()
-                    .px(tokens.spacing.xl)
-                    .py(tokens.spacing.xxl)
-                    .gap(tokens.spacing.md)
-                    .child(
-                        div()
-                            .text_color(c.ink_2)
-                            .zp_text(tokens.typography.body, &fonts)
-                            .child(if has_active_filter {
-                                "当前筛选条件下没有匹配的请求记录。"
-                            } else {
-                                "尚无网关请求记录。Agent 通过 ZenPie 发起推理或工具调用后，这里会展示真实路由跳链。"
-                            }),
-                    )
-                    .when(has_active_filter, |this| {
-                        this.child(maybe_test_target(
-                            div()
-                                .id(if closing {
-                                    "wb-trace-clear-filter-slot-exiting"
-                                } else {
-                                    "wb-trace-clear-filter-slot"
-                                })
-                                .child(
-                                    ZpButton::new("wb-trace-clear-filter")
-                                        .label("清除筛选")
-                                        .disabled(closing)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            store_for_clear.update(cx, |s, cx| {
-                                                s.set_trace_filter(TraceFilter::All, cx);
-                                            });
-                                            this.trace_search_input.update(cx, |input, cx| {
-                                                input.set_value("", window, cx);
-                                            });
-                                            cx.notify();
-                                        })),
-                                ),
-                            !closing,
-                        ))
-                    }),
-                !closing,
-            )
-        } else {
-            let rows_rc = data.rows.clone();
-            let row_count = rows_rc.len();
-            let expanded_id = data.expanded_id.clone();
-            let store_for_list = self.store.clone();
-            let trace_row_id_prefix = if closing {
-                "wb-trace-row-exiting"
-            } else {
-                "wb-trace-row"
-            };
-
-            let virtual_rows = uniform_list(
-                if closing {
-                    "wb-trace-list-exiting"
-                } else {
-                    "wb-trace-list"
-                },
-                row_count,
-                move |range: Range<usize>, _window, cx| {
-                    let tokens = zp_tokens(cx);
-                    let c = tokens.colors;
-                    let fonts = zp_fonts(cx);
-                    range
-                        .filter_map(|ix| {
-                            let row = rows_rc.get(ix)?;
-                            let req_id = row.request_id.clone();
-                            let req_id_for_toggle = req_id.clone();
-                            let is_expanded = expanded_id.as_deref() == Some(req_id.as_str());
-                            let is_fallback = DesktopModel::trace_triggered_fallback(row);
-                            let status_tone = DesktopModel::trace_final_status_tone(row);
-                            let store_for_toggle = store_for_list.clone();
-
-                            let (status_dot_color, status_fg) = match status_tone {
-                                StatusTone::Err => (c.err, c.err_fg),
-                                StatusTone::Warn => (c.warn, c.warn_fg),
-                                StatusTone::Live | StatusTone::Neutral => (c.ink_4, c.ink_2),
-                            };
-
-                            let latency_text =
-                                compact_latency_ms(u32::try_from(row.total_ms).unwrap_or(u32::MAX));
-                            let hms_text = format_local_hms(row.started_at_ms);
-                            let ttft_text = row
-                                .ttft_ms
-                                .map(|ms| {
-                                    format!(
-                                        "TTFT {}",
-                                        compact_latency_ms(u32::try_from(ms).unwrap_or(u32::MAX))
-                                    )
-                                })
-                                .unwrap_or_else(|| "TTFT —".to_string());
-                            let remote_peer =
-                                row.provider.strip_prefix("peer:").map(str::to_string);
-
-                            Some(maybe_test_target(
-                                v_flex()
-                                    .id(SharedString::from(format!(
-                                        "{trace_row_id_prefix}:{req_id}"
-                                    )))
-                                    .w_full()
-                                    .h(tokens.height.list_row)
-                                    .flex_shrink_0()
-                                    .px(tokens.spacing.xl)
-                                    .justify_center()
-                                    .gap(tokens.spacing.xs)
-                                    .bg(if is_expanded { c.bench } else { c.slab })
-                                    .border_b_1()
-                                    .border_color(c.line)
-                                    .when(!closing, |this| {
-                                        this.hover(move |s| s.bg(c.hover_on(c.slab))).on_click(
-                                            move |_, _, cx| {
-                                                store_for_toggle.update(cx, |s, cx| {
-                                                    s.toggle_expanded_trace(&req_id_for_toggle, cx);
-                                                });
-                                            },
-                                        )
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(tokens.spacing.sm)
-                                            .child(
-                                                h_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .items_center()
-                                                    .gap(tokens.spacing.xs)
-                                                    .child(
-                                                        div()
-                                                            .size(px(6.0))
-                                                            .flex_shrink_0()
-                                                            .rounded(tokens.radius.full)
-                                                            .bg(status_dot_color),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .whitespace_nowrap()
-                                                            .text_color(status_fg)
-                                                            .zp_text(tokens.typography.mono, &fonts)
-                                                            .zp_tabular_nums()
-                                                            .child(format!("{}", row.status)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .min_w_0()
-                                                            .max_w(px_to_rems(104.0))
-                                                            .flex_shrink_0()
-                                                            .child(
-                                                                OverflowTooltipText::new(
-                                                                    SharedString::from(format!(
-                                                                        "wb-trace-agent:{req_id}"
-                                                                    )),
-                                                                    row.agent.clone(),
-                                                                )
-                                                                .role(tokens.typography.control)
-                                                                .color(c.ink)
-                                                                .tooltip_enabled(!closing),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        OverflowTooltipText::new(
-                                                            SharedString::from(format!(
-                                                                "wb-trace-model:{req_id}"
-                                                            )),
-                                                            row.target.clone(),
-                                                        )
-                                                        .role(tokens.typography.mono)
-                                                        .color(c.ink_2)
-                                                        .tooltip_enabled(!closing)
-                                                        .flex_1(),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .flex_shrink_0()
-                                                    .items_center()
-                                                    .gap(tokens.spacing.xs)
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .whitespace_nowrap()
-                                                            .text_color(c.ink_3)
-                                                            .zp_text(tokens.typography.mono, &fonts)
-                                                            .zp_tabular_nums()
-                                                            .child(latency_text),
-                                                    )
-                                                    .child(
-                                                        Icon::new(if is_expanded {
-                                                            IconName::ChevronDown
-                                                        } else {
-                                                            IconName::ChevronRight
-                                                        })
-                                                        .size(px_to_rems(12.0))
-                                                        .text_color(c.ink_3),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(tokens.spacing.sm)
-                                            .child(
-                                                h_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .items_center()
-                                                    .gap(tokens.spacing.sm)
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .whitespace_nowrap()
-                                                            .text_color(c.ink_3)
-                                                            .zp_text(tokens.typography.mono, &fonts)
-                                                            .zp_tabular_nums()
-                                                            .child(hms_text),
-                                                    )
-                                                    .child(if let Some(peer_id) = remote_peer {
-                                                        h_flex()
-                                                            .min_w_0()
-                                                            .max_w(px_to_rems(128.0))
-                                                            .flex_shrink_0()
-                                                            .items_center()
-                                                            .gap(tokens.spacing.xs)
-                                                            .child(
-                                                                Icon::new(IconName::HardDrive)
-                                                                    .size(px_to_rems(11.0))
-                                                                    .text_color(c.ink_3),
-                                                            )
-                                                            .child(
-                                                                OverflowTooltipText::new(
-                                                                    SharedString::from(format!(
-                                                                        "wb-trace-remote:{req_id}"
-                                                                    )),
-                                                                    peer_id,
-                                                                )
-                                                                .role(tokens.typography.mono)
-                                                                .color(c.ink_3)
-                                                                .tooltip_enabled(!closing)
-                                                                .flex_1(),
-                                                            )
-                                                            .into_any_element()
-                                                    } else {
-                                                        OverflowTooltipText::new(
-                                                            SharedString::from(format!(
-                                                                "wb-trace-provider:{req_id}"
-                                                            )),
-                                                            row.provider.clone(),
-                                                        )
-                                                        .role(tokens.typography.label)
-                                                        .color(c.ink_3)
-                                                        .tooltip_enabled(!closing)
-                                                        .flex_1()
-                                                        .into_any_element()
-                                                    })
-                                                    .when(is_fallback, |this| {
-                                                        this.child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .whitespace_nowrap()
-                                                                .text_color(c.warn_fg)
-                                                                .zp_text(
-                                                                    tokens.typography.label,
-                                                                    &fonts,
-                                                                )
-                                                                .child("触发备用"),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .whitespace_nowrap()
-                                                    .text_color(c.ink_3)
-                                                    .zp_text(tokens.typography.mono, &fonts)
-                                                    .zp_tabular_nums()
-                                                    .child(ttft_text),
-                                            ),
-                                    ),
-                                !closing,
-                            ))
-                        })
-                        .collect()
-                },
-            )
-            .size_full()
-            .track_scroll(&self.trace_list_scroll_handle);
-
-            let expanded_panel = expanded_row.map(|row| {
-                let req_id = row.request_id.clone();
-                let req_id_for_copy = req_id.clone();
-                let store_for_copy = self.store.clone();
-                let summary_for_copy = DesktopModel::format_trace_summary(&row);
-                let status_tone = DesktopModel::trace_final_status_tone(&row);
-                let status_fg = match status_tone {
-                    StatusTone::Err => c.err_fg,
-                    StatusTone::Warn => c.warn_fg,
-                    StatusTone::Live | StatusTone::Neutral => c.ink_2,
-                };
-                let latency_text =
-                    compact_latency_ms(u32::try_from(row.total_ms).unwrap_or(u32::MAX));
-                let ttft_text = row
-                    .ttft_ms
-                    .map(|ms| {
-                        format!(
-                            "TTFT {}",
-                            compact_latency_ms(u32::try_from(ms).unwrap_or(u32::MAX))
-                        )
-                    })
-                    .unwrap_or_else(|| "TTFT —".to_string());
-                let tps_text = DesktopModel::trace_tokens_per_sec(&row)
-                    .map(|tps| format!("{}tok/s", compact_tps_label(tps)))
-                    .unwrap_or_else(|| "—".to_string());
-                let actual_model = row
-                    .actual_model
-                    .as_deref()
-                    .unwrap_or(row.target.as_str())
-                    .to_string();
-
-                maybe_test_target(
-                    v_flex()
-                        .id(SharedString::from(format!(
-                            "{}:{req_id}",
-                            if closing {
-                                "wb-trace-detail-exiting"
-                            } else {
-                                "wb-trace-detail"
-                            }
-                        )))
-                        .w_full()
-                    .px(tokens.spacing.xl)
-                    .py(tokens.spacing.md)
-                    .gap(tokens.spacing.sm)
-                    .bg(c.bench)
-                    .border_t_1()
-                    .border_color(c.line_strong)
-                    // 请求模型 -> 实际模型
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(tokens.spacing.xxs)
-                            .child(
-                                div()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child("请求模型 → 实际模型"),
-                            )
-                            .child(
-                                OverflowTooltipText::new(
-                                    SharedString::from(format!("wb-trace-model-flow:{req_id}")),
-                                    format!("{} → {}", row.target, actual_model),
-                                )
-                                .role(tokens.typography.mono)
-                                .color(c.ink)
-                                .tooltip_enabled(!closing)
-                                .w_full(),
-                            ),
-                    )
-                    // 核心遥测行（状态码 / TTFT / 速率 / 总耗时）
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(tokens.spacing.sm)
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(status_fg)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(format!("HTTP {}", row.status)),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_2)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(ttft_text),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_2)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(tps_text),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(latency_text),
-                            ),
-                    )
-                    // 错误摘要块
-                    .when_some(
-                        row.error_summary
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .map(str::to_string),
-                        |this, err_text| {
-                            this.child(
-                                div()
-                                    .id(SharedString::from(format!("wb-trace-error:{req_id}")))
-                                    .w_full()
-                                    .px(tokens.spacing.sm)
-                                    .py(tokens.spacing.xs)
-                                    .rounded(tokens.radius.sm)
-                                    .bg(c.err_soft)
-                                    .border_1()
-                                    .border_color(c.err_line)
-                                    .text_color(c.err_fg)
-                                    .zp_text(tokens.typography.control, &fonts)
-                                    .child(err_text),
-                            )
-                        },
-                    )
-                    // 完整跳链（主 / 备用供应商与原因）
-                    .when(!row.hops.is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .w_full()
-                                .gap(tokens.spacing.xs)
-                                .child(
-                                    div()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .child("路由跳链"),
-                                )
-                                .children(row.hops.iter().enumerate().map(|(hix, hop)| {
-                                    let hop_role = if hix == 0 { "主跳" } else { "备用" };
-                                    let hop_is_remote =
-                                        hop.target == "peer" || hop.peer_id.is_some();
-                                    let hop_target_label = if hop_is_remote {
-                                        hop.peer_id
-                                            .clone()
-                                            .unwrap_or_else(|| "remote".to_string())
-                                    } else {
-                                        hop.provider
-                                            .clone()
-                                            .or_else(|| hop.plugin.clone())
-                                            .unwrap_or_else(|| hop.target.clone())
-                                    };
-                                    let hop_tone = if matches!(
-                                        hop.outcome.as_str(),
-                                        "failed" | "blocked"
-                                    ) || hop
-                                        .status
-                                        .is_some_and(|s| s >= 500 || s == 401 || s == 403)
-                                    {
-                                        c.err_fg
-                                    } else if hop.status == Some(429)
-                                        || hop.outcome == "rate_limited"
-                                        || hop.outcome == "skipped"
-                                    {
-                                        c.warn_fg
-                                    } else {
-                                        c.ink_2
-                                    };
-                                    let hop_status = hop
-                                        .status
-                                        .map(|code| format!("{code}"))
-                                        .unwrap_or_else(|| hop.outcome.clone());
-                                    let hop_lat = compact_latency_ms(
-                                        u32::try_from(hop.latency_ms).unwrap_or(u32::MAX),
-                                    );
-                                    let hop_model = hop.model.clone().unwrap_or_default();
-
-                                    v_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .px(tokens.spacing.sm)
-                                        .py(tokens.spacing.xs)
-                                        .rounded(tokens.radius.sm)
-                                        .bg(c.slab)
-                                        .border_1()
-                                        .border_color(c.line)
-                                        .gap(tokens.spacing.xxs)
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(tokens.spacing.xs)
-                                                .child(
-                                                    h_flex()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .items_center()
-                                                        .gap(tokens.spacing.xs)
-                                                        .child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .whitespace_nowrap()
-                                                                .text_color(c.ink_3)
-                                                                .zp_text(
-                                                                    tokens.typography.label,
-                                                                    &fonts,
-                                                                )
-                                                                .child(format!(
-                                                                    "#{} {hop_role}",
-                                                                    hix + 1
-                                                                )),
-                                                        )
-                                                        .when(hop_is_remote, |h| {
-                                                            h.child(
-                                                                Icon::new(IconName::HardDrive)
-                                                                    .size(px_to_rems(11.0))
-                                                                    .text_color(c.ink_2),
-                                                            )
-                                                        })
-                                                        .child(
-                                                            div()
-                                                                .min_w_0()
-                                                                .max_w(px_to_rems(120.0))
-                                                                .flex_shrink_0()
-                                                                .child(
-                                                                    OverflowTooltipText::new(
-                                                                        SharedString::from(format!(
-                                                                            "wb-hop-target:{req_id}:{hix}"
-                                                                        )),
-                                                                        hop_target_label,
-                                                                    )
-                                                                    .role(tokens.typography.mono)
-                                                                    .color(c.ink)
-                                                                    .tooltip_enabled(!closing),
-                                                                ),
-                                                        )
-                                                        .when(!hop_model.is_empty(), |h| {
-                                                            h.child(
-                                                                OverflowTooltipText::new(
-                                                                    SharedString::from(format!(
-                                                                        "wb-hop-model:{req_id}:{hix}"
-                                                                    )),
-                                                                    hop_model,
-                                                                )
-                                                                .role(tokens.typography.mono)
-                                                                .color(c.ink_3)
-                                                                .tooltip_enabled(!closing)
-                                                                .flex_1(),
-                                                            )
-                                                        }),
-                                                )
-                                                .child(
-                                                    h_flex()
-                                                        .flex_shrink_0()
-                                                        .items_center()
-                                                        .gap(tokens.spacing.xs)
-                                                        .child(
-                                                            div()
-                                                                .whitespace_nowrap()
-                                                                .text_color(hop_tone)
-                                                                .zp_text(
-                                                                    tokens.typography.mono,
-                                                                    &fonts,
-                                                                )
-                                                                .zp_tabular_nums()
-                                                                .child(hop_status),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .whitespace_nowrap()
-                                                                .text_color(c.ink_3)
-                                                                .zp_text(
-                                                                    tokens.typography.mono,
-                                                                    &fonts,
-                                                                )
-                                                                .zp_tabular_nums()
-                                                                .child(hop_lat),
-                                                        ),
-                                                ),
-                                        )
-                                        .when_some(
-                                            hop.detail
-                                                .as_deref()
-                                                .filter(|s| !s.trim().is_empty())
-                                                .map(str::to_string),
-                                            |h, detail_str| {
-                                                h.child(
-                                                    div()
-                                                        .text_color(c.ink_2)
-                                                        .zp_text(tokens.typography.label, &fonts)
-                                                        .child(detail_str),
-                                                )
-                                            },
-                                        )
-                                        .when(hop.translated, |h| {
-                                            let proto = hop
-                                                .upstream_protocol
-                                                .as_deref()
-                                                .unwrap_or("已转换");
-                                            h.child(
-                                                div()
-                                                    .text_color(c.ink_3)
-                                                    .zp_text(tokens.typography.label, &fonts)
-                                                    .child(format!("协议转换 → {proto}")),
-                                            )
-                                        })
-                                })),
-                        )
-                    })
-                    // 一键复制追踪摘要按钮
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .pt(tokens.spacing.xs)
-                            .child(
-                                OverflowTooltipText::new(
-                                    SharedString::from(format!("wb-trace-id:{req_id}")),
-                                    req_id.clone(),
-                                )
-                                .role(tokens.typography.mono)
-                                .color(c.ink_3)
-                                .tooltip_enabled(!closing)
-                                .flex_1(),
-                            )
-                            .child(maybe_test_target(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "{}:{req_id}",
-                                        if closing {
-                                            "wb-trace-copy-slot-exiting"
-                                        } else {
-                                            "wb-trace-copy-slot"
-                                        }
-                                    )))
-                                    .flex_shrink_0()
-                                    .child(
-                                        ZpButton::new(SharedString::from(format!(
-                                            "wb-trace-copy:{req_id}"
-                                        )))
-                                        .small()
-                                        .icon(IconName::Copy)
-                                        .label("复制摘要")
-                                        .disabled(closing)
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                summary_for_copy.clone(),
-                                            ));
-                                            store_for_copy.update(cx, |s, cx| {
-                                                s.notify_trace_copied(&req_id_for_copy, cx);
-                                            });
-                                        }),
-                                    ),
-                                !closing,
-                            )),
-                    ),
-                    !closing,
-                )
-            });
-
-            v_flex()
-                .w_full()
-                .child(maybe_test_target(
-                    div()
-                        .id(if closing {
-                            "wb-trace-list-viewport-exiting"
-                        } else {
-                            "wb-trace-list-viewport"
-                        })
-                        .relative()
-                        .w_full()
-                        .h(trace_list_h)
-                        .overflow_hidden()
-                        .child(virtual_rows)
-                        .child(
-                            Scrollbar::vertical(&self.trace_list_scroll_handle)
-                                .viewport_from_layout(),
-                        ),
-                    !closing,
-                ))
-                .when_some(expanded_panel, |this, detail| this.child(detail))
-                .into_any_element()
-        };
-
-        let subtitle = format!("共 {} 条记录", data.all_count);
-        let drawer = DetailDrawer::new("wb-trace-drawer", "请求记录")
-            .icon_path("icons/square-terminal.svg")
-            .subtitle(subtitle)
-            .closing(closing)
-            .sub_header(filter_bar)
-            .on_close(cx.listener(|this, _, window, cx| {
-                this.close_trace_drawer(window, cx);
-            }))
-            .child(list_body);
-
-        maybe_test_target(
-            div()
-                .id(if closing {
-                    "workbench-trace-drawer-panel-exiting"
-                } else {
-                    "workbench-trace-drawer-panel"
-                })
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .h_full()
-                .child(drawer),
-            !closing,
-        )
     }
 }
 
@@ -5362,23 +4695,20 @@ fn render_model_picker_popover_content(
 
     let target = data.target;
     let is_backup = target == ModelPickerTarget::Backup;
-    let panel_id = match (is_backup, closing) {
-        (true, true) => "wb-backup-model-picker-panel-exiting",
-        (true, false) => "wb-backup-model-picker-panel",
-        (false, true) => "wb-model-picker-panel-exiting",
-        (false, false) => "wb-model-picker-panel",
+    let panel_id = if closing {
+        "wb-model-picker-panel-exiting"
+    } else {
+        "wb-model-picker-panel"
     };
-    let rail_id = match (is_backup, closing) {
-        (true, true) => "wb-backup-picker-rail-exiting",
-        (true, false) => "wb-backup-picker-rail",
-        (false, true) => "wb-model-picker-rail-exiting",
-        (false, false) => "wb-model-picker-rail",
+    let rail_id = if closing {
+        "wb-model-picker-rail-exiting"
+    } else {
+        "wb-model-picker-rail"
     };
-    let search_bar_id = match (is_backup, closing) {
-        (true, true) => "wb-backup-picker-search-bar-exiting",
-        (true, false) => "wb-backup-picker-search-bar",
-        (false, true) => "wb-model-picker-search-bar-exiting",
-        (false, false) => "wb-model-picker-search-bar",
+    let search_bar_id = if closing {
+        "wb-model-picker-search-bar-exiting"
+    } else {
+        "wb-model-picker-search-bar"
     };
     let opt_prefix = match (is_backup, closing) {
         (true, true) => "wb-backup-option-exiting",
@@ -5386,28 +4716,34 @@ fn render_model_picker_popover_content(
         (false, true) => "wb-model-option-exiting",
         (false, false) => "wb-model-option",
     };
-    let prov_prefix = match (is_backup, closing) {
-        (true, true) => "wb-backup-provider-exiting",
-        (true, false) => "wb-backup-provider",
-        (false, true) => "wb-picker-provider-exiting",
-        (false, false) => "wb-picker-provider",
-    };
-    let add_key_slot_id = match (is_backup, closing) {
-        (true, true) => "wb-backup-picker-add-key-slot-exiting",
-        (true, false) => "wb-backup-picker-add-key-slot",
-        (false, true) => "wb-model-picker-add-key-slot-exiting",
-        (false, false) => "wb-model-picker-add-key-slot",
-    };
-    let add_key_btn_id = if is_backup {
-        "wb-backup-picker-add-key"
+    let prov_prefix = if closing {
+        "wb-picker-provider-exiting"
     } else {
-        "wb-model-picker-add-key"
+        "wb-picker-provider"
     };
+    let add_key_slot_id = if closing {
+        "wb-model-picker-add-key-slot-exiting"
+    } else {
+        "wb-model-picker-add-key-slot"
+    };
+    let add_key_btn_id = "wb-model-picker-add-key";
 
     let weak_for_keys = weak_view.clone();
+    let weak_for_dim = weak_view.clone();
     let all_active = active_provider.is_none();
     let weak_for_all = weak_view.clone();
     let rail_tip_delay = zp_tooltip_delay(cx);
+
+    let dim_items = vec![
+        SegmentItem::new("primary", "主模型"),
+        SegmentItem::new("backup", "备用模型"),
+    ];
+    let active_dim_id = if is_backup { "backup" } else { "primary" };
+    let active_dim_summary = if is_backup {
+        data.active_backup_display.clone()
+    } else {
+        data.active_primary_display.clone()
+    };
 
     // 左侧 42px 供应商 / 远程节点图标快筛轨（固定短列表，启用 120ms ease-out 平滑悬停）
     let all_item_id = SharedString::from(format!("{prov_prefix}:all"));
@@ -5459,23 +4795,13 @@ fn render_model_picker_popover_content(
                         })
                         .on_click(move |_, _, cx| {
                             let _ = weak_for_all.update(cx, |view, cx| {
-                                if is_backup {
-                                    view.backup_picker_provider = None;
-                                    view.backup_picker_highlighted_ix = 0;
-                                    view.backup_picker_scroll_handle
-                                        .0
-                                        .borrow()
-                                        .base_handle
-                                        .set_offset(point(px(0.0), px(0.0)));
-                                } else {
-                                    view.model_picker_provider = None;
-                                    view.model_picker_highlighted_ix = 0;
-                                    view.model_picker_scroll_handle
-                                        .0
-                                        .borrow()
-                                        .base_handle
-                                        .set_offset(point(px(0.0), px(0.0)));
-                                }
+                                view.model_picker_provider = None;
+                                view.model_picker_highlighted_ix = 0;
+                                view.model_picker_scroll_handle
+                                    .0
+                                    .borrow()
+                                    .base_handle
+                                    .set_offset(point(px(0.0), px(0.0)));
                                 cx.notify();
                             });
                         })
@@ -5536,23 +4862,13 @@ fn render_model_picker_popover_content(
                             .on_click(move |_, _, cx| {
                                 let target_pid = pid.clone();
                                 let _ = weak_for_prov.update(cx, |view, cx| {
-                                    if is_backup {
-                                        view.backup_picker_provider = Some(target_pid);
-                                        view.backup_picker_highlighted_ix = 0;
-                                        view.backup_picker_scroll_handle
-                                            .0
-                                            .borrow()
-                                            .base_handle
-                                            .set_offset(point(px(0.0), px(0.0)));
-                                    } else {
-                                        view.model_picker_provider = Some(target_pid);
-                                        view.model_picker_highlighted_ix = 0;
-                                        view.model_picker_scroll_handle
-                                            .0
-                                            .borrow()
-                                            .base_handle
-                                            .set_offset(point(px(0.0), px(0.0)));
-                                    }
+                                    view.model_picker_provider = Some(target_pid);
+                                    view.model_picker_highlighted_ix = 0;
+                                    view.model_picker_scroll_handle
+                                        .0
+                                        .borrow()
+                                        .base_handle
+                                        .set_offset(point(px(0.0), px(0.0)));
                                     cx.notify();
                                 });
                             })
@@ -5583,11 +4899,10 @@ fn render_model_picker_popover_content(
     } else {
         highlighted_ix.min(entry_count - 1)
     };
-    let options_list_id = match (is_backup, closing) {
-        (true, true) => "wb-backup-picker-options-exiting",
-        (true, false) => "wb-backup-picker-options",
-        (false, true) => "wb-model-picker-options-exiting",
-        (false, false) => "wb-model-picker-options",
+    let options_list_id = if closing {
+        "wb-model-picker-options-exiting"
+    } else {
+        "wb-model-picker-options"
     };
 
     let options_list = if entry_count == 0 {
@@ -5945,7 +5260,7 @@ fn render_model_picker_popover_content(
             .relative()
             .top(px(slide_px))
             .opacity(opacity)
-            .w(px_to_rems(392.0))
+            .w(px_to_rems(408.0))
             .bg(c.slab)
             .rounded(tokens.radius.lg)
             .overflow_hidden()
@@ -5960,47 +5275,86 @@ fn render_model_picker_popover_content(
                         "up" => {
                             cx.stop_propagation();
                             let _ = weak_for_keys.update(cx, |view, cx| {
-                                if is_backup {
-                                    view.move_backup_picker_selection(-1, cx);
-                                } else {
-                                    view.move_model_picker_selection(-1, cx);
-                                }
+                                view.move_model_picker_selection(-1, cx);
                             });
                         }
                         "down" => {
                             cx.stop_propagation();
                             let _ = weak_for_keys.update(cx, |view, cx| {
-                                if is_backup {
-                                    view.move_backup_picker_selection(1, cx);
-                                } else {
-                                    view.move_model_picker_selection(1, cx);
-                                }
+                                view.move_model_picker_selection(1, cx);
                             });
                         }
                         "enter" => {
                             cx.stop_propagation();
                             let _ = weak_for_keys.update(cx, |view, cx| {
-                                if is_backup {
-                                    view.confirm_backup_picker_selection(window, cx);
-                                } else {
-                                    view.confirm_model_picker_selection(window, cx);
-                                }
+                                view.confirm_model_picker_selection(window, cx);
                             });
                         }
                         "escape" => {
                             cx.stop_propagation();
                             let _ = weak_for_keys.update(cx, |view, cx| {
-                                if is_backup {
-                                    view.close_backup_picker(window, cx);
-                                } else {
-                                    view.close_model_picker(window, cx);
-                                }
+                                view.close_model_picker(window, cx);
                             });
                         }
                         _ => {}
                     }
                 })
             })
+            // 顶部 36px 横向维度切换条（主模型 | 备用模型，与左侧竖向供应商轨组成正交二维选择器）
+            .child(maybe_test_target(
+                h_flex()
+                    .id(if closing {
+                        "wb-model-picker-dim-bar-exiting"
+                    } else {
+                        "wb-model-picker-dim-bar"
+                    })
+                    .w_full()
+                    .h(px_to_rems(36.0))
+                    .flex_shrink_0()
+                    .px(tokens.spacing.md)
+                    .bg(c.bench)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        SegmentedUnderline::new(
+                            if closing {
+                                "wb-model-picker-dim-exiting"
+                            } else {
+                                "wb-model-picker-dim"
+                            },
+                            dim_items,
+                            active_dim_id,
+                        )
+                        .on_select(move |seg_id: &SharedString, _, cx| {
+                            let next_target = if seg_id.as_ref() == "backup" {
+                                ModelPickerTarget::Backup
+                            } else {
+                                ModelPickerTarget::Primary
+                            };
+                            let _ = weak_for_dim.update(cx, |view, cx| {
+                                view.set_model_picker_target(next_target, cx);
+                            });
+                        }),
+                    )
+                    .child(
+                        OverflowTooltipText::new(
+                            if closing {
+                                "wb-model-picker-dim-summary-exiting"
+                            } else {
+                                "wb-model-picker-dim-summary"
+                            },
+                            active_dim_summary,
+                        )
+                        .role(tokens.typography.mono)
+                        .color(c.ink_3)
+                        .tooltip_enabled(!closing)
+                        .max_w(px_to_rems(168.0)),
+                    ),
+                !closing,
+            ))
             // 顶部 38px 自动聚焦搜索输入框
             .child(maybe_test_target(
                 h_flex()
@@ -6074,7 +5428,6 @@ fn render_model_picker_popover_content(
                                 .on_click(move |_, _, cx| {
                                     let _ = weak_for_add_key.update(cx, |view, cx| {
                                         view.model_picker_open = false;
-                                        view.backup_picker_open = false;
                                         cx.notify();
                                     });
                                     store_for_add_key.update(cx, |s, cx| {
@@ -6420,10 +5773,18 @@ fn render_policy_popover_content(
                     .justify_between()
                     .gap(tokens.spacing.sm)
                     .when(!closing, |this| {
+                        let store_for_rules = store.clone();
                         this.hover(move |s| s.bg(c.hover))
-                            .on_click(move |_, window, cx| {
+                            .on_click(move |_, _, cx| {
                                 let _ = weak_for_rules.update(cx, |view, cx| {
-                                    view.open_global_rules_drawer(window, cx);
+                                    view.policy_panel_open = false;
+                                    cx.notify();
+                                });
+                                store_for_rules.update(cx, |s, cx| {
+                                    s.open_capability_in_capabilities(
+                                        GLOBAL_RULES_CAPABILITY_ID,
+                                        cx,
+                                    );
                                 });
                             })
                     })
@@ -6497,14 +5858,7 @@ impl Render for WorkbenchView {
             self.filter_was_focused = false;
         }
 
-        // 单抽屉互斥兜底：若外层系统抽屉或请求记录抽屉已打开，自动让出本地全局规则抽屉
-        let (trace_drawer_is_open, any_store_right_drawer_open) = {
-            let m = self.store.read(cx).model();
-            (m.is_trace_drawer_open(), m.has_any_right_drawer_open())
-        };
-        if self.rules_panel_open && any_store_right_drawer_open {
-            self.rules_panel_open = false;
-        }
+        let any_store_right_drawer_open = self.store.read(cx).model().has_any_right_drawer_open();
 
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
@@ -6514,36 +5868,6 @@ impl Render for WorkbenchView {
         } else {
             String::new()
         };
-        let backup_picker_query = if self.backup_picker_open {
-            self.backup_picker_search.read(cx).value().to_string()
-        } else {
-            String::new()
-        };
-        let trace_search_query = if trace_drawer_is_open {
-            self.trace_search_input.read(cx).value().to_string()
-        } else {
-            String::new()
-        };
-        let rules_presence = Presence::new("wb-global-rules-presence", self.rules_panel_open)
-            .transition(
-                Transition::new(if self.rules_panel_open {
-                    tokens.motion.drawer_enter
-                } else {
-                    tokens.motion.drawer_exit
-                })
-                .easing(tokens.motion.gpui_ease_drawer()),
-            )
-            .sample(window, cx);
-        let trace_presence = Presence::new("wb-trace-drawer-presence", trace_drawer_is_open)
-            .transition(
-                Transition::new(if trace_drawer_is_open {
-                    tokens.motion.drawer_enter
-                } else {
-                    tokens.motion.drawer_exit
-                })
-                .easing(tokens.motion.gpui_ease_drawer()),
-            )
-            .sample(window, cx);
 
         // 单次借用 DesktopStore 提取本帧轻量渲染切片，彻底消除 DesktopModel::clone()
         let snapshot = {
@@ -6554,31 +5878,17 @@ impl Render for WorkbenchView {
                 self.tool_category,
                 &filter_query,
                 self.model_picker_open,
+                self.model_picker_target,
                 self.model_picker_provider.as_deref(),
                 &picker_query,
-                self.backup_picker_open,
-                self.backup_picker_provider.as_deref(),
-                &backup_picker_query,
                 self.policy_panel_open,
-                self.rules_panel_open,
-                &trace_search_query,
+                &mut self.frozen_tool_keys,
+                &mut self.frozen_sort_ctx,
             )
         };
 
-        if let Some(ref rules_data) = snapshot.global_rules {
-            self.last_global_rules_snapshot = Some(rules_data.clone());
-        } else if !rules_presence.should_render() {
-            self.last_global_rules_snapshot = None;
-        }
-        if let Some(ref trace_data) = snapshot.trace_drawer {
-            self.last_trace_drawer_snapshot = Some(trace_data.clone());
-        } else if !trace_presence.should_render() {
-            self.last_trace_drawer_snapshot = None;
-        }
-
-        let any_drawer_open = self.rules_panel_open || any_store_right_drawer_open;
         let sidebar_w = tokens.layout.sidebar_width.to_pixels(window.rem_size());
-        let drawer_w = if any_drawer_open {
+        let drawer_w = if any_store_right_drawer_open {
             responsive_drawer_width(window, cx)
         } else {
             px(0.0)
@@ -6587,38 +5897,24 @@ impl Render for WorkbenchView {
         let is_narrow_detail = detail_effective_w < px(NARROW_DETAIL_WIDTH_THRESHOLD_PX);
 
         let focus_for_restore = self.focus_handle.clone();
-        let rules_drawer_el = if let Some(ref rules_data) = snapshot.global_rules {
-            Some(
-                self.render_global_rules_drawer(rules_data, false, cx)
-                    .into_any_element(),
-            )
-        } else if rules_presence.should_render() {
-            self.last_global_rules_snapshot.clone().map(|cached| {
-                self.render_global_rules_drawer(&cached, true, cx)
-                    .into_any_element()
-            })
-        } else {
-            None
-        };
-        let trace_drawer_el = if let Some(ref trace_data) = snapshot.trace_drawer {
-            Some(
-                self.render_trace_drawer(trace_data, &trace_search_query, false, window, cx)
-                    .into_any_element(),
-            )
-        } else if trace_presence.should_render() {
-            self.last_trace_drawer_snapshot.clone().map(|cached| {
-                self.render_trace_drawer(&cached, "", true, window, cx)
-                    .into_any_element()
-            })
-        } else {
-            None
-        };
-
         let sidebar_el = self
-            .render_sidebar(&snapshot.sidebar_rows, snapshot.agents_probed, window, cx)
+            .render_sidebar(
+                &snapshot.sidebar_rows,
+                snapshot.agents_probed,
+                snapshot.has_custom_agent_order,
+                window,
+                cx,
+            )
             .into_any_element();
         let detail_el = self
-            .render_detail(&snapshot, is_narrow_detail, &filter_query, window, cx)
+            .render_detail(
+                &snapshot,
+                is_narrow_detail,
+                detail_effective_w,
+                &filter_query,
+                window,
+                cx,
+            )
             .into_any_element();
 
         div()
@@ -6635,8 +5931,6 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &SelectPrevAgent, _, cx| {
                 if this.model_picker_open {
                     this.move_model_picker_selection(-1, cx);
-                } else if this.backup_picker_open {
-                    this.move_backup_picker_selection(-1, cx);
                 } else {
                     this.move_agent_selection(-1, cx);
                 }
@@ -6644,17 +5938,21 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &SelectNextAgent, _, cx| {
                 if this.model_picker_open {
                     this.move_model_picker_selection(1, cx);
-                } else if this.backup_picker_open {
-                    this.move_backup_picker_selection(1, cx);
                 } else {
                     this.move_agent_selection(1, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &MoveAgentUp, _, cx| {
+                let _ = this.move_selected_agent_order(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveAgentDown, _, cx| {
+                let _ = this.move_selected_agent_order(1, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &DismissWorkbenchOverlay, window, cx| {
                     // 严格遵循 The Topmost First Rule：
                     // 1. 若更高层级的壳层模态 / 系统抽屉打开，优先交由壳层或 store 关闭最顶层；
-                    // 2. 否则按 工作台浮层（主/备模型选择器、策略浮层）→ 工作台滑出抽屉（全局规则 / 请求记录）逐层关闭。
+                    // 2. 否则按工作台二维模型选择器 / 策略浮层逐层关闭。
                     let (shell_modal_open, sync_modal_open) = {
                         let m = this.store.read(cx).model();
                         (
@@ -6679,15 +5977,9 @@ impl Render for WorkbenchView {
                     }
                     if this.model_picker_open {
                         this.close_model_picker(window, cx);
-                    } else if this.backup_picker_open {
-                        this.close_backup_picker(window, cx);
                     } else if this.policy_panel_open {
                         this.set_policy_panel_open(false, cx);
                         window.focus(&this.focus_handle, cx);
-                    } else if this.rules_panel_open {
-                        this.close_global_rules_drawer(window, cx);
-                    } else if this.store.read(cx).model().is_trace_drawer_open() {
-                        this.close_trace_drawer(window, cx);
                     } else {
                         cx.propagate();
                     }
@@ -6702,8 +5994,6 @@ impl Render for WorkbenchView {
                     .child(sidebar_el)
                     .child(detail_el),
             )
-            .when_some(trace_drawer_el, |this, drawer| this.child(drawer))
-            .when_some(rules_drawer_el, |this, drawer| this.child(drawer))
             .when(self.render_sync_modal, |this| {
                 this.child(
                     SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
@@ -6897,15 +6187,24 @@ mod tests {
             assert!(detail_bounds.right() <= px(960.5));
             assert!((f32::from(routing_bounds.size.height) - 48.0).abs() < 1.5);
             assert!(window.try_find("workbench-sidebar-footer").is_some());
-            assert!(window.try_find("workbench-priv-foot").is_some());
+            assert!(
+                window.try_find("workbench-priv-foot").is_none(),
+                "已移除底部常驻「保留本机」杂项栏，信息转由接管方式提示与 Diff 摘要按需呈现"
+            );
+            assert!(
+                window.try_find("wb-global-rules-btn").is_none(),
+                "全局规则已归位至「规则」能力分类，不再占用侧栏左下角"
+            );
             assert!(window.try_find("workbench-policy-panel").is_none());
 
-            // 侧栏底栏「全局规则」图标左缘与上方 Agent 行精确对齐（x=24px，按钮左缘=16px + 8px 内边距）
-            let rules_btn_bounds = window.find("wb-global-rules-btn").bounds();
+            // 遵循接近性原则：搜索框紧邻分类页签位于工具栏左侧，三档视图切换器位于右侧
+            let cat_bounds = window.find("wb-tool-category-slot").bounds();
+            let filter_bounds = window.find("wb-tool-filter-slot").bounds();
+            let view_switcher_bounds = window.find("wb-tools-view-switcher").bounds();
             assert!(
-                (f32::from(rules_btn_bounds.origin.x) - 16.0).abs() < 1.5,
-                "全局规则按钮应位于 x=16px（含 8px 内边距使图标与上方 Agent 行 x=24px 齐平），实测 {:?}",
-                rules_btn_bounds.origin.x
+                filter_bounds.origin.x >= cat_bounds.right() - px(1.0)
+                    && filter_bounds.origin.x < view_switcher_bounds.origin.x,
+                "筛选搜索框应紧邻分类页签放置于左侧，而非隔离到最右端"
             );
 
             // 打开悬浮「策略」Popover：绝不推挤下方工具网格（Zero Page Push）
@@ -6921,13 +6220,13 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("workbench-policy-panel").is_none());
 
-            // 打开悬浮 392px 模型选择器 Popover：绝不推挤下方工具网格，并验证搜索 + 供应商轨 + 选择模型
-            window.click("wb-model-picker-trigger", cx);
+            // 打开悬浮 408px 二维主/备模型选择器 Popover：绝不推挤下方工具网格，并验证维度切换 + 搜索 + 供应商轨 + 选择模型
+            window.click("wb-model-picker-primary-seg", cx);
             window.render_frame(cx);
             let picker_bounds = window.find("wb-model-picker-panel").bounds();
             assert!(
-                (f32::from(picker_bounds.size.width) - 392.0).abs() < 1.5,
-                "模型选择器浮层应为 392px，实测 {:?}",
+                (f32::from(picker_bounds.size.width) - 408.0).abs() < 1.5,
+                "二维模型选择器浮层应为 408px，实测 {:?}",
                 picker_bounds.size.width
             );
             assert_eq!(
@@ -6935,6 +6234,7 @@ mod tests {
                 tools_origin_before,
                 "模型选择器悬浮 Popover 不得下推工具网格"
             );
+            assert!(window.try_find("wb-model-picker-dim-bar").is_some());
             assert!(window.try_find("wb-model-picker-rail").is_some());
             assert!(window.try_find("wb-model-picker-search-bar").is_some());
 
@@ -6947,66 +6247,75 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("wb-model-picker-panel").is_none());
 
-            // 打开「全局规则」右侧滑出抽屉：绝不推挤工具网格
-            window.click("wb-global-rules-btn", cx);
+            // 验证三档视图切换（Grid -> List -> Tiles -> Grid）与「规则」分类开关 global-rules
+            window.click("wb-tools-view-list", cx);
             window.render_frame(cx);
-            assert!(window.try_find("workbench-global-rules-panel").is_some());
             assert_eq!(
-                window.find("workbench-tools-section").bounds().origin,
-                tools_origin_before,
-                "全局规则滑出抽屉不得下推工具网格"
+                store.read(cx).model().workbench_tools_view(),
+                WorkbenchToolsViewMode::List
             );
-        })
-        .expect("open global rules drawer");
-
-        // 推进 260ms 让 240ms DetailDrawer 滑入动画 settle 到位，再编辑并保存关闭
-        cx.background_executor
-            .advance_clock(Duration::from_millis(260));
-
-        cx.update_window(handle, |_, window, cx| {
+            window.click("wb-tools-view-tiles", cx);
             window.render_frame(cx);
+            assert_eq!(
+                store.read(cx).model().workbench_tools_view(),
+                WorkbenchToolsViewMode::Tiles
+            );
+            window.click("wb-tools-view-grid", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                store.read(cx).model().workbench_tools_view(),
+                WorkbenchToolsViewMode::Grid
+            );
+
+            // 切换到「规则」分类可看到 global-rules 并原地勾选切换 sync_rules
             view.update(cx, |v, cx| {
-                v.global_rules_editor.update(cx, |ed, cx| {
-                    ed.set_value("# Always prefer pure Rust\n", window, cx);
-                });
+                v.set_tool_category(ToolCategoryFilter::Rules, cx);
             });
             window.render_frame(cx);
-            window.click("wb-global-rules-save-slot", cx);
+            let before_rules = store
+                .read(cx)
+                .model()
+                .find_agent("opencode")
+                .is_some_and(|a| a.policy.sync_rules);
+            window.click("wb-tool-cell:opencode:rules:global-rules", cx);
             window.render_frame(cx);
-            assert!(window.try_find("workbench-global-rules-panel").is_none());
-            assert_eq!(
-                store.read(cx).model().global_rules().content,
-                "# Always prefer pure Rust\n"
-            );
-            // 退场动画期间保留末帧快照（零白框）
-            assert!(view.read(cx).last_global_rules_snapshot.is_some());
+            let after_rules = store
+                .read(cx)
+                .model()
+                .find_agent("opencode")
+                .is_some_and(|a| a.policy.sync_rules);
+            assert_ne!(before_rules, after_rules);
+            // 还原回 All 分类继续后续交互测试
+            window.click("wb-tool-cell:opencode:rules:global-rules", cx);
+            view.update(cx, |v, cx| {
+                v.set_tool_category(ToolCategoryFilter::All, cx);
+            });
+            window.render_frame(cx);
         })
-        .expect("save and close global rules drawer");
-
-        // 推进 200ms 待 180ms DetailDrawer::closing(true) 滑出落定
-        cx.background_executor
-            .advance_clock(Duration::from_millis(200));
+        .expect("verify unified 2D picker, proximity toolbar, 3 views, and rules category");
 
         cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(view.read(cx).last_global_rules_snapshot.is_none());
-
             // 键盘 ↑ / ↓ 切换侧栏 Agent（不重排列表）
             let moved_down = view.update(cx, |v, cx| v.move_agent_selection(1, cx));
             assert!(moved_down.is_some());
             let moved_up = view.update(cx, |v, cx| v.move_agent_selection(-1, cx));
             assert!(moved_up.is_some());
 
-            // 切换到 Pi 并在工作台勾选未分配的 github（MCP），验证待写入计数 +1 且侧栏顺序不变
+            // 切换到 Pi 并在工作台勾选未分配的 github（MCP），验证待写入计数 +1、原地勾选不跳行且侧栏顺序不变
             window.click("wb-agent-row:agent-pi", cx);
             window.render_frame(cx);
             assert_eq!(
                 store.read(cx).model().selected_agent_id.as_deref(),
                 Some("pi")
             );
-
+            let github_bounds_before = window.find("wb-tool-cell:pi:mcp:github").bounds();
             window.click("wb-tool-cell:pi:mcp:github", cx);
             window.render_frame(cx);
+            let github_bounds_after = window.find("wb-tool-cell:pi:mcp:github").bounds();
+            assert_eq!(
+                github_bounds_before.origin, github_bounds_after.origin,
+                "原地勾选能力时行序必须保持冻结，绝不在光标下跳走"
+            );
 
             let after_toggle_pending = store.read(cx).model().pending_write_count();
             assert_eq!(after_toggle_pending, initial_pending + 1);
@@ -7037,21 +6346,34 @@ mod tests {
                 .collect();
             assert_eq!(order_after_toggle, initial_order);
 
-            // 点击工作台「预览 Diff」按钮打开 Sync Proof Sheet，并确认写入落盘
-            window.click("wb-preview-diff-slot", cx);
+            // 通过统一状态打开 Sync Proof Sheet 并确认写入落盘
+            store.update(cx, |s, cx| {
+                assert!(s.open_pending_sync_diff(Some("pi"), cx));
+            });
             window.render_frame(cx);
             assert!(store.read(cx).model().sync_diff_modal.is_some());
             assert!(window.try_find("sync-diff-modal").is_some());
 
             window.click((ElementId::from("sync-diff-modal"), "apply-slot"), cx);
             window.render_frame(cx);
-            assert!(store.read(cx).model().sync_diff_modal.is_none());
             assert_eq!(store.read(cx).model().agent_pending_count("pi"), 0);
-
-            // 重新打开 Sync Proof Sheet 并从其底栏点击「还原接入前快照」恢复 Pi 待写入状态
-            window.click("wb-preview-diff-slot", cx);
+            // 前序步骤修改过 opencode 主模型，因此落盘 pi 后应无缝切至 opencode 供连续审阅
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .sync_diff_modal
+                    .as_ref()
+                    .map(|m| m.agent_id.as_str()),
+                Some("opencode")
+            );
+            store.update(cx, |s, cx| s.close_sync_diff_modal(cx));
             window.render_frame(cx);
-            window.click((ElementId::from("sync-diff-modal"), "rollback-slot"), cx);
+            assert!(store.read(cx).model().sync_diff_modal.is_none());
+
+            // 通过详情头「还原快照」或 Sync Proof Sheet 还原接入前快照
+            assert!(window.try_find("wb-rollback-snapshot-slot").is_some());
+            window.click("wb-rollback-snapshot-slot", cx);
             window.render_frame(cx);
             assert_eq!(store.read(cx).model().agent_pending_count("pi"), 1);
 
@@ -7092,17 +6414,34 @@ mod tests {
             assert_eq!(view.read(cx).filter_query(cx), "");
             assert!(window.try_find("workbench-tools-empty").is_none());
 
-            // 切换到未接管的 Dsh 应渲染清晰的未接管状态与接管按钮，
-            // 且 Diff 操作按钮位置在有无 last_snapshot 之间严格保持不变（Fixed Position Rule）
-            let diff_pos_with_snapshot = window.find("wb-preview-diff-slot").bounds().origin;
+            // 切换到未接管的 Dsh 应渲染清晰的未接管状态与接管按钮
             window.click("wb-agent-row:agent-dsh", cx);
             window.render_frame(cx);
             assert!(window.try_find("workbench-unmanaged-state").is_some());
-            let diff_pos_without_snapshot = window.find("wb-preview-diff-slot").bounds().origin;
+
+            // 验证 Harness 键盘重排（⌥↑/⌥↓）触发「恢复默认排序」入口，点击即可还原初始顺序
+            window.click("wb-agent-row:agent-claude", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("wb-reset-agent-order-slot").is_none());
+            assert!(view.update(cx, |v, cx| v.move_selected_agent_order(-1, cx)));
+            window.render_frame(cx);
             assert_eq!(
-                diff_pos_with_snapshot, diff_pos_without_snapshot,
-                "预览 Diff 按钮位置在切换有无快照的 Agent 时不得漂移"
+                store.read(cx).model().agents()[0].agent_id,
+                "claude",
+                "⌥↑ 应将 claude 移至首位"
             );
+            assert!(window.try_find("wb-reset-agent-order-slot").is_some());
+            window.click("wb-reset-agent-order-slot", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("wb-reset-agent-order-slot").is_none());
+            let restored_order: Vec<String> = store
+                .read(cx)
+                .model()
+                .agents()
+                .iter()
+                .map(|a| a.plugin_id.clone())
+                .collect();
+            assert_eq!(restored_order, initial_order);
 
             // 验证 ModelPolicyDto 按 Agent 保存后立即更新仓库并重绘无误
             store.update(cx, |s, cx| {
@@ -7193,11 +6532,11 @@ mod tests {
         );
         events.borrow_mut().clear();
 
-        // 2. 路由条固定槽位宽度校验：在短模型名与长模型名之间切换时，密钥池计量条与备用槽位零漂移
+        // 2. 路由条固定槽位宽度校验：在短模型名与长模型名之间切换时，双维度触发器宽度与右侧密钥池计量条零漂移
         cx.update_window(handle, |_, window, cx| {
             let meter_x_initial = window.find("wb-pool-meter:anthropic").bounds().origin.x;
             let trigger_w_initial = window.find("wb-model-picker-trigger").bounds().size.width;
-            assert!((f32::from(trigger_w_initial) - 224.0).abs() < 1.0);
+            assert!((f32::from(trigger_w_initial) - 356.0).abs() < 1.0);
 
             store.update(cx, |s, cx| {
                 if let Some(cur) = s.model().find_agent("agent-opencode").cloned() {
@@ -7210,18 +6549,18 @@ mod tests {
             window.render_frame(cx);
             let trigger_w_short = window.find("wb-model-picker-trigger").bounds().size.width;
             let empty_pool_x = window.find("wb-pool-meter-empty").bounds().origin.x;
-            assert!((f32::from(trigger_w_short) - 224.0).abs() < 1.0);
+            assert!((f32::from(trigger_w_short) - 356.0).abs() < 1.0);
             assert!(
                 (f32::from(empty_pool_x) - f32::from(meter_x_initial)).abs() < 1.0,
                 "切换短模型名后主密钥池槽位左缘不得漂移"
             );
             assert!(
-                window.try_find("wb-fallback-empty").is_some(),
-                "未指定备用模型且无额外备用池时应保留固定占位槽位显示「备用 自动」"
+                window.try_find("wb-model-picker-backup-seg").is_some(),
+                "未指定备用模型时复合触发器右半区仍应保留固定备用槽位"
             );
 
             // 3. 打开模型选择器 -> 发出 RequestCollapseHero
-            window.click("wb-model-picker-trigger", cx);
+            window.click("wb-model-picker-primary-seg", cx);
             window.render_frame(cx);
             assert!(window.try_find("wb-model-picker-panel").is_some());
         })
@@ -7478,7 +6817,13 @@ mod tests {
 
         cx.update_window(worst_handle, |_, window, cx| {
             // WorstCase 下打开 Sync Proof Sheet 也应稳定适配 960x640（468px 右侧滑出）
-            window.click("wb-preview-diff-slot", cx);
+            let selected_plugin = worst_store
+                .read(cx)
+                .model()
+                .selected_agent()
+                .map(|a| a.plugin_id.clone())
+                .expect("selected agent");
+            worst_store.update(cx, |s, cx| s.plan_agent_sync(&selected_plugin, cx));
             window.render_frame(cx);
             let sheet_bounds = window.find("sync-diff-modal").bounds();
             assert!((f32::from(sheet_bounds.size.width) - 468.0).abs() < 1.5);
@@ -7641,10 +6986,11 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. 打开备用模型选择器，选择远程节点模型 hk-gpu/deepseek-r1
-            window.click("wb-backup-model-picker-trigger", cx);
+            // 1. 点击一体化触发器右半区「备用」，直接在同一二维弹层的「备用模型」维度打开，选择远程节点模型 hk-gpu/deepseek-r1
+            window.click("wb-model-picker-backup-seg", cx);
             window.render_frame(cx);
-            assert!(window.try_find("wb-backup-model-picker-panel").is_some());
+            assert!(window.try_find("wb-model-picker-panel").is_some());
+            assert!(window.try_find("wb-model-picker-dim-bar").is_some());
             assert!(window.try_find("wb-backup-option:auto").is_some());
             assert!(
                 window
@@ -7654,7 +7000,7 @@ mod tests {
 
             window.click("wb-backup-option:hk-gpu/deepseek-r1", cx);
             window.render_frame(cx);
-            assert!(window.try_find("wb-backup-model-picker-panel").is_none());
+            assert!(window.try_find("wb-model-picker-panel").is_none());
             assert!(
                 window.try_find("wb-backup-remote-node").is_some(),
                 "远程节点备用模型应显示单色服务器图标与 mono 节点名"
@@ -7683,7 +7029,7 @@ mod tests {
             }
 
             // 2. 切回「自动（同名跨供应商）」清理显式备用模型与托管路由组
-            window.click("wb-backup-model-picker-trigger", cx);
+            window.click("wb-model-picker-backup-seg", cx);
             window.render_frame(cx);
             window.click("wb-backup-option:auto", cx);
             window.render_frame(cx);
@@ -7700,7 +7046,7 @@ mod tests {
                 );
             }
 
-            // 3. 打开「策略」浮层验证全部 4 维度同步开关持久化与全局规则抽屉入口
+            // 3. 打开「策略」浮层验证全部 4 维度同步开关持久化与跳转能力页全局规则抽屉
             window.click("wb-policy-toggle-slot", cx);
             window.render_frame(cx);
             assert!(window.try_find("workbench-policy-panel").is_some());
@@ -7730,17 +7076,27 @@ mod tests {
                 assert!(!opencode.policy.sync_rules);
             }
 
-            // 点击策略浮层内「编辑全局规则（AGENTS.md）」关闭策略浮层并滑出全局规则抽屉
+            // 点击策略浮层内「编辑全局规则（AGENTS.md）」关闭策略浮层并跳转至能力页打开 global-rules 抽屉
             window.click("wb-policy-open-global-rules", cx);
             window.render_frame(cx);
             assert!(window.try_find("workbench-policy-panel").is_none());
-            assert!(window.try_find("workbench-global-rules-panel").is_some());
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Capabilities);
+            assert_eq!(
+                store
+                    .read(cx)
+                    .model()
+                    .capabilities_selected_ids
+                    .first()
+                    .map(String::as_str),
+                Some(GLOBAL_RULES_CAPABILITY_ID)
+            );
+            assert!(store.read(cx).model().capabilities_drawer_open);
         })
         .expect("verify backup picker and 4-dim policy popover");
     }
 
     #[gpui_kit::test]
-    async fn workbench_trace_drawer_orrery_bind_filter_expand_copy_esc_and_worst_case(
+    async fn workbench_orrery_call_record_click_opens_full_canvas_runtime_console(
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
@@ -7752,7 +7108,7 @@ mod tests {
 
         let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
         let orrery = cx.new(|cx| OrreryHeroView::with_reduced_motion(true, cx));
-        let (handle, view) = cx
+        let (handle, _view) = cx
             .update(|cx| {
                 let s = store.clone();
                 let o = orrery.clone();
@@ -7775,12 +7131,12 @@ mod tests {
                 )
             })
             .await
-            .expect("open workbench trace drawer window");
+            .expect("open workbench orrery bind window");
 
-        // 1. 天体仪底部调用记录点击事件联动打开 468px 请求记录抽屉并自动展开对应请求
+        // 点击天体仪调用记录行直接打开全画布运行控制台并定位该请求 ID
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("workbench-trace-drawer-panel").is_none());
+            assert!(!store.read(cx).model().is_runtime_console_open());
 
             orrery.update(cx, |_, cx| {
                 cx.emit(OrreryHeroEvent::CallRecordClicked(
@@ -7793,128 +7149,19 @@ mod tests {
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-
-            let drawer_bounds = window.find("workbench-trace-drawer-panel").bounds();
-            assert!((f32::from(drawer_bounds.size.width) - 422.4).abs() < 1.5);
-            assert!(
-                window
-                    .try_find("wb-trace-detail:req_demo_fallback_08")
-                    .is_some()
+            assert!(store.read(cx).model().is_runtime_console_open());
+            assert_eq!(
+                store.read(cx).model().runtime_console_tab(),
+                RuntimeConsoleTab::Traces
             );
+            assert_eq!(
+                store.read(cx).model().expanded_trace_id(),
+                Some("req_demo_fallback_08")
+            );
+            assert!(store.update(cx, |s, cx| s.navigate_back(cx)));
+            assert!(!store.read(cx).model().is_runtime_console_open());
         })
-        .expect("open trace drawer via orrery click event");
-
-        // 推进 260ms 让 240ms DetailDrawer 动画 settle 到位后再测试筛选、复制与 Esc 分层关闭
-        cx.background_executor
-            .advance_clock(Duration::from_millis(260));
-
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-
-            // 筛选「异常」与「触发备用」
-            store.update(cx, |s, cx| s.set_trace_filter(TraceFilter::Errors, cx));
-            window.render_frame(cx);
-            assert!(window.try_find("wb-trace-row:req_demo_error_09").is_some());
-            assert!(window.try_find("wb-trace-row:req_demo_01").is_none());
-
-            store.update(cx, |s, cx| s.set_trace_filter(TraceFilter::Fallback, cx));
-            window.render_frame(cx);
-            assert!(
-                window
-                    .try_find("wb-trace-row:req_demo_fallback_08")
-                    .is_some()
-            );
-
-            // 一键复制摘要至剪贴板
-            window.click("wb-trace-copy-slot:req_demo_fallback_08", cx);
-            window.render_frame(cx);
-            let copied = cx
-                .read_from_clipboard()
-                .and_then(|item| item.text())
-                .unwrap_or_default();
-            assert!(copied.contains("req_demo_fallback_08"));
-            assert!(copied.contains("Hops:"));
-
-            // Esc Topmost First Rule：先在抽屉上方打开 SyncDiffModal，第 1 次 Esc 只关 SyncDiffModal，第 2 次 Esc 关请求记录抽屉
-            store.update(cx, |s, cx| s.plan_agent_sync("agent-opencode", cx));
-            window.render_frame(cx);
-            assert!(store.read(cx).model().sync_diff_modal.is_some());
-            assert!(store.read(cx).model().is_trace_drawer_open());
-
-            let wb_fh = view.read(cx).focus_handle(cx);
-            window.focus(&wb_fh, cx);
-            window.dispatch_keystroke(Keystroke::parse("escape").expect("esc 1"), cx);
-            window.render_frame(cx);
-            assert!(
-                store.read(cx).model().sync_diff_modal.is_none(),
-                "第 1 次 Esc 应先关闭最上层的同步 Diff 确认面板"
-            );
-            assert!(
-                store.read(cx).model().is_trace_drawer_open(),
-                "第 1 次 Esc 不得越级关闭下方的请求记录抽屉"
-            );
-
-            window.dispatch_keystroke(Keystroke::parse("escape").expect("esc 2"), cx);
-            window.render_frame(cx);
-            assert!(
-                !store.read(cx).model().is_trace_drawer_open(),
-                "第 2 次 Esc 应关闭请求记录抽屉"
-            );
-            // 退场期间保留末帧快照（零白框）
-            assert!(view.read(cx).last_trace_drawer_snapshot.is_some());
-        })
-        .expect("verify trace drawer filter, copy, and topmost-first Esc");
-
-        // 推进 200ms 待 180ms DetailDrawer::closing(true) 滑出落定，再点击其下方「请求记录」入口重新打开
-        cx.background_executor
-            .advance_clock(Duration::from_millis(200));
-
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(view.read(cx).last_trace_drawer_snapshot.is_none());
-
-            // 点击工作台标题栏安静「请求记录」入口重新打开
-            window.click("wb-traces-open-slot", cx);
-            window.render_frame(cx);
-            assert!(store.read(cx).model().is_trace_drawer_open());
-        })
-        .expect("reopen trace drawer after exit settles");
-
-        // 2. WorstCase 超长模型 ID 在 960x640 下展开请求记录抽屉零水平溢出
-        let worst_store =
-            cx.new(|cx| DesktopStore::new_demo(DemoMode::WorstCase, NavTab::Workbench, cx));
-        let (worst_handle, _) = cx
-            .update(|cx| {
-                let s = worst_store.clone();
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            Default::default(),
-                            size(px(960.0), px(640.0)),
-                        ))),
-                        ..Default::default()
-                    },
-                    cx,
-                    move |window, cx| cx.new(|cx| WorkbenchView::new(s, window, cx)),
-                )
-            })
-            .await
-            .expect("open worst-case trace drawer window");
-
-        cx.update_window(worst_handle, |_, window, cx| {
-            let first_req_id = worst_store
-                .read(cx)
-                .model()
-                .trace_rows()
-                .first()
-                .map(|r| r.request_id.clone());
-            worst_store.update(cx, |s, cx| s.open_trace_drawer(first_req_id, cx));
-            window.render_frame(cx);
-            let drawer_bounds = window.find("workbench-trace-drawer-panel").bounds();
-            assert!((f32::from(drawer_bounds.size.width) - 422.4).abs() < 1.5);
-            assert!(drawer_bounds.right() <= px(960.5));
-        })
-        .expect("verify worst-case trace drawer bounds");
+        .expect("verify full-canvas runtime console drilldown and back");
     }
 
     #[gpui_kit::test]
@@ -7978,27 +7225,24 @@ mod tests {
                     .selected_agent_id
                     .clone()
                     .expect("selected agent");
-                let first_two: Vec<(Capability, String)> = store
+                let first_two: Vec<String> = view
                     .read(cx)
-                    .model()
-                    .matrix_rows()
+                    .frozen_tool_keys
                     .iter()
                     .take(2)
-                    .map(|r| (r.capability, r.assignment.id.clone()))
+                    .cloned()
                     .collect();
                 assert_eq!(first_two.len(), 2);
                 let b0 = window
                     .find(SharedString::from(format!(
-                        "wb-tool-cell:{agent_id}:{}:{}",
-                        first_two[0].0.slot(),
-                        first_two[0].1
+                        "wb-tool-cell:{agent_id}:{}",
+                        first_two[0]
                     )))
                     .bounds();
                 let b1 = window
                     .find(SharedString::from(format!(
-                        "wb-tool-cell:{agent_id}:{}:{}",
-                        first_two[1].0.slot(),
-                        first_two[1].1
+                        "wb-tool-cell:{agent_id}:{}",
+                        first_two[1]
                     )))
                     .bounds();
                 assert!(
@@ -8010,9 +7254,11 @@ mod tests {
                 );
             }
 
-            // 打开请求记录抽屉后，有效详情宽 960 - 256 - 422.4 = 281.6px < 560px：
+            // 打开系统抽屉后，有效详情宽 960 - 256 - 422.4 = 281.6px < 560px：
             // 详情头配置路径收敛为复制图标按钮，工具网格降为 1 列
-            store.update(cx, |s, cx| s.open_trace_drawer(None, cx));
+            store.update(cx, |s, cx| {
+                s.open_system_drawer(crate::ui::state::SystemSection::Network, cx);
+            });
             window.render_frame(cx);
             assert!(
                 window.try_find("wb-agent-config-path-copy-slot").is_some(),
@@ -8024,25 +7270,16 @@ mod tests {
                 .selected_agent_id
                 .clone()
                 .expect("selected agent");
-            let first_two: Vec<(Capability, String)> = store
+            let first_two: Vec<String> = view
                 .read(cx)
-                .model()
-                .matrix_rows()
+                .frozen_tool_keys
                 .iter()
                 .take(2)
-                .map(|r| (r.capability, r.assignment.id.clone()))
+                .cloned()
                 .collect();
             assert_eq!(first_two.len(), 2);
-            let cell0_id = format!(
-                "wb-tool-cell:{agent_id}:{}:{}",
-                first_two[0].0.slot(),
-                first_two[0].1
-            );
-            let cell1_id = format!(
-                "wb-tool-cell:{agent_id}:{}:{}",
-                first_two[1].0.slot(),
-                first_two[1].1
-            );
+            let cell0_id = format!("wb-tool-cell:{agent_id}:{}", first_two[0]);
+            let cell1_id = format!("wb-tool-cell:{agent_id}:{}", first_two[1]);
             let b0 = window.find(SharedString::from(cell0_id)).bounds();
             let b1 = window.find(SharedString::from(cell1_id)).bounds();
             assert!(
@@ -8055,22 +7292,9 @@ mod tests {
         })
         .expect("verify narrow detail header and 1-col tools grid");
 
-        // 推进 260ms 待抽屉入场落定，再关闭验证退场期快照保留（零白框）与退场后清理
-        cx.background_executor
-            .advance_clock(Duration::from_millis(260));
         cx.update_window(handle, |_, window, cx| {
+            store.update(cx, |s, cx| s.close_system_drawer(cx));
             window.render_frame(cx);
-            store.update(cx, |s, cx| s.close_trace_drawer(cx));
-            window.render_frame(cx);
-            assert!(view.read(cx).last_trace_drawer_snapshot.is_some());
-        })
-        .expect("close trace drawer into exiting presence");
-
-        cx.background_executor
-            .advance_clock(Duration::from_millis(200));
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(view.read(cx).last_trace_drawer_snapshot.is_none());
 
             let agent_id = store
                 .read(cx)
@@ -8091,7 +7315,7 @@ mod tests {
             store.update(cx, |s, cx| s.set_active_tab(NavTab::Workbench, cx));
             window.render_frame(cx);
 
-            // 3. 键盘 Enter 打开主模型选择器
+            // 3. 键盘 Enter 打开一体化二维模型选择器（主模型维度）
             let primary_focus = view.read(cx).model_picker_trigger_focus.clone();
             window.focus(&primary_focus, cx);
             window.dispatch_keystroke(Keystroke::parse("enter").expect("enter"), cx);
@@ -8133,36 +7357,6 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(view.read(cx).model_picker_last_snapshot.is_none());
-
-            // 返回工作台，Space 打开备用模型选择器
-            store.update(cx, |s, cx| s.set_active_tab(NavTab::Workbench, cx));
-            window.render_frame(cx);
-            let backup_focus = view.read(cx).backup_picker_trigger_focus.clone();
-            window.focus(&backup_focus, cx);
-            window.dispatch_keystroke(Keystroke::parse("space").expect("space"), cx);
-            window.render_frame(cx);
-            assert!(window.try_find("wb-backup-model-picker-panel").is_some());
-            assert!(window.try_find("wb-backup-picker-add-key-slot").is_some());
-        })
-        .expect("verify backup picker Space trigger");
-
-        cx.background_executor
-            .advance_clock(Duration::from_millis(180));
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("wb-backup-picker-add-key-slot", cx);
-            window.render_frame(cx);
-            assert!(window.try_find("wb-backup-model-picker-panel").is_none());
-            assert!(view.read(cx).backup_picker_last_snapshot.is_some());
-            assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
-        })
-        .expect("verify backup picker add-key loop A and exit snapshot");
-
-        cx.background_executor
-            .advance_clock(Duration::from_millis(160));
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(view.read(cx).backup_picker_last_snapshot.is_none());
 
             // 4. 密钥池计量条支持键盘 Enter 直跳对应模型页密钥池抽屉
             store.update(cx, |s, cx| s.set_active_tab(NavTab::Workbench, cx));

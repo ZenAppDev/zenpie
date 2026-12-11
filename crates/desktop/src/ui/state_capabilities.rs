@@ -2192,7 +2192,7 @@ mod tests {
         use crate::ui::state::SystemSection;
 
         let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Capabilities);
-        model.open_system_drawer(SystemSection::Plugins);
+        model.open_system_drawer(SystemSection::Network);
         assert!(model.system_drawer.is_some());
 
         model.open_search_drawer();
@@ -2202,7 +2202,7 @@ mod tests {
             "打开搜索源配置抽屉必须经 close_all_right_drawers 关闭系统抽屉"
         );
 
-        model.open_system_drawer(SystemSection::Logs);
+        model.open_system_drawer(SystemSection::Sync);
         assert!(model.system_drawer.is_some());
         assert!(!model.is_search_drawer_open());
 

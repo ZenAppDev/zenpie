@@ -68,9 +68,6 @@ const MODELS_CONTROL_KEY_CONTEXT: &str = "ZenPieModelsControl";
 /// 列表行大号计量竖条单行最大段数，防止 16 把 Key 极限场景挤偏右侧列。
 const MAX_VISIBLE_METER_SEGMENTS: usize = 8;
 
-/// 列表行 Agent 条单行最大图标数，超出时改为 3 图标 + `+N` 避免挤偏右侧配额列。
-const MAX_VISIBLE_AGENT_ICONS: usize = 4;
-
 /// 游标刻度尺标准刻度数（与 `DESIGN.md` 与 HTML Demo 对齐）。
 const QUOTA_VERNIER_TICKS: usize = 20;
 
@@ -107,6 +104,7 @@ const MAX_FRAME_DT_SECS: f64 = 0.05;
 pub(crate) struct PoolRowColumnBudget {
     pub meter_col_px: f32,
     pub agents_col_px: f32,
+    pub max_agent_chips: usize,
     pub quota_col_px: f32,
     pub latency_col_px: f32,
     pub models_col_px: f32,
@@ -124,10 +122,17 @@ impl PoolRowColumnBudget {
             } else {
                 (QUOTA_VERNIER_TICKS, 5, QUOTA_COL_WIDE_WIDTH_PX)
             };
+        let (max_agent_chips, agents_col_px) = if viewport_w_px >= 1320.0 {
+            (7, 182.0)
+        } else if viewport_w_px >= 1120.0 {
+            (6, 156.0)
+        } else {
+            (4, AGENTS_COL_WIDTH_PX)
+        };
         let fixed_without_models = LIST_ROW_FIXED_OVERHEAD_PX
             + METER_COL_WIDTH_PX
             + ROW_COL_GAP_PX
-            + AGENTS_COL_WIDTH_PX
+            + agents_col_px
             + ROW_COL_GAP_PX
             + quota_col_px
             + LATENCY_COL_WIDTH_PX
@@ -138,7 +143,8 @@ impl PoolRowColumnBudget {
             (viewport_w_px - fixed_without_models - ROW_RIGHT_SAFETY_MARGIN_PX).clamp(64.0, 440.0);
         Self {
             meter_col_px: METER_COL_WIDTH_PX,
-            agents_col_px: AGENTS_COL_WIDTH_PX,
+            agents_col_px,
+            max_agent_chips,
             quota_col_px,
             latency_col_px: LATENCY_COL_WIDTH_PX,
             models_col_px,
@@ -1364,6 +1370,9 @@ pub struct ModelsView {
     adv_policy_draft: ModelPolicyDto,
     adv_error: Option<String>,
     adv_initialized: bool,
+    // 冻结供应商排序快照：就地点击 AgentStrip 不跳行，仅在搜索词或池集合变更时按「活跃路由 → 已配未用 → 未配置」重排
+    frozen_pool_order: Vec<String>,
+    frozen_pool_sig: (String, Vec<String>),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1579,6 +1588,8 @@ impl ModelsView {
             adv_policy_draft: initial_policy,
             adv_error: None,
             adv_initialized: false,
+            frozen_pool_order: Vec::new(),
+            frozen_pool_sig: (String::new(), Vec::new()),
             _subscriptions: vec![
                 store_sub,
                 filter_sub,
@@ -2785,13 +2796,9 @@ impl ModelsView {
     // ---------------------------------------------------------------- 1. PageHead (86px)
 
     fn render_page_head(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = zp_tokens(cx);
-        let c = tokens.colors;
-        let fonts = zp_fonts(cx);
         let model = self.store.read(cx).model();
         let (healthy_keys, total_keys) = aggregate_key_counts_excluding(model, &self.removed_pools);
         let any_rate_limited = has_any_rate_limited_key_excluding(model, &self.removed_pools);
-        let pending_write_count = model.total_pending_write_count();
         let active_pools = model
             .active_pools()
             .into_iter()
@@ -2813,6 +2820,7 @@ impl ModelsView {
         let active_strategy = derive_global_strategy(model, &self.removed_pools);
         let adv_open = model.is_advanced_routing_drawer_open();
         let custom_open = model.custom_provider_drawer().is_some();
+        let nav_return_label = model.nav_return_label().map(ToString::to_string);
 
         let readout_tone = if total_keys > 0 && healthy_keys == 0 {
             StatusTone::Err
@@ -2832,63 +2840,25 @@ impl ModelsView {
                 140.0
             };
 
-        // 固定宽待写入直达槽位（pending_write_count == 0 时留白占位，状态切换 0.0px 布局偏移）
-        let store_for_diff = self.store.clone();
-        let diff_focus = window
-            .use_keyed_state("models-page-head-preview-diff-fh", cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
-        let focus_stroke_width = tokens.layout.focus_stroke_width;
-        let pending_diff_slot = h_flex()
-            .w(px_to_rems(150.0))
-            .h(tokens.height.small_control)
-            .flex_shrink_0()
-            .justify_end()
-            .items_center()
-            .when(pending_write_count > 0, |this| {
-                let diff_label = format!("待写入 {pending_write_count} 处 · 预览 Diff");
-                this.child(
-                    h_flex()
-                        .id("models-page-head-preview-diff-wrap")
-                        .key_context(MODELS_CONTROL_KEY_CONTEXT)
-                        .h(tokens.height.small_control)
-                        .px(tokens.spacing.sm)
-                        .rounded(tokens.radius.md)
-                        .bg(c.warn_soft)
-                        .border_1()
-                        .border_color(c.warn_line)
-                        .items_center()
-                        .gap(tokens.spacing.xs)
-                        .test_support()
-                        .track_focus(&diff_focus)
-                        .focus_visible(move |s| {
-                            s.shadow(inset_focus_shadow(c.ink, focus_stroke_width))
-                        })
-                        .hover(move |s| s.bg(c.hover_on(c.warn_soft)))
-                        .active(move |s| s.bg(c.pressed))
+        let nav_back_btn = nav_return_label.map(|src| {
+            let store_back = self.store.clone();
+            register_test_target(
+                div().id("models-nav-back-wrap").flex_shrink_0().child(
+                    ZpButton::new("models-nav-back")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ArrowLeft)
+                        .label(format!("返回{src}"))
+                        .tooltip("返回跳转前页面（⌘[）")
                         .on_click(move |_, _, cx| {
-                            store_for_diff.update(cx, |s, cx| {
-                                s.open_pending_sync_diff(None, cx);
+                            cx.stop_propagation();
+                            store_back.update(cx, |s, cx| {
+                                let _ = s.navigate_back(cx);
                             });
-                        })
-                        .child(
-                            div()
-                                .size(tokens.layout.status_dot_size)
-                                .flex_shrink_0()
-                                .bg(c.warn),
-                        )
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(c.warn_fg)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(diff_label),
-                        ),
-                )
-            });
+                        }),
+                ),
+            )
+        });
 
         // 固定右对齐搜索槽位并置于策略分段左侧：展开/失焦时 0ms 切换、零 width 布局动画，
         // 右侧 `故障转移 | 均衡轮询` 坐标偏移严格为 0.0px（The Fixed Position Rule）。
@@ -2926,7 +2896,7 @@ impl ModelsView {
                 "在用供应商",
                 format!("{active_pools} / {total_pools}"),
             ))
-            .control(pending_diff_slot)
+            .when_some(nav_back_btn, |ph, btn| ph.control(btn))
             .control(search_control)
             .control(register_test_target(
                 div().id("models-global-strategy").child(
@@ -3110,22 +3080,52 @@ impl ModelsView {
 
     // ---------------------------------------------------------------- 3. Virtualized Full-width 6-column 56px ListRow List
 
-    fn render_pool_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_pool_list(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
         let query = self.filter_input.read(cx).value();
-        let model = self.store.read(cx).model();
-        let total_pools = model
-            .visible_model_pools()
-            .into_iter()
-            .filter(|p| !self.removed_pools.contains(&p.pool))
-            .count();
-        let filtered: Vec<PoolStatus> = filter_visible_pools(model, query.as_ref())
-            .into_iter()
-            .filter(|p| !self.removed_pools.contains(&p.pool))
-            .collect();
+        let (total_pools, mut filtered) = {
+            let model = self.store.read(cx).model();
+            let total = model
+                .visible_model_pools()
+                .into_iter()
+                .filter(|p| !self.removed_pools.contains(&p.pool))
+                .count();
+            let list: Vec<PoolStatus> = filter_visible_pools(model, query.as_ref())
+                .into_iter()
+                .filter(|p| !self.removed_pools.contains(&p.pool))
+                .collect();
+            (total, list)
+        };
+        {
+            let model = self.store.read(cx).model().clone();
+            let mut pool_ids: Vec<String> = filtered.iter().map(|p| p.pool.clone()).collect();
+            pool_ids.sort();
+            let sig = (query.trim().to_lowercase(), pool_ids);
+            if self.frozen_pool_sig != sig {
+                filtered.sort_by_key(|p| {
+                    if model.is_pool_used(&p.pool) {
+                        0u8
+                    } else if !p.keys.is_empty() {
+                        1u8
+                    } else {
+                        2u8
+                    }
+                });
+                self.frozen_pool_order = filtered.iter().map(|p| p.pool.clone()).collect();
+                self.frozen_pool_sig = sig;
+            } else {
+                let pos: BTreeMap<&str, usize> = self
+                    .frozen_pool_order
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, id)| (id.as_str(), ix))
+                    .collect();
+                filtered.sort_by_key(|p| pos.get(p.pool.as_str()).copied().unwrap_or(usize::MAX));
+            }
+        }
 
         // 空状态分支：遵循 Interaction Convention #5（说明原因并给出出路）
         if filtered.is_empty() {
@@ -3324,13 +3324,24 @@ impl ModelsView {
                 .large(),
             )
             .when(overflow_keys > 0, |this| {
+                let overflow_tip =
+                    SharedString::from(format!("共 {total} 把密钥，点击展开抽屉管理全部密钥"));
                 this.child(
                     div()
+                        .id(SharedString::from(format!(
+                            "models-keys-overflow-{pool_id}"
+                        )))
                         .flex_shrink_0()
+                        .px(px(3.0))
+                        .rounded(tokens.radius.sm)
+                        .hover(move |s| s.bg(c.hover))
                         .whitespace_nowrap()
-                        .text_color(c.ink_3)
+                        .text_color(c.ink_2)
                         .zp_text(tokens.typography.mono, &fonts)
                         .zp_tabular_nums()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(overflow_tip.clone()).build(window, cx)
+                        })
                         .child(format!("+{overflow_keys}")),
                 )
             })
@@ -3357,26 +3368,18 @@ impl ModelsView {
                     }),
             );
 
-        // Column 3：可交互无框单色 SVG AgentStrip（展示已接管 Agent，点击直接将该供应商主模型绑定至对应 Agent）
+        // Column 3：可交互无框单色 SVG AgentStrip（超出预算槽位时自动优先展示活跃/待同步 Agent 并收拢至交互式 `+N` 弹层）
         let interactive_chips = pool_interactive_agent_chips(model, &pool.pool);
-        let chip_cap = if interactive_chips.len() > MAX_VISIBLE_AGENT_ICONS {
-            MAX_VISIBLE_AGENT_ICONS.saturating_sub(1)
-        } else {
-            MAX_VISIBLE_AGENT_ICONS
-        };
-        let overflow_agents = interactive_chips.len().saturating_sub(chip_cap);
-        let visible_chips: Vec<AgentChip> = interactive_chips.into_iter().take(chip_cap).collect();
         let store_for_strip = self.store.clone();
         let pool_id_for_strip = pool.pool.clone();
 
         let agents_col = h_flex()
             .w(px_to_rems(budget.agents_col_px))
             .flex_shrink_0()
-            .overflow_hidden()
             .items_center()
             .gap(tokens.spacing.xs)
             .map(|this| {
-                if visible_chips.is_empty() {
+                if interactive_chips.is_empty() {
                     this.child(
                         div()
                             .whitespace_nowrap()
@@ -3385,15 +3388,16 @@ impl ModelsView {
                             .child("未使用"),
                     )
                 } else {
-                    // 阻止点击 Agent 芯片时冒泡触发整行 ListRow 打开/关闭抽屉
+                    // 阻止点击 Agent 芯片或 `+N` 弹层时冒泡触发整行 ListRow 打开/关闭抽屉
                     let strip_wrap = div()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             AgentStrip::new(
                                 SharedString::from(format!("models-agents-{pool_id}")),
-                                visible_chips,
+                                interactive_chips,
                             )
+                            .max_visible(budget.max_agent_chips)
                             .on_toggle(
                                 move |agent_id: &SharedString, _, cx| {
                                     store_for_strip.update(cx, |s, cx| {
@@ -3406,17 +3410,7 @@ impl ModelsView {
                                 },
                             ),
                         );
-                    this.child(strip_wrap).when(overflow_agents > 0, |this| {
-                        this.child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("+{overflow_agents}")),
-                        )
-                    })
+                    this.child(strip_wrap)
                 }
             });
 
@@ -8424,14 +8418,15 @@ mod tests {
             assert!(
                 window
                     .try_find("models-page-head-preview-diff-wrap")
-                    .is_some()
+                    .is_none(),
+                "模型页页头不再重复渲染局部预览 Diff 按钮，统一收拢至全局暂存条"
             );
 
-            // 验证页头待写入 Diff 按钮出现时右侧策略分段 0.0px 偏移
+            // 验证右侧策略分段在待写入变化前后 0.0px 偏移
             let strategy_x_after = window.find("models-global-strategy").bounds().origin.x;
             assert_eq!(
                 strategy_x_before, strategy_x_after,
-                "待写入 Diff 按钮显隐不得引发页头控件水平偏移"
+                "待写入状态变化不得引发页头控件水平偏移"
             );
 
             // 验证可交互 AgentStrip 芯片已将 minimax-cn 上的 claude 标记为 PendingWrite
@@ -8443,8 +8438,9 @@ mod tests {
             );
             assert!(!minimax_chips.iter().any(|c| c.id.as_ref() == "dsh"));
 
-            // 点击页头「待写入 1 处 · 预览 Diff」一步打开 SyncDiffModal
-            window.click("models-page-head-preview-diff-wrap", cx);
+            // 验证全局暂存汇总感知本次变更，调用统一待同步入口一步打开 SyncDiffModal
+            assert!(!store.read(cx).model().dirty_agents_summary().is_empty());
+            store.update(cx, |s, cx| s.open_pending_sync_diff(None, cx));
             window.render_frame(cx);
             assert!(store.read(cx).model().sync_diff_modal.is_some());
             store.update(cx, |s, cx| s.close_sync_diff_modal(cx));

@@ -15,6 +15,51 @@ use crate::tokens::{ThemeMode, size};
 /// 配置文件名（位于 `<config>/desktop.json`）。
 pub const DESKTOP_PREFS_FILE: &str = "desktop.json";
 
+/// 工作台能力列表的三档展示视图模式（类 Finder 视图切换，持久化于 `desktop.json`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkbenchToolsViewMode {
+    /// 双列勾选网格（默认，适合 10–30 项快速开关）。
+    #[default]
+    Grid,
+    /// 单列详情列表（完整展示名称、命令/路径摘要、常驻/按需与延迟）。
+    List,
+    /// 紧凑三列平铺（高密度一屏纵览大量能力）。
+    Tiles,
+}
+
+impl WorkbenchToolsViewMode {
+    /// 全部视图模式（按工具栏从左到右固定顺序）。
+    pub const ALL: [Self; 3] = [Self::Grid, Self::List, Self::Tiles];
+
+    /// 稳定字符串标识。
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::List => "list",
+            Self::Tiles => "tiles",
+        }
+    }
+
+    /// 规范中文标签。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "双列网格",
+            Self::List => "单列列表",
+            Self::Tiles => "紧凑平铺",
+        }
+    }
+
+    /// 从字符串标识解析。
+    pub fn from_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "list" => Self::List,
+            "tiles" => Self::Tiles,
+            _ => Self::Grid,
+        }
+    }
+}
+
 /// 窗口几何持久化信息。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowPrefs {
@@ -117,6 +162,12 @@ pub struct DesktopPrefs {
     /// 是否已由用户显式触发过本机 Agent 目录探测（首次安装默认为 `false`，严禁静默扫描 `~/.claude` 等目录）。
     #[serde(default)]
     pub agents_probed: bool,
+    /// 用户在工作台侧栏自定义的 Harness（Agent）排序（规范化 `agent_id` 列表；为空表示默认顺序）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_order: Vec<String>,
+    /// 工作台能力区的视图展示模式（双列网格 / 单列列表 / 紧凑平铺）。
+    #[serde(default)]
+    pub workbench_tools_view: WorkbenchToolsViewMode,
     /// 向前/向后兼容的扩展字段。
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -142,6 +193,8 @@ impl Default for DesktopPrefs {
             window: WindowPrefs::default(),
             last_scope: default_scope(),
             agents_probed: false,
+            agent_order: Vec::new(),
+            workbench_tools_view: WorkbenchToolsViewMode::Grid,
             extra: BTreeMap::new(),
         }
     }
@@ -192,6 +245,8 @@ mod tests {
         prefs.set_theme_mode(ThemeMode::Dark);
         prefs.last_scope = "node:cloud-hk".into();
         prefs.agents_probed = true;
+        prefs.agent_order = vec!["zed".into(), "claude".into(), "opencode".into()];
+        prefs.workbench_tools_view = WorkbenchToolsViewMode::List;
         prefs.save(tmp.path()).expect("save");
 
         let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
@@ -199,8 +254,17 @@ mod tests {
         assert_eq!(loaded.theme_mode(), ThemeMode::Dark);
         assert_eq!(loaded.last_scope, "node:cloud-hk");
         assert!(loaded.agents_probed);
+        assert_eq!(
+            loaded.agent_order,
+            vec![
+                "zed".to_string(),
+                "claude".to_string(),
+                "opencode".to_string()
+            ]
+        );
+        assert_eq!(loaded.workbench_tools_view, WorkbenchToolsViewMode::List);
 
-        // 旧版配置缺失 agents_probed 字段时应安全反序列化为 false
+        // 旧版配置缺失新字段时应安全反序列化为默认值
         std::fs::write(
             tmp.path().join(DESKTOP_PREFS_FILE),
             br#"{"schema_version":1,"theme":"dark","last_scope":"federation_all"}"#,
@@ -209,6 +273,11 @@ mod tests {
         let (legacy_loaded, legacy_q) = DesktopPrefs::load(tmp.path());
         assert!(legacy_q.is_none());
         assert!(!legacy_loaded.agents_probed);
+        assert!(legacy_loaded.agent_order.is_empty());
+        assert_eq!(
+            legacy_loaded.workbench_tools_view,
+            WorkbenchToolsViewMode::Grid
+        );
         assert_eq!(legacy_loaded.last_scope, "federation_all");
 
         // 破坏文件 → 自动备份 .corrupt.<ts> 并回退默认值

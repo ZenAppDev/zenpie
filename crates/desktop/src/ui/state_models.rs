@@ -1956,7 +1956,7 @@ mod tests {
         assert!(model.system_drawer.is_none());
         assert!(model.custom_provider_drawer().is_some());
 
-        model.open_system_drawer(crate::ui::state::SystemSection::Logs);
+        model.open_system_drawer(crate::ui::state::SystemSection::Federation);
         assert!(model.system_drawer.is_some());
         assert!(model.open_custom_provider_drawer_edit("deepseek"));
         assert!(model.system_drawer.is_none());
