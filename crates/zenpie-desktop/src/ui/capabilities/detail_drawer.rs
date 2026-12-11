@@ -358,41 +358,43 @@ impl CapabilitiesView {
                 )
         };
 
-        let tool_id_for_mode = tool_id.clone();
-        let active_load_mode = if load_mode == LoadMode::Dynamic {
-            "dynamic"
-        } else {
-            "static"
-        };
-        let load_mode_col = v_flex()
-            .gap(tokens.spacing.xs)
-            .items_end()
-            .child(
-                div()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child("加载方式"),
-            )
-            .child(
-                SegmentedUnderline::new(
-                    SharedString::from(format!("cap-load-mode-{tool_id}")),
-                    vec![
-                        SegmentItem::new("static", "常驻"),
-                        SegmentItem::new("dynamic", "按需"),
-                    ],
-                    active_load_mode,
+        let load_mode_col = (capability != Capability::Skills).then(|| {
+            let tool_id_for_mode = tool_id.clone();
+            let active_load_mode = if load_mode == LoadMode::Dynamic {
+                "dynamic"
+            } else {
+                "static"
+            };
+            v_flex()
+                .gap(tokens.spacing.xs)
+                .items_end()
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("加载方式"),
                 )
-                .on_select(cx.listener(
-                    move |this, selected: &SharedString, _, cx| {
-                        let next = if selected.as_ref() == "dynamic" {
-                            LoadMode::Dynamic
-                        } else {
-                            LoadMode::Static
-                        };
-                        this.set_load_mode(&tool_id_for_mode, next, cx);
-                    },
-                )),
-            );
+                .child(
+                    SegmentedUnderline::new(
+                        SharedString::from(format!("cap-load-mode-{tool_id}")),
+                        vec![
+                            SegmentItem::new("static", "常驻"),
+                            SegmentItem::new("dynamic", "按需"),
+                        ],
+                        active_load_mode,
+                    )
+                    .on_select(cx.listener(
+                        move |this, selected: &SharedString, _, cx| {
+                            let next = if selected.as_ref() == "dynamic" {
+                                LoadMode::Dynamic
+                            } else {
+                                LoadMode::Static
+                            };
+                            this.set_load_mode(&tool_id_for_mode, next, cx);
+                        },
+                    )),
+                )
+        });
 
         let mut meta_section = v_flex()
             .w_full()
@@ -409,7 +411,7 @@ impl CapabilitiesView {
                     .gap(tokens.spacing.md)
                     .child(type_col)
                     .child(latency_col)
-                    .child(load_mode_col),
+                    .when_some(load_mode_col, |el, col| el.child(col)),
             );
 
         if let Some(skill) = skill_meta

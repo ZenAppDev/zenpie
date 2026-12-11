@@ -320,8 +320,12 @@ impl CapabilitiesView {
             })
             .into_any_element();
 
-        // 行尾：固定列宽加载方式（常驻 / 按需）+ 紧凑延迟读数（固定左侧圆点预留位，零横向挤动，永不截断数字）
-        let load_mode_text = load_mode_short_label(self.effective_load_mode(row));
+        // 行尾：MCP 展示加载方式（常驻 / 按需）+ 紧凑延迟读数；Skills 天然按需，统一标 `Skill` 与工作台网格对齐
+        let load_mode_text = if capability == Capability::Skills {
+            "Skill"
+        } else {
+            load_mode_short_label(self.effective_load_mode(row))
+        };
         let test_result = if capability == Capability::Mcp {
             model.mcp_test_result(&tool_id)
         } else {

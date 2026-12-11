@@ -203,6 +203,9 @@ impl ModelsView {
 
         let action_btn_w = px_to_rems(44.0).to_pixels(rem_size);
         let remove_btn_w = px_to_rems(68.0).to_pixels(rem_size);
+        let pinned_key_state =
+            window.use_keyed_state("models-pinned-key-actions", cx, |_, _| None::<SharedString>);
+        let pinned_key_uid = pinned_key_state.read(cx).clone();
 
         let mut key_rows = Vec::with_capacity(ordered_snapshots.len());
         for (idx, (key, seg_state, requests, last_error, is_armed)) in
@@ -303,8 +306,13 @@ impl ModelsView {
                 )
                 .read(cx)
                 .clone();
-            let actions_pinned =
-                is_armed || is_editing_this_key || row_focus.contains_focused(window, cx);
+            let is_menu_pinned = pinned_key_uid.as_ref() == Some(&key_uid);
+            let actions_pinned = is_armed
+                || is_editing_this_key
+                || is_menu_pinned
+                || row_focus.contains_focused(window, cx);
+            let pinned_state_for_more = pinned_key_state.clone();
+            let key_uid_for_more = key_uid.clone();
 
             let main_row = h_flex()
                 .id(SharedString::from(format!("models-key-row-{key_uid}")))
@@ -401,11 +409,11 @@ impl ModelsView {
                                 .child(req_text),
                         ),
                 )
-                // 5. 悬停/键盘聚焦浮层操作胶囊（绝对定位右对齐，静止零宽度占位，零按钮裁切）
+                // 5. 悬停/聚焦/固定操作条（让出右侧 28px 常驻 `···` 触发器，零遮挡与零裁切）
                 .child(
                     h_flex()
                         .absolute()
-                        .right(tokens.spacing.xl)
+                        .right(px_to_rems(52.0))
                         .top_0()
                         .bottom_0()
                         .pl(tokens.spacing.sm)
@@ -538,7 +546,39 @@ impl ModelsView {
                                     ),
                                 ),
                         )),
-                );
+                )
+                // 6. 常驻低对比 `···` 触发器（固定槽位不挤动数字，提示每把密钥可点击展开管理）
+                .child(register_test_target(
+                    div()
+                        .id(SharedString::from(format!("models-key-more-{}", key.id)))
+                        .flex_shrink_0()
+                        .child(
+                            ZpButton::new(SharedString::from(format!(
+                                "models-key-more-btn-{key_uid}"
+                            )))
+                            .small()
+                            .ghost()
+                            .icon_only()
+                            .icon(IconName::Ellipsis)
+                            .selected(is_menu_pinned)
+                            .tooltip(if is_menu_pinned {
+                                "收起密钥操作"
+                            } else {
+                                "管理此密钥"
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                pinned_state_for_more.update(cx, |slot, cx| {
+                                    if slot.as_ref() == Some(&key_uid_for_more) {
+                                        *slot = None;
+                                    } else {
+                                        *slot = Some(key_uid_for_more.clone());
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                ));
 
             let inline_editor_panel =
                 active_editor.map(|ed| self.render_key_inline_editor_panel(key.id, ed, cx));
@@ -638,6 +678,7 @@ impl ModelsView {
                             })
                             .child(
                                 div()
+                                    .pr(px_to_rems(32.0))
                                     .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.label, &fonts)
