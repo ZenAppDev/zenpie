@@ -288,6 +288,7 @@ impl WorkbenchView {
                                         let is_armed = armed_state.read(cx).as_deref()
                                             == Some(plugin_id_for_rollback.as_str());
                                         if is_armed {
+                                            this.rollback_arm_task = None;
                                             armed_state.update(cx, |s, cx| {
                                                 *s = None;
                                                 cx.notify();
@@ -306,25 +307,30 @@ impl WorkbenchView {
                                                 cx.notify();
                                             });
                                             let armed_weak = armed_state.downgrade();
-                                            cx.spawn(async move |view, cx: &mut AsyncApp| {
-                                                cx.background_executor()
-                                                    .timer(Duration::from_millis(4_000))
-                                                    .await;
-                                                let mut disarmed = false;
-                                                let _ = armed_weak.update(cx, |s, cx| {
-                                                    if s.as_deref() == Some(armed_plugin.as_str()) {
-                                                        *s = None;
-                                                        disarmed = true;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                                if disarmed {
-                                                    let _ = view.update(cx, |_, cx| {
-                                                        cx.notify();
+                                            // 托管任务句柄：重新武装、确认执行或视图销毁时自动取消旧计时器，避免陈旧定时器误解除新武装
+                                            this.rollback_arm_task = Some(cx.spawn(
+                                                async move |view, cx: &mut AsyncApp| {
+                                                    cx.background_executor()
+                                                        .timer(Duration::from_millis(4_000))
+                                                        .await;
+                                                    let mut disarmed = false;
+                                                    let _ = armed_weak.update(cx, |s, cx| {
+                                                        if s.as_deref()
+                                                            == Some(armed_plugin.as_str())
+                                                        {
+                                                            *s = None;
+                                                            disarmed = true;
+                                                            cx.notify();
+                                                        }
                                                     });
-                                                }
-                                            })
-                                            .detach();
+                                                    if disarmed {
+                                                        let _ = view.update(cx, |this, cx| {
+                                                            this.rollback_arm_task = None;
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                },
+                                            ));
                                         }
                                         cx.notify();
                                     })),

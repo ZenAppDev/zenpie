@@ -242,12 +242,6 @@ pub(super) fn current_drawer_snapshot(model: &DesktopModel) -> Option<DrawerSnap
     }
 }
 
-#[inline]
-pub(super) fn ease_out_cubic(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - x).powi(3)
-}
-
 pub(super) fn load_mode_short_label(mode: LoadMode) -> &'static str {
     match mode {
         LoadMode::Static => "常驻",

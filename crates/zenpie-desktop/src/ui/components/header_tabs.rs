@@ -149,10 +149,18 @@ impl RenderOnce for SegmentedUnderline {
             }
         });
 
-        // 200ms ease-out 可打断滑动下划线（reduced_motion 下自动直切，零动画帧）
+        // 记录最近一次切换是否由键盘触发（Emil 高频键盘规则 + DESIGN.md：键盘切换 0ms 直切，鼠标点击 200ms ease-out）
+        let kb_nav_state = window.use_keyed_state((group_id.clone(), "kb-nav"), cx, |_, _| false);
+        let kb_nav = *kb_nav_state.read(cx);
+
+        // 200ms ease-out 可打断滑动下划线（键盘切换或 reduced_motion 下 0ms 直切，零动画帧）
         let sliding_indicator = measured_active.map(|(target_left, target_width)| {
-            let policy =
-                Transition::new(tokens.motion.nav_underline).easing(tokens.motion.gpui_ease_out());
+            let underline_dur = if kb_nav {
+                std::time::Duration::ZERO
+            } else {
+                tokens.motion.nav_underline
+            };
+            let policy = Transition::new(underline_dur).easing(tokens.motion.gpui_ease_out());
             let left = transition(
                 (group_id.clone(), "underline-left"),
                 target_left,
@@ -236,8 +244,11 @@ impl RenderOnce for SegmentedUnderline {
                     .when_some(handler, |this, cb| {
                         let cb_key = cb.clone();
                         let item_id_key = item_id.clone();
+                        let kb_for_click = kb_nav_state.clone();
+                        let kb_for_key = kb_nav_state.clone();
                         this.on_click(move |ev, window, cx| {
                             if !matches!(ev, ClickEvent::Keyboard(_)) {
+                                kb_for_click.update(cx, |v, _| *v = false);
                                 cb(&item_id, window, cx);
                             }
                         })
@@ -248,6 +259,7 @@ impl RenderOnce for SegmentedUnderline {
                                 }
                                 match ev.keystroke.key.as_str() {
                                     "enter" | "space" | " " if !ev.is_held => {
+                                        kb_for_key.update(cx, |v, _| *v = true);
                                         cb_key(&item_id_key, window, cx);
                                         cx.stop_propagation();
                                     }
@@ -258,6 +270,7 @@ impl RenderOnce for SegmentedUnderline {
                                             ix - 1
                                         };
                                         let (prev_id, prev_fh) = &nav_for_key[prev_ix];
+                                        kb_for_key.update(cx, |v, _| *v = true);
                                         window.focus(prev_fh, cx);
                                         cb_key(prev_id, window, cx);
                                         cx.stop_propagation();
@@ -265,6 +278,7 @@ impl RenderOnce for SegmentedUnderline {
                                     "right" | "arrowright" if nav_for_key.len() > 1 => {
                                         let next_ix = (ix + 1) % nav_for_key.len();
                                         let (next_id, next_fh) = &nav_for_key[next_ix];
+                                        kb_for_key.update(cx, |v, _| *v = true);
                                         window.focus(next_fh, cx);
                                         cb_key(next_id, window, cx);
                                         cx.stop_propagation();
@@ -485,6 +499,7 @@ impl RenderOnce for PageHead {
                             .gap(tokens.spacing.xs)
                             .child(
                                 div()
+                                    .min_w(px_to_rems(32.0))
                                     .flex_shrink_0()
                                     .whitespace_nowrap()
                                     .text_color(readout_color)

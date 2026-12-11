@@ -18,12 +18,6 @@ pub(super) fn rem_px(window: &Window, value_px: f32) -> Pixels {
     px_to_rems(value_px).to_pixels(window.rem_size())
 }
 
-#[inline]
-pub(super) fn ease_out_cubic(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - x).powi(3)
-}
-
 pub(super) fn unsaved_changes_indicator(id: &'static str, cx: &App) -> impl IntoElement {
     let tokens = zp_tokens(cx);
     let c = tokens.colors;

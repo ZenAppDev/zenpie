@@ -72,6 +72,8 @@ pub struct MotionOverride {
     pub drawer_enter_ms: Option<u64>,
     pub drawer_exit_ms: Option<u64>,
     pub drawer_switch_ms: Option<u64>,
+    pub toast_exit_ms: Option<u64>,
+    pub checkbox_check_ms: Option<u64>,
 }
 
 /// 布局固定宽度可选覆盖（单位：px）。
@@ -238,6 +240,8 @@ pub fn default_template_json() -> String {
             drawer_enter_ms: Some(light.motion.drawer_enter.as_millis() as u64),
             drawer_exit_ms: Some(light.motion.drawer_exit.as_millis() as u64),
             drawer_switch_ms: Some(light.motion.drawer_switch.as_millis() as u64),
+            toast_exit_ms: Some(light.motion.toast_exit.as_millis() as u64),
+            checkbox_check_ms: Some(light.motion.checkbox_check.as_millis() as u64),
         }),
         layout: Some(LayoutOverride {
             sidebar_width_px: Some(light.layout.sidebar_width.0 * crate::tokens::BASE_REM_PX),
@@ -338,6 +342,12 @@ pub fn apply_overrides_to_tokens(
         }
         if let Some(ms) = m.drawer_switch_ms {
             base.motion.drawer_switch = Duration::from_millis(ms);
+        }
+        if let Some(ms) = m.toast_exit_ms {
+            base.motion.toast_exit = Duration::from_millis(ms);
+        }
+        if let Some(ms) = m.checkbox_check_ms {
+            base.motion.checkbox_check = Duration::from_millis(ms);
         }
     }
     if let Some(l) = &overrides.layout {

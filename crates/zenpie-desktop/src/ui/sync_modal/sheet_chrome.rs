@@ -311,6 +311,7 @@ impl RenderOnce for SheetFooter {
                     ZpButtonVariant::Ghost
                 })
                 .confirm_pending(rollback_armed)
+                .fixed_width(px_to_rems(116.0).to_pixels(window.rem_size()))
                 .label(if rollback_armed {
                     "确认还原快照"
                 } else {

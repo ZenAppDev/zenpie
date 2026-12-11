@@ -39,7 +39,7 @@ use gpui_kit::{
 
 use diff_pane::{FileTabsScrollState, SyncModalViewHandles, render_sheet_body};
 use drift_controls::{DriftBanner, SyncErrorBanner};
-use helpers::{build_diff_files, maybe_test_target, scale_shadows};
+use helpers::{build_diff_files, maybe_test_target};
 use sheet_chrome::{DirtyAgentsBar, SheetFooter, SheetHeader};
 
 pub use helpers::{
@@ -50,7 +50,7 @@ pub use helpers::{
 
 use crate::diff_util::DEFAULT_CONTEXT_LINES;
 use crate::theme::zp_tokens;
-use crate::ui::components::opacity_leads_motion;
+use crate::ui::components::{LeadingOpacitySpec, sample_leading_opacity, scale_shadows};
 use crate::ui::state::{DesktopStore, DirtyAgentSummary, SyncDiffSession};
 
 type DismissCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -162,8 +162,20 @@ impl RenderOnce for SyncDiffModal {
             .sample(window, cx);
         let p = presence.progress.clamp(0.0, 1.0);
         let drawer_shadows = tokens.shadow.drawer_shadows();
-        let enter_slide_travel = px(20.0);
-        let exit_slide_travel = px(48.0);
+        // 统一进退场滑程与独立透明度通道，确保半途打断（进转退 / 退转进）完全 C0 连续、零位移瞬移
+        let slide_travel = px(28.0);
+        let leading_opacity = sample_leading_opacity(
+            (modal_id.clone(), "sheet"),
+            LeadingOpacitySpec {
+                present: is_open,
+                enter_dur: m.drawer_enter,
+                exit_dur: m.drawer_exit,
+                easing: m.gpui_ease_drawer(),
+                reduced_motion,
+            },
+            window,
+            cx,
+        );
 
         let last_focused_session =
             window.use_keyed_state((modal_id.clone(), "focused-session"), cx, |_, _| {
@@ -324,14 +336,8 @@ impl RenderOnce for SyncDiffModal {
 
         let (sheet_offset, sheet_opacity) = if reduced_motion {
             (px(0.0), 1.0)
-        } else if closing {
-            (exit_slide_travel * (1.0 - p), p)
         } else {
-            // 透明先于位移落定，Proof Sheet 保持 ease-drawer 零回弹且首帧不将右侧控件推出视口
-            (
-                enter_slide_travel * (1.0 - p),
-                0.12 + 0.88 * opacity_leads_motion(p),
-            )
+            (slide_travel * (1.0 - p), leading_opacity)
         };
         let mut scrim_bg = c.scrim;
         if !reduced_motion {

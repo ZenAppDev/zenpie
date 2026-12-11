@@ -288,6 +288,7 @@ impl SystemDrawerView {
                 .child(
                     ZpButton::new("system-peer-add-toggle")
                         .small()
+                        .fixed_width(rem_px(window, 104.0))
                         .label(if self.peer_form_open && self.peer_editing_id.is_none() {
                             "收起表单"
                         } else {

@@ -30,7 +30,7 @@ mod tests_workflows;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{Presence, Transition};
+use gpui_kit::base::{Presence, Transition, transition};
 use gpui_kit::component::command::CommandState;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -195,6 +195,7 @@ impl AppShell {
                 .on_pool_click(move |pool_id, _, cx| {
                     let pool_id = pool_id.to_string();
                     let _ = weak_for_pool.update(cx, |this, cx| {
+                        this.tab_switch_from_keyboard = false;
                         this.store.update(cx, |s, cx| {
                             s.open_pool_in_models(&pool_id, cx);
                         });
@@ -203,6 +204,7 @@ impl AppShell {
                 .on_agent_click(move |agent_id, _, cx| {
                     let agent_id = agent_id.to_string();
                     let _ = weak_for_agent.update(cx, |this, cx| {
+                        this.tab_switch_from_keyboard = false;
                         this.store.update(cx, |s, cx| {
                             let _ = s.select_agent(&agent_id, cx);
                             s.set_active_tab(NavTab::Workbench, cx);
@@ -212,6 +214,7 @@ impl AppShell {
                 .on_tool_click(move |tool_id, _, cx| {
                     let tool_id = tool_id.to_string();
                     let _ = weak_for_tool.update(cx, |this, cx| {
+                        this.tab_switch_from_keyboard = false;
                         this.store.update(cx, |s, cx| {
                             s.open_capability_in_capabilities(&tool_id, cx);
                         });
@@ -658,6 +661,7 @@ impl Render for AppShell {
             active_tab,
             runtime_console_open,
             system_drawer_open,
+            system_drawer_instant_open,
             has_right_drawer_open,
             sync_modal_open,
             sync_applying,
@@ -673,6 +677,7 @@ impl Render for AppShell {
                 model.active_tab,
                 model.is_runtime_console_open(),
                 model.system_drawer.is_some(),
+                model.system_drawer_instant_swap(),
                 model.has_any_right_drawer_open(),
                 model.sync_diff_modal.is_some(),
                 model.sync_diff_modal.as_ref().is_some_and(|s| s.applying),
@@ -683,11 +688,23 @@ impl Render for AppShell {
             )
         };
         let right_overlay_open = has_right_drawer_open || sync_modal_open;
-        let overlay_right_inset = if right_overlay_open {
+        let overlay_pos_dur = if reduced_motion {
+            Duration::ZERO
+        } else {
+            m.drawer_exit
+        };
+        let target_right_inset = if right_overlay_open {
             responsive_drawer_width(window, cx)
         } else {
             px(0.0)
         };
+        let overlay_right_inset = transition(
+            "shell-overlay-right-inset",
+            target_right_inset,
+            Transition::new(overlay_pos_dur).easing(m.gpui_ease_drawer()),
+            window,
+            cx,
+        );
 
         let staging = self.sample_staging_bar(
             StagingBarInput {
@@ -702,26 +719,34 @@ impl Render for AppShell {
             window,
             cx,
         );
-        let toast_bottom = if right_overlay_open || staging.snapshot.is_some() {
-            px_to_rems(68.0)
+        let target_toast_bottom = if right_overlay_open || staging.snapshot.is_some() {
+            px_to_rems(68.0).to_pixels(window.rem_size())
         } else {
-            tokens.spacing.xl
+            tokens.spacing.xl.to_pixels(window.rem_size())
         };
+        let toast_bottom = transition(
+            "shell-toast-bottom",
+            target_toast_bottom,
+            Transition::new(overlay_pos_dur).easing(m.gpui_ease_drawer()),
+            window,
+            cx,
+        );
         let toast = self.sample_toast(reduced_motion, window, cx);
         let focus_for_modal = self.focus_handle.clone();
 
-        // SystemDrawer 由 Presence 驱动 240ms 进 / 180ms ease-drawer 退场（退场态脱离 test_support，不拦截 Esc/点击）
-        let sys_presence_dur = if reduced_motion {
-            Duration::ZERO
-        } else if system_drawer_open {
-            m.drawer_enter
-        } else {
-            m.drawer_exit
-        };
+        // SystemDrawer 由单一稳定包裹节点 + Presence 驱动 240ms 进（⌘K 时 0ms）/ 180ms ease-drawer 退场
+        let sys_presence_dur =
+            if reduced_motion || (system_drawer_open && system_drawer_instant_open) {
+                Duration::ZERO
+            } else if system_drawer_open {
+                m.drawer_enter
+            } else {
+                m.drawer_exit
+            };
         let sys_presence = Presence::new("shell-system-drawer-presence", system_drawer_open)
             .transition(Transition::new(sys_presence_dur).easing(m.gpui_ease_drawer()))
             .sample(window, cx);
-        let sys_drawer_exiting = !system_drawer_open && sys_presence.should_render();
+        let sys_drawer_visible = system_drawer_open || sys_presence.should_render();
 
         v_flex()
             .id("zenpie-app-shell")
@@ -756,6 +781,7 @@ impl Render for AppShell {
                 this.set_active_tab(NavTab::Plugins, cx);
             }))
             .on_action(cx.listener(|this, _: &NavigateBack, _, cx| {
+                this.tab_switch_from_keyboard = true;
                 this.store.update(cx, |s, cx| {
                     let _ = s.navigate_back(cx);
                 });
@@ -798,36 +824,30 @@ impl Render for AppShell {
                                 ),
                         )
                     })
-                    .when(system_drawer_open, |this| {
-                        this.child(
-                            div()
-                                .id("shell-system-drawer-overlay")
-                                .test_support()
-                                .absolute()
-                                .top_0()
-                                .right_0()
-                                .bottom_0()
-                                .flex()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    // 保持单一稳定包裹 ID，避免开/关切换导致内部 DetailDrawer 的 keyed Presence 重置跳变；
+                    // 退场期剥离 test_support 与鼠标拦截器，确保右侧 468px 区域立即点击穿透。
+                    .when(sys_drawer_visible, |this| {
+                        let overlay = div()
+                            .id("shell-system-drawer-overlay")
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom_0()
+                            .flex()
+                            .when(system_drawer_open, |el| {
+                                el.on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
                                 .on_click(|_, _, cx| {
                                     cx.stop_propagation();
                                 })
-                                .child(self.system_drawer.clone()),
-                        )
-                    })
-                    .when(sys_drawer_exiting, |this| {
-                        this.child(
-                            div()
-                                .id("shell-system-drawer-exiting")
-                                .absolute()
-                                .top_0()
-                                .right_0()
-                                .bottom_0()
-                                .flex()
-                                .child(self.system_drawer.clone()),
-                        )
+                            })
+                            .child(self.system_drawer.clone());
+                        if system_drawer_open {
+                            this.child(overlay.test_support())
+                        } else {
+                            this.child(overlay)
+                        }
                     }),
             )
             // 3. 全局底部悬浮 `预览 Diff` 暂存台（5 态状态机，跨全应用一致心智）
@@ -836,6 +856,7 @@ impl Render for AppShell {
                     snap,
                     staging.present,
                     staging.progress,
+                    staging.opacity,
                     overlay_right_inset,
                     cx,
                 ))
@@ -858,6 +879,7 @@ impl Render for AppShell {
                         tone,
                         progress: toast.progress,
                         opacity: toast.opacity,
+                        interactive: !self.toast_exiting,
                         right_inset: overlay_right_inset,
                         bottom: toast_bottom,
                     },

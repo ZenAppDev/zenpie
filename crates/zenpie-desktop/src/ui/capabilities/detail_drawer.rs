@@ -13,15 +13,15 @@ use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     DetailDrawer, OverflowTooltipText, SegmentItem, SegmentedUnderline, ZpButton, ZpButtonVariant,
-    compact_latency_ms,
+    blend_event_lit_color, compact_latency_ms, event_lit_alpha,
 };
 use crate::ui::state::DangerAction;
 use crate::ui::state_capabilities::remote_peer_attribution;
 
 use super::CapabilitiesView;
 use super::helpers::{
-    capability_display_name, capability_drawer_subtitle, capability_group, ease_out_cubic,
-    find_mcp_server, find_skill_meta, is_search_capability, latest_mcp_trace_latency_ms,
+    capability_display_name, capability_drawer_subtitle, capability_group, find_mcp_server,
+    find_skill_meta, is_search_capability, latest_mcp_trace_latency_ms,
 };
 
 impl CapabilitiesView {
@@ -31,6 +31,7 @@ impl CapabilitiesView {
         &self,
         row: &MatrixRow,
         closing: bool,
+        presence_progress: f32,
         rem_size: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -51,6 +52,10 @@ impl CapabilitiesView {
         };
         let mcp_server = find_mcp_server(model, &tool_id).cloned();
         let skill_meta = find_skill_meta(model, &tool_id).cloned();
+        let mcp_probe_error = model
+            .mcp_test_result(&tool_id)
+            .filter(|res| !res.ok)
+            .and_then(|res| res.message.clone());
         let managed_agents: Vec<DemoAgent> = model.managed_agents().into_iter().cloned().collect();
 
         let meta_section = self.render_single_drawer_meta(
@@ -73,6 +78,8 @@ impl CapabilitiesView {
             .subtitle(source_detail)
             .content_key(SharedString::from(format!("single:{tool_id}")))
             .instant_swap(self.keyboard_nav_active)
+            .instant_open(self.keyboard_nav_active)
+            .presence_progress(presence_progress)
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
@@ -84,6 +91,22 @@ impl CapabilitiesView {
         }
 
         drawer = drawer.child(assignment_section).child(write_section);
+
+        // 测活失败详情置于主体末尾，避免点击「测试连通」后向下推移交互区复选框
+        if let Some(err_msg) = mcp_probe_error {
+            let fonts = zp_fonts(cx);
+            drawer = drawer.child(
+                div()
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.md)
+                    .border_t_1()
+                    .border_color(c.line)
+                    .text_color(c.err_fg)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(err_msg),
+            );
+        }
 
         if let Some(ref server) = mcp_server {
             let model = self.store.read(cx).model();
@@ -170,7 +193,8 @@ impl CapabilitiesView {
         } else {
             0.0
         };
-        let lit_alpha = ease_out_cubic(lit_intensity);
+        let reduced_motion = cx.reduce_motion();
+        let lit_alpha = event_lit_alpha(lit_intensity, &tokens.motion, reduced_motion);
         let load_mode = self.effective_load_mode(row);
 
         // ---- A. 横向 cp-meta 条（统一 24px 值行对齐：类型 | 延迟 + 测活/来源 | 加载方式: 常驻/按需） ----
@@ -259,11 +283,13 @@ impl CapabilitiesView {
         } else if capability == Capability::Mcp {
             let (value_text, value_color, show_err_dot, tool_count_text) = match &test_result {
                 Some(res) if res.ok => {
-                    let fg = if lit_alpha > 0.01 {
-                        c.ink.blend(c.live_fg.opacity(lit_alpha))
-                    } else {
-                        c.ink
-                    };
+                    let fg = blend_event_lit_color(
+                        c.ink,
+                        c.live_fg,
+                        lit_intensity,
+                        &tokens.motion,
+                        reduced_motion,
+                    );
                     let tools = res.tool_count.map(|n| format!("{n} 个工具"));
                     (
                         compact_latency_ms(u32::try_from(res.latency_ms).unwrap_or(u32::MAX)),
@@ -308,24 +334,33 @@ impl CapabilitiesView {
                         .items_center()
                         .gap(tokens.spacing.xs)
                         .child(
-                            div()
+                            h_flex()
+                                .min_w(px_to_rems(48.0))
                                 .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_color(value_color)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .zp_tabular_nums()
-                                .child(value_text),
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_color(value_color)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .zp_tabular_nums()
+                                        .child(value_text),
+                                )
+                                // 遵循 The Fixed Position Rule：5×5px 状态点永久挂载于数值之后，
+                                // 仅驱动透明度显隐，保证「连通性」与数值左缘严格对齐且零位移闪烁
+                                .child(
+                                    div()
+                                        .size(tokens.layout.status_dot_size)
+                                        .flex_shrink_0()
+                                        .rounded(tokens.radius.full)
+                                        .bg(if show_err_dot { c.err } else { c.live })
+                                        .opacity(if show_err_dot { 1.0 } else { lit_alpha }),
+                                ),
                         )
-                        // 遵循 The Fixed Position Rule：5×5px 状态点永久挂载于数值之后，
-                        // 仅驱动透明度显隐，保证「连通性」与数值左缘严格对齐且零位移闪烁
-                        .child(
-                            div()
-                                .size(tokens.layout.status_dot_size)
-                                .flex_shrink_0()
-                                .rounded(tokens.radius.full)
-                                .bg(if show_err_dot { c.err } else { c.live })
-                                .opacity(if show_err_dot { 1.0 } else { lit_alpha }),
-                        )
+                        // 按钮紧贴固定宽度的延迟槽之后，测活后出现的工具数置于按钮右侧，彻底避免点击后按钮右移
+                        .when_some(test_btn, |el, btn| el.child(btn))
                         .when_some(tool_count_text, |el, count_label| {
                             el.child(
                                 div()
@@ -336,8 +371,7 @@ impl CapabilitiesView {
                                     .zp_tabular_nums()
                                     .child(count_label),
                             )
-                        })
-                        .when_some(test_btn, |el, btn| el.child(btn)),
+                        }),
                 )
         } else {
             v_flex()
@@ -423,19 +457,6 @@ impl CapabilitiesView {
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.label, &fonts)
                     .child(skill.summary.clone()),
-            );
-        }
-
-        if let Some(ref res) = test_result
-            && !res.ok
-            && let Some(ref msg) = res.message
-        {
-            meta_section = meta_section.child(
-                div()
-                    .w_full()
-                    .text_color(c.err_fg)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child(msg.clone()),
             );
         }
 

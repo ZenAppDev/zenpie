@@ -285,11 +285,15 @@ impl WorkbenchView {
                     .bg(row_bg)
                     .items_center()
                     .gap(tokens.spacing.sm)
-                    // 统一保留底部 1px 发丝线（选中首行同步补齐顶线），消除末行悬空于 bench 留白之上的失衡感
+                    // 统一保留底部 1px 发丝线；首行永久保留 1px 顶线槽（未选中透明），彻底消除选中首行 1px 抖动
                     .border_b_1()
                     .border_color(c.line)
-                    .when(ix == 0 && is_selected, |this| {
-                        this.border_t_1().border_color(c.line)
+                    .when(ix == 0, |this| {
+                        this.border_t_1().border_color(if is_selected {
+                            c.line
+                        } else {
+                            c.bench.opacity(0.0)
+                        })
                     })
                     .when(!is_selected, |this| {
                         this.active(move |s| s.bg(c.pressed_on(c.bench)))

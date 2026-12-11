@@ -301,11 +301,16 @@ impl RuntimeConsoleView {
         } else if !drawer_presence.should_render() {
             self.last_trace_snapshot = None;
         }
+        let drawer_progress = drawer_presence.progress.clamp(0.0, 1.0);
         let drawer_el = if let Some(snap) = active_trace {
-            Some(TraceDetailDrawer::new(snap, false, self.store.clone()).into_any_element())
+            Some(
+                TraceDetailDrawer::new(snap, false, drawer_progress, self.store.clone())
+                    .into_any_element(),
+            )
         } else if drawer_presence.should_render() {
             self.last_trace_snapshot.clone().map(|snap| {
-                TraceDetailDrawer::new(snap, true, self.store.clone()).into_any_element()
+                TraceDetailDrawer::new(snap, true, drawer_progress, self.store.clone())
+                    .into_any_element()
             })
         } else {
             None
@@ -487,7 +492,9 @@ impl RuntimeConsoleView {
                         .right_0()
                         .bottom_0()
                         .flex()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(drawer_open, |el| {
+                            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        })
                         .child(drawer),
                 )
             })

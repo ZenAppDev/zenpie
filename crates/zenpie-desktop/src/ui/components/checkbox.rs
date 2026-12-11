@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::rc::Rc;
-use std::time::Duration;
 
 #[cfg(test)]
 use gpui_kit::TestSupportExt as _;
@@ -122,7 +121,7 @@ impl RenderOnce for ZpCheckbox {
             } else {
                 0.0_f32
             },
-            Transition::new(Duration::from_millis(140)).easing(check_easing),
+            Transition::new(tokens.motion.checkbox_check).easing(check_easing),
             window,
             cx,
         );

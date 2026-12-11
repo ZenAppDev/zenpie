@@ -102,6 +102,7 @@ struct CustomProviderDrawerView {
     active_protocol: &'static str,
     delete_armed: bool,
     closing: bool,
+    presence_progress: f32,
     label_input: Entity<InputState>,
     id_input: Entity<InputState>,
     url_input: Entity<InputState>,
@@ -116,6 +117,10 @@ impl RenderOnce for CustomProviderDrawerView {
         let fonts = zp_fonts(cx);
         let rem_size = window.rem_size();
 
+        let content_key = match self.editing_id.as_deref() {
+            Some(id) => SharedString::from(format!("custom:edit:{id}")),
+            None => SharedString::from("custom:new"),
+        };
         let is_edit = self.editing_id.is_some();
         let title = if is_edit {
             "编辑自定义供应商"
@@ -324,6 +329,7 @@ impl RenderOnce for CustomProviderDrawerView {
                             ZpButton::new("models-custom-save")
                                 .small()
                                 .primary()
+                                .fixed_width(px_to_rems(88.0).to_pixels(window.rem_size()))
                                 .disabled(saving)
                                 .label(if saving {
                                     "保存中…"
@@ -339,8 +345,10 @@ impl RenderOnce for CustomProviderDrawerView {
                     )),
             );
 
-        let drawer = DetailDrawer::new("models-custom-provider-drawer", title)
+        let drawer = DetailDrawer::new("models-detail-drawer", title)
             .subtitle("自定义兼容供应商")
+            .content_key(content_key)
+            .presence_progress(self.presence_progress)
             .closing(self.closing)
             .on_close(move |_, window, cx| {
                 view_for_close.update(cx, |this, cx| {
@@ -350,15 +358,18 @@ impl RenderOnce for CustomProviderDrawerView {
             .child(form_body)
             .footer(footer);
 
-        register_test_target(
-            div()
-                .id("models-custom-drawer-host")
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .child(drawer),
-        )
+        let host = div()
+            .id("models-custom-drawer-host")
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .child(drawer);
+        if self.closing {
+            host.into_any_element()
+        } else {
+            register_test_target(host).into_any_element()
+        }
     }
 }
 
@@ -785,22 +796,6 @@ impl ModelsView {
                             ZpInput::new("models-oauth-callback-input", &self.oauth_callback_input)
                                 .disabled(is_finishing),
                         )
-                        .when_some(err_opt, |this, err| {
-                            this.child(
-                                div()
-                                    .id("models-oauth-error")
-                                    .w_full()
-                                    .px(tokens.spacing.sm)
-                                    .py(tokens.spacing.xs)
-                                    .rounded(tokens.radius.sm)
-                                    .bg(c.err_soft)
-                                    .border_1()
-                                    .border_color(c.err_line)
-                                    .text_color(c.err_fg)
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child(err),
-                            )
-                        })
                         .child(
                             h_flex()
                                 .w_full()
@@ -826,6 +821,9 @@ impl ModelsView {
                                         ZpButton::new("models-oauth-finish")
                                             .small()
                                             .with_variant(oauth_primary_variant)
+                                            .fixed_width(
+                                                px_to_rems(100.0).to_pixels(window.rem_size()),
+                                            )
                                             .disabled(is_finishing)
                                             .label(if is_finishing {
                                                 "验证中…"
@@ -840,6 +838,23 @@ impl ModelsView {
                                     ),
                                 )),
                         )
+                        // 校验报错置于操作行下方，防止点击「完成授权入池」后按钮被向下推离指针
+                        .when_some(err_opt, |this, err| {
+                            this.child(
+                                div()
+                                    .id("models-oauth-error")
+                                    .w_full()
+                                    .px(tokens.spacing.sm)
+                                    .py(tokens.spacing.xs)
+                                    .rounded(tokens.radius.sm)
+                                    .bg(c.err_soft)
+                                    .border_1()
+                                    .border_color(c.err_line)
+                                    .text_color(c.err_fg)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .child(err),
+                            )
+                        })
                         .into_any_element()
                 }
             })
@@ -849,6 +864,7 @@ impl ModelsView {
         &self,
         draft: &CustomProviderDraft,
         closing: bool,
+        presence_progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let editing_id = draft.editing_id.clone();
@@ -863,6 +879,7 @@ impl ModelsView {
             active_protocol: normalize_std_protocol(&self.custom_protocol_draft),
             delete_armed,
             closing,
+            presence_progress,
             label_input: self.custom_label_input.clone(),
             id_input: self.custom_id_input.clone(),
             url_input: self.custom_url_input.clone(),

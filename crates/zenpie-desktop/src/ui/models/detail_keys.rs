@@ -743,14 +743,6 @@ impl ModelsView {
                         "models-key-editor-input",
                         &self.key_editor_input,
                     ))
-                    .when_some(ed_err, |this, err| {
-                        this.child(
-                            div()
-                                .text_color(c.err_fg)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child(err),
-                        )
-                    })
                     .child(
                         h_flex()
                             .w_full()
@@ -783,7 +775,15 @@ impl ModelsView {
                                         }),
                                 ),
                             )),
-                    ),
+                    )
+                    .when_some(ed_err, |this, err| {
+                        this.child(
+                            div()
+                                .text_color(c.err_fg)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(err),
+                        )
+                    }),
             )
     }
 
@@ -875,15 +875,6 @@ impl ModelsView {
                         "models-add-key-label-input",
                         &self.add_key_label_input,
                     ))
-                    .when_some(add_err, |this, err| {
-                        this.child(
-                            div()
-                                .id("models-add-key-error")
-                                .text_color(c.err_fg)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child(err),
-                        )
-                    })
                     .child(
                         h_flex()
                             .w_full()
@@ -916,7 +907,16 @@ impl ModelsView {
                                         }),
                                 ),
                             )),
-                    ),
+                    )
+                    .when_some(add_err, |this, err| {
+                        this.child(
+                            div()
+                                .id("models-add-key-error")
+                                .text_color(c.err_fg)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(err),
+                        )
+                    }),
             )
     }
 }

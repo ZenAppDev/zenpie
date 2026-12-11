@@ -244,6 +244,24 @@ fn vibedesign_concentric_radius_and_motion_helpers_behave_precisely() {
         pop.sample(0.65) > 1.0,
         "勾选框微弹曲线中段应产生轻微触感过冲"
     );
+
+    // 事件亮起褪色：必须为真实 ease-out（前 20% 迅速褪去超过一半，而非倒置的 cubic ease-in 0.992），
+    // 且 reduced_motion 下立即返回 0.0 / 基色，杜绝永久停绿
+    let motion = crate::tokens::MotionTokens::new();
+    let alpha_start = super::event_lit_alpha(1.0, &motion, false);
+    let alpha_20pct = super::event_lit_alpha(0.8, &motion, false);
+    let alpha_end = super::event_lit_alpha(0.0, &motion, false);
+    assert!((alpha_start - 1.0).abs() < 1e-4);
+    assert!(
+        alpha_20pct < 0.55,
+        "事件褪色应为真实 ease-out（20% 时已迅速褪色，实得 {alpha_20pct:.3}）"
+    );
+    assert_eq!(alpha_end, 0.0);
+    assert_eq!(
+        super::event_lit_alpha(1.0, &motion, true),
+        0.0,
+        "reduced_motion 下事件高亮透明度必须立即归零"
+    );
 }
 
 #[test]

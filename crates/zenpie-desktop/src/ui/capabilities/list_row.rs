@@ -14,7 +14,8 @@ use crate::matrix::{Capability, MatrixRow};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    AgentStrip, ListRow, OverflowTooltipText, compact_latency_ms, smart_truncate_path,
+    AgentStrip, ListRow, OverflowTooltipText, blend_event_lit_color, compact_latency_ms,
+    event_lit_alpha, smart_truncate_path,
 };
 use crate::ui::state::DesktopModel;
 use crate::ui::state_capabilities::remote_peer_attribution;
@@ -22,9 +23,8 @@ use crate::ui::state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 
 use super::filters::CapabilityGroup;
 use super::helpers::{
-    capability_display_name, capability_row_subtitle, ease_out_cubic,
-    is_row_assigned_to_any_managed, is_search_capability, latest_mcp_trace_latency_ms,
-    load_mode_short_label,
+    capability_display_name, capability_row_subtitle, is_row_assigned_to_any_managed,
+    is_search_capability, latest_mcp_trace_latency_ms, load_mode_short_label,
 };
 use super::{CapabilitiesView, GROUP_HEADER_HEIGHT_PX, register_test_target};
 
@@ -341,7 +341,8 @@ impl CapabilitiesView {
         } else {
             0.0
         };
-        let lit_alpha = ease_out_cubic(lit_intensity);
+        let reduced_motion = cx.reduce_motion();
+        let lit_alpha = event_lit_alpha(lit_intensity, &tokens.motion, reduced_motion);
 
         let latency_slot = {
             let base = h_flex()
@@ -351,11 +352,13 @@ impl CapabilitiesView {
                 .justify_end();
             if let Some(res) = test_result {
                 if res.ok {
-                    let fg = if lit_alpha > 0.01 {
-                        c.ink_3.blend(c.live_fg.opacity(lit_alpha))
-                    } else {
-                        c.ink_3
-                    };
+                    let fg = blend_event_lit_color(
+                        c.ink_3,
+                        c.live_fg,
+                        lit_intensity,
+                        &tokens.motion,
+                        reduced_motion,
+                    );
                     let formatted =
                         compact_latency_ms(u32::try_from(res.latency_ms).unwrap_or(u32::MAX));
                     base.child(

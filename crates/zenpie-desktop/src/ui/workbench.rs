@@ -32,7 +32,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render,
-    ScrollHandle, ScrollStrategy, Styled, Subscription, TestSupportExt as _,
+    ScrollHandle, ScrollStrategy, Styled, Subscription, Task, TestSupportExt as _,
     UniformListScrollHandle, Window, actions, div, point, px,
 };
 
@@ -162,6 +162,7 @@ pub struct WorkbenchView {
     policy_last_snapshot: Option<PolicyExitSnapshot>,
     focus_handle: FocusHandle,
     render_sync_modal: bool,
+    rollback_arm_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -258,6 +259,7 @@ impl WorkbenchView {
             policy_last_snapshot: None,
             focus_handle,
             render_sync_modal: true,
+            rollback_arm_task: None,
             _subscriptions: vec![
                 store_sub,
                 filter_obs,
@@ -737,6 +739,9 @@ impl Render for WorkbenchView {
         let detail_effective_w = (window.viewport_size().width - sidebar_w - drawer_w).max(px(0.0));
         let is_narrow_detail = detail_effective_w < px(NARROW_DETAIL_WIDTH_THRESHOLD_PX);
 
+        if !cx.has_active_drag() && self.drag_drop_target.is_some() {
+            self.drag_drop_target = None;
+        }
         let focus_for_restore = self.focus_handle.clone();
         let sidebar_el = self
             .render_sidebar(

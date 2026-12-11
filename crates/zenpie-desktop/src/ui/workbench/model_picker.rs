@@ -14,14 +14,14 @@ use gpui_kit::{
 };
 
 use super::WorkbenchView;
-use super::helpers::{maybe_test_target, scale_shadows, strip_remote_node_prefix};
+use super::helpers::{maybe_test_target, strip_remote_node_prefix};
 use super::snapshot::{ModelPickerData, ModelPickerTarget, PickerEntry};
 use crate::icons::{ZENPIE_MARK_ICON, provider_icon_path};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     OverflowTooltipText, POPOVER_SLIDE_OFFSET_PX, SegmentItem, SegmentedUnderline, ZpButton,
-    compact_latency_ms, opacity_leads_motion, strip_model_display_noise, use_smooth_hover,
+    compact_latency_ms, scale_shadows, strip_model_display_noise, use_smooth_hover,
     zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown,
 };
 use crate::ui::shell::NavTab;
@@ -35,6 +35,7 @@ pub(super) struct ModelPickerPopoverParams<'a> {
     pub(super) active_provider: Option<&'a str>,
     pub(super) highlighted_ix: usize,
     pub(super) progress: f32,
+    pub(super) opacity: f32,
     pub(super) flipped_above: bool,
     pub(super) closing: bool,
     pub(super) store: &'a Entity<DesktopStore>,
@@ -53,6 +54,7 @@ pub(super) fn render_model_picker_popover_content(
         active_provider,
         highlighted_ix,
         progress,
+        opacity,
         flipped_above,
         closing,
         store,
@@ -62,11 +64,7 @@ pub(super) fn render_model_picker_popover_content(
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let opacity = if closing {
-        progress.clamp(0.0, 1.0)
-    } else {
-        opacity_leads_motion(progress)
-    };
+    let opacity = opacity.clamp(0.0, 1.0);
     let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
     let slide_px = if flipped_above {
         POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
@@ -713,15 +711,17 @@ pub(super) fn render_model_picker_popover_content(
                             dim_items,
                             active_dim_id,
                         )
-                        .on_select(move |seg_id: &SharedString, _, cx| {
-                            let next_target = if seg_id.as_ref() == "backup" {
-                                ModelPickerTarget::Backup
-                            } else {
-                                ModelPickerTarget::Primary
-                            };
-                            let _ = weak_for_dim.update(cx, |view, cx| {
-                                view.set_model_picker_target(next_target, cx);
-                            });
+                        .when(!closing, |seg| {
+                            seg.on_select(move |seg_id: &SharedString, _, cx| {
+                                let next_target = if seg_id.as_ref() == "backup" {
+                                    ModelPickerTarget::Backup
+                                } else {
+                                    ModelPickerTarget::Primary
+                                };
+                                let _ = weak_for_dim.update(cx, |view, cx| {
+                                    view.set_model_picker_target(next_target, cx);
+                                });
+                            })
                         }),
                     )
                     .child(
@@ -761,14 +761,27 @@ pub(super) fn render_model_picker_popover_content(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_color(c.ink)
+                            .text_color(if closing { c.ink_3 } else { c.ink })
                             .zp_text(tokens.typography.mono, &fonts)
-                            .child(
+                            .child(if closing {
+                                let text = search_input.read(cx).value();
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(if text.is_empty() {
+                                        SharedString::from("搜索模型或供应商…")
+                                    } else {
+                                        text
+                                    })
+                                    .into_any_element()
+                            } else {
                                 Input::new(search_input)
                                     .xsmall()
                                     .appearance(false)
-                                    .cleanable(true),
-                            ),
+                                    .cleanable(true)
+                                    .into_any_element()
+                            }),
                     ),
                 !closing,
             ))

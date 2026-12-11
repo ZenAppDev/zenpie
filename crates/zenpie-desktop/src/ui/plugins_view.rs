@@ -159,6 +159,8 @@ pub struct PluginsView {
     search_input: Entity<InputState>,
     search_query: String,
     scroll_handle: ScrollHandle,
+    frozen_installed_order: Vec<String>,
+    frozen_installed_sig: (String, Vec<String>),
     last_drawer_snapshot: Option<PluginDrawerSnapshot>,
     armed_plugin_ui_action: Option<(String, String)>,
     plugin_ui_bool_drafts: BTreeMap<(String, String), bool>,
@@ -202,6 +204,8 @@ impl PluginsView {
             search_input,
             search_query: String::new(),
             scroll_handle: ScrollHandle::new(),
+            frozen_installed_order: Vec::new(),
+            frozen_installed_sig: (String::new(), Vec::new()),
             last_drawer_snapshot: None,
             armed_plugin_ui_action: None,
             plugin_ui_bool_drafts: BTreeMap::new(),
@@ -369,7 +373,8 @@ impl Render for PluginsView {
         };
         let attention_count = update_count + pending_trust_count + usize::from(approval.is_some());
 
-        // 确定性排序：待信任/可更新优先 -> 已启用 -> 名称字典序
+        // 遵循 The Fixed Position Rule：仅在搜索词或已安装插件 ID 集合变化时重排，
+        // 切换启用/停用 Switch 绝不把另一行滑到指针下方导致误触。
         let needle = self.search_query.trim().to_ascii_lowercase();
         let mut installed: Vec<InstalledPluginRow> = installed_raw
             .into_iter()
@@ -382,24 +387,44 @@ impl Render for PluginsView {
                         .any(|s| s.to_ascii_lowercase().contains(&needle))
             })
             .collect();
-        installed.sort_by(|a, b| {
-            let rank = |p: &InstalledPluginRow| -> u8 {
-                if !p.pending_reasons.is_empty() {
-                    0
-                } else if matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. })) {
-                    1
-                } else if p.enabled {
-                    2
-                } else {
-                    3
-                }
-            };
-            rank(a).cmp(&rank(b)).then_with(|| {
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
-            })
-        });
+        let mut id_set: Vec<String> = installed.iter().map(|p| p.id.clone()).collect();
+        id_set.sort();
+        let cur_sig = (needle.clone(), id_set);
+        if self.frozen_installed_sig != cur_sig {
+            installed.sort_by(|a, b| {
+                let rank = |p: &InstalledPluginRow| -> u8 {
+                    if !p.pending_reasons.is_empty() {
+                        0
+                    } else if matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. })) {
+                        1
+                    } else if p.enabled {
+                        2
+                    } else {
+                        3
+                    }
+                };
+                rank(a).cmp(&rank(b)).then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+            });
+            self.frozen_installed_order = installed.iter().map(|p| p.id.clone()).collect();
+            self.frozen_installed_sig = cur_sig;
+        } else {
+            let order_index: std::collections::HashMap<&str, usize> = self
+                .frozen_installed_order
+                .iter()
+                .enumerate()
+                .map(|(ix, id)| (id.as_str(), ix))
+                .collect();
+            installed.sort_by_key(|p| {
+                order_index
+                    .get(p.id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+        }
 
         let catalog: Vec<_> = catalog_raw
             .into_iter()
@@ -448,22 +473,23 @@ impl Render for PluginsView {
         } else if !drawer_presence.should_render() {
             self.last_drawer_snapshot = None;
         }
+        let drawer_progress = drawer_presence.progress.clamp(0.0, 1.0);
         let drawer_el = if let Some(ref snap) = active_drawer {
             Some(match snap {
-                PluginDrawerSnapshot::Approval(d) => {
-                    self.render_approval_drawer(d, false, cx).into_any_element()
-                }
+                PluginDrawerSnapshot::Approval(d) => self
+                    .render_approval_drawer(d, false, drawer_progress, cx)
+                    .into_any_element(),
                 PluginDrawerSnapshot::Plugin(p) => self
-                    .render_plugin_detail_drawer(p, false, cx)
+                    .render_plugin_detail_drawer(p, false, drawer_progress, window, cx)
                     .into_any_element(),
             })
         } else if drawer_presence.should_render() {
             self.last_drawer_snapshot.as_ref().map(|snap| match snap {
-                PluginDrawerSnapshot::Approval(d) => {
-                    self.render_approval_drawer(d, true, cx).into_any_element()
-                }
+                PluginDrawerSnapshot::Approval(d) => self
+                    .render_approval_drawer(d, true, drawer_progress, cx)
+                    .into_any_element(),
                 PluginDrawerSnapshot::Plugin(p) => self
-                    .render_plugin_detail_drawer(p, true, cx)
+                    .render_plugin_detail_drawer(p, true, drawer_progress, window, cx)
                     .into_any_element(),
             })
         } else {
@@ -512,6 +538,7 @@ impl Render for PluginsView {
             .control(
                 ZpButton::new("plugins-sync-catalog")
                     .small()
+                    .fixed_width(px_to_rems(92.0).to_pixels(window.rem_size()))
                     .disabled(syncing)
                     .icon(IconName::RefreshCw)
                     .label(if syncing {
@@ -816,7 +843,11 @@ impl Render for PluginsView {
                                 .right_0()
                                 .bottom_0()
                                 .flex()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .when(drawer_open, |el| {
+                                    el.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                })
                                 .child(drawer),
                         )
                     }),

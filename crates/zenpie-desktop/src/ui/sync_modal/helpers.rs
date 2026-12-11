@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::diff::DiffFile;
-use gpui_kit::{AnyElement, BoxShadow, IntoElement, TestSupportExt};
+use gpui_kit::{AnyElement, IntoElement, TestSupportExt};
 
 use crate::agent_sync::AgentOwnershipMode;
 use crate::demo::PendingChangeKind;
@@ -372,19 +372,6 @@ pub(super) fn build_diff_files(
         }
     }
     out
-}
-
-#[inline]
-pub(super) fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
-    let factor = strength.clamp(0.0, 1.0);
-    shadows
-        .iter()
-        .cloned()
-        .map(|mut s| {
-            s.color.a *= factor;
-            s
-        })
-        .collect()
 }
 
 #[inline]

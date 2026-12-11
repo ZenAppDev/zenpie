@@ -124,6 +124,14 @@ struct KeyInlineEditorState {
     error: Option<String>,
 }
 
+/// 右侧互斥抽屉退场快照（统一三种模型页抽屉的单 `Presence` 生命周期，杜绝双阴影叠压与原地重滑）。
+#[derive(Clone)]
+enum ModelsDrawerSnapshot {
+    Pool(String),
+    Custom(CustomProviderDraft),
+    Advanced,
+}
+
 /// ZenPie 桌面端模型与供应商页面视图。
 ///
 /// 观察 [`DesktopStore`]，持有筛选框与页面内输入条 [`InputState`]、虚拟列表滚动句柄 [`UniformListScrollHandle`]、
@@ -144,10 +152,10 @@ pub struct ModelsView {
     /// 键盘 `↑`/`↓` 聚焦行标识（仅在抽屉打开或用户显式键盘导航时高亮，杜绝关闭态误高亮）。
     selected_pool: Option<String>,
     keyboard_nav_active: bool,
-    /// 记录最近一次打开的抽屉池，供 `base::Presence` 在 180ms 滑出退场期间渲染退场内容。
+    /// 记录最近一次打开的抽屉池（用于跨 pool 切换检测）。
     last_open_drawer_pool: Option<String>,
-    /// 记录最近一次打开的自定义 `provider-std` 草稿，供退场动画渲染。
-    last_custom_provider_draft: Option<CustomProviderDraft>,
+    /// 记录最近一次打开的右侧抽屉快照，供统一 `base::Presence` 在 180ms 滑出退场期间渲染。
+    last_drawer_snapshot: Option<ModelsDrawerSnapshot>,
     /// 各供应商配额游标刻度尺的二阶阻尼振子指针（范围 `0.0..=100.0`）。
     quota_springs: BTreeMap<String, VernierSpring>,
     /// 连通测试覆盖延迟（毫秒）。
@@ -374,8 +382,10 @@ impl ModelsView {
             intake_feedback: None,
             selected_pool: initial_drawer.clone(),
             keyboard_nav_active: false,
-            last_open_drawer_pool: initial_drawer,
-            last_custom_provider_draft: initial_custom_draft,
+            last_open_drawer_pool: initial_drawer.clone(),
+            last_drawer_snapshot: initial_custom_draft
+                .map(ModelsDrawerSnapshot::Custom)
+                .or_else(|| initial_drawer.map(ModelsDrawerSnapshot::Pool)),
             quota_springs: initial_springs,
             probed_latencies: BTreeMap::new(),
             armed_remove_provider: None,
@@ -770,74 +780,71 @@ impl Render for ModelsView {
                 model.is_advanced_routing_drawer_open(),
             )
         };
-        if let Some(ref pool_id) = open_pool {
-            self.last_open_drawer_pool = Some(pool_id.clone());
-        }
-        if let Some(ref draft) = custom_draft_open {
-            self.last_custom_provider_draft = Some(draft.clone());
-        }
         if adv_is_open && !self.adv_initialized {
             self.sync_advanced_routing_draft(window, cx);
         } else if !adv_is_open && self.adv_initialized {
             self.adv_initialized = false;
         }
 
-        // 基于 base::Presence 驱动三个互斥 468px 抽屉的进出场动画（零后台定时任务）
-        let drawer_is_open = open_pool.is_some();
-        let presence_dur = if drawer_is_open {
+        if let Some(ref pool_id) = open_pool {
+            self.last_open_drawer_pool = Some(pool_id.clone());
+        }
+        // 统一单 Presence 驱动三个互斥 468px 抽屉：互相切换时走 160ms 原地换内容，杜绝双层阴影叠压与 64px 重滑
+        let active_drawer = if adv_is_open {
+            Some(ModelsDrawerSnapshot::Advanced)
+        } else if let Some(draft) = custom_draft_open {
+            Some(ModelsDrawerSnapshot::Custom(draft))
+        } else {
+            open_pool.map(ModelsDrawerSnapshot::Pool)
+        };
+        let drawer_present = active_drawer.is_some();
+        if let Some(ref snap) = active_drawer {
+            self.last_drawer_snapshot = Some(snap.clone());
+        }
+        let drawer_dur = if drawer_present && self.keyboard_nav_active {
+            std::time::Duration::ZERO
+        } else if drawer_present {
             m.drawer_enter
         } else {
             m.drawer_exit
         };
-        let drawer_presence =
-            Presence::new(("models-detail-drawer", "presence-gate"), drawer_is_open)
-                .transition(Transition::new(presence_dur).easing(m.gpui_ease_drawer()))
-                .sample(window, cx);
-        let drawer_render = if drawer_is_open {
-            open_pool.map(|pool_id| (pool_id, false))
+        let drawer_presence = Presence::new("models-right-drawer-presence", drawer_present)
+            .transition(Transition::new(drawer_dur).easing(m.gpui_ease_drawer()))
+            .sample(window, cx);
+        if !drawer_present && !drawer_presence.should_render() {
+            self.last_drawer_snapshot = None;
+        }
+        let drawer_progress = drawer_presence.progress.clamp(0.0, 1.0);
+        let drawer_overlay = if let Some(snap) = active_drawer {
+            match snap {
+                ModelsDrawerSnapshot::Pool(pool_id) => self
+                    .render_detail_drawer(&pool_id, false, drawer_progress, window, cx)
+                    .map(IntoElement::into_any_element),
+                ModelsDrawerSnapshot::Custom(draft) => Some(
+                    self.render_custom_provider_drawer(&draft, false, drawer_progress, cx)
+                        .into_any_element(),
+                ),
+                ModelsDrawerSnapshot::Advanced => Some(
+                    self.render_advanced_routing_drawer(false, drawer_progress, cx)
+                        .into_any_element(),
+                ),
+            }
         } else if drawer_presence.should_render() {
-            self.last_open_drawer_pool
+            self.last_drawer_snapshot
                 .clone()
-                .map(|pool_id| (pool_id, true))
-        } else {
-            None
-        };
-
-        let custom_is_open = custom_draft_open.is_some();
-        let custom_dur = if custom_is_open {
-            m.drawer_enter
-        } else {
-            m.drawer_exit
-        };
-        let custom_presence = Presence::new(
-            ("models-custom-provider-drawer", "presence-gate"),
-            custom_is_open,
-        )
-        .transition(Transition::new(custom_dur).easing(m.gpui_ease_drawer()))
-        .sample(window, cx);
-        let custom_render = if custom_is_open {
-            custom_draft_open.map(|d| (d, false))
-        } else if custom_presence.should_render() {
-            self.last_custom_provider_draft.clone().map(|d| (d, true))
-        } else {
-            None
-        };
-
-        let adv_dur = if adv_is_open {
-            m.drawer_enter
-        } else {
-            m.drawer_exit
-        };
-        let adv_presence = Presence::new(
-            ("models-advanced-routing-drawer", "presence-gate"),
-            adv_is_open,
-        )
-        .transition(Transition::new(adv_dur).easing(m.gpui_ease_drawer()))
-        .sample(window, cx);
-        let adv_render = if adv_is_open {
-            Some(false)
-        } else if adv_presence.should_render() {
-            Some(true)
+                .and_then(|snap| match snap {
+                    ModelsDrawerSnapshot::Pool(pool_id) => self
+                        .render_detail_drawer(&pool_id, true, drawer_progress, window, cx)
+                        .map(IntoElement::into_any_element),
+                    ModelsDrawerSnapshot::Custom(draft) => Some(
+                        self.render_custom_provider_drawer(&draft, true, drawer_progress, cx)
+                            .into_any_element(),
+                    ),
+                    ModelsDrawerSnapshot::Advanced => Some(
+                        self.render_advanced_routing_drawer(true, drawer_progress, cx)
+                            .into_any_element(),
+                    ),
+                })
         } else {
             None
         };
@@ -875,18 +882,7 @@ impl Render for ModelsView {
                     .w_full()
                     .bg(c.bench)
                     .child(self.render_pool_list(window, cx))
-                    .when_some(drawer_render, |this, (pool_id, closing)| {
-                        this.when_some(
-                            self.render_detail_drawer(&pool_id, closing, window, cx),
-                            |this, drawer| this.child(drawer),
-                        )
-                    })
-                    .when_some(custom_render, |this, (draft, closing)| {
-                        this.child(self.render_custom_provider_drawer(&draft, closing, cx))
-                    })
-                    .when_some(adv_render, |this, closing| {
-                        this.child(self.render_advanced_routing_drawer(closing, cx))
-                    })
+                    .when_some(drawer_overlay, |this, drawer| this.child(drawer))
                     .when_some(self.render_intake_feedback_overlay(cx), |this, overlay| {
                         this.child(overlay)
                     }),

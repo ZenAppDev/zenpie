@@ -37,12 +37,13 @@ pub use header_tabs::{PageHead, PageHeadKv, SegmentItem, SegmentedUnderline};
 pub use list_meter::{KeySegmentState, ListRow, MeterSegments, MeterSize};
 pub use motion::StatusTone;
 pub(crate) use motion::{
-    POPOVER_SLIDE_OFFSET_PX, crisp_exit_easing, opacity_leads_motion, responsive_drawer_width,
-    smooth_hover_progress, smooth_lerp_hsla, use_smooth_hover, use_smooth_hover_with_motion,
-    zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown, zp_tooltip_suppress,
+    LeadingOpacitySpec, POPOVER_SLIDE_OFFSET_PX, blend_event_lit_color, event_lit_alpha,
+    responsive_drawer_width, sample_leading_opacity, scale_shadows, smooth_hover_progress,
+    smooth_lerp_hsla, use_smooth_hover, use_smooth_hover_with_motion, zp_tooltip_delay,
+    zp_tooltip_mark_left, zp_tooltip_mark_shown, zp_tooltip_suppress,
 };
 #[cfg(test)]
-use motion::{concentric_inner_radius, tactile_pop_easing};
+use motion::{concentric_inner_radius, opacity_leads_motion, tactile_pop_easing};
 pub use overflow_fade::{
     OverflowTooltipText, ScrollEdgeFade, render_overflow_tooltip_text, scroll_edge_fade_visibility,
 };

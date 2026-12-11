@@ -11,7 +11,7 @@ use gpui_kit::{
     Window, div, px, svg,
 };
 
-use super::motion::{ClickHandler, use_smooth_hover};
+use super::motion::ClickHandler;
 use super::overflow_fade::OverflowTooltipText;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
@@ -359,33 +359,16 @@ impl MeterSegments {
 }
 
 impl RenderOnce for MeterSegments {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        // 健康竖条默认采用克制的 c.ink_2，悬停时在固定垂直槽位内以 120ms ease-out 居中抬升并提亮（零布局偏移）：
-        // - Small：固定 16px 槽位内 12px → 15px
-        // - Large：固定 18px 槽位内 16px → 18px
-        let ((w, rest_h), hover_h, slot_h, radius) = match self.size {
-            MeterSize::Small => (
-                tokens.layout.meter_small,
-                tokens.layout.meter_small.1 + px(3.0),
-                px(16.0),
-                tokens.radius.px,
-            ),
-            MeterSize::Large => (
-                tokens.layout.meter_large,
-                tokens.layout.meter_large.1 + px(2.0),
-                tokens.layout.meter_large.1 + px(2.0),
-                tokens.radius.xs,
-            ),
+        // 遵循 DESIGN.md 与虚拟列表零额外 keyed-state 原则：保持静态固定高度，不做高频悬停增高动画
+        let ((w, rest_h), radius) = match self.size {
+            MeterSize::Small => (tokens.layout.meter_small, tokens.radius.px),
+            MeterSize::Large => (tokens.layout.meter_large, tokens.radius.xs),
         };
-        let hover = use_smooth_hover(self.id.clone(), true, window, cx);
-        let hover_t = hover.progress();
-        let lifted_h = px(f32::from(rest_h) + (f32::from(hover_h) - f32::from(rest_h)) * hover_t);
-        let active_bar_bg = hover.lerp_color(c.ink_2, c.ink);
-        let standby_opacity = 0.28 + (0.45 - 0.28) * hover_t;
 
         let has_warn = self
             .segments
@@ -408,25 +391,22 @@ impl RenderOnce for MeterSegments {
             .flex_shrink_0()
             .items_center()
             .gap(tokens.spacing.sm)
-            .on_hover(hover.on_hover())
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .h(slot_h)
+                    .h(rest_h)
                     .items_center()
                     .gap(tokens.layout.meter_gap)
                     .children(self.segments.into_iter().map(|state| {
-                        let base = div().w(w).rounded(radius).flex_shrink_0();
+                        let base = div().w(w).h(rest_h).rounded(radius).flex_shrink_0();
                         match state {
-                            KeySegmentState::Active => base.h(lifted_h).bg(active_bar_bg),
-                            KeySegmentState::Standby => {
-                                base.h(rest_h).bg(c.ink_2).opacity(standby_opacity)
-                            }
+                            KeySegmentState::Active => base.bg(c.ink_2),
+                            KeySegmentState::Standby => base.bg(c.ink_2).opacity(0.28),
                             KeySegmentState::Disabled => {
-                                base.h(rest_h).border_1().border_color(c.line_strong)
+                                base.border_1().border_color(c.line_strong)
                             }
-                            KeySegmentState::RateLimited => base.h(lifted_h).bg(c.warn),
-                            KeySegmentState::Error => base.h(lifted_h).bg(c.err),
+                            KeySegmentState::RateLimited => base.bg(c.warn),
+                            KeySegmentState::Error => base.bg(c.err),
                         }
                     })),
             )

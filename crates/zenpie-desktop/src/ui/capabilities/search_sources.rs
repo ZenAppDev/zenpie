@@ -103,6 +103,7 @@ impl CapabilitiesView {
     pub(super) fn render_search_config_drawer(
         &self,
         closing: bool,
+        presence_progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -418,11 +419,13 @@ impl CapabilitiesView {
                 ),
             ));
 
-        DetailDrawer::new("cap-search-drawer", "联网搜索配置")
+        DetailDrawer::new("cap-detail-drawer", "联网搜索配置")
             .icon_path("icons/search.svg")
             .subtitle("按优先级顺序自动故障转移 · 点击引擎展开详情")
             .content_key("search-config")
             .instant_swap(self.keyboard_nav_active)
+            .instant_open(self.keyboard_nav_active)
+            .presence_progress(presence_progress)
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);

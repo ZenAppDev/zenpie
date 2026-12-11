@@ -3,7 +3,7 @@
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Context, IntoElement, ParentElement as _, SharedString, Styled, div};
+use gpui_kit::{App, Context, IntoElement, ParentElement as _, SharedString, Styled, Window, div};
 use serde_json::Value;
 use zenpie_api::PluginUpdateStatus;
 use zenpie_decl::{ActionStyle, FieldKind, StatusTone as DeclStatusTone};
@@ -11,6 +11,7 @@ use zenpie_decl::{ActionStyle, FieldKind, StatusTone as DeclStatusTone};
 use super::{PluginsView, format_slots_label, plugin_kind_label, plugin_source_label};
 use crate::plugins::{ApprovalDialogModel, InstalledPluginRow};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
+use crate::tokens::px_to_rems;
 use crate::ui::components::{
     DetailDrawer, OverflowTooltipText, SegmentItem, SegmentedUnderline, ZpButton, ZpInput,
     smart_truncate_path, truncate_sha_safe,
@@ -22,6 +23,7 @@ impl PluginsView {
         &self,
         dialog: &ApprovalDialogModel,
         closing: bool,
+        presence_progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -160,9 +162,10 @@ impl PluginsView {
                     }),
             );
 
-        let mut drawer = DetailDrawer::new("plugins-approval-drawer", "插件权限确认")
+        let mut drawer = DetailDrawer::new("plugins-detail-drawer", "插件权限确认")
             .subtitle(dialog.plugin_id.clone())
             .content_key(format!("approval:{}", dialog.plugin_id))
+            .presence_progress(presence_progress)
             .closing(closing)
             .footer(footer)
             .on_close(move |_, _, cx| {
@@ -180,6 +183,8 @@ impl PluginsView {
         &self,
         plugin: &InstalledPluginRow,
         closing: bool,
+        presence_progress: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -647,15 +652,19 @@ impl PluginsView {
                         } else {
                             act.label.clone()
                         };
+                        let confirm_lbl = format!("再次点击{lbl}");
                         let mut btn = ZpButton::new(SharedString::from(format!(
                             "plugins-pui-act-{plugin_id}-{aid}"
                         )))
                         .small()
-                        .label(if act_armed {
-                            format!("再次点击{lbl}")
-                        } else {
-                            lbl
-                        });
+                        .when(is_danger, |b| {
+                            let chars = confirm_lbl.chars().count().max(4) as f32;
+                            b.fixed_width(
+                                px_to_rems((chars * 13.0 + 24.0).clamp(92.0, 180.0))
+                                    .to_pixels(window.rem_size()),
+                            )
+                        })
+                        .label(if act_armed { confirm_lbl } else { lbl });
                         btn = match act.style {
                             ActionStyle::Primary => btn.primary(),
                             ActionStyle::Danger if act_armed => btn.danger().confirm_pending(true),
@@ -709,6 +718,7 @@ impl PluginsView {
                 .when(armed, |b| b.danger().confirm_pending(true))
                 .when(!armed, ZpButton::ghost)
                 .small()
+                .fixed_width(px_to_rems(96.0).to_pixels(window.rem_size()))
                 .label(if armed {
                     danger.confirm_label()
                 } else {
@@ -726,6 +736,7 @@ impl PluginsView {
         let mut drawer = DetailDrawer::new("plugins-detail-drawer", plugin.name.clone())
             .subtitle(format!("{} · v{}", plugin.id, plugin.version))
             .content_key(format!("plugin:{}", plugin.id))
+            .presence_progress(presence_progress)
             .closing(closing)
             .footer(footer)
             .on_close(move |_, _, cx| {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 #[cfg(test)]
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::base::Popover as BasePopover;
+use gpui_kit::base::{Popover as BasePopover, Presence, Transition};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
@@ -17,7 +17,8 @@ use gpui_kit::{
 };
 
 use super::motion::{
-    SelectHandler, inset_focus_shadow, zp_tooltip_delay, zp_tooltip_mark_left,
+    LeadingOpacitySpec, POPOVER_SLIDE_OFFSET_PX, SelectHandler, inset_focus_shadow,
+    sample_leading_opacity, scale_shadows, zp_tooltip_delay, zp_tooltip_mark_left,
     zp_tooltip_mark_shown, zp_tooltip_suppress,
 };
 use crate::theme::{ZpTextStyled as _, tabular_nums_features, zp_fonts, zp_tokens};
@@ -340,6 +341,34 @@ impl RenderOnce for AgentStrip {
                 |_, _| false,
             );
             let is_open = *open_state.read(cx);
+            let m = tokens.motion;
+            let pop_presence = Presence::new(
+                (strip_id.clone(), SharedString::from("overflow-presence")),
+                is_open,
+            )
+            .transition(
+                Transition::new(if is_open {
+                    m.popover_enter
+                } else {
+                    m.popover_exit
+                })
+                .easing(m.gpui_ease_out()),
+            )
+            .sample(window, cx);
+            let pop_progress = pop_presence.progress.clamp(0.0, 1.0);
+            let pop_closing = !is_open;
+            let pop_opacity = sample_leading_opacity(
+                (strip_id.clone(), SharedString::from("overflow-panel")),
+                LeadingOpacitySpec {
+                    present: is_open,
+                    enter_dur: m.popover_enter,
+                    exit_dur: m.popover_exit,
+                    easing: m.gpui_ease_out(),
+                    reduced_motion: false,
+                },
+                window,
+                cx,
+            );
             let open_state_for_change = open_state.clone();
             let vp = window.viewport_size();
             let safe_bounds = Bounds::new(
@@ -361,7 +390,7 @@ impl RenderOnce for AgentStrip {
                 .anchor(Anchor::BottomRight)
                 .offset(px(6.0))
                 .boundary(safe_bounds)
-                .open(is_open)
+                .open(pop_presence.should_render())
                 .on_open_change(move |next_open: &bool, _, cx| {
                     let next = *next_open;
                     open_state_for_change.update(cx, |cur, cx| {
@@ -438,7 +467,7 @@ impl RenderOnce for AgentStrip {
                         let chip_id = chip.id.clone();
                         let row_handler = panel_on_toggle.clone();
                         let is_unsupported = matches!(chip.state, AgentChipState::Unsupported(_));
-                        let interactive = !is_unsupported && row_handler.is_some();
+                        let interactive = !pop_closing && !is_unsupported && row_handler.is_some();
                         let (fg, trailing): (Hsla, AnyElement) = match &chip.state {
                             AgentChipState::Assigned => (
                                 tc.ink,
@@ -550,16 +579,29 @@ impl RenderOnce for AgentStrip {
                         rows.push(row_el);
                     }
 
+                    let panel_y = if cx.reduce_motion() {
+                        px(0.0)
+                    } else {
+                        px(-POPOVER_SLIDE_OFFSET_PX * (1.0 - pop_progress))
+                    };
                     let panel = v_flex()
                         .id(panel_id.clone())
+                        .relative()
+                        .top(panel_y)
+                        .opacity(pop_opacity)
                         .w(px_to_rems(232.0))
                         .bg(tc.slab)
                         .rounded(t.radius.lg)
-                        .shadow(t.shadow.overlay_shadows())
+                        .shadow(scale_shadows(
+                            &t.shadow.overlay_shadows(),
+                            pop_opacity.powi(3),
+                        ))
                         .p(t.spacing.xs)
                         .gap(px(2.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
+                        .when(!pop_closing, |this| {
+                            this.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                         })
                         .child(
                             div()

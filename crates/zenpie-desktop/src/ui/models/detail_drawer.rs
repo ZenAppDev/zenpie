@@ -653,6 +653,7 @@ impl ModelsView {
         &self,
         pool_id: &str,
         closing: bool,
+        presence_progress: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
@@ -680,8 +681,10 @@ impl ModelsView {
         let mut drawer = DetailDrawer::new("models-detail-drawer", title)
             .icon_path(provider_icon_path(&pool.pool))
             .subtitle(host)
-            .content_key(pool.pool.clone())
+            .content_key(format!("pool:{}", pool.pool))
             .instant_swap(self.keyboard_nav_active)
+            .instant_open(self.keyboard_nav_active)
+            .presence_progress(presence_progress)
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
@@ -701,15 +704,18 @@ impl ModelsView {
             .child(section_models)
             .footer(footer);
 
-        Some(register_test_target(
-            div()
-                .id("models-drawer-host")
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .child(drawer),
-        ))
+        let host = div()
+            .id("models-drawer-host")
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .child(drawer);
+        Some(if closing {
+            host.into_any_element()
+        } else {
+            register_test_target(host).into_any_element()
+        })
     }
 
     fn build_drawer_meta_strip(

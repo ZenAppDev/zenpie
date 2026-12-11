@@ -3,9 +3,9 @@
 use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::base::{ElementExt as _, Presence, Transition, transition};
+use gpui_kit::base::{ElementExt as _, Presence, Transition};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::{IconName, h_flex, v_flex};
@@ -13,14 +13,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, linear_color_stop,
-    linear_gradient, point, px, svg,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, point, px, svg,
 };
 
 use super::button_input::{ZpButton, ZpInput};
 use super::motion::{
-    ClickHandler, SelectHandler, StatusTone, concentric_inner_radius, crisp_exit_easing,
-    opacity_leads_motion, responsive_drawer_width, scale_shadows,
+    ClickHandler, LeadingOpacitySpec, SelectHandler, StatusTone, concentric_inner_radius,
+    opacity_leads_motion, responsive_drawer_width, sample_leading_opacity, scale_shadows,
 };
 use super::overflow_fade::{OverflowTooltipText, ScrollEdgeFade, scroll_edge_fade_visibility};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
@@ -37,6 +36,15 @@ use crate::tokens::px_to_rems;
 ///   通过 `.content_key(...)` 在抽屉保持打开时执行 160ms 原地内容淡入切换；
 /// - 滚动区采用全宽铺满（无外层 24px 边距），使各分区发丝线与行悬停色可贯穿整条 468px 宽度；
 /// - 底部操作栏采用内凹 `bench` 表面，与主内容区形成清晰材质层级。
+#[derive(Clone)]
+struct ContentSwapState {
+    last_key: SharedString,
+    started_at: Instant,
+    from_offset_px: f32,
+    from_opacity: f32,
+    active: bool,
+}
+
 #[derive(IntoElement)]
 pub struct DetailDrawer {
     id: ElementId,
@@ -45,6 +53,8 @@ pub struct DetailDrawer {
     pub(super) icon_path: Option<SharedString>,
     pub(super) content_key: Option<SharedString>,
     instant_swap: bool,
+    instant_open: bool,
+    presence_progress: Option<f32>,
     pub(super) closing: bool,
     sub_header: Option<AnyElement>,
     body: Vec<AnyElement>,
@@ -62,6 +72,8 @@ impl DetailDrawer {
             icon_path: None,
             content_key: None,
             instant_swap: false,
+            instant_open: false,
+            presence_progress: None,
             closing: false,
             sub_header: None,
             body: Vec::new(),
@@ -91,6 +103,18 @@ impl DetailDrawer {
     /// 键盘连续导航时禁用内容原地淡入动画，保持 `0ms` 即时响应（Emil 高频键盘规则）。
     pub fn instant_swap(mut self, instant: bool) -> Self {
         self.instant_swap = instant;
+        self
+    }
+
+    /// 键盘快捷键（`⌘K` / `Enter`）打开抽屉时跳过 `240ms` 滑入，保持 `0ms` 即时响应。
+    pub fn instant_open(mut self, instant: bool) -> Self {
+        self.instant_open = instant;
+        self
+    }
+
+    /// 复用宿主视图已采样的 `Presence` 进度（避免内外双层 `Presence` 重复采样与状态分裂）。
+    pub fn presence_progress(mut self, progress: f32) -> Self {
+        self.presence_progress = Some(progress.clamp(0.0, 1.0));
         self
     }
 
@@ -143,12 +167,13 @@ impl RenderOnce for DetailDrawer {
             .icon_only()
             .icon(IconName::Close)
             .tooltip("关闭抽屉（Esc）")
-            .when_some(self.on_close, |btn, cb| {
+            .disabled(closing)
+            .when_some((!closing).then_some(self.on_close).flatten(), |btn, cb| {
                 btn.on_click(move |ev, window, cx| cb(ev, window, cx))
             });
 
-        // 抽屉保持打开状态下切换对象时，使用固定键可打断 `transition`（160ms ease-out）执行轻滑 + 淡入，
-        // 避免单调递增值键泄露；`instant_swap` 或 `reduced_motion` 时严格 0ms 直切。
+        // 抽屉保持打开状态下切换对象时，基于单调时间戳执行 160ms ease-out 轻滑 + 淡入；
+        // 快速连切 A → B → C 时始终从实时透明度起算，杜绝奇偶翻转跳变；`instant_swap` / `reduced_motion` 下严格 0ms 直切。
         let body_scroll_handle = window
             .use_keyed_state((drawer_id.clone(), "body-scroll"), cx, |_, _| {
                 ScrollHandle::new()
@@ -156,45 +181,66 @@ impl RenderOnce for DetailDrawer {
             .read(cx)
             .clone();
 
+        let reduced_motion = cx.reduce_motion();
         let (content_opacity, content_offset_x) = match self.content_key {
             Some(key) => {
+                let now = cx.background_executor().now();
                 let swap_state = window.use_keyed_state(
                     (drawer_id.clone(), "content-swap-state"),
                     cx,
-                    |_, _| (key.clone(), false, false),
+                    |_, _| ContentSwapState {
+                        last_key: key.clone(),
+                        started_at: now,
+                        from_offset_px: 0.0,
+                        from_opacity: 1.0,
+                        active: false,
+                    },
                 );
-                let (parity, ever_swapped) = {
-                    let needs_bump = swap_state.read(cx).0 != key;
-                    if needs_bump {
-                        body_scroll_handle.set_offset(point(px(0.0), px(0.0)));
-                        swap_state.update(cx, |(last_key, parity, ever_swapped), _| {
-                            *last_key = key.clone();
-                            *parity = !*parity;
-                            *ever_swapped = true;
-                        });
+                let sample_swap = |st: &ContentSwapState| -> (f32, f32, bool) {
+                    if !st.active
+                        || self.instant_swap
+                        || reduced_motion
+                        || m.drawer_switch.is_zero()
+                    {
+                        return (1.0, 0.0, false);
                     }
-                    let st = swap_state.read(cx);
-                    (st.1, st.2)
+                    let raw = (now.saturating_duration_since(st.started_at).as_secs_f32()
+                        / m.drawer_switch.as_secs_f32())
+                    .clamp(0.0, 1.0);
+                    if raw >= 1.0 {
+                        (1.0, 0.0, false)
+                    } else {
+                        let eased = m.gpui_ease_out().sample(raw).clamp(0.0, 1.0);
+                        let op =
+                            st.from_opacity + (1.0 - st.from_opacity) * opacity_leads_motion(eased);
+                        let off = st.from_offset_px * (1.0 - eased);
+                        (op.clamp(0.0, 1.0), off, true)
+                    }
                 };
-                let target = if parity { 1.0_f32 } else { 0.0_f32 };
-                let swap_dur = if !ever_swapped || self.instant_swap || cx.reduce_motion() {
-                    Duration::ZERO
-                } else {
-                    m.drawer_switch
-                };
-                let sampled = transition(
-                    (drawer_id.clone(), "content-swap-t"),
-                    target,
-                    Transition::new(swap_dur).easing(m.gpui_ease_out()),
-                    window,
-                    cx,
-                );
-                if !ever_swapped || self.instant_swap || cx.reduce_motion() {
-                    (1.0_f32, px(0.0))
-                } else {
-                    let t = (1.0 - (target - sampled).abs()).clamp(0.0, 1.0);
-                    (0.35 + 0.65 * opacity_leads_motion(t), px(8.0 * (1.0 - t)))
+                let (cur_op, _cur_off, _) = sample_swap(swap_state.read(cx));
+                if swap_state.read(cx).last_key != key {
+                    body_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                    swap_state.update(cx, |st, _| {
+                        st.last_key = key.clone();
+                        if self.instant_swap || reduced_motion || m.drawer_switch.is_zero() {
+                            st.active = false;
+                            st.from_offset_px = 0.0;
+                            st.from_opacity = 1.0;
+                        } else {
+                            st.started_at = now;
+                            st.from_offset_px = 8.0;
+                            st.from_opacity = cur_op.min(0.35);
+                            st.active = true;
+                        }
+                    });
                 }
+                let (op, off, running) = sample_swap(swap_state.read(cx));
+                if running {
+                    window.request_animation_frame();
+                } else if swap_state.read(cx).active {
+                    swap_state.update(cx, |st, _| st.active = false);
+                }
+                (op, px(off))
             }
             None => (1.0_f32, px(0.0)),
         };
@@ -220,40 +266,54 @@ impl RenderOnce for DetailDrawer {
             })
             .children(self.body);
 
-        // 基于 gpui_kit::base::Presence 的可打断抽屉进出场（64px 滑程，240ms 进 / 180ms 出，ease-drawer）
-        let slide_duration = if closing {
-            m.drawer_exit
+        // 优先复用宿主 `Presence` 进度（避免双层 Presence 重复采样与状态分裂）；独立渲染时自采样兜底
+        let enter_duration = if self.instant_open || reduced_motion {
+            Duration::ZERO
         } else {
             m.drawer_enter
         };
-        let presence = Presence::new((drawer_id.clone(), "presence"), !closing)
-            .transition(Transition::new(slide_duration).easing(m.gpui_ease_drawer()))
-            .sample(window, cx);
-        let p = presence.progress.clamp(0.0, 1.0);
+        let p = if let Some(host_p) = self.presence_progress {
+            if reduced_motion || (!closing && self.instant_open) {
+                if closing { 0.0 } else { 1.0 }
+            } else {
+                host_p
+            }
+        } else {
+            let slide_duration = if closing {
+                m.drawer_exit
+            } else {
+                enter_duration
+            };
+            Presence::new((drawer_id.clone(), "presence"), !closing)
+                .transition(Transition::new(slide_duration).easing(m.gpui_ease_drawer()))
+                .sample(window, cx)
+                .progress
+                .clamp(0.0, 1.0)
+        };
         let drawer_shadows = tokens.shadow.drawer_shadows();
         let slide_travel = px(64.0).min(drawer_w_px);
         let slide_offset = slide_travel * (1.0 - p);
-        // 透明先于位移落定：进场前 60% 内即达 1.0，大抽屉全程零回弹
-        let drawer_opacity = if closing {
-            p
-        } else {
-            0.15 + 0.85 * opacity_leads_motion(p)
-        };
-
-        let (_, has_more_below) = scroll_edge_fade_visibility(
-            body_scroll_handle.offset().y,
-            body_scroll_handle.max_offset().y,
-        );
-        let bottom_cue_opacity = transition(
-            (drawer_id.clone(), "body-bottom-cue"),
-            if has_more_below { 1.0_f32 } else { 0.0_f32 },
-            Transition::new(m.hover).easing(m.gpui_ease_out()),
+        // C0 连续透明度领先通道：进场前 60% 迅速落稳，任意半途反向均从实时透明度平滑过渡
+        let drawer_opacity = sample_leading_opacity(
+            (drawer_id.clone(), "drawer"),
+            LeadingOpacitySpec {
+                present: !closing,
+                enter_dur: enter_duration,
+                exit_dur: m.drawer_exit,
+                easing: m.gpui_ease_drawer(),
+                reduced_motion,
+            },
             window,
             cx,
         );
-        let bottom_cue_tint = c
-            .ink
-            .opacity(if tokens.mode.is_dark() { 0.14 } else { 0.05 });
+
+        let last_edge_flags = window
+            .use_keyed_state((drawer_id.clone(), "edge-flags"), cx, |_, _| {
+                Rc::new(Cell::new((false, false)))
+            })
+            .read(cx)
+            .clone();
+        let scroll_handle_for_edge = body_scroll_handle.clone();
 
         v_flex()
             .id(self.id)
@@ -267,9 +327,11 @@ impl RenderOnce for DetailDrawer {
             .bg(c.slab)
             .border_l_1()
             .border_color(c.line_strong)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                // 避免点击抽屉内部冒泡到列表空白处误关抽屉
-                cx.stop_propagation();
+            .when(!closing, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    // 避免点击抽屉内部冒泡到列表空白处误关抽屉；退场态放行底层点击
+                    cx.stop_propagation();
+                })
             })
             // 标题栏（min_h 56px 对齐 4px 网格与 SyncDiffModal，Title 18px/600 + 可选 17px 品牌图标 + 截断单行 mono 副标题）
             .child(
@@ -347,7 +409,13 @@ impl RenderOnce for DetailDrawer {
                             .overflow_y_scroll()
                             .track_scroll(&body_scroll_handle)
                             .on_scroll(move |_, window, _| {
-                                window.refresh();
+                                let flags = scroll_edge_fade_visibility(
+                                    scroll_handle_for_edge.offset().y,
+                                    scroll_handle_for_edge.max_offset().y,
+                                );
+                                if last_edge_flags.replace(flags) != flags {
+                                    window.refresh();
+                                }
                             })
                             .child(body_content),
                     )
@@ -357,22 +425,6 @@ impl RenderOnce for DetailDrawer {
                             .fade_size(px(28.0))
                             .from_scroll_handle(&body_scroll_handle),
                     )
-                    .when(bottom_cue_opacity > 0.005, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(px(28.0))
-                                .opacity(bottom_cue_opacity)
-                                .bg(linear_gradient(
-                                    180.0,
-                                    linear_color_stop(bottom_cue_tint.opacity(0.0), 0.0),
-                                    linear_color_stop(bottom_cue_tint, 1.0),
-                                )),
-                        )
-                    })
                     .child(
                         div()
                             .absolute()
@@ -468,23 +520,33 @@ impl RenderOnce for Toast {
             StatusTone::Err => Some(c.err),
         };
         let reduced_motion = cx.reduce_motion();
-        let (duration, anim_easing) = if reduced_motion {
-            (Duration::ZERO, m.gpui_ease_out())
+        let duration = if reduced_motion {
+            Duration::ZERO
         } else if closing {
-            (Duration::from_millis(140), crisp_exit_easing())
+            m.toast_exit
         } else {
-            (m.toast_enter, m.gpui_ease_out())
+            m.toast_enter
         };
         let presence = Presence::new((toast_id.clone(), "presence"), !closing)
-            .transition(Transition::new(duration).easing(anim_easing))
+            .transition(Transition::new(duration).easing(m.gpui_ease_out()))
             .sample(window, cx);
         let p = presence.progress.clamp(0.0, 1.0);
-        let (opacity, y_offset) = if reduced_motion {
-            (if closing { p } else { 1.0 }, px(0.0))
-        } else if closing {
-            (p, px(14.0 * (1.0 - p)))
+        let opacity = sample_leading_opacity(
+            (toast_id.clone(), "toast"),
+            LeadingOpacitySpec {
+                present: !closing,
+                enter_dur: m.toast_enter,
+                exit_dur: m.toast_exit,
+                easing: m.gpui_ease_out(),
+                reduced_motion,
+            },
+            window,
+            cx,
+        );
+        let y_offset = if reduced_motion {
+            px(0.0)
         } else {
-            (opacity_leads_motion(p), px(14.0 * (1.0 - p)))
+            px(14.0 * (1.0 - p))
         };
 
         h_flex()

@@ -3,13 +3,14 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{Easing, TooltipDefaults, Transition, transition};
+use gpui_kit::base::{Easing, Presence, TooltipDefaults, Transition, transition};
 use gpui_kit::{
     App, BoxShadow, ClickEvent, ElementId, Entity, Global, Hsla, Pixels, Rgba, SharedString,
     Window, px,
 };
 
 use crate::theme::zp_tokens;
+use crate::tokens::MotionTokens;
 
 pub(super) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(super) type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -76,10 +77,74 @@ pub(crate) fn opacity_leads_motion(progress: f32) -> f32 {
     (progress / OPACITY_LEADS_MOTION_FRACTION).clamp(0.0, 1.0)
 }
 
-/// 小浮层与提示条退场曲线（强 `ease-out`，快于进场且零回弹）。
+/// 采样「透明度领先位移」通道的输入配置。
+pub(crate) struct LeadingOpacitySpec {
+    /// 控件当前是否处于显示态（`false` 表示退场）。
+    pub present: bool,
+    /// 完整进场时长（透明度将取其前 60% 迅速落稳）。
+    pub enter_dur: Duration,
+    /// 退场时长。
+    pub exit_dur: Duration,
+    /// 缓动曲线。
+    pub easing: Easing,
+    /// 是否强制减弱动效（为 `false` 时仍会叠加 `cx.reduce_motion()`）。
+    pub reduced_motion: bool,
+}
+
+/// 采样「透明度领先位移」的 C0 连续通道：
+/// - 进场在 `enter_dur * 0.6` 内抵达 `1.0`，避免半透明残影；
+/// - 退场在 `exit_dur` 内从当前实时透明度平滑淡出到 `0.0`；
+/// - 任意半途打断（进转退 / 退转进）均从实时透明度连续反向，杜绝分段公式跳变；
+/// - `reduced_motion` 或零时长下立即落稳。
 #[inline]
-pub(crate) fn crisp_exit_easing() -> Easing {
-    Easing::cubic_bezier(0.23, 1.0, 0.32, 1.0).unwrap_or(Easing::EaseOut)
+pub(crate) fn sample_leading_opacity(
+    id: impl Into<ElementId>,
+    spec: LeadingOpacitySpec,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let dur = if spec.reduced_motion || cx.reduce_motion() {
+        Duration::ZERO
+    } else if spec.present {
+        spec.enter_dur.mul_f32(OPACITY_LEADS_MOTION_FRACTION)
+    } else {
+        spec.exit_dur
+    };
+    Presence::new((id.into(), "opacity"), spec.present)
+        .transition(Transition::new(dur).easing(spec.easing))
+        .sample(window, cx)
+        .progress
+        .clamp(0.0, 1.0)
+}
+
+/// 将 1.4s `event_lit_intensity`（`1.0 -> 0.0`）按真实 `ease-out` 曲线映射为剩余高亮透明度。
+///
+/// `reduced_motion == true` 时立即返回 `0.0`，避免事件圆点或文字停留在冻结的绿色。
+#[inline]
+pub(crate) fn event_lit_alpha(intensity: f32, motion: &MotionTokens, reduced_motion: bool) -> f32 {
+    if reduced_motion || intensity <= 0.0 {
+        return 0.0;
+    }
+    let progress = (1.0 - intensity).clamp(0.0, 1.0);
+    (1.0 - motion.gpui_ease_out().sample(progress)).clamp(0.0, 1.0)
+}
+
+/// 根据 1.4s `event_lit_intensity`（`1.0 -> 0.0`）按真实 `ease-out` 曲线平滑混色。
+///
+/// `reduced_motion == true` 时立即返回 `base`，避免事件文字停留在冻结的绿色。
+#[inline]
+pub(crate) fn blend_event_lit_color(
+    base: Hsla,
+    live_fg: Hsla,
+    intensity: f32,
+    motion: &MotionTokens,
+    reduced_motion: bool,
+) -> Hsla {
+    let alpha = event_lit_alpha(intensity, motion, reduced_motion);
+    if alpha <= 0.001 {
+        return base;
+    }
+    base.blend(live_fg.alpha(alpha))
 }
 
 /// 应用级 Tooltip 预热与按压抑制状态（跨 `ZpButton` / `OverflowTooltipText` / `AgentStrip` 共享）。
@@ -143,7 +208,7 @@ pub(crate) fn tactile_pop_easing() -> Easing {
 
 /// 按强度缩放一组投影的透明度（避免半透明淡入期间投影穿透底面形成暗块）。
 #[inline]
-pub(super) fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
+pub(crate) fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
     let factor = strength.clamp(0.0, 1.0);
     shadows
         .iter()
@@ -227,12 +292,6 @@ pub(crate) struct SmoothHover {
 }
 
 impl SmoothHover {
-    /// 读取当前归一化悬停进度（`0.0..=1.0`）。
-    #[inline]
-    pub(crate) fn progress(&self) -> f32 {
-        self.progress
-    }
-
     /// 返回可直接传给 `.on_hover(...)` 的状态更新闭包。
     pub(crate) fn on_hover(&self) -> impl Fn(&bool, &mut Window, &mut App) + 'static + use<> {
         let state = self.state.clone();

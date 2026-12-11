@@ -12,7 +12,9 @@ use gpui_kit::{
 
 use super::helpers::AUTO_BACKUP_MODEL_LABEL;
 use super::model_picker::{ModelPickerPopoverParams, render_model_picker_popover_content};
-use super::policy_popover::{render_policy_popover_content, render_popover_exit_overlay};
+use super::policy_popover::{
+    PolicyPopoverParams, render_policy_popover_content, render_popover_exit_overlay,
+};
 use super::snapshot::{
     ModelPickerTarget, PickerExitSnapshot, PolicyExitSnapshot, SelectedAgentSnapshot,
 };
@@ -22,8 +24,8 @@ use crate::orrery::math::NodeStatus;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    MeterSegments, OverflowTooltipText, ZpButton, ZpButtonVariant, crisp_exit_easing,
-    zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown,
+    LeadingOpacitySpec, MeterSegments, OverflowTooltipText, ZpButton, ZpButtonVariant,
+    sample_leading_opacity, zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown,
 };
 
 impl WorkbenchView {
@@ -49,14 +51,22 @@ impl WorkbenchView {
                 } else {
                     m.popover_exit
                 })
-                .easing(if self.model_picker_open {
-                    m.gpui_ease_out()
-                } else {
-                    crisp_exit_easing()
-                }),
+                .easing(m.gpui_ease_out()),
             )
             .sample(window, cx);
         let picker_progress = picker_presence.progress.clamp(0.0, 1.0);
+        let picker_opacity = sample_leading_opacity(
+            "wb-model-picker",
+            LeadingOpacitySpec {
+                present: self.model_picker_open,
+                enter_dur: m.popover_enter,
+                exit_dur: m.popover_exit,
+                easing: m.gpui_ease_out(),
+                reduced_motion: false,
+            },
+            window,
+            cx,
+        );
 
         let topbar_h = tokens.height.topbar.to_pixels(window.rem_size());
         let safe_bounds = Bounds::new(
@@ -407,6 +417,7 @@ impl WorkbenchView {
                         active_provider: picker_provider_filter.as_deref(),
                         highlighted_ix: picker_highlighted_ix,
                         progress: picker_progress,
+                        opacity: picker_opacity,
                         flipped_above: picker_flip_above,
                         closing: false,
                         store: &store_for_picker,
@@ -523,14 +534,22 @@ impl WorkbenchView {
                 } else {
                     m.popover_exit
                 })
-                .easing(if self.policy_panel_open {
-                    m.gpui_ease_out()
-                } else {
-                    crisp_exit_easing()
-                }),
+                .easing(m.gpui_ease_out()),
             )
             .sample(window, cx);
         let policy_progress = policy_presence.progress.clamp(0.0, 1.0);
+        let policy_opacity = sample_leading_opacity(
+            "wb-policy-popover",
+            LeadingOpacitySpec {
+                present: self.policy_panel_open,
+                enter_dur: m.popover_enter,
+                exit_dur: m.popover_exit,
+                easing: m.gpui_ease_out(),
+                reduced_motion: false,
+            },
+            window,
+            cx,
+        );
 
         let policy_bounds = self.policy_trigger_bounds.get();
         let policy_flip_above = policy_bounds.size.height > px(0.0)
@@ -595,12 +614,15 @@ impl WorkbenchView {
             })
             .content(move |_pop_state, _window, pop_cx| {
                 render_policy_popover_content(
-                    policy_data.as_ref(),
-                    &store_for_policy,
-                    &weak_for_policy,
-                    policy_progress,
-                    policy_flip_above,
-                    false,
+                    PolicyPopoverParams {
+                        data: policy_data.as_ref(),
+                        store: &store_for_policy,
+                        weak_view: &weak_for_policy,
+                        progress: policy_progress,
+                        opacity: policy_opacity,
+                        flipped_above: policy_flip_above,
+                        closing: false,
+                    },
                     pop_cx,
                 )
             });
@@ -622,6 +644,7 @@ impl WorkbenchView {
                         active_provider: snap.provider_filter.as_deref(),
                         highlighted_ix: snap.highlighted_ix,
                         progress: picker_progress,
+                        opacity: picker_opacity,
                         flipped_above: snap.flipped_above,
                         closing: true,
                         store: &self.store,
@@ -641,12 +664,15 @@ impl WorkbenchView {
             .flatten()
             .map(|(bounds, snap)| {
                 let content = render_policy_popover_content(
-                    Some(&snap.data),
-                    &self.store,
-                    &cx.weak_entity(),
-                    policy_progress,
-                    snap.flipped_above,
-                    true,
+                    PolicyPopoverParams {
+                        data: Some(&snap.data),
+                        store: &self.store,
+                        weak_view: &cx.weak_entity(),
+                        progress: policy_progress,
+                        opacity: policy_opacity,
+                        flipped_above: snap.flipped_above,
+                        closing: true,
+                    },
                     cx,
                 );
                 render_popover_exit_overlay(bounds, content)

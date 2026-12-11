@@ -11,11 +11,12 @@ use gpui_kit::{
 };
 
 use super::AppShell;
-use super::overlays::{TOAST_EXIT_DURATION, scale_shadows};
 use crate::icons::agent_icon_path;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{StatusTone, ZpButton, crisp_exit_easing, opacity_leads_motion};
+use crate::ui::components::{
+    LeadingOpacitySpec, StatusTone, ZpButton, sample_leading_opacity, scale_shadows,
+};
 use crate::ui::state::{DesktopModel, DirtyAgentSummary, LastAppliedSyncNotice};
 
 /// 全局悬浮 `预览 Diff` 暂存台的 5 态内容快照（供 `Presence` 140ms 退场期保留真实内容）。
@@ -82,6 +83,7 @@ pub(super) struct SampledStagingBar {
     pub(super) snapshot: Option<StagingBarSnapshot>,
     pub(super) present: bool,
     pub(super) progress: f32,
+    pub(super) opacity: f32,
 }
 
 impl AppShell {
@@ -142,20 +144,28 @@ impl AppShell {
         } else if present {
             m.toast_enter
         } else {
-            TOAST_EXIT_DURATION
+            m.toast_exit
         };
-        let easing = if present {
-            m.gpui_ease_out()
-        } else {
-            crisp_exit_easing()
-        };
+        let easing = m.gpui_ease_out();
         let presence = Presence::new("shell-staging-presence", present)
-            .transition(Transition::new(dur).easing(easing))
+            .transition(Transition::new(dur).easing(easing.clone()))
             .sample(window, cx);
         if !presence.should_render() {
             self.last_staging_snapshot = None;
         }
         let progress = presence.progress.clamp(0.0, 1.0);
+        let opacity = sample_leading_opacity(
+            "shell-staging",
+            LeadingOpacitySpec {
+                present,
+                enter_dur: m.toast_enter,
+                exit_dur: m.toast_exit,
+                easing,
+                reduced_motion,
+            },
+            window,
+            cx,
+        );
         let snapshot = presence
             .should_render()
             .then(|| live_staging_snapshot.or_else(|| self.last_staging_snapshot.clone()))
@@ -164,6 +174,7 @@ impl AppShell {
             snapshot,
             present,
             progress,
+            opacity,
         }
     }
 
@@ -172,17 +183,13 @@ impl AppShell {
         snapshot: StagingBarSnapshot,
         interactive: bool,
         progress: f32,
+        opacity: f32,
         right_inset: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let opacity = if interactive {
-            opacity_leads_motion(progress)
-        } else {
-            progress
-        };
         let has_drift = matches!(
             &snapshot,
             StagingBarSnapshot::Dirty {
@@ -207,14 +214,8 @@ impl AppShell {
             StagingBarSnapshot::Applied(_) => (c.slab, c.live),
         };
 
-        let bar_id = if interactive {
-            "shell-staging-bar"
-        } else {
-            "shell-staging-bar-exiting"
-        };
-
         let mut pill = h_flex()
-            .id(bar_id)
+            .id("shell-staging-bar")
             .relative()
             .top(px(14.0 * (1.0 - progress)))
             .opacity(opacity)
@@ -225,8 +226,10 @@ impl AppShell {
             .shadow(shadows)
             .items_center()
             .gap(tokens.spacing.sm)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
+            .when(interactive, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
             })
             .child(
                 div()
@@ -383,11 +386,7 @@ impl AppShell {
         };
 
         div()
-            .id(if interactive {
-                "shell-staging-wrap"
-            } else {
-                "shell-staging-wrap-exiting"
-            })
+            .id("shell-staging-wrap")
             .absolute()
             .left_0()
             .right(right_inset)

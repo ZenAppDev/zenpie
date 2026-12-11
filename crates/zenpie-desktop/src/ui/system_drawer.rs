@@ -499,6 +499,7 @@ impl Render for SystemDrawerView {
                     .subtitle(subtitle)
                     .content_key(SharedString::from(section.id()))
                     .instant_swap(instant_swap)
+                    .instant_open(instant_swap)
                     .closing(closing)
                     .on_close(move |_, _, cx| {
                         store_close.update(cx, |s, cx| s.close_system_drawer(cx));

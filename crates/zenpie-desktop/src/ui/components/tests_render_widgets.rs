@@ -344,7 +344,7 @@ fn detail_drawer_header_is_56px_and_scroll_edge_fade_is_click_through(
 }
 
 #[gpui_kit::test]
-fn meter_segments_smooth_hover_lifts_centered_from_12_to_15_with_zero_shift(
+fn meter_segments_stays_fixed_height_on_hover_for_virtual_list_stability(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     cx.update(|cx| {
@@ -377,61 +377,113 @@ fn meter_segments_smooth_hover_lifts_centered_from_12_to_15_with_zero_shift(
 
     let light = crate::tokens::DesignTokens::for_mode(ThemeMode::Light).colors;
     let rest_active_bg: gpui_kit::Background = light.ink_2.into();
-    let hover_active_bg: gpui_kit::Background = light.ink.into();
     let warn_bg: gpui_kit::Background = light.warn.into();
 
-    // 静止态：Active 竖条高 12px 且为 c.ink_2，Warn 竖条高 12px
-    let (has_rest_active, has_rest_warn) = vcx.update(|window, _| {
-        let scale = window.scale_factor();
-        let bar_w = px(4.0).scale(scale);
-        let rest_h = px(12.0).scale(scale);
-        let quads = window.painted_quads();
-        let active = quads.iter().any(|q| {
-            q.bounds.size.width == bar_w
-                && q.bounds.size.height == rest_h
-                && q.background == rest_active_bg
+    // 悬停前后竖条均保持固定 4×12px 尺寸，不触发高频列表高度重排与 keyed-state 动画
+    for hovered in [false, true] {
+        if hovered {
+            vcx.simulate_mouse_move(
+                point(px(6.0), px(8.0)),
+                None,
+                gpui_kit::Modifiers::default(),
+            );
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.executor().advance_clock(Duration::from_millis(160));
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let (has_rest_active, has_rest_warn) = vcx.update(|window, _| {
+            let scale = window.scale_factor();
+            let bar_w = px(4.0).scale(scale);
+            let rest_h = px(12.0).scale(scale);
+            let quads = window.painted_quads();
+            let active = quads.iter().any(|q| {
+                q.bounds.size.width == bar_w
+                    && q.bounds.size.height == rest_h
+                    && q.background == rest_active_bg
+            });
+            let warn = quads.iter().any(|q| {
+                q.bounds.size.width == bar_w
+                    && q.bounds.size.height == rest_h
+                    && q.background == warn_bg
+            });
+            (active, warn)
         });
-        let warn = quads.iter().any(|q| {
-            q.bounds.size.width == bar_w
-                && q.bounds.size.height == rest_h
-                && q.background == warn_bg
-        });
-        (active, warn)
-    });
-    assert!(has_rest_active, "静止态健康竖条应为 4×12px 且着色 c.ink_2");
-    assert!(has_rest_warn, "静止态限流竖条应为 4×12px");
+        assert!(has_rest_active, "健康竖条应保持固定 4×12px 且着色 c.ink_2");
+        assert!(has_rest_warn, "限流竖条应保持固定 4×12px");
+    }
+}
 
-    // 悬停到计量竖条并推进 160ms（超过 120ms ease-out 时长）
-    vcx.simulate_mouse_move(
-        point(px(6.0), px(8.0)),
-        None,
+#[gpui_kit::test]
+fn detail_drawer_closing_allows_click_through_to_underlying_surface(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemeMode::Light, cx);
+        cx.set_reduce_motion(false);
+    });
+
+    let under_clicks = Rc::new(Cell::new(0usize));
+    let under_for_view = Rc::clone(&under_clicks);
+
+    struct DrawerClickThroughHarness {
+        closing: bool,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for DrawerClickThroughHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let clicks = Rc::clone(&self.clicks);
+            div()
+                .relative()
+                .w(px(600.0))
+                .h(px(400.0))
+                .child(
+                    div()
+                        .id("underlying-right-surface")
+                        .size_full()
+                        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, _| {
+                            clicks.set(clicks.get() + 1);
+                        }),
+                )
+                .child(
+                    div().absolute().top_0().right_0().bottom_0().flex().child(
+                        DetailDrawer::new("click-through-drawer", "退场穿透测试")
+                            .closing(self.closing)
+                            .child(div().h(px(120.0))),
+                    ),
+                )
+        }
+    }
+
+    let (view, vcx) = cx.add_window_view(|_, _| DrawerClickThroughHarness {
+        closing: false,
+        clicks: under_for_view,
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // 打开态：点击右侧抽屉区域被抽屉拦截，底层不触发
+    vcx.simulate_mouse_down(
+        point(px(480.0), px(200.0)),
+        gpui_kit::MouseButton::Left,
         gpui_kit::Modifiers::default(),
     );
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
-    vcx.executor().advance_clock(Duration::from_millis(160));
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(under_clicks.get(), 0, "打开态抽屉应阻止鼠标事件冒泡到底层");
 
-    // 悬停完成态：Active 竖条抬升至 15px 且提亮至 c.ink，Warn 竖条同步抬升至 15px
-    let (has_hover_active, has_hover_warn) = vcx.update(|window, _| {
-        let scale = window.scale_factor();
-        let bar_w = px(4.0).scale(scale);
-        let lifted_h = px(15.0).scale(scale);
-        let quads = window.painted_quads();
-        let active = quads.iter().any(|q| {
-            q.bounds.size.width == bar_w
-                && q.bounds.size.height == lifted_h
-                && q.background == hover_active_bg
-        });
-        let warn = quads.iter().any(|q| {
-            q.bounds.size.width == bar_w
-                && q.bounds.size.height == lifted_h
-                && q.background == warn_bg
-        });
-        (active, warn)
+    // 切入 180ms 退场态：同一位置的点击必须立即穿透到底层表面
+    view.update(vcx, |this, cx| {
+        this.closing = true;
+        cx.notify();
     });
-    assert!(
-        has_hover_active,
-        "悬停后健康竖条应在固定 16px 槽位内平滑抬升至 15px 并提亮为 c.ink"
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.simulate_mouse_down(
+        point(px(480.0), px(200.0)),
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
     );
-    assert!(has_hover_warn, "悬停后限流竖条应同步平滑抬升至 15px");
+    assert_eq!(
+        under_clicks.get(),
+        1,
+        "退场态 DetailDrawer 必须释放鼠标拦截，确保底层列表立即点击穿透"
+    );
 }

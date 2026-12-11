@@ -21,6 +21,7 @@ impl CapabilitiesView {
     pub(super) fn render_global_rules_drawer(
         &self,
         closing: bool,
+        presence_progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -193,11 +194,13 @@ impl CapabilitiesView {
                     ),
             );
 
-        DetailDrawer::new("cap-global-rules-drawer", "全局指令（AGENTS.md）")
+        DetailDrawer::new("cap-detail-drawer", "全局指令（AGENTS.md）")
             .icon_path("icons/book-open.svg")
             .subtitle(smart_truncate_path(&path_display, 54))
             .content_key("global-rules")
             .instant_swap(self.keyboard_nav_active)
+            .instant_open(self.keyboard_nav_active)
+            .presence_progress(presence_progress)
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
@@ -211,6 +214,7 @@ impl CapabilitiesView {
     pub(super) fn render_batch_drawer(
         &self,
         closing: bool,
+        presence_progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -571,6 +575,8 @@ impl CapabilitiesView {
                 .subtitle(subtitle)
                 .content_key(content_key)
                 .instant_swap(self.keyboard_nav_active)
+                .instant_open(self.keyboard_nav_active)
+                .presence_progress(presence_progress)
                 .closing(closing)
                 .on_close(cx.listener(|this, _, window, cx| {
                     this.close_drawer_direct(window, cx);

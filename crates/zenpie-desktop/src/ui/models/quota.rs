@@ -173,12 +173,7 @@ pub fn blend_event_lit_color(
     motion: &MotionTokens,
     reduced_motion: bool,
 ) -> Hsla {
-    if reduced_motion || intensity <= 0.0 {
-        return base;
-    }
-    let progress = (1.0 - intensity).clamp(0.0, 1.0);
-    let eased_remaining = (1.0 - motion.gpui_ease_out().sample(progress)).clamp(0.0, 1.0);
-    base.blend(live_fg.alpha(eased_remaining))
+    crate::ui::components::blend_event_lit_color(base, live_fg, intensity, motion, reduced_motion)
 }
 
 /// 查找密钥池对应的配额条目。

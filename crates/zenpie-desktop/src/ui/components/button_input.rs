@@ -230,13 +230,13 @@ impl RenderOnce for ZpButton {
         let pressed_state = window.use_keyed_state((self.id.clone(), "pressed"), cx, |_, _| false);
         let is_pressed = !self.disabled && *pressed_state.read(cx);
 
-        // 非对称按下反馈（100ms 压下 / 150ms ease-out 抬起），在固定外框内收表面并微移 ~1px，零布局抖动
+        // 遵循 tokens.motion.press（120ms 压下 / 90ms ease-out 干脆抬起），支持热重载且在固定外框内零布局抖动
         let press_duration = if cx.reduce_motion() {
             Duration::ZERO
         } else if is_pressed {
-            Duration::from_millis(100)
+            tokens.motion.press
         } else {
-            Duration::from_millis(150)
+            tokens.motion.press.mul_f32(0.75)
         };
         let press_t = transition(
             (self.id.clone(), "press"),

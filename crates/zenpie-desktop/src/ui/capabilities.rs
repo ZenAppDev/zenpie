@@ -532,7 +532,9 @@ impl Render for CapabilitiesView {
         if drawer_present {
             self.last_drawer_snapshot = active_snapshot.clone();
         }
-        let drawer_dur = if drawer_present {
+        let drawer_dur = if drawer_present && self.keyboard_nav_active {
+            std::time::Duration::ZERO
+        } else if drawer_present {
             tokens.motion.drawer_enter
         } else {
             tokens.motion.drawer_exit
@@ -540,48 +542,54 @@ impl Render for CapabilitiesView {
         let drawer_presence = Presence::new("cap-detail-drawer-host", drawer_present)
             .transition(Transition::new(drawer_dur).easing(tokens.motion.gpui_ease_drawer()))
             .sample(window, cx);
+        let drawer_progress = drawer_presence.progress.clamp(0.0, 1.0);
 
         let drawer_overlay = if drawer_present {
             match active_snapshot {
-                Some(DrawerSnapshot::Batch) => {
-                    Some(self.render_batch_drawer(false, cx).into_any_element())
-                }
+                Some(DrawerSnapshot::Batch) => Some(
+                    self.render_batch_drawer(false, drawer_progress, cx)
+                        .into_any_element(),
+                ),
                 Some(DrawerSnapshot::Single(row)) => Some(
-                    self.render_single_drawer(&row, false, rem_size, cx)
+                    self.render_single_drawer(&row, false, drawer_progress, rem_size, cx)
                         .into_any_element(),
                 ),
                 Some(DrawerSnapshot::GlobalRules) => Some(
-                    self.render_global_rules_drawer(false, cx)
+                    self.render_global_rules_drawer(false, drawer_progress, cx)
                         .into_any_element(),
                 ),
                 Some(DrawerSnapshot::SearchConfig) => Some(
-                    self.render_search_config_drawer(false, cx)
+                    self.render_search_config_drawer(false, drawer_progress, cx)
                         .into_any_element(),
                 ),
-                Some(DrawerSnapshot::Intake) => {
-                    Some(self.render_intake_drawer(false, cx).into_any_element())
-                }
+                Some(DrawerSnapshot::Intake) => Some(
+                    self.render_intake_drawer(false, drawer_progress, cx)
+                        .into_any_element(),
+                ),
                 None => None,
             }
         } else if drawer_presence.should_render() {
             match self.last_drawer_snapshot.clone() {
-                Some(DrawerSnapshot::Batch) => {
-                    Some(self.render_batch_drawer(true, cx).into_any_element())
-                }
+                Some(DrawerSnapshot::Batch) => Some(
+                    self.render_batch_drawer(true, drawer_progress, cx)
+                        .into_any_element(),
+                ),
                 Some(DrawerSnapshot::Single(row)) => Some(
-                    self.render_single_drawer(&row, true, rem_size, cx)
+                    self.render_single_drawer(&row, true, drawer_progress, rem_size, cx)
                         .into_any_element(),
                 ),
-                Some(DrawerSnapshot::GlobalRules) => {
-                    Some(self.render_global_rules_drawer(true, cx).into_any_element())
-                }
+                Some(DrawerSnapshot::GlobalRules) => Some(
+                    self.render_global_rules_drawer(true, drawer_progress, cx)
+                        .into_any_element(),
+                ),
                 Some(DrawerSnapshot::SearchConfig) => Some(
-                    self.render_search_config_drawer(true, cx)
+                    self.render_search_config_drawer(true, drawer_progress, cx)
                         .into_any_element(),
                 ),
-                Some(DrawerSnapshot::Intake) => {
-                    Some(self.render_intake_drawer(true, cx).into_any_element())
-                }
+                Some(DrawerSnapshot::Intake) => Some(
+                    self.render_intake_drawer(true, drawer_progress, cx)
+                        .into_any_element(),
+                ),
                 None => None,
             }
         } else {

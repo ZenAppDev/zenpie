@@ -10,11 +10,12 @@ use zenpie_api::NetworkConfigDto;
 
 use super::SystemDrawerView;
 use super::helpers::{
-    ease_out_cubic, field_label, kv_row, network_mode_label, rem_px, section_heading,
-    unsaved_changes_indicator,
+    field_label, kv_row, network_mode_label, rem_px, section_heading, unsaved_changes_indicator,
 };
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
-use crate::ui::components::{SegmentItem, SegmentedUnderline, ZpButton, ZpInput};
+use crate::ui::components::{
+    SegmentItem, SegmentedUnderline, ZpButton, ZpInput, blend_event_lit_color, event_lit_alpha,
+};
 
 impl SystemDrawerView {
     fn current_network_form_key(&self, cx: &App) -> Option<(String, String, String)> {
@@ -86,7 +87,8 @@ impl SystemDrawerView {
         let testing = model.is_network_testing();
         let test_result = model.network_test_result().cloned();
         let lit_intensity = self.network_lit_intensity(model);
-        let lit_alpha = ease_out_cubic(lit_intensity);
+        let reduced_motion = cx.reduce_motion();
+        let lit_alpha = event_lit_alpha(lit_intensity, &tokens.motion, reduced_motion);
 
         let active_mode = match self
             .network_mode_draft
@@ -258,11 +260,13 @@ impl SystemDrawerView {
             )
             .child(match test_result {
                 Some(Ok(res)) => {
-                    let tone_color = if lit_alpha > 0.01 {
-                        c.ink.blend(c.live_fg.opacity(lit_alpha))
-                    } else {
-                        c.ink
-                    };
+                    let tone_color = blend_event_lit_color(
+                        c.ink,
+                        c.live_fg,
+                        lit_intensity,
+                        &tokens.motion,
+                        reduced_motion,
+                    );
                     v_flex()
                         .id("system-network-test-ok")
                         .w_full()

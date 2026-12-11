@@ -17,14 +17,21 @@ use crate::ui::state::{DesktopModel, DesktopStore};
 pub(super) struct TraceDetailDrawer {
     row: TraceRow,
     closing: bool,
+    presence_progress: f32,
     store: Entity<DesktopStore>,
 }
 
 impl TraceDetailDrawer {
-    pub(super) fn new(row: TraceRow, closing: bool, store: Entity<DesktopStore>) -> Self {
+    pub(super) fn new(
+        row: TraceRow,
+        closing: bool,
+        presence_progress: f32,
+        store: Entity<DesktopStore>,
+    ) -> Self {
         Self {
             row,
             closing,
+            presence_progress,
             store,
         }
     }
@@ -232,6 +239,7 @@ impl RenderOnce for TraceDetailDrawer {
         DetailDrawer::new("rt-trace-detail-drawer", row.target.clone())
             .subtitle(format!("{} · {}", row.request_id, row.agent))
             .content_key(format!("trace:{}", row.request_id))
+            .presence_progress(self.presence_progress)
             .closing(self.closing)
             .footer(footer)
             .on_close(move |_, _, cx| {

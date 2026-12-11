@@ -29,6 +29,7 @@ use super::{MODELS_CONTROL_KEY_CONTEXT, ModelsView};
 #[derive(IntoElement)]
 struct AdvancedRoutingDrawerView {
     closing: bool,
+    presence_progress: f32,
     known_peers: BTreeSet<String>,
     available_targets: Vec<String>,
     proto_summary: SharedString,
@@ -646,8 +647,10 @@ impl RenderOnce for AdvancedRoutingDrawerView {
                     )),
             );
 
-        let drawer = DetailDrawer::new("models-advanced-routing-drawer", "高级路由")
+        let drawer = DetailDrawer::new("models-detail-drawer", "高级路由")
             .subtitle("虚拟别名、全局默认路由与上下文策略")
+            .content_key("advanced-routing")
+            .presence_progress(self.presence_progress)
             .closing(self.closing)
             .on_close(move |_, window, cx| {
                 view_for_close.update(cx, |this, cx| {
@@ -660,15 +663,18 @@ impl RenderOnce for AdvancedRoutingDrawerView {
             .child(section_routes)
             .footer(footer);
 
-        register_test_target(
-            div()
-                .id("models-advanced-drawer-host")
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .child(drawer),
-        )
+        let host = div()
+            .id("models-advanced-drawer-host")
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .child(drawer);
+        if self.closing {
+            host.into_any_element()
+        } else {
+            register_test_target(host).into_any_element()
+        }
     }
 }
 
@@ -785,6 +791,7 @@ impl ModelsView {
     pub(super) fn render_advanced_routing_drawer(
         &self,
         closing: bool,
+        presence_progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let model = self.store.read(cx).model();
@@ -800,6 +807,7 @@ impl ModelsView {
 
         AdvancedRoutingDrawerView {
             closing,
+            presence_progress,
             known_peers,
             available_targets,
             proto_summary,

@@ -684,6 +684,10 @@ pub struct MotionTokens {
     pub drawer_switch: Duration,
     /// 提示条入场：220ms。
     pub toast_enter: Duration,
+    /// 提示条与悬浮暂存台退场：140ms。
+    pub toast_exit: Duration,
+    /// 勾选框对勾进出微弹：140ms。
+    pub checkbox_check: Duration,
     /// 游标刻度尺停稳时长：550ms。
     pub vernier_settle: Duration,
     /// 真实事件亮起后褪回中性色时长：1400ms。
@@ -717,6 +721,8 @@ impl MotionTokens {
             drawer_exit: Duration::from_millis(180),
             drawer_switch: Duration::from_millis(160),
             toast_enter: Duration::from_millis(220),
+            toast_exit: Duration::from_millis(140),
+            checkbox_check: Duration::from_millis(140),
             vernier_settle: Duration::from_millis(550),
             event_flash: Duration::from_millis(1400),
             press_scale: 0.97,

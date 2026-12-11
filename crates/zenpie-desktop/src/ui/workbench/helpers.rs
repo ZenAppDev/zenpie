@@ -1,6 +1,6 @@
 //! 工作台纯数据派生、筛选、模式映射与小型视觉辅助函数。
 
-use gpui_kit::{AnyElement, BoxShadow, IntoElement, TestSupportExt};
+use gpui_kit::{AnyElement, IntoElement, TestSupportExt};
 use zenpie_api::{LoadMode, ModelPolicyDto, PoolStatus};
 
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
@@ -33,20 +33,6 @@ pub(super) const REASONING_EFFORT_PRESETS: [(&str, &str, Option<&str>); 5] = [
     ("high", "高", Some("high")),
     ("xhigh", "极高", Some("xhigh")),
 ];
-
-/// 按透明度缩放浮层投影，避免淡入/淡出过渡期投影穿透半透明底面形成暗块。
-#[inline]
-pub(super) fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
-    let factor = strength.clamp(0.0, 1.0);
-    shadows
-        .iter()
-        .cloned()
-        .map(|mut s| {
-            s.color.a *= factor;
-            s
-        })
-        .collect()
-}
 
 /// 仅在非退场态注册测试句柄（退场期零测试命中、零交互干扰）。
 #[inline]

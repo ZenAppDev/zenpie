@@ -6,16 +6,15 @@ use gpui_kit::base::{Presence, PresencePhase, Transition};
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AsyncApp, BoxShadow, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
-    Window, div, px,
+    App, AsyncApp, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
 };
 
 use super::AppShell;
 use crate::theme::zp_tokens;
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    OverflowTooltipText, StatusTone, crisp_exit_easing, opacity_leads_motion,
+    LeadingOpacitySpec, OverflowTooltipText, StatusTone, sample_leading_opacity, scale_shadows,
 };
 
 /// 非错误 Toast 默认自动淡出倒计时（3.5s，悬停时暂停）。
@@ -24,25 +23,8 @@ pub(super) const TOAST_AUTO_DISMISS_DURATION: Duration = Duration::from_millis(3
 /// 指针离开 Toast 后保留的最短剩余展示时间，避免离开瞬间立刻消失。
 const TOAST_HOVER_RESUME_MIN: Duration = Duration::from_millis(500);
 
-/// Toast 退场动画时长（140ms `ease-out`）。
-pub(super) const TOAST_EXIT_DURATION: Duration = Duration::from_millis(140);
-
 /// 落盘完成态悬浮暂存台自动收起时长（4s）。
 const APPLIED_SYNC_BAR_DURATION: Duration = Duration::from_secs(4);
-
-/// 按透明度缩放浮层投影，避免淡入/淡出过渡期投影穿透半透明底面形成暗块。
-#[inline]
-pub(super) fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
-    let factor = strength.clamp(0.0, 1.0);
-    shadows
-        .iter()
-        .cloned()
-        .map(|mut s| {
-            s.color.a *= factor;
-            s
-        })
-        .collect()
-}
 
 /// Toast 渲染参数快照。
 pub(super) struct ToastRenderState {
@@ -50,8 +32,9 @@ pub(super) struct ToastRenderState {
     pub(super) tone: StatusTone,
     pub(super) progress: f32,
     pub(super) opacity: f32,
+    pub(super) interactive: bool,
     pub(super) right_inset: Pixels,
-    pub(super) bottom: Rems,
+    pub(super) bottom: Pixels,
 }
 
 /// Toast `Presence` 采样结果。
@@ -244,15 +227,11 @@ impl AppShell {
         } else if present {
             m.toast_enter
         } else {
-            TOAST_EXIT_DURATION
+            m.toast_exit
         };
-        let easing = if present {
-            m.gpui_ease_out()
-        } else {
-            crisp_exit_easing()
-        };
+        let easing = m.gpui_ease_out();
         let presence = Presence::new("shell-toast-presence", present)
-            .transition(Transition::new(dur).easing(easing))
+            .transition(Transition::new(dur).easing(easing.clone()))
             .sample(window, cx);
         self.toast_exiting = matches!(presence.phase, PresencePhase::Exiting);
         if !presence.should_render() {
@@ -263,11 +242,18 @@ impl AppShell {
             .then(|| active_toast.or_else(|| self.last_toast_snapshot.clone()))
             .flatten();
         let progress = presence.progress.clamp(0.0, 1.0);
-        let opacity = if present {
-            opacity_leads_motion(progress)
-        } else {
-            progress
-        };
+        let opacity = sample_leading_opacity(
+            "shell-toast",
+            LeadingOpacitySpec {
+                present,
+                enter_dur: m.toast_enter,
+                exit_dur: m.toast_exit,
+                easing,
+                reduced_motion,
+            },
+            window,
+            cx,
+        );
         SampledToast {
             toast,
             progress,
@@ -286,6 +272,7 @@ impl AppShell {
             tone,
             progress,
             opacity,
+            interactive,
             right_inset,
             bottom,
         } = state;
@@ -321,12 +308,14 @@ impl AppShell {
                     .shadow(shadows)
                     .items_center()
                     .gap(tokens.spacing.sm)
-                    .on_hover(cx.listener(|this, &hovered, _, cx| {
-                        this.set_toast_hovered(hovered, cx);
-                    }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.begin_toast_exit(cx);
-                    }))
+                    .when(interactive, |this| {
+                        this.on_hover(cx.listener(|this, &hovered, _, cx| {
+                            this.set_toast_hovered(hovered, cx);
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.begin_toast_exit(cx);
+                        }))
+                    })
                     .when_some(dot_color, |this, dc| {
                         this.child(
                             div()

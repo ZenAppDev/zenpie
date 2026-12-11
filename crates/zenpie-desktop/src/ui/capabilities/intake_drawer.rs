@@ -773,6 +773,7 @@ impl CapabilitiesView {
     pub(super) fn render_intake_drawer(
         &self,
         closing: bool,
+        presence_progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -833,11 +834,13 @@ impl CapabilitiesView {
             IntakeTab::LocalSkill => self.render_intake_local_skill_tab(&draft, cx),
         };
 
-        let mut drawer = DetailDrawer::new("cap-intake-drawer", "智能接入与目录")
+        let mut drawer = DetailDrawer::new("cap-detail-drawer", "智能接入与目录")
             .icon_path("icons/globe.svg")
             .subtitle("JSON / MCP URL / GitHub / 本地 SKILL.md")
             .content_key(SharedString::from(format!("intake:{tab_id}")))
             .instant_swap(self.keyboard_nav_active)
+            .instant_open(self.keyboard_nav_active)
+            .presence_progress(presence_progress)
             .closing(closing)
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);

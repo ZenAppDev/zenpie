@@ -10,37 +10,45 @@ use gpui_kit::{
 };
 
 use super::WorkbenchView;
-use super::helpers::{
-    apply_agent_context_cap, apply_agent_reasoning_effort, maybe_test_target, scale_shadows,
-};
+use super::helpers::{apply_agent_context_cap, apply_agent_reasoning_effort, maybe_test_target};
 use super::snapshot::PolicyPanelData;
 use crate::agent_sync::AgentSyncPolicy;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    POPOVER_SLIDE_OFFSET_PX, SegmentedUnderline, ZpCheckbox, opacity_leads_motion,
-    zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown,
+    POPOVER_SLIDE_OFFSET_PX, SegmentedUnderline, ZpCheckbox, scale_shadows, zp_tooltip_delay,
+    zp_tooltip_mark_left, zp_tooltip_mark_shown,
 };
 use crate::ui::state::DesktopStore;
 use crate::ui::state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 
+pub(super) struct PolicyPopoverParams<'a> {
+    pub(super) data: Option<&'a PolicyPanelData>,
+    pub(super) store: &'a Entity<DesktopStore>,
+    pub(super) weak_view: &'a WeakEntity<WorkbenchView>,
+    pub(super) progress: f32,
+    pub(super) opacity: f32,
+    pub(super) flipped_above: bool,
+    pub(super) closing: bool,
+}
+
 pub(super) fn render_policy_popover_content(
-    data: Option<&PolicyPanelData>,
-    store: &Entity<DesktopStore>,
-    weak_view: &WeakEntity<WorkbenchView>,
-    progress: f32,
-    flipped_above: bool,
-    closing: bool,
+    params: PolicyPopoverParams<'_>,
     cx: &mut App,
 ) -> AnyElement {
+    let PolicyPopoverParams {
+        data,
+        store,
+        weak_view,
+        progress,
+        opacity,
+        flipped_above,
+        closing,
+    } = params;
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let opacity = if closing {
-        progress.clamp(0.0, 1.0)
-    } else {
-        opacity_leads_motion(progress)
-    };
+    let opacity = opacity.clamp(0.0, 1.0);
     let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
     let slide_px = if flipped_above {
         POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
@@ -253,8 +261,8 @@ pub(super) fn render_policy_popover_content(
                                     data.cap_items.clone(),
                                     data.active_cap_id.clone(),
                                 )
-                                .on_select(
-                                    move |seg_id: &SharedString, _, cx| {
+                                .when(!closing, |seg| {
+                                    seg.on_select(move |seg_id: &SharedString, _, cx| {
                                         let cap = if seg_id.as_ref() == "inherit" {
                                             None
                                         } else {
@@ -268,8 +276,8 @@ pub(super) fn render_policy_popover_content(
                                             );
                                             s.save_model_policy(next, cx);
                                         });
-                                    },
-                                ),
+                                    })
+                                }),
                             ),
                         !closing,
                     )),
@@ -315,8 +323,8 @@ pub(super) fn render_policy_popover_content(
                                     data.effort_items.clone(),
                                     data.active_effort_id.clone(),
                                 )
-                                .on_select(
-                                    move |seg_id: &SharedString, _, cx| {
+                                .when(!closing, |seg| {
+                                    seg.on_select(move |seg_id: &SharedString, _, cx| {
                                         let effort = if seg_id.as_ref() == "default" {
                                             None
                                         } else {
@@ -330,8 +338,8 @@ pub(super) fn render_policy_popover_content(
                                             );
                                             s.save_model_policy(next, cx);
                                         });
-                                    },
-                                ),
+                                    })
+                                }),
                             ),
                         !closing,
                     )),
