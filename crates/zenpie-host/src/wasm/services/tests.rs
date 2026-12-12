@@ -69,6 +69,22 @@ fn http_policy_enforces_allowlist_scheme_and_private_ip() {
             .check("http://127.0.0.1:8080/x", &c, &[])
             .is_ok()
     );
+
+    let mut local = caps(&["127.0.0.1", "::1", "localhost", "192.168.1.2"]);
+    local.allow_local_http = true;
+    for url in ["http://127.0.0.1:17321/mcp", "http://[::1]:17321/mcp"] {
+        assert!(strict.check(url, &local, &[]).is_ok(), "回环 HTTP：{url}");
+    }
+    for url in [
+        "https://127.0.0.1:17321/mcp",
+        "http://localhost:17321/mcp",
+        "http://192.168.1.2/mcp",
+    ] {
+        assert!(
+            strict.check(url, &local, &[]).is_err(),
+            "仅回环 IP 的明文 HTTP 可放行：{url}"
+        );
+    }
 }
 
 #[test]

@@ -19,6 +19,7 @@ use zenpie_abi::core::{EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, STATUS_NONE, un
 
 use super::body::BodyTable;
 use super::imports::{AbiViolation, HostState, Op, PluginEnv, Suspend, encode_headers, lock};
+use super::mcp_stdio;
 use crate::bus::{ErrorCode, PluginError};
 
 /// 一次导出调用的执行参数。
@@ -312,6 +313,13 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                         Err(e) => json!({"err": e.to_wire()}),
                     }
                 }
+                Err(e) => json!({"err": e.to_wire()}),
+            };
+            Ok(store.data_mut().put_json(&envelope))
+        }
+        Op::McpStdio(req) => {
+            let envelope = match mcp_stdio::call(req).await {
+                Ok(result) => json!({"ok": result}),
                 Err(e) => json!({"err": e.to_wire()}),
             };
             Ok(store.data_mut().put_json(&envelope))

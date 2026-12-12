@@ -229,7 +229,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 - `schema_version` 固定为 `1`；`abi_version` 与可选 `decl_version` 仅支持 `1.x`（`0.1` 已退役）。
 - `[[modules]]` 至少 1 项，`cardinality` 必须与宿主槽位内置基数一致；`[ui].nav_slot = "capability"` 仅允许独占槽位声明，多例插件必须为 `"none"`。
-- `[capabilities]` 默认全关：`storage = true` 开放 `data/` 与 `mem.*`；`agent_paths` 与 `probe_binaries` 仅限 `skills` / `agent` 本地槽位；`allow_private_network = true` 仅限纯 `provider` 插件访问白名单主机解析出的局域网地址（如 RFC1918 / IPv6 ULA，回环、链路本地与云元数据地址仍拒绝）。
+- `[capabilities]` 默认全关：`storage = true` 开放 `data/` 与 `mem.*`；`agent_paths` 与 `probe_binaries` 仅限 `skills` / `agent` 本地槽位；`allow_private_network = true` 仅限纯 `provider` 插件访问白名单主机解析出的局域网地址（如 RFC1918 / IPv6 ULA，回环、链路本地与云元数据地址仍拒绝）；`allow_local_http = true` 与 `mcp_stdio = true` 仅限 `mcp` 槽位，分别放行用户明确授权的回环 IP 明文 HTTP 与用户配置的 stdio MCP 进程。`mcp-stdio-call` 仅在声明 `mcp_stdio` 的 `mcp` world 中允许导入，不经过 shell，调用超时或取消会清理子进程。
 
 ---
 
@@ -240,7 +240,7 @@ cargo build --target wasm32-unknown-unknown --release
 1. **Stage 0 / 1（静态扫描与确定性摘要）**：只读 `plugin.toml` 并按固定顺序计算 `plugin.toml` + `plugin.wasm` + `assets/` 联合 SHA-256，零代码执行。
 2. **Stage 2（版本、策略、基数与已授权权限核验）**：校验版本矩阵、无头拒绝 `rust-dylib`、独占槽位唯一性，并比对本地权限账本 `(id, version, source, sha256, kind, capabilities)`；首次安装、摘要变更或新增权限均进入 `PendingConfirmation`，等待桌面端确认对话框或 `zenpie plugins confirm` 放行。
 3. **Stage 3（懒加载与字节码共享）**：`activation = "lazy"` 插件启动期保持 `Dormant`，首次命中经 single-flight 锁编译为 `Arc<wasmi::Module>`（`CompilationMode::LazyTranslation`）供 `StorePool` 共享。
-4. **Stage 4（静态校验与实例化）**：实例化前按序核验：① `zenpie:abi` 段唯一且 `abi`/`wit` 匹配已登记的代、`worlds` 覆盖全部声明槽位；② 导入模块仅属 §4.2 三类且签名完全一致（`host-local-probe` 仅对 `local-base` 开放）；③ 导出包含 `memory`、`zenpie_alloc`、`zenpie_free` 与全部声明 world 导出（`ui-decl` 仅在声明了 `[ui]` 或 `decl_version` 时强制要求，含 `Slot::Tools`）；④ 无 `start` 段与非函数导入；⑤ world 内导入全部链接，具体权限在调用期按 `[capabilities]` 逐次判定（未授权返回 `capability-denied`）。
+4. **Stage 4（静态校验与实例化）**：实例化前按序核验：① `zenpie:abi` 段唯一且 `abi`/`wit` 匹配已登记的代、`worlds` 覆盖全部声明槽位；② 导入模块仅属 §4.2 三类且签名完全一致（`host-local-probe` 仅对 `local-base` 开放，`mcp-stdio-call` 仅对声明 `mcp_stdio` 的 `mcp` world 开放）；③ 导出包含 `memory`、`zenpie_alloc`、`zenpie_free` 与全部声明 world 导出（`ui-decl` 仅在声明了 `[ui]` 或 `decl_version` 时强制要求，含 `Slot::Tools`）；④ 无 `start` 段与非函数导入；⑤ world 内导入全部链接，具体权限在调用期按 `[capabilities]` 逐次判定（未授权返回 `capability-denied`）。
 5. **Stage 5（运行期隔离与闲置回收）**：强制执行域名/局域网策略、总线槽位白名单、真实路径防符号链接逃逸、1M Fuel 分片 + 墙钟超时；`lazy` 插件超过 `idle_reclaim_secs` 无调用自动回收实例池。
 6. **Stage 6（无停机重载与排空）**：旁路预热新代（`gen + 1`）通过 Stage 1–4 后经 `ArcSwap` 原子切流，旧代按在途租约排空归零后完整释放内存。
 7. **Stage 7（崩溃探针与全局安全模式）**：实例化前写入 `<state-dir>/loading-probe.json`，成功后立即删除；残留探针自动将该 `(plugin_id, sha256)` 标为 `Quarantined`（异常停用）跳过。60 秒内连续 3 次非正常退出自动进入全局安全模式，跳过第三方插件并保留桌面端插件管理与 `zenpie safe-mode status|clear` 恢复入口。

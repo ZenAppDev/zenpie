@@ -15,6 +15,7 @@
 mod body;
 mod imports;
 mod instance;
+mod mcp_stdio;
 mod net;
 mod services;
 mod validate;

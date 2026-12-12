@@ -264,7 +264,7 @@ pub(super) fn compute_display_rows(
                         (Status::Ok, "正常".into(), false)
                     };
                     let summary_line = srv
-                        .map(|s| s.url.clone())
+                        .map(zenpie_api::McpServerInfo::endpoint)
                         .unwrap_or_else(|| row.assignment.id.clone());
                     out.push(DisplayGridRow {
                         row_id: row.assignment.id.clone(),
@@ -598,7 +598,7 @@ impl MatrixWorkbenchState {
                         if cap == Capability::Skills {
                             "前往「发现黄页」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
                         } else {
-                            "默认不预装任何 MCP 服务。可在「发现黄页」按需添加远程 MCP 服务、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
+                            "默认不预装任何 MCP 服务。可在「发现黄页」按需添加远程 MCP 服务、粘贴 HTTP/stdio mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {
@@ -875,7 +875,7 @@ impl MatrixWorkbenchState {
                                             ui,
                                             type_scale::BODY,
                                             p.text_primary,
-                                            "还没有添加外部远程 MCP 服务",
+                                            "还没有添加外部 MCP 服务",
                                         )
                                         .font_weight(weight(600));
                                         label(

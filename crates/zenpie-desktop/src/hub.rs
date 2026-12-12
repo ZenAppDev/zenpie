@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, skills_discovery as skills};
 use zenpie_api::{
-    AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpServerInfo,
+    AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpEnvInput, McpServerInfo,
     ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
     mcp_registry as mcp,
 };
@@ -256,10 +256,9 @@ pub(crate) fn find_installed_mcp_server<'a>(
     })
 }
 
-/// Parse remote HTTP MCP server entries from a standard `mcpServers` JSON snippet.
+/// Parse HTTP or stdio MCP server entries from a standard `mcpServers` JSON snippet.
 ///
-/// Accepts `{"mcpServers": { ... }}`, `{"servers": { ... }}`, or a direct top-level object
-/// `{ "context7": { "url": "...", "headers": {...} } }`.
+/// Accepts `{"mcpServers": { ... }}`, `{"servers": { ... }}`, or a direct top-level object.
 pub(crate) fn parse_mcp_servers_json(
     raw: &str,
     plugin_id: Option<String>,
@@ -284,7 +283,6 @@ pub(crate) fn parse_mcp_servers_json(
     }
 
     let mut out = Vec::new();
-    let mut skipped_stdio = Vec::new();
     for (key, val) in map {
         let Some(obj) = val.as_object() else {
             continue;
@@ -296,12 +294,50 @@ pub(crate) fn parse_mcp_servers_json(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let Some(url) = url else {
-            if obj.get("command").is_some() {
-                skipped_stdio.push(key.clone());
-            }
+        let command = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if url.is_some() && command.is_some() {
+            return Err(format!("MCP 服务 `{key}` 不能同时填写 url 与 command"));
+        }
+        if url.is_none() && command.is_none() {
             continue;
-        };
+        }
+        if command.is_some() && obj.get("headers").is_some() {
+            return Err(format!("stdio MCP 服务 `{key}` 请使用 env，不支持 headers"));
+        }
+        let args = obj
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| format!("MCP 服务 `{key}` 的 args 必须全是字符串"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let mut env = Vec::new();
+        if let Some(vars) = obj.get("env").and_then(Value::as_object) {
+            for (name, value) in vars {
+                let Some(value) = value.as_str() else {
+                    return Err(format!("MCP 服务 `{key}` 的 env.{name} 必须是字符串"));
+                };
+                env.push(McpEnvInput {
+                    name: name.clone(),
+                    pool: None,
+                    secret: Some(value.to_string()),
+                    label: Some(name.clone()),
+                });
+            }
+        }
         let label = obj
             .get("label")
             .or_else(|| obj.get("name"))
@@ -344,19 +380,16 @@ pub(crate) fn parse_mcp_servers_json(
             plugin_id: plugin_id.clone(),
             id: Some(key.trim().to_ascii_lowercase()),
             label,
-            url: url.to_string(),
+            url: url.unwrap_or_default().to_string(),
+            command,
+            args,
+            env,
             auth_headers,
             agents: agents.clone(),
         });
     }
     if out.is_empty() {
-        if !skipped_stdio.is_empty() {
-            return Err(format!(
-                "检测到仅含本机命令行（stdio）的服务（{}），此处仅支持填写带 `url` 的远程 HTTP MCP 服务",
-                skipped_stdio.join(", ")
-            ));
-        }
-        return Err("未在 JSON 中找到包含 `url` 字段的远程 MCP 服务".into());
+        return Err("未在 JSON 中找到包含 `url` 或 `command` 字段的 MCP 服务".into());
     }
     Ok(out)
 }
@@ -430,10 +463,7 @@ pub(crate) async fn run(
             .add_mcp_server(&req)
             .await
             .map(|info| {
-                Response::Added(format!(
-                    "已添加远程 MCP 服务「{}」（{}）",
-                    info.label, info.id
-                ))
+                Response::Added(format!("已添加 MCP 服务「{}」（{}）", info.label, info.id))
             })
             .map_err(|e| e.to_string()),
         Request::McpImportBatch(list) => {

@@ -404,6 +404,7 @@ mod tests {
             config: GatewayConfig::default(),
             host_policy: HostPolicy::default(),
             http_policy,
+            allow_stdio_mcp: true,
             guard,
             safe_mode: false,
         })

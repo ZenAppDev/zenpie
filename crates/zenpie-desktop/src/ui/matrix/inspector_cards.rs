@@ -257,7 +257,7 @@ impl MatrixWorkbenchState {
                     });
                 });
 
-            mono_text(ui, p.text_primary, &server.url).truncate();
+            mono_text(ui, p.text_primary, server.endpoint()).truncate();
 
             if let Some(res) = props.mcp_test_results.get(&server.id) {
                 let st = if res.ok { Status::Ok } else { Status::Error };

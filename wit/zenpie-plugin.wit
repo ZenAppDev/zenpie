@@ -60,6 +60,8 @@ interface host {
 
     // 经宿主纯 Rust reqwest 发送，强制校验 http_allow_hosts 白名单、代理与凭据打码
     http-send:        func(req: http-request) -> result<http-response, plugin-error>;
+    // 经宿主运行用户显式配置的 stdio MCP；仅声明 mcp_stdio 的 mcp 槽位可用
+    mcp-stdio-call:   func(req: json-bytes) -> result<json-bytes, plugin-error>;
     body-from-bytes:  func(data: list<u8>) -> body-handle;
     body-read-chunk:  func(body: body-handle, max-bytes: u32) -> result<option<list<u8>>, plugin-error>;
     body-new-pipe:    func() -> tuple<body-handle, body-writer-handle>;

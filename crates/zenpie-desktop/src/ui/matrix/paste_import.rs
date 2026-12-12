@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use cpui::{Side, Ui};
 use zenpie_agent::skills_discovery as skills;
-use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpServerInfo};
+use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput, McpServerInfo};
 
 use super::{MatrixSideEffect, MatrixWorkbenchState, PASTE_IMPORT_SHEET_KEY, WorkbenchProps};
 use crate::hub::{Request, Response, find_installed_mcp_server};
@@ -34,6 +34,7 @@ struct MaskedHeaderRow {
     name: String,
     secret: String,
     bearer: bool,
+    env: bool,
 }
 
 pub(super) enum SheetStep {
@@ -120,10 +121,10 @@ impl PasteImportState {
                 had_inline_secrets,
             }) => {
                 self.parsed_skill_repo = None;
+                self.paste_headers.clear();
                 if had_inline_secrets {
                     self.paste_text = scrubbed_text;
                     self.scrubbed_notice = true;
-                    self.paste_headers.clear();
                     for item in &items {
                         for hdr in &item.headers {
                             self.paste_headers.push(MaskedHeaderRow {
@@ -131,6 +132,16 @@ impl PasteImportState {
                                 name: hdr.name.clone(),
                                 secret: hdr.secret.clone(),
                                 bearer: hdr.bearer,
+                                env: false,
+                            });
+                        }
+                        for var in &item.env {
+                            self.paste_headers.push(MaskedHeaderRow {
+                                server_label: item.label.clone(),
+                                name: var.name.clone(),
+                                secret: var.secret.clone(),
+                                bearer: false,
+                                env: true,
                             });
                         }
                     }
@@ -240,21 +251,35 @@ impl PasteImportState {
                 continue;
             }
             let mut auth_headers = Vec::new();
+            let mut env = Vec::new();
             for row in self
                 .paste_headers
                 .iter()
                 .filter(|r| r.server_label == item.label)
             {
                 let name = row.name.trim().to_string();
-                let secret = row.secret.trim().to_string();
+                let secret = if row.env {
+                    row.secret.clone()
+                } else {
+                    row.secret.trim().to_string()
+                };
                 if !name.is_empty() && !secret.is_empty() {
-                    auth_headers.push(McpAuthHeaderInput {
-                        name: name.clone(),
-                        bearer: row.bearer,
-                        pool: None,
-                        secret: Some(secret),
-                        label: Some(name),
-                    });
+                    if row.env {
+                        env.push(McpEnvInput {
+                            name: name.clone(),
+                            pool: None,
+                            secret: Some(secret),
+                            label: Some(name),
+                        });
+                    } else {
+                        auth_headers.push(McpAuthHeaderInput {
+                            name: name.clone(),
+                            bearer: row.bearer,
+                            pool: None,
+                            secret: Some(secret),
+                            label: Some(name),
+                        });
+                    }
                 }
             }
             requests.push(AddMcpServerRequest {
@@ -262,6 +287,9 @@ impl PasteImportState {
                 id: item.id.clone(),
                 label: item.label.clone(),
                 url: item.url.clone(),
+                command: item.command.clone(),
+                args: item.args.clone(),
+                env,
                 auth_headers,
                 agents: agents.clone(),
             });
@@ -285,7 +313,7 @@ impl PasteImportState {
         let lbl = self.manual_label.trim().to_string();
         let url = self.manual_url.trim().to_string();
         if lbl.is_empty() || url.is_empty() {
-            self.error = Some("请填写服务名称与 https:// 接口地址".into());
+            self.error = Some("请填写服务名称与 HTTP(S) 接口地址".into());
             return;
         }
         if let Some(dup) =
@@ -328,6 +356,7 @@ impl PasteImportState {
                 url,
                 auth_headers,
                 agents: self.selected_agents.iter().cloned().collect(),
+                ..AddMcpServerRequest::default()
             }),
         );
     }
@@ -390,7 +419,7 @@ impl PasteImportState {
 
             label(ui, type_scale::SUB, p.text_secondary, "远程 HTTP 接口地址");
             ui.text_input(&mut self.manual_url)
-                .placeholder("https://mcp.example.com/mcp");
+                .placeholder("https://mcp.example.com/mcp 或 http://127.0.0.1:17321/mcp");
 
             ui.row()
                 .w_fill()
@@ -410,6 +439,7 @@ impl PasteImportState {
                                 name: "authorization".into(),
                                 secret: String::new(),
                                 bearer: true,
+                                env: false,
                             });
                         }
                         if ui.button("+ 自定义请求头").outline().small().clicked() {
@@ -418,6 +448,7 @@ impl PasteImportState {
                                 name: "X-API-Key".into(),
                                 secret: String::new(),
                                 bearer: false,
+                                env: false,
                             });
                         }
                     });
@@ -465,7 +496,7 @@ impl PasteImportState {
                 "粘贴 GitHub 技能仓库地址：\n• owner/repo（如 anthropics/skills）\n• https://github.com/owner/repo/tree/main/skills/...\n• npx skills add owner/repo --skill <技能名>"
             }
             Capability::Mcp => {
-                "直接粘贴任意一种 MCP 配置：\n• mcpServers JSON 配置片段\n• https://mcp.context7.com/mcp 远程地址（或 curl 命令）"
+                "直接粘贴任意一种 MCP 配置：\n• HTTP 或 stdio 的 mcpServers JSON 配置片段\n• https://mcp.context7.com/mcp 或 http://127.0.0.1:17321/mcp（或 curl 命令）"
             }
         };
         ui.textarea(&mut self.paste_text)
@@ -495,7 +526,7 @@ impl PasteImportState {
                     ui,
                     type_scale::SUB,
                     p.text_primary,
-                    format!("识别到 {} 个远程 MCP 服务：", self.parsed_mcp_items.len()),
+                    format!("识别到 {} 个 MCP 服务：", self.parsed_mcp_items.len()),
                 );
                 for item in &self.parsed_mcp_items {
                     let dup = find_installed_mcp_server(
@@ -505,11 +536,20 @@ impl PasteImportState {
                         None,
                         None,
                     );
+                    let endpoint = item.command.as_ref().map_or_else(
+                        || item.url.clone(),
+                        |command| {
+                            std::iter::once(command.clone())
+                                .chain(item.args.iter().cloned())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        },
+                    );
                     let line = match dup {
                         Some(ex) => {
-                            format!("· {} ({}) — 已添加（{}）", item.label, item.url, ex.id)
+                            format!("· {} ({}) — 已添加（{}）", item.label, endpoint, ex.id)
                         }
-                        None => format!("· {} ({})", item.label, item.url),
+                        None => format!("· {} ({})", item.label, endpoint),
                     };
                     ui.row()
                         .w_fill()
@@ -538,7 +578,15 @@ impl PasteImportState {
                             ui,
                             type_scale::SUB,
                             p.text_primary,
-                            format!("{} · 加密请求头密钥", row.server_label),
+                            format!(
+                                "{} · {}",
+                                row.server_label,
+                                if row.env {
+                                    "加密环境变量"
+                                } else {
+                                    "加密请求头密钥"
+                                }
+                            ),
                         );
                         ui.text_input(&mut row.name);
                         ui.text_input(&mut row.secret).password().revealable();

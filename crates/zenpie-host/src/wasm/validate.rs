@@ -245,6 +245,12 @@ pub fn validate_module(
         if generation.is_local_probe(m) && !local_allowed {
             return Err(unknown());
         }
+        if n == "mcp-stdio-call"
+            && (!required.iter().any(|(slot, _)| *slot == Slot::Mcp)
+                || !manifest.capabilities.mcp_stdio)
+        {
+            return Err(unknown());
+        }
         let entry = generation.import(m, n).ok_or_else(unknown)?;
         if !func_matches(import.ty(), entry.sig) {
             return Err(LoadError::AbiImportSignature {

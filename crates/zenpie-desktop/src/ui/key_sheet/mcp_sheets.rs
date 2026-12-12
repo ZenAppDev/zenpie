@@ -4,8 +4,8 @@
 use cpui::Ui;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    AddPoolKeyRequest, McpAuthHeaderInput, McpServerInfo, PoolKeyStatus, UpdateMcpServerRequest,
-    UpdatePoolKeyRequest,
+    AddPoolKeyRequest, McpAuthHeaderInput, McpEnvInput, McpServerInfo, PoolKeyStatus,
+    UpdateMcpServerRequest, UpdatePoolKeyRequest,
 };
 
 use super::{PendingHubCall, field_label, sheet_error_box, sheet_info_bar, sheet_ok_box};
@@ -111,6 +111,8 @@ struct McpServerEditSheetState {
     server: McpServerInfo,
     label: String,
     url: String,
+    command: String,
+    args: String,
     headers: Vec<HeaderRowDraft>,
     confirm_delete: bool,
 }
@@ -153,21 +155,37 @@ impl KeySheetHost {
     }
 
     pub(in crate::ui) fn open_mcp_edit(&mut self, server: McpServerInfo) {
-        let headers = server
-            .auth_headers
-            .iter()
-            .map(|h| HeaderRowDraft {
-                name: h.name.clone(),
-                secret: String::new(),
-                bearer: h.bearer,
-                existing_pool: Some(h.pool.clone()),
-                existing_mask: h.keys.first().map(|k| k.masked.clone()),
-            })
-            .collect();
+        let headers = if server.command.is_some() {
+            server
+                .env
+                .iter()
+                .map(|item| HeaderRowDraft {
+                    name: item.name.clone(),
+                    secret: String::new(),
+                    bearer: false,
+                    existing_pool: Some(item.pool.clone()),
+                    existing_mask: item.keys.first().map(|k| k.masked.clone()),
+                })
+                .collect()
+        } else {
+            server
+                .auth_headers
+                .iter()
+                .map(|h| HeaderRowDraft {
+                    name: h.name.clone(),
+                    secret: String::new(),
+                    bearer: h.bearer,
+                    existing_pool: Some(h.pool.clone()),
+                    existing_mask: h.keys.first().map(|k| k.masked.clone()),
+                })
+                .collect()
+        };
         self.mcp_edit = Some(McpServerEditSheetState {
             meta: SheetMeta::new(format!("编辑 MCP 服务 · {}", server.label)),
             label: server.label.clone(),
             url: server.url.clone(),
+            command: server.command.clone().unwrap_or_default(),
+            args: server.args.join("\n"),
             server,
             headers,
             confirm_delete: false,
@@ -427,6 +445,7 @@ fn render_mcp_edit_sheet(
     let busy = st.meta.pending.is_some();
     let title = st.meta.title.clone();
     let server_id = st.server.id.clone();
+    let is_stdio = st.server.command.is_some();
     let mut add_header: Option<(&'static str, bool)> = None;
     let mut remove_idx: Option<usize> = None;
     let (mut save_clicked, mut delete_confirmed, mut cancel_clicked) = (false, false, false);
@@ -440,24 +459,48 @@ fn render_mcp_edit_sheet(
                     sheet_error_box(ui, p, err);
                 }
                 labeled_input(ui, p, "服务名称", Some(&server_id), &mut st.label, "服务展示名称");
-                labeled_input(
-                    ui,
-                    p,
-                    "远程服务地址 (URL)",
-                    Some("修改域名时会自动授权访问该域名"),
-                    &mut st.url,
-                    "https://mcp.example.com/mcp",
-                );
+                if is_stdio {
+                    labeled_input(
+                        ui,
+                        p,
+                        "stdio 启动命令",
+                        Some("直接运行命令，不经过 shell"),
+                        &mut st.command,
+                        "uvx / npx / 可执行文件路径",
+                    );
+                    field_label(ui, p, "启动参数", Some("每行一个参数，参数内的空格会保留"));
+                    ui.textarea(&mut st.args).multiline(4).mono();
+                } else {
+                    labeled_input(
+                        ui,
+                        p,
+                        "远程服务地址 (URL)",
+                        Some("公网 HTTPS，或 127.0.0.1 / ::1 的明文 HTTP"),
+                        &mut st.url,
+                        "https://mcp.example.com/mcp 或 http://127.0.0.1:17321/mcp",
+                    );
+                }
 
                 ui.row().w_fill().pt(4.0).items_center().justify_between().gap(8.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "请求头与访问密钥")
-                        .font_weight(weight(600));
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_primary,
+                        if is_stdio { "环境变量（值加密保存）" } else { "请求头与访问密钥" },
+                    )
+                    .font_weight(weight(600));
                     ui.row().gap(6.0).children(|ui| {
-                        if ui.button("+ Bearer 令牌").outline().small().disabled(busy).clicked() {
-                            add_header = Some(("authorization", true));
-                        }
-                        if ui.button("+ 自定义请求头").outline().small().disabled(busy).clicked() {
-                            add_header = Some(("x-api-key", false));
+                        if is_stdio {
+                            if ui.button("+ 环境变量").outline().small().disabled(busy).clicked() {
+                                add_header = Some(("API_KEY", false));
+                            }
+                        } else {
+                            if ui.button("+ Bearer 令牌").outline().small().disabled(busy).clicked() {
+                                add_header = Some(("authorization", true));
+                            }
+                            if ui.button("+ 自定义请求头").outline().small().disabled(busy).clicked() {
+                                add_header = Some(("x-api-key", false));
+                            }
                         }
                     });
                 });
@@ -466,7 +509,11 @@ fn render_mcp_edit_sheet(
                     sheet_info_bar(
                         ui,
                         p,
-                        "当前免密钥（公开访问）。如需密钥，可点击上方添加 Bearer 令牌或自定义请求头。",
+                        if is_stdio {
+                            "当前没有自定义环境变量。"
+                        } else {
+                            "当前免密钥（公开访问）。如需密钥，可点击上方添加 Bearer 令牌或自定义请求头。"
+                        },
                     );
                 } else {
                     for (idx, row) in st.headers.iter_mut().enumerate() {
@@ -480,16 +527,22 @@ fn render_mcp_edit_sheet(
                                 .children(|ui| {
                                     ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                                         ui.text_input(&mut row.name)
-                                            .placeholder("请求头名称，例如 authorization / x-api-key")
+                                            .placeholder(if is_stdio { "环境变量名，例如 API_KEY" } else { "请求头名称，例如 authorization / x-api-key" })
                                             .w_fill();
-                                        ui.checkbox(&mut row.bearer, "Bearer 前缀");
+                                        if !is_stdio {
+                                            ui.checkbox(&mut row.bearer, "Bearer 前缀");
+                                        }
                                         if ui.button("移除").danger().ghost().small().disabled(busy).clicked() {
                                             remove_idx = Some(idx);
                                         }
                                     });
                                     let ph = match &row.existing_mask {
                                         Some(m) => format!("当前 {m}（留空保留原密钥，填入新值将立即替换）"),
-                                        None => "粘贴密钥（本地加密保存）".into(),
+                                        None => if is_stdio {
+                                            "填写环境变量值（本地加密保存）".into()
+                                        } else {
+                                            "粘贴密钥（本地加密保存）".into()
+                                        },
                                     };
                                     ui.text_input(&mut row.secret)
                                         .password()
@@ -553,9 +606,61 @@ fn render_mcp_edit_sheet(
             "本地服务未连接，无法删除",
         );
     } else if save_clicked {
-        let (lbl, url) = (st.label.trim().to_string(), st.url.trim().to_string());
-        if lbl.is_empty() || url.is_empty() {
-            st.meta.error = Some("服务名称与接口地址均不能为空".into());
+        let lbl = st.label.trim().to_string();
+        let endpoint = if is_stdio {
+            st.command.trim()
+        } else {
+            st.url.trim()
+        };
+        if lbl.is_empty() || endpoint.is_empty() {
+            st.meta.error = Some(if is_stdio {
+                "服务名称与启动命令均不能为空".into()
+            } else {
+                "服务名称与接口地址均不能为空".into()
+            });
+        } else if is_stdio {
+            let parsed: Result<Vec<McpEnvInput>, String> = st
+                .headers
+                .iter()
+                .map(|row| {
+                    let name = row.name.trim().to_string();
+                    if name.is_empty() {
+                        return Err("存在空白环境变量名，请填写或移除该行".into());
+                    }
+                    if row.secret.is_empty() && row.existing_pool.is_none() {
+                        return Err(format!("新增环境变量「{name}」时必须填写值"));
+                    }
+                    Ok(McpEnvInput {
+                        label: Some(name.clone()),
+                        name,
+                        pool: row.existing_pool.clone(),
+                        secret: (!row.secret.is_empty()).then(|| row.secret.clone()),
+                    })
+                })
+                .collect();
+            match parsed {
+                Err(err) => st.meta.error = Some(err),
+                Ok(env) => {
+                    let args = st
+                        .args
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    let req = Request::McpUpdateServer {
+                        id: st.server.id.clone(),
+                        req: UpdateMcpServerRequest {
+                            plugin_id: Some(st.server.plugin_id.clone()),
+                            label: Some(lbl),
+                            command: Some(st.command.trim().to_string()),
+                            args: Some(args),
+                            env: Some(env),
+                            ..UpdateMcpServerRequest::default()
+                        },
+                    };
+                    let _ = st.meta.dispatch(tx, req, "本地服务未连接，无法保存");
+                }
+            }
         } else {
             let parsed: Result<Vec<McpAuthHeaderInput>, String> = st
                 .headers
@@ -586,8 +691,9 @@ fn render_mcp_edit_sheet(
                         req: UpdateMcpServerRequest {
                             plugin_id: Some(st.server.plugin_id.clone()),
                             label: Some(lbl),
-                            url: Some(url),
+                            url: Some(st.url.trim().to_string()),
                             auth_headers: Some(auth_headers),
+                            ..UpdateMcpServerRequest::default()
                         },
                     };
                     let _ = st.meta.dispatch(tx, req, "本地服务未连接，无法保存");

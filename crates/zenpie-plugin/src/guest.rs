@@ -92,6 +92,8 @@ macro_rules! define_guest_abi {
                 fn host_sleep_ms(ptr: *const u8, len: usize) -> i64;
                 #[link_name = "http-send"]
                 fn host_http_send(ptr: *const u8, len: usize) -> i64;
+                #[link_name = "mcp-stdio-call"]
+                fn host_mcp_stdio_call(ptr: *const u8, len: usize) -> i64;
                 #[link_name = "body-from-bytes"]
                 fn host_body_from_bytes(ptr: *const u8, len: usize) -> u32;
                 #[link_name = "body-read-chunk"]
@@ -234,6 +236,11 @@ macro_rules! define_guest_abi {
                 /// 经宿主发 HTTP；`req` 为 WIT `http-request` 对象，返回 `http-response` 对象（`body` 为句柄）。
                 pub fn http_send(req: &Value) -> Result<Value, PluginError> {
                     call_result(host_http_send, &json!({"req": req}))
+                }
+
+                /// 经宿主执行一次 stdio MCP JSON-RPC 调用（须声明 `mcp_stdio`）。
+                pub fn mcp_stdio_call(req: &Value) -> Result<Value, PluginError> {
+                    call_result(host_mcp_stdio_call, &json!({"req": req}))
                 }
 
                 /// 字节 → 句柄。

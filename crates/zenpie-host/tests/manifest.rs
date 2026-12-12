@@ -476,6 +476,31 @@ fn private_network_capability_is_provider_only() {
 }
 
 #[test]
+fn local_http_and_stdio_capabilities_are_mcp_only() {
+    let mcp = MCP_HUB.replace(
+        "storage = true",
+        "storage = true\nallow_local_http = true\nmcp_stdio = true",
+    );
+    let m = parse_ok(&mcp);
+    assert!(m.capabilities.allow_local_http);
+    assert!(m.capabilities.mcp_stdio);
+
+    let provider = mcp
+        .replace("slot = \"mcp\"", "slot = \"provider\"")
+        .replace("cardinality = \"exclusive\"", "cardinality = \"multi\"")
+        .replace("nav_slot = \"capability\"", "nav_slot = \"none\"");
+    let m = Manifest::parse(&provider).expect("语法合法");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("非 mcp 不得声明本机 MCP 能力");
+    assert!(matches!(
+        err,
+        ManifestError::CapabilityNotAllowedForSlot { capability, .. }
+            if capability == "allow_local_http"
+    ));
+}
+
+#[test]
 fn rejects_allow_hosts_with_scheme_or_port() {
     for bad in [
         "https://api.tavily.com",

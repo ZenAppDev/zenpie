@@ -6,6 +6,7 @@
 
 mod config;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -255,20 +256,26 @@ fn validate_mcp_url(raw: &str, dev_network: bool) -> Result<(String, String), Ad
             || host.trim_end_matches('.').ends_with(".localhost"))
     {
         return Err(invalid(
-            "正式模式下禁止添加 localhost 端点，请使用公网 HTTPS",
+            "localhost 端点请改用回环 IP：http://127.0.0.1 或 http://[::1]",
         ));
+    }
+    if !dev_network && url.scheme() == "http" {
+        let loopback = host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        if !loopback {
+            return Err(invalid("明文 HTTP 仅允许回环 IP（127.0.0.1 或 ::1）"));
+        }
     }
     let policy = if dev_network {
         HttpPolicy::permissive_for_tests()
     } else {
         HttpPolicy::default()
     };
+    let caps = Capabilities {
+        allow_local_http: true,
+        ..Capabilities::default()
+    };
     policy
-        .check(
-            url.as_str(),
-            &Capabilities::default(),
-            std::slice::from_ref(&host),
-        )
+        .check(url.as_str(), &caps, std::slice::from_ref(&host))
         .map_err(|e| invalid(e.message))?;
     Ok((url.to_string(), host))
 }
@@ -373,19 +380,38 @@ async fn add_server(
     Json(req): Json<AddMcpServerRequest>,
 ) -> AdminResult<McpServerInfo> {
     let plugin_id = resolve_mcp_plugin_id(&s, req.plugin_id.as_deref())?;
-    let (url, host) = validate_mcp_url(&req.url, s.dev_network)?;
+    if req.command.is_some() && !s.allow_stdio_mcp {
+        return Err(invalid(
+            "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp",
+        ));
+    }
+    if req.command.is_some() && !req.url.trim().is_empty() {
+        return Err(invalid("command 与 url 互斥，请只选择一种 MCP 传输"));
+    }
+    let validated_url = if req.command.is_some() {
+        None
+    } else {
+        Some(validate_mcp_url(&req.url, s.dev_network)?)
+    };
     let master_key = s.key.clone();
     let mut conflict: Option<String> = None;
     let id = s
         .mutate_config("mcp.server_added", |cfg| {
-            add_server_to_config(cfg, &master_key, &plugin_id, &req, &url, &host).map_err(|e| {
-                match e {
-                    McpMutateError::Conflict(msg) => {
-                        conflict = Some(msg.clone());
-                        GatewayError::Invalid(msg)
-                    }
-                    McpMutateError::Other(err) => err,
+            add_server_to_config(
+                cfg,
+                &master_key,
+                &plugin_id,
+                &req,
+                validated_url
+                    .as_ref()
+                    .map(|(url, host)| (url.as_str(), host.as_str())),
+            )
+            .map_err(|e| match e {
+                McpMutateError::Conflict(msg) => {
+                    conflict = Some(msg.clone());
+                    GatewayError::Invalid(msg)
                 }
+                McpMutateError::Other(err) => err,
             })
         })
         .map_err(|e| match conflict {
@@ -419,6 +445,14 @@ async fn update_server(
     Json(req): Json<UpdateMcpServerRequest>,
 ) -> AdminResult<McpServerInfo> {
     let plugin_id = resolve_mcp_plugin_id(&s, req.plugin_id.as_deref())?;
+    if req.command.is_some() && !s.allow_stdio_mcp {
+        return Err(invalid(
+            "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp",
+        ));
+    }
+    if req.command.is_some() && req.url.is_some() {
+        return Err(invalid("command 与 url 不能在同一次更新中同时设置"));
+    }
     let validated_url = match req.url.as_deref() {
         Some(raw) => Some(validate_mcp_url(raw, s.dev_network)?),
         None => None,

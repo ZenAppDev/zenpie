@@ -39,6 +39,7 @@ fn make_shared_with_key(
         config: cfg,
         host_policy: HostPolicy::default(),
         http_policy: HttpPolicy::default(),
+        allow_stdio_mcp: true,
         guard,
         safe_mode: false,
     })

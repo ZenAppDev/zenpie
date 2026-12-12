@@ -279,6 +279,18 @@ pub struct McpServerAuthHeaderInfo {
     pub keys: Vec<PoolKeyStatus>,
 }
 
+/// stdio MCP 环境变量的掩码视图（值存放在 KeyPool）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerEnvInfo {
+    /// 环境变量名。
+    pub name: String,
+    /// 关联的 KeyPool 名称。
+    pub pool: String,
+    /// 该池当前配置的 Key 状态（不含明文）。
+    #[serde(default)]
+    pub keys: Vec<PoolKeyStatus>,
+}
+
 /// 已接入的一个远程 MCP 服务视图（`GET /api/v1/mcp/servers`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpServerInfo {
@@ -289,8 +301,18 @@ pub struct McpServerInfo {
     /// 展示名称。
     #[serde(default)]
     pub label: String,
-    /// Streamable HTTP 端点 URL。
+    /// Streamable HTTP 端点 URL；stdio 服务为空。
+    #[serde(default)]
     pub url: String,
+    /// stdio 启动命令；HTTP 服务为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// stdio 启动参数。
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// stdio 环境变量（仅 KeyPool 引用与掩码状态）。
+    #[serde(default)]
+    pub env: Vec<McpServerEnvInfo>,
     /// 兼容旧配置的单一 Bearer `auth_pool` 名称（若有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_pool: Option<String>,
@@ -300,6 +322,37 @@ pub struct McpServerInfo {
     /// 来源元数据（如 `{"kind": "registry", ...}` 或 `{"kind": "manual"}`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Value>,
+}
+
+impl McpServerInfo {
+    /// 用户可读的连接端点：HTTP URL 或完整 stdio 命令行。
+    pub fn endpoint(&self) -> String {
+        self.command.as_ref().map_or_else(
+            || self.url.clone(),
+            |command| {
+                std::iter::once(command.clone())
+                    .chain(self.args.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            },
+        )
+    }
+}
+
+/// 新增或更新 stdio MCP 服务时的单条环境变量输入。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpEnvInput {
+    /// 环境变量名。
+    pub name: String,
+    /// 可选复用的已有池名（更新且不换值时保持原池）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// 新值；更新时省略或留空表示保留原值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// 写入 KeyPool 时的备注标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// 新增或更新远程 MCP 服务时的单条鉴权请求头输入。
@@ -332,8 +385,18 @@ pub struct AddMcpServerRequest {
     pub id: Option<String>,
     /// 展示名称。
     pub label: String,
-    /// Streamable HTTP 端点 URL。
+    /// Streamable HTTP 端点 URL；添加 stdio 服务时留空并填写 `command`。
+    #[serde(default)]
     pub url: String,
+    /// stdio 启动命令；与 `url` 互斥。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// stdio 启动参数。
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// stdio 环境变量（值经 `enc:v1:` 加密存入 KeyPool）。
+    #[serde(default)]
+    pub env: Vec<McpEnvInput>,
     /// 鉴权请求头列表（明文经 `enc:v1:` 加密存入 KeyPool）。
     #[serde(default)]
     pub auth_headers: Vec<McpAuthHeaderInput>,
@@ -351,9 +414,18 @@ pub struct UpdateMcpServerRequest {
     /// 新展示名称（省略保持不变）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// 新端点 URL（省略保持不变；变更时自动同步主机白名单）。
+    /// 新端点 URL（省略保持不变；仅 HTTP 服务可修改并自动同步主机白名单）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// 新 stdio 启动命令（省略保持不变；仅 stdio 服务可修改）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// 新 stdio 参数完整列表（`None` 保持不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    /// 新 stdio 环境变量完整列表（`None` 保持不变；`Some` 替换并同步 KeyPool）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<McpEnvInput>>,
     /// 新鉴权请求头完整列表（`None` 保持不变；`Some` 替换并同步 KeyPool）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_headers: Option<Vec<McpAuthHeaderInput>>,

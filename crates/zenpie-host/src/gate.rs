@@ -186,6 +186,10 @@ pub struct CapabilityDelta {
     pub http_allow_hosts: Vec<String>,
     /// 新允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
     pub allow_private_network: bool,
+    /// 新允许 MCP 插件访问回环 HTTP 端点。
+    pub allow_local_http: bool,
+    /// 新允许 MCP 插件启动 stdio MCP 进程。
+    pub mcp_stdio: bool,
     /// 新增的总线槽位。
     pub use_slots: Vec<Slot>,
     /// 新开启了隔离存储。
@@ -207,6 +211,8 @@ impl CapabilityDelta {
         Self {
             http_allow_hosts: new_items(&trusted.http_allow_hosts, &actual.http_allow_hosts),
             allow_private_network: actual.allow_private_network && !trusted.allow_private_network,
+            allow_local_http: actual.allow_local_http && !trusted.allow_local_http,
+            mcp_stdio: actual.mcp_stdio && !trusted.mcp_stdio,
             use_slots: new_items(&trusted.use_slots, &actual.use_slots),
             storage: actual.storage && !trusted.storage,
             agent_paths: new_items(&trusted.agent_paths, &actual.agent_paths),
@@ -218,6 +224,8 @@ impl CapabilityDelta {
     pub fn is_empty(&self) -> bool {
         self.http_allow_hosts.is_empty()
             && !self.allow_private_network
+            && !self.allow_local_http
+            && !self.mcp_stdio
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()

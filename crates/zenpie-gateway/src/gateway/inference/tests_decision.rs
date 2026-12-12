@@ -48,6 +48,7 @@ pub(super) fn make_shared() -> (tempfile::TempDir, Arc<Shared>) {
         config: GatewayConfig::default(),
         host_policy: HostPolicy::default(),
         http_policy: HttpPolicy::default(),
+        allow_stdio_mcp: true,
         guard,
         safe_mode: false,
     })

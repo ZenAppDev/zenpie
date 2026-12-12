@@ -77,6 +77,41 @@ pub fn force_terminate_pid(pid: u32) -> bool {
     }
 }
 
+/// 强制结束 stdio MCP 的进程树：Unix 使用独立进程组，Windows 使用 `taskkill /T`。
+pub fn force_terminate_process_group(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        force_terminate_pid(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+        let group = format!("-{pid}");
+        let term_ok = std::process::Command::new("kill")
+            .args(["-TERM", "--", &group])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if term_ok {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if !crate::ota::replace::is_pid_alive(pid) {
+                return true;
+            }
+        }
+        std::process::Command::new("kill")
+            .args(["-KILL", "--", &group])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

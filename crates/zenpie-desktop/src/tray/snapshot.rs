@@ -261,7 +261,7 @@ pub(super) fn build_mcp_items(
             servers
                 .iter()
                 .find(|s| s.id == cap.id)
-                .map(|s| s.url.clone())
+                .map(McpServerInfo::endpoint)
                 .unwrap_or_else(|| cap.detail.clone())
         };
         TrayMcpItem {

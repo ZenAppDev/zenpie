@@ -35,6 +35,24 @@ impl fmt::Debug for ScrubbedSecretHeader {
     }
 }
 
+/// 从 stdio `env` 中提取的环境变量草稿。
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScrubbedEnvVar {
+    /// 环境变量名。
+    pub name: String,
+    /// 环境变量值。
+    pub secret: String,
+}
+
+impl fmt::Debug for ScrubbedEnvVar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScrubbedEnvVar")
+            .field("name", &self.name)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
 /// 识别出的单条远程 MCP 服务导入项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMcpPasteItem {
@@ -42,8 +60,14 @@ pub struct ParsedMcpPasteItem {
     pub id: Option<String>,
     /// 显示名称。
     pub label: String,
-    /// 已剥离敏感查询参数后的干净 URL。
+    /// 已剥离敏感查询参数后的干净 URL；stdio 为空。
     pub url: String,
+    /// stdio 启动命令。
+    pub command: Option<String>,
+    /// stdio 启动参数。
+    pub args: Vec<String>,
+    /// stdio 环境变量。
+    pub env: Vec<ScrubbedEnvVar>,
     /// 已剥离出的加密请求头密钥列表。
     pub headers: Vec<ScrubbedSecretHeader>,
 }
@@ -194,6 +218,17 @@ fn scrub_json_value(val: &mut Value) -> bool {
                 let (clean_url, url_secrets) = scrub_url_secrets(raw_url);
                 if !url_secrets.is_empty() {
                     obj.insert(url_key.to_string(), Value::String(clean_url));
+                    scrubbed = true;
+                }
+            }
+        }
+        if let Some(env) = obj.get_mut("env").and_then(Value::as_object_mut) {
+            for value in env.values_mut() {
+                if let Some(s) = value.as_str()
+                    && !s.is_empty()
+                    && !s.contains(SCRUBBED_PLACEHOLDER)
+                {
+                    *value = Value::String(SCRUBBED_PLACEHOLDER.to_string());
                     scrubbed = true;
                 }
             }
@@ -414,6 +449,17 @@ pub fn recognize_paste_input(
         let mut had_inline_secrets = false;
         for req in parsed_reqs {
             let (clean_url, mut url_secrets) = scrub_url_secrets(&req.url);
+            let env = req
+                .env
+                .into_iter()
+                .filter_map(|item| {
+                    let secret = item.secret?;
+                    (!secret.is_empty()).then_some(ScrubbedEnvVar {
+                        name: item.name,
+                        secret,
+                    })
+                })
+                .collect::<Vec<_>>();
             let mut headers: Vec<ScrubbedSecretHeader> = req
                 .auth_headers
                 .into_iter()
@@ -430,13 +476,16 @@ pub fn recognize_paste_input(
                 })
                 .collect();
             headers.append(&mut url_secrets);
-            if !headers.is_empty() {
+            if !headers.is_empty() || !env.is_empty() {
                 had_inline_secrets = true;
             }
             items.push(ParsedMcpPasteItem {
                 id: req.id,
                 label: req.label,
                 url: clean_url,
+                command: req.command,
+                args: req.args,
+                env,
                 headers,
             });
         }
@@ -472,6 +521,9 @@ pub fn recognize_paste_input(
             id: None,
             label,
             url: clean_url.clone(),
+            command: None,
+            args: Vec::new(),
+            env: Vec::new(),
             headers,
         };
         return Ok(RecognizedPaste::McpServers {
@@ -485,9 +537,9 @@ pub fn recognize_paste_input(
         Capability::Skills => {
             "未能识别技能仓库格式：请粘贴 owner/repo、https://github.com/owner/repo 或 npx skills add 命令"
         }
-        Capability::Mcp => {
-            "未能识别 MCP 配置格式：请粘贴 mcpServers JSON、https:// 远程 MCP 地址或 curl 命令"
-        }
+            Capability::Mcp => {
+                "未能识别 MCP 配置格式：请粘贴 HTTP/stdio mcpServers JSON、HTTP(S) 地址或 curl 命令"
+            }
     }
     .into())
 }
@@ -576,6 +628,36 @@ mod tests {
             }
             other => panic!("expected McpServers, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn recognizes_stdio_and_loopback_mcp_and_scrubs_env_values() {
+        let raw = r#"{"mcpServers":{"computer-use":{
+            "command":"computer-use","args":["--profile","default"],
+            "env":{"API_TOKEN":"value with spaces"}
+        }}}"#;
+        let recognized = recognize_paste_input(raw, Capability::Mcp).expect("stdio");
+        let RecognizedPaste::McpServers {
+            items,
+            scrubbed_text,
+            had_inline_secrets,
+        } = recognized
+        else {
+            panic!("expected MCP servers");
+        };
+        assert!(had_inline_secrets);
+        assert!(!scrubbed_text.contains("value with spaces"));
+        assert_eq!(items[0].command.as_deref(), Some("computer-use"));
+        assert_eq!(items[0].args, ["--profile", "default"]);
+        assert_eq!(items[0].env[0].name, "API_TOKEN");
+        assert_eq!(items[0].env[0].secret, "value with spaces");
+
+        let local = recognize_paste_input("http://127.0.0.1:17321/mcp", Capability::Mcp)
+            .expect("loopback HTTP");
+        let RecognizedPaste::McpServers { items, .. } = local else {
+            panic!("expected loopback MCP");
+        };
+        assert_eq!(items[0].url, "http://127.0.0.1:17321/mcp");
     }
 
     #[test]

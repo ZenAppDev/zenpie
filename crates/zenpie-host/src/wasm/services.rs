@@ -119,9 +119,20 @@ impl HttpPolicy {
         let allow_private = provider && caps.allow_private_network;
         let parsed = reqwest::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
+        let local_http = caps.allow_local_http
+            && parsed.scheme() == "http"
+            && parsed
+                .host_str()
+                .and_then(|h| {
+                    h.trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .parse::<IpAddr>()
+                        .ok()
+                })
+                .is_some_and(|ip| ip.is_loopback());
         match parsed.scheme() {
             "https" => {}
-            "http" if self.allow_plain_http || provider => {}
+            "http" if self.allow_plain_http || provider || local_http => {}
             other => {
                 return Err(PluginError::capability_denied(format!(
                     "只允许 https，当前为 `{other}`"
@@ -139,7 +150,9 @@ impl HttpPolicy {
             .and_then(|s| s.strip_suffix(']'))
             .unwrap_or(raw_host);
         let host = if let Ok(ip) = unbracketed.parse::<IpAddr>() {
-            self.check_ip(ip, allow_private)?;
+            if !local_http {
+                self.check_ip(ip, allow_private)?;
+            }
             ip.to_string()
         } else {
             raw_host.to_ascii_lowercase()
@@ -331,6 +344,8 @@ pub struct HostServices {
     pub bus: Option<Arc<SlotBus>>,
     /// 本地只读探测（仅 `zenpie-agent`）。
     pub local_probe: Option<Arc<dyn LocalProbe>>,
+    /// 是否允许 stdio MCP（远程无头默认关闭）。
+    pub allow_stdio_mcp: bool,
 }
 
 impl fmt::Debug for HostServices {

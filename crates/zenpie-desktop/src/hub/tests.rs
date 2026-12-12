@@ -28,7 +28,7 @@ fn parse_mcp_servers_json_extracts_custom_and_bearer_headers() {
     }"#;
     let parsed =
         parse_mcp_servers_json(raw, Some("mcp-hub".into()), vec!["claude".into()]).expect("parse");
-    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed.len(), 3);
     let ctx7 = parsed
         .iter()
         .find(|s| s.id.as_deref() == Some("context7"))
@@ -46,8 +46,14 @@ fn parse_mcp_servers_json_extracts_custom_and_bearer_headers() {
     assert!(gh.auth_headers[0].bearer);
     assert_eq!(gh.auth_headers[0].secret.as_deref(), Some("ghp_secret_99"));
 
-    let stdio_only = r#"{"mcpServers":{"x":{"command":"uvx"}}}"#;
-    assert!(parse_mcp_servers_json(stdio_only, None, vec![]).is_err());
+    let stdio_only =
+        r#"{"mcpServers":{"x":{"command":"uvx","args":["mcp-server"],"env":{"TOKEN":"secret"}}}}"#;
+    let stdio = parse_mcp_servers_json(stdio_only, None, vec![]).expect("stdio parse");
+    assert_eq!(stdio[0].command.as_deref(), Some("uvx"));
+    assert_eq!(stdio[0].args, ["mcp-server"]);
+    assert_eq!(stdio[0].env[0].name, "TOKEN");
+    assert_eq!(stdio[0].env[0].secret.as_deref(), Some("secret"));
+    assert!(stdio[0].url.is_empty());
 }
 
 #[test]
@@ -236,6 +242,9 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
         id: "context7".into(),
         label: "Context7".into(),
         url: "https://mcp.context7.com/mcp".into(),
+        command: None,
+        args: Vec::new(),
+        env: Vec::new(),
         auth_pool: None,
         auth_headers: vec![],
         source: Some(json!({"kind": "manual"})),

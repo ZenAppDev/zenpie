@@ -333,6 +333,12 @@ pub struct CapabilityDiff {
     /// 新允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
     #[serde(default)]
     pub allow_private_network: bool,
+    /// 新允许 MCP 插件访问回环 HTTP 端点。
+    #[serde(default)]
+    pub allow_local_http: bool,
+    /// 新允许 MCP 插件启动 stdio MCP 进程。
+    #[serde(default)]
+    pub mcp_stdio: bool,
     /// 新增总线调用槽位。
     #[serde(default)]
     pub use_slots: Vec<String>,
@@ -352,6 +358,8 @@ impl CapabilityDiff {
     pub fn is_empty(&self) -> bool {
         self.http_allow_hosts.is_empty()
             && !self.allow_private_network
+            && !self.allow_local_http
+            && !self.mcp_stdio
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()

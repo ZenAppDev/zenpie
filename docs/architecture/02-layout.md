@@ -47,7 +47,7 @@ ZenPie 桌面端启动即进入实时工作台，不设欢迎横幅或营销卡�
 **防膨胀与零手调 API 红线**：
 
 - 多例扩展插件（`provider`、`agent`、`tools`、`middleware`、`observer`）以及 `router`、`protocol` 严禁向一级侧栏插入菜单项。
-- `MCP 服务` 与 `技能库` 页内统一提供 **`已添加与分配 | 发现黄页`** 顶栏切换、全宽二维按 AI 工具启用矩阵与**按能力严格隔离的粘贴导入**（`MCP 服务` 仅导入 `mcpServers` JSON / 远程 MCP URL，`技能库` 仅导入 GitHub 仓库 / `npx skills add` 并提供「本机全局技能」扫描、一键挪入共管/复制与失效链接清理）；任何空状态严禁引导用户手敲 `curl` 或手调 `/api/v1/...`。
+- `MCP 服务` 与 `技能库` 页内统一提供 **`已添加与分配 | 发现黄页`** 顶栏切换、全宽二维按 AI 工具启用矩阵与**按能力严格隔离的粘贴导入**（`MCP 服务` 导入 HTTP/stdio `mcpServers` JSON 与 HTTP(S) URL，明文 HTTP 仅限回环 IP，`技能库` 仅导入 GitHub 仓库 / `npx skills add` 并提供「本机全局技能」扫描、一键挪入共管/复制与失效链接清理）；任何空状态严禁引导用户手敲 `curl` 或手调 `/api/v1/...`。
 
 ---
 

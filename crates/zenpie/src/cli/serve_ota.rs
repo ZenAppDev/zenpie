@@ -8,14 +8,20 @@ use zenpie_host::HostPolicy;
 
 use super::{CliUpdateChannel, UpdateCommand, dirs, fail, print_json, runtime};
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ServeFlags {
+    pub(super) headless: bool,
+    pub(super) dev_allow_private_network: bool,
+    pub(super) allow_stdio_mcp: bool,
+}
+
 pub(super) fn serve(
     home: Option<&PathBuf>,
     inference_addr: SocketAddr,
     admin_addr: SocketAddr,
-    headless: bool,
+    flags: ServeFlags,
     zone: Option<String>,
     env_label: Option<String>,
-    dev_allow_private_network: bool,
 ) -> ExitCode {
     let d = match dirs(home) {
         Ok(d) => d,
@@ -58,10 +64,11 @@ pub(super) fn serve(
     opts.admin_addr = admin_addr;
     opts.zone = zone;
     opts.env = env_label;
-    if headless {
+    if flags.headless {
         opts.host_policy = HostPolicy::headless();
     }
-    if dev_allow_private_network {
+    opts.allow_stdio_mcp = flags.allow_stdio_mcp || !flags.headless;
+    if flags.dev_allow_private_network {
         opts.http_policy = zenpie_host::wasm::HttpPolicy::permissive_for_tests();
     }
     opts.bootstrap_admin_key = std::env::var("ZENPIE_ADMIN_KEY")

@@ -636,6 +636,7 @@ mod tests {
             config: cfg,
             host_policy: HostPolicy::default(),
             http_policy: HttpPolicy::default(),
+            allow_stdio_mcp: true,
             guard: crash_guard,
             safe_mode: false,
         })

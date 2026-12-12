@@ -477,6 +477,7 @@ mod tests {
             config: GatewayConfig::default(),
             host_policy: HostPolicy::default(),
             http_policy: HttpPolicy::default(),
+            allow_stdio_mcp: true,
             guard: crash_guard,
             safe_mode: false,
         })
@@ -671,6 +672,7 @@ cardinality = "multi"
             config: GatewayConfig::default(),
             host_policy: HostPolicy::default(),
             http_policy: HttpPolicy::default(),
+            allow_stdio_mcp: true,
             guard: crash_guard,
             safe_mode: false,
         })

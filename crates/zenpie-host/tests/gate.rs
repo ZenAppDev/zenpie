@@ -130,6 +130,8 @@ fn capability_expansion_lists_only_new_items() {
         vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
             http_allow_hosts: vec!["api.b.com".to_string()],
             allow_private_network: false,
+            allow_local_http: false,
+            mcp_stdio: false,
             use_slots: vec![Slot::Skills],
             storage: true,
             agent_paths: vec![],
