@@ -114,6 +114,39 @@ impl StreamTelemetryTracker {
         }
     }
 
+    fn record_openai_tool_calls(&mut self, tcs: &[Value], choice_idx: usize, is_delta: bool) {
+        for (pos, tc) in tcs.iter().enumerate() {
+            let kind = if tc.get("type").and_then(Value::as_str) == Some("custom") {
+                "custom"
+            } else {
+                "function"
+            };
+            let Some(name) = tc
+                .pointer("/function/name")
+                .or_else(|| tc.pointer("/custom/name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let key = if is_delta {
+                if let Some(idx) = tc.get("index").and_then(Value::as_u64) {
+                    format!("oai_chat_idx:{choice_idx}:{idx}")
+                } else if let Some(id) = trimmed_non_empty(tc.get("id")) {
+                    format!("oai_chat_id:{choice_idx}:{id}")
+                } else {
+                    format!("oai_chat_pos:{choice_idx}:{pos}")
+                }
+            } else if let Some(id) = trimmed_non_empty(tc.get("id")) {
+                format!("oai_chat_msg_id:{choice_idx}:{id}")
+            } else {
+                format!("oai_chat_msg_pos:{choice_idx}:{pos}")
+            };
+            self.record_tool_call(Some(key), name, kind);
+        }
+    }
+
     fn feed(&mut self, chunk: &[u8]) -> bool {
         self.feed_at(chunk, ms_since(self.req_t0))
     }
@@ -289,56 +322,10 @@ impl StreamTelemetryTracker {
                     }
                 }
                 if let Some(tcs) = ch.pointer("/delta/tool_calls").and_then(Value::as_array) {
-                    for (pos, tc) in tcs.iter().enumerate() {
-                        let tc_type = tc.get("type").and_then(Value::as_str);
-                        let kind = if tc_type == Some("custom") {
-                            "custom"
-                        } else {
-                            "function"
-                        };
-                        let Some(name) = tc
-                            .pointer("/function/name")
-                            .or_else(|| tc.pointer("/custom/name"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        else {
-                            continue;
-                        };
-                        let key = if let Some(idx) = tc.get("index").and_then(Value::as_u64) {
-                            format!("oai_chat_idx:{choice_idx}:{idx}")
-                        } else if let Some(id) = trimmed_non_empty(tc.get("id")) {
-                            format!("oai_chat_id:{choice_idx}:{id}")
-                        } else {
-                            format!("oai_chat_pos:{choice_idx}:{pos}")
-                        };
-                        self.record_tool_call(Some(key), name, kind);
-                    }
+                    self.record_openai_tool_calls(tcs, choice_idx, true);
                 }
                 if let Some(tcs) = ch.pointer("/message/tool_calls").and_then(Value::as_array) {
-                    for (pos, tc) in tcs.iter().enumerate() {
-                        let tc_type = tc.get("type").and_then(Value::as_str);
-                        let kind = if tc_type == Some("custom") {
-                            "custom"
-                        } else {
-                            "function"
-                        };
-                        let Some(name) = tc
-                            .pointer("/function/name")
-                            .or_else(|| tc.pointer("/custom/name"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        else {
-                            continue;
-                        };
-                        let key = if let Some(id) = trimmed_non_empty(tc.get("id")) {
-                            format!("oai_chat_msg_id:{choice_idx}:{id}")
-                        } else {
-                            format!("oai_chat_msg_pos:{choice_idx}:{pos}")
-                        };
-                        self.record_tool_call(Some(key), name, kind);
-                    }
+                    self.record_openai_tool_calls(tcs, choice_idx, false);
                 }
                 if let Some(name) = ch
                     .pointer("/delta/function_call/name")

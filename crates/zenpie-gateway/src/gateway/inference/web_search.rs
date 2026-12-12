@@ -21,14 +21,9 @@ use crate::gateway::protocol::{normalize_protocol, same_protocol};
 pub(super) const MAX_EMULATED_ROUNDS: usize = 6;
 const SYNTHETIC_ID_PREFIX: &str = "srvtoolu_zp_";
 
-static SYNTH_SEQ: AtomicU64 = AtomicU64::new(1);
+use super::contains_subslice;
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|w| w == needle)
-}
+static SYNTH_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Zero-allocation fast pre-scan on raw inbound bytes to avoid plugin control calls when absent.
 pub(super) fn body_mentions_web_search(raw: &[u8]) -> bool {

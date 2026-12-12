@@ -16,8 +16,7 @@ use crate::pages::Status;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover, state_layer_hover,
-    status_pill, tonal_section, weight,
+    c, dot, hairline_h, label, mask_account, mono_text, status_pill, tonal_section, weight,
 };
 
 const ACTION_RESULT_ARRAY_LIMIT: usize = 12;
@@ -413,7 +412,6 @@ impl PluginInspectorState {
                     .confirm
                     .clone()
                     .unwrap_or_else(|| format!("确认执行「{}」？", pending.action.label));
-                let hover_bg = state_layer_hover(&p, false);
                 let preview = build_action_inputs_preview(
                     &pending.action.inputs,
                     &pending.text_inputs,
@@ -484,43 +482,19 @@ impl PluginInspectorState {
                                                 } else {
                                                     opt.label.as_str()
                                                 };
-                                                let (_, resp) = ui.key(
+                                                if super::decl_form::decl_option_chip(
+                                                    ui,
+                                                    &p,
                                                     format!("act-sel-{}-{}", field.key, opt.value),
-                                                    |ui| {
-                                                        ui.row()
-                                                            .h(28.0)
-                                                            .px(10.0)
-                                                            .rounded(size::COMPACT_TRACK_RADIUS)
-                                                            .bg(c(if active {
-                                                                p.primary_container
-                                                            } else {
-                                                                p.surface_container
-                                                            }))
-                                                            .when(!active, |r| {
-                                                                r.hover(|s| s.bg(hover_bg))
-                                                            })
-                                                            .items_center()
-                                                            .children_with_response(|ui| {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::SUB,
-                                                                    if active {
-                                                                        p.on_primary_container
-                                                                    } else {
-                                                                        p.text_primary
-                                                                    },
-                                                                    opt_label,
-                                                                )
-                                                                .font_weight(weight(if active {
-                                                                    600
-                                                                } else {
-                                                                    400
-                                                                }));
-                                                            })
+                                                    opt_label,
+                                                    active,
+                                                    super::decl_form::DeclChipStyle {
+                                                        height: 28.0,
+                                                        px: 10.0,
+                                                        inactive_bg: p.surface_container,
+                                                        show_check: false,
                                                     },
-                                                );
-                                                pointer_on_hover(ui, &resp);
-                                                if resp.clicked() {
+                                                ) {
                                                     *cur_val = opt.value.clone();
                                                 }
                                             }

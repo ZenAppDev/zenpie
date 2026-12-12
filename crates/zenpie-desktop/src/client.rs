@@ -181,13 +181,6 @@ impl AdminClient {
         Ok(resp.status().is_success())
     }
 
-    /// 列出活跃 `Slot::Mcp` 插件支持的多源 MCP 黄页来源状态。
-    pub async fn mcp_registry_sources(
-        &self,
-    ) -> Result<Vec<zenpie_api::mcp_registry::SourceDescriptor>, ClientError> {
-        self.get(paths::MCP_REGISTRY_SOURCES).await
-    }
-
     /// 搜索多源 MCP 黄页（委托给活跃 `Slot::Mcp` 插件）。
     pub async fn mcp_registry_search(
         &self,
@@ -347,18 +340,6 @@ impl AdminClient {
     /// 吊销指定推理面 API Key。
     pub async fn remove_api_key(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&format!("{}/{id}", paths::API_KEYS)).await
-    }
-
-    /// 用推理面 API Key 查询本机网关当前可路由的模型列表（`GET {inference_base}/v1/models`，直连不走代理）。
-    pub async fn inference_models(
-        &self,
-        inference_base: &str,
-        api_key: &str,
-    ) -> Result<Vec<String>, ClientError> {
-        let items = self
-            .inference_models_detailed(inference_base, api_key)
-            .await?;
-        Ok(items.into_iter().map(|m| m.id).collect())
     }
 
     /// 用推理面 API Key 查询本机网关 `/v1/models` 富模型元数据（含供应商归属、思考强度与裁剪后上下文上限）。

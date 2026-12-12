@@ -1,6 +1,6 @@
 //! Unified `zenpie` binary build script:
 //! 1. Align Windows MSVC main-thread stack to 8 MiB (matching macOS/Linux) when built with the
-//!    `gui` feature for deep GPUI view trees.
+//!    `gui` feature for deep CPUI view trees.
 //! 2. Embed the ZenPie brand `.ico` (`assets/brand/icons/zenpie-graphite-light.ico`) into
 //!    `zenpie.exe` as a Windows PE icon resource (`1 ICON`) so Explorer, Desktop/Start Menu
 //!    `.lnk` shortcuts, taskbar, and Alt-Tab all render the native icon.

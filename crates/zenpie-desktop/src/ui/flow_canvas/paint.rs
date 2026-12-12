@@ -1,5 +1,6 @@
-//! Low-level CPUI `Painter` vector primitives for neon conduits, radial glows, tilted orbits,
-//! the 4-facet ZenPie geometric emblem, and aligned canvas text labels.
+//! Low-level CPUI `Painter` vector primitives for ZenPie's modern signal topology canvas:
+//! restrained semantic channel palette, crisp rounded pill cards, 10-second retention progress bars,
+//! sleek signal conduits, architectural hub arc, official 4-facet ZenPie emblem, and width-safe text.
 
 use std::f32::consts::TAU;
 
@@ -9,88 +10,88 @@ use cpui::{
 };
 
 use super::engine::FlowDirection;
-use super::{CubicBezier, TiltedEllipse, Vec2};
+use super::{CubicBezier, Vec2};
 use crate::tokens::Palette;
 use crate::ui::components::c;
 
-/// Bundled color & polarity style for a single neon conduit channel (`Outbound`, `Return`, or `Error`).
+/// Bundled color & polarity style for a single signal channel (`Outbound`, `Return`, or `Error`).
 #[derive(Clone, Copy)]
-pub(super) struct NeonChannelStyle {
-    pub(super) bloom: Color,
-    pub(super) tube: Color,
+pub(super) struct SignalChannelStyle {
+    pub(super) halo: Color,
+    pub(super) line: Color,
     pub(super) core: Color,
     pub(super) dark: bool,
 }
 
-/// Curated theme-aware neon-charging optical palette for both dark obsidian and light porcelain canvases.
+/// Curated Material 3 / Graphite harmonious signal palette for both dark and light themes.
 #[derive(Clone, Copy)]
-pub(super) struct NeonPalette {
-    pub(super) outbound_bloom: Color,
-    pub(super) outbound_tube: Color,
+pub(super) struct SignalPalette {
+    pub(super) outbound_halo: Color,
+    pub(super) outbound_line: Color,
     pub(super) outbound_core: Color,
-    pub(super) return_bloom: Color,
-    pub(super) return_tube: Color,
+    pub(super) return_halo: Color,
+    pub(super) return_line: Color,
     pub(super) return_core: Color,
-    pub(super) error_bloom: Color,
-    pub(super) error_tube: Color,
+    pub(super) error_halo: Color,
+    pub(super) error_line: Color,
     pub(super) error_core: Color,
     dark: bool,
 }
 
-impl NeonPalette {
+impl SignalPalette {
     pub(super) fn for_theme(p: Palette) -> Self {
         let dark = p.is_dark();
         if dark {
             Self {
-                outbound_bloom: c(0x00D4FF),
-                outbound_tube: c(0x38E8FF),
-                outbound_core: c(0xF0FCFF),
-                return_bloom: c(0x00E599),
-                return_tube: c(0x34F5B5),
-                return_core: c(0xEEFFF8),
-                error_bloom: c(0xFF4D6D),
-                error_tube: c(p.error),
-                error_core: c(0xFFE5EA),
+                outbound_halo: c(0x3B82F6),
+                outbound_line: c(0x60A5FA),
+                outbound_core: c(0xEFF6FF),
+                return_halo: c(0x10B981),
+                return_line: c(0x34D399),
+                return_core: c(0xECFDF5),
+                error_halo: c(0xF43F5E),
+                error_line: c(p.error),
+                error_core: c(0xFFF1F2),
                 dark,
             }
         } else {
             Self {
-                outbound_bloom: c(0x00B4FF),
-                outbound_tube: c(0x0284C7),
-                outbound_core: c(0xE8FAFF),
-                return_bloom: c(0x10E5A0),
-                return_tube: c(0x059669),
-                return_core: c(0xEBFFF6),
-                error_bloom: c(0xFB7185),
-                error_tube: c(p.error),
-                error_core: c(0xFFF1F2),
+                outbound_halo: c(0x3B82F6),
+                outbound_line: c(0x2563EB),
+                outbound_core: c(0xFFFFFF),
+                return_halo: c(0x10B981),
+                return_line: c(0x059669),
+                return_core: c(0xFFFFFF),
+                error_halo: c(0xFB7185),
+                error_line: c(p.error),
+                error_core: c(0xFFFFFF),
                 dark,
             }
         }
     }
 
-    pub(super) fn outbound(&self) -> NeonChannelStyle {
-        NeonChannelStyle {
-            bloom: self.outbound_bloom,
-            tube: self.outbound_tube,
+    pub(super) fn outbound(&self) -> SignalChannelStyle {
+        SignalChannelStyle {
+            halo: self.outbound_halo,
+            line: self.outbound_line,
             core: self.outbound_core,
             dark: self.dark,
         }
     }
 
-    pub(super) fn returning(&self) -> NeonChannelStyle {
-        NeonChannelStyle {
-            bloom: self.return_bloom,
-            tube: self.return_tube,
+    pub(super) fn returning(&self) -> SignalChannelStyle {
+        SignalChannelStyle {
+            halo: self.return_halo,
+            line: self.return_line,
             core: self.return_core,
             dark: self.dark,
         }
     }
 
-    pub(super) fn error(&self) -> NeonChannelStyle {
-        NeonChannelStyle {
-            bloom: self.error_bloom,
-            tube: self.error_tube,
+    pub(super) fn error(&self) -> SignalChannelStyle {
+        SignalChannelStyle {
+            halo: self.error_halo,
+            line: self.error_line,
             core: self.error_core,
             dark: self.dark,
         }
@@ -117,7 +118,7 @@ pub(super) struct CanvasLabelStyle {
 }
 
 impl CanvasLabelStyle {
-    fn font(self) -> Font {
+    pub(super) fn font(self) -> Font {
         let mut f = if self.mono {
             Font::mono(self.size_px)
         } else {
@@ -150,13 +151,17 @@ pub(super) fn paint_polyline_stroke(
     painter.stroke_path(&path, style, color);
 }
 
-/// Paint a 3-layer neon-charging glass conduit along `range = (t_start, t_end)` of `curve`.
-pub(super) fn paint_neon_charged_rail(
+/// Paint a restrained, high-clarity signal rail along `range = (t_start, t_end)` of `curve`.
+///
+/// Active transits glow slightly richer than 10-second retained rails so users immediately
+/// distinguish live movement from recently completed held flows.
+pub(super) fn paint_signal_rail(
     painter: &mut Painter<'_>,
     curve: CubicBezier,
     range: (f32, f32),
     intensity: f32,
-    style: NeonChannelStyle,
+    is_retained: bool,
+    style: SignalChannelStyle,
 ) {
     let a = range.0.clamp(0.0, 1.0);
     let b = range.1.clamp(0.0, 1.0);
@@ -168,51 +173,68 @@ pub(super) fn paint_neon_charged_rail(
     let pts = curve.sample_range(lo, hi, steps);
     let dark = style.dark;
 
-    paint_polyline_stroke(
-        painter,
-        &pts,
-        if dark { 11.5 } else { 9.5 },
-        style
-            .bloom
-            .alpha((if dark { 0.20 } else { 0.14 }) * intensity),
-    );
-    paint_polyline_stroke(
-        painter,
-        &pts,
-        if dark { 4.4 } else { 3.8 },
-        style
-            .tube
-            .alpha((if dark { 0.56 } else { 0.44 }) * intensity),
-    );
-    paint_polyline_stroke(
-        painter,
-        &pts,
-        1.65,
-        if dark {
-            style.core.alpha(0.90 * intensity)
-        } else {
-            style.tube.alpha(0.95 * intensity)
-        },
-    );
+    if is_retained {
+        paint_polyline_stroke(
+            painter,
+            &pts,
+            if dark { 5.2 } else { 4.4 },
+            style
+                .halo
+                .alpha((if dark { 0.14 } else { 0.10 }) * intensity),
+        );
+        paint_polyline_stroke(
+            painter,
+            &pts,
+            1.75,
+            style
+                .line
+                .alpha((if dark { 0.72 } else { 0.68 }) * intensity),
+        );
+    } else {
+        paint_polyline_stroke(
+            painter,
+            &pts,
+            if dark { 7.5 } else { 6.2 },
+            style
+                .halo
+                .alpha((if dark { 0.22 } else { 0.14 }) * intensity),
+        );
+        paint_polyline_stroke(
+            painter,
+            &pts,
+            2.2,
+            style
+                .line
+                .alpha((if dark { 0.88 } else { 0.84 }) * intensity),
+        );
+        paint_polyline_stroke(
+            painter,
+            &pts,
+            0.95,
+            style
+                .core
+                .alpha((if dark { 0.78 } else { 0.50 }) * intensity),
+        );
+    }
 }
 
-/// Paint a directional neon-charging plasma surge with tapered bloom trail, beads, and plasma head.
-pub(super) fn paint_neon_charging_beam(
+/// Paint a sleek directional signal pulse (tapered luminous comet + clean head droplet).
+pub(super) fn paint_signal_pulse(
     painter: &mut Painter<'_>,
     curve: CubicBezier,
     head_t: f32,
     direction: FlowDirection,
-    style: NeonChannelStyle,
+    style: SignalChannelStyle,
 ) {
     let dark = style.dark;
     let head_t = head_t.clamp(0.0, 1.0);
-    let tail_span = 0.42_f32;
+    let tail_span = 0.34_f32;
     let tail_t = match direction {
         FlowDirection::Forward => (head_t - tail_span).max(0.0),
         FlowDirection::Reverse => (head_t + tail_span).min(1.0),
     };
 
-    let steps = 14usize;
+    let steps = 12usize;
     let mut samples = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let frac = i as f32 / steps as f32;
@@ -227,85 +249,32 @@ pub(super) fn paint_neon_charging_beam(
         let p0 = (samples[i].x, samples[i].y);
         let p1 = (samples[i + 1].x, samples[i + 1].y);
 
-        let bloom_w = (3.4 + 9.2 * eased) * if dark { 1.0 } else { 0.88 };
-        let bloom_a = (if dark { 0.34 } else { 0.24 }) * (0.06 + 0.94 * eased);
-        painter.line(p0, p1, bloom_w, style.bloom.alpha(bloom_a));
+        let halo_w = (2.4 + 5.6 * eased) * if dark { 1.0 } else { 0.86 };
+        let halo_a = (if dark { 0.28 } else { 0.18 }) * (0.08 + 0.92 * eased);
+        painter.line(p0, p1, halo_w, style.halo.alpha(halo_a));
 
-        let tube_w = 1.4 + 3.2 * eased;
-        let tube_a = (if dark { 0.90 } else { 0.86 }) * (0.10 + 0.90 * eased);
-        painter.line(p0, p1, tube_w, style.tube.alpha(tube_a));
-
-        if frac > 0.30 {
-            let lead = ((frac - 0.30) / 0.70).clamp(0.0, 1.0);
-            let core_w = 0.85 + 1.55 * lead;
-            let core_a = (if dark { 0.96 } else { 0.82 }) * lead;
-            painter.line(p0, p1, core_w, style.core.alpha(core_a));
-        }
-    }
-
-    let sign = match direction {
-        FlowDirection::Forward => -1.0_f32,
-        FlowDirection::Reverse => 1.0_f32,
-    };
-    let clear = Color::hex(0).alpha(0.0);
-    for (idx, lag) in [0.11_f32, 0.22, 0.33].into_iter().enumerate() {
-        let bt = head_t + sign * lag;
-        if bt > 0.015 && bt < 0.985 {
-            let fade = 1.0 - (idx as f32) * 0.26;
-            let bpt = curve.point_at(bt);
-            paint_disc(
-                painter,
-                bpt,
-                4.8 * fade,
-                style.bloom.alpha((if dark { 0.34 } else { 0.24 }) * fade),
-                0.0,
-                clear,
-            );
-            paint_disc(
-                painter,
-                bpt,
-                1.85 * fade,
-                style.core.alpha(0.92 * fade),
-                0.0,
-                clear,
-            );
-        }
+        let line_w = 1.2 + 2.0 * eased;
+        let line_a = (if dark { 0.92 } else { 0.88 }) * (0.12 + 0.88 * eased);
+        painter.line(p0, p1, line_w, style.line.alpha(line_a));
     }
 
     let head = curve.point_at(head_t);
+    let clear = Color::hex(0).alpha(0.0);
     paint_radial_glow(
         painter,
         head,
-        if dark { 14.0 } else { 12.0 },
-        style.bloom.alpha(if dark { 0.30 } else { 0.24 }),
+        if dark { 11.0 } else { 9.5 },
+        style.halo.alpha(if dark { 0.34 } else { 0.24 }),
     );
+    paint_disc(painter, head, 4.2, style.line, 0.0, clear);
     paint_disc(
         painter,
         head,
-        7.2,
-        style.tube.alpha(if dark { 0.56 } else { 0.44 }),
+        2.0,
+        style.core.alpha(if dark { 0.95 } else { 0.90 }),
         0.0,
         clear,
     );
-    paint_circle_stroke(
-        painter,
-        head,
-        5.0,
-        1.0,
-        style.core.alpha(if dark { 0.60 } else { 0.50 }),
-        None,
-    );
-    paint_disc(
-        painter,
-        head,
-        3.1,
-        if dark { style.core } else { style.tube },
-        0.0,
-        clear,
-    );
-    if !dark {
-        paint_disc(painter, head, 1.65, style.core, 0.0, clear);
-    }
 }
 
 /// Stroke a single cubic Bezier curve onto `painter` with optional dash pattern.
@@ -332,46 +301,35 @@ pub(super) fn paint_bezier_stroke(
     painter.stroke_path(&path, style, color);
 }
 
-/// Style bundle for stroking a tilted elliptical orbit or partial arc.
-pub(super) struct EllipseArcStyle<'a> {
-    pub(super) angle_range: (f32, f32),
-    pub(super) segments: usize,
-    pub(super) width: f32,
-    pub(super) color: Color,
-    pub(super) dash: Option<&'a [f32]>,
-    pub(super) closed: bool,
-}
-
-/// Stroke a tilted elliptical guide orbit or partial arc with optional dash pattern.
-pub(super) fn paint_ellipse_arc(
+/// Stroke a partial circular arc around `center` (used for the minimalist active hub orbital ring).
+pub(super) fn paint_arc_stroke(
     painter: &mut Painter<'_>,
-    ellipse: &TiltedEllipse,
-    arc: &EllipseArcStyle<'_>,
+    center: Vec2,
+    radius: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+    width: f32,
+    color: Color,
 ) {
-    if arc.width <= 0.1 || arc.color.a <= 0.002 {
+    if radius <= 0.5 || width <= 0.1 || sweep_rad.abs() <= 0.01 || color.a <= 0.003 {
         return;
     }
-    let segs = arc.segments.max(12);
-    let (start_a, end_a) = arc.angle_range;
+    let segs = ((radius * sweep_rad.abs() * 0.6) as usize).clamp(16, 64);
     let mut path = Path::new();
-    let p0 = ellipse.point_at(start_a);
-    path.move_to(p0.x, p0.y);
-    for i in 1..=segs {
-        let frac = i as f32 / segs as f32;
-        let angle = start_a + (end_a - start_a) * frac;
-        let pt = ellipse.point_at(angle);
-        path.line_to(pt.x, pt.y);
+    for i in 0..=segs {
+        let a = start_rad + sweep_rad * (i as f32 / segs as f32);
+        let x = center.x + radius * a.cos();
+        let y = center.y + radius * a.sin();
+        if i == 0 {
+            path.move_to(x, y);
+        } else {
+            path.line_to(x, y);
+        }
     }
-    if arc.closed {
-        path.close();
-    }
-    let mut style = StrokeStyle::new(arc.width)
+    let style = StrokeStyle::new(width)
         .cap(LineCap::Round)
         .join(LineJoin::Round);
-    if let Some(arr) = arc.dash {
-        style = style.dash(arr, 0.0);
-    }
-    painter.stroke_path(&path, style, arc.color);
+    painter.stroke_path(&path, style, color);
 }
 
 /// Paint a crisp stroked circle (solid via `painter.circle` or dashed via closed `Path`).
@@ -407,6 +365,81 @@ pub(super) fn paint_circle_stroke(
     painter.stroke_path(&path, style, color);
 }
 
+/// Paint a rounded rectangle pill card with fill and optional crisp solid or dashed border.
+pub(super) fn paint_rounded_pill(
+    painter: &mut Painter<'_>,
+    bounds: (f32, f32, f32, f32),
+    radius: f32,
+    fill_color: Color,
+    border_width: f32,
+    border_color: Color,
+    dash: Option<&[f32]>,
+) {
+    let (l, t, r, b) = bounds;
+    let w = (r - l).max(0.0);
+    let h = (b - t).max(0.0);
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+    let rad = radius.min(w * 0.5).min(h * 0.5);
+    if fill_color.a > 0.002 {
+        painter.rounded(Rect::new(l, t, w, h), rad, fill_color);
+    }
+    if border_width > 0.1 && border_color.a > 0.002 {
+        let inset = border_width * 0.5;
+        let xl = l + inset;
+        let yt = t + inset;
+        let xr = r - inset;
+        let yb = b - inset;
+        let ir = (rad - inset).max(0.5);
+        let k = ir * 0.552_284_8;
+        let mut path = Path::new();
+        path.move_to(xl + ir, yt);
+        path.line_to(xr - ir, yt);
+        path.cubic_to(xr - ir + k, yt, xr, yt + ir - k, xr, yt + ir);
+        path.line_to(xr, yb - ir);
+        path.cubic_to(xr, yb - ir + k, xr - ir + k, yb, xr - ir, yb);
+        path.line_to(xl + ir, yb);
+        path.cubic_to(xl + ir - k, yb, xl, yb - ir + k, xl, yb - ir);
+        path.line_to(xl, yt + ir);
+        path.cubic_to(xl, yt + ir - k, xl + ir - k, yt, xl + ir, yt);
+        path.close();
+        let mut style = StrokeStyle::new(border_width)
+            .cap(LineCap::Round)
+            .join(LineJoin::Round);
+        if let Some(arr) = dash {
+            style = style.dash(arr, 0.0);
+        }
+        painter.stroke_path(&path, style, border_color);
+    }
+}
+
+/// Paint a sleek bottom retention hairline progress bar inside a node pill (`fraction` in `0.0..=1.0`).
+pub(super) fn paint_retention_bar(
+    painter: &mut Painter<'_>,
+    bounds: (f32, f32, f32, f32),
+    fraction: f32,
+    track_color: Color,
+    fill_color: Color,
+) {
+    let frac = fraction.clamp(0.0, 1.0);
+    let (l, _, r, b) = bounds;
+    let pad_x = 10.0;
+    let bar_w = (r - l - pad_x * 2.0).max(0.0);
+    if bar_w <= 4.0 {
+        return;
+    }
+    let y = b - 4.0;
+    let h = 2.0;
+    if track_color.a > 0.002 {
+        painter.rounded(Rect::new(l + pad_x, y, bar_w, h), 1.0, track_color);
+    }
+    let fill_w = (bar_w * frac).max(if frac > 0.01 { 3.0 } else { 0.0 });
+    if fill_w > 0.5 && fill_color.a > 0.002 {
+        painter.rounded(Rect::new(l + pad_x, y, fill_w, h), 1.0, fill_color);
+    }
+}
+
 /// Paint a soft radial glow disc fading smoothly to transparent at the edge.
 pub(super) fn paint_radial_glow(
     painter: &mut Painter<'_>,
@@ -421,7 +454,7 @@ pub(super) fn paint_radial_glow(
     let rect = Rect::new(center.x - radius, center.y - radius, d, d);
     let stops = [
         ColorStop::new(color, 0.0),
-        ColorStop::new(color.alpha(color.a * 0.45), 0.5),
+        ColorStop::new(color.alpha(color.a * 0.42), 0.5),
         ColorStop::new(color.alpha(0.0), 1.0),
     ];
     painter.fill_gradient(rect, radius, GradientShape::Radial, &stops);
@@ -475,9 +508,9 @@ pub(super) fn paint_zenpie_symbol(
     };
 
     let (light_facet, dark_facet) = if dark {
-        (c(0xDCE2EE), c(0x8B93A4))
+        (c(0xE2E8F0), c(0x94A3B8))
     } else {
-        (c(0x636975), c(0x272C36))
+        (c(0x64748B), c(0x1E293B))
     };
 
     // Facet 1: Top ribbon
@@ -569,6 +602,44 @@ pub(super) fn paint_zenpie_symbol(
     }
 }
 
+/// Measure and truncate `text` with `…` so it strictly fits within `max_width_px`.
+pub(super) fn truncate_to_width(
+    painter: &Painter<'_>,
+    font: Font,
+    text: &str,
+    max_width_px: f32,
+) -> String {
+    if text.is_empty() || max_width_px <= 4.0 {
+        return String::new();
+    }
+    if painter.measure(font, text) <= max_width_px {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    let ell_w = painter.measure(font, ellipsis);
+    if ell_w >= max_width_px {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = chars[..mid].iter().collect();
+        if painter.measure(font, &cand) + ell_w <= max_width_px {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 {
+        return String::new();
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}
+
 /// Paint a crisp single-line canvas text label aligned left, center, or right relative to `anchor`.
 pub(super) fn paint_canvas_label(
     painter: &mut Painter<'_>,
@@ -589,4 +660,22 @@ pub(super) fn paint_canvas_label(
     let y = anchor.y - style.size_px * 0.62;
     painter.text(font, (x, y), text, style.color);
     width
+}
+
+/// Paint a width-clamped single-line canvas label guaranteed not to clip outside `max_width_px`.
+pub(super) fn paint_clamped_label(
+    painter: &mut Painter<'_>,
+    anchor: Vec2,
+    text: &str,
+    max_width_px: f32,
+    style: CanvasLabelStyle,
+) -> f32 {
+    if text.is_empty() || style.color.a <= 0.005 || max_width_px <= 4.0 {
+        return 0.0;
+    }
+    let clipped = truncate_to_width(painter, style.font(), text, max_width_px);
+    if clipped.is_empty() {
+        return 0.0;
+    }
+    paint_canvas_label(painter, anchor, &clipped, style)
 }

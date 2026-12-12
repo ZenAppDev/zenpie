@@ -1,7 +1,7 @@
 //! App Shell 2-level collapsible navigation model, orthogonal 2-axis Plugin Management
 //! categories, and template mapping.
 //!
-//! Pure Rust with zero `gpui` dependency so headless layout tests verify navigation hierarchy,
+//! Pure Rust with zero `cpui` rendering dependency so headless layout tests verify navigation hierarchy,
 //! dynamic capability visibility (`mcp_enabled` / `skills_enabled`), and template routing directly.
 
 use serde::{Deserialize, Serialize};

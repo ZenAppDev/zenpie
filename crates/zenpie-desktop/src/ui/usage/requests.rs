@@ -69,11 +69,12 @@ pub(super) fn format_tool_calls_badge(t: &TraceRow) -> Option<String> {
 }
 
 pub(super) fn trace_model_callout(t: &TraceRow) -> Option<String> {
+    let is_real_model = |s: &str| !s.is_empty() && !s.starts_with("tool:");
     if let Some(served) = t
         .served_model
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| is_real_model(s))
         && served != t.target.trim()
     {
         return Some(served.to_string());
@@ -82,7 +83,7 @@ pub(super) fn trace_model_callout(t: &TraceRow) -> Option<String> {
         .actual_model
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| is_real_model(s))
         && actual != t.target.trim()
     {
         return Some(actual.to_string());
@@ -124,7 +125,15 @@ pub(super) fn format_effort_label(effort: &str) -> String {
 }
 
 pub(super) fn format_protocol_name(raw: &str) -> String {
-    match crate::agent_sync::normalize_protocol(raw).as_str() {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "images_generations" => return "OpenAI Images".into(),
+        "images_edits" => return "OpenAI Image Edit".into(),
+        "videos" => return "OpenAI Videos".into(),
+        "mcp" => return "MCP".into(),
+        _ => {}
+    }
+    match crate::agent_sync::normalize_protocol(trimmed).as_str() {
         "openai_chat" => "OpenAI".into(),
         "openai_responses" => "OpenAI Responses".into(),
         "anthropic" => "Anthropic".into(),
@@ -435,17 +444,32 @@ fn render_request_compact_row(
                             .truncate();
 
                             if !drawer_open && let Some(actual_or_served) = &swapped {
+                                let (badge_bg, badge_fg) = if t.kind == "mcp" {
+                                    (
+                                        c_alpha(p.accent, if p.is_dark() { 0.18 } else { 0.11 }),
+                                        if selected {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.accent_text()
+                                        },
+                                    )
+                                } else {
+                                    (
+                                        c_alpha(p.warn, if p.is_dark() { 0.18 } else { 0.12 }),
+                                        p.warn,
+                                    )
+                                };
                                 ui.row()
                                     .px(6.0)
                                     .py(1.0)
                                     .rounded(5.0)
-                                    .bg(c_alpha(p.warn, if p.is_dark() { 0.18 } else { 0.12 }))
+                                    .bg(badge_bg)
                                     .items_center()
                                     .children(|ui| {
                                         ui.text(format!("→ {actual_or_served}"))
                                             .text_size(12.0)
                                             .font_weight(weight(500))
-                                            .text_color(c(p.warn))
+                                            .text_color(c(badge_fg))
                                             .truncate();
                                     });
                             }

@@ -165,7 +165,8 @@ pub(super) fn compute_display_rows(
                         plugin_tools.len() > 1
                             || sibling_rows.len() > 1
                             || t_pid == "tools-web-search"
-                            || t_pid == "tools-media-gen",
+                            || t_pid == "tools-media-gen"
+                            || t_pid == "tools-media",
                     );
                     let normalized_underlying = vec![MatrixRow {
                         capability: row.capability,

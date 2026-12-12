@@ -3,20 +3,18 @@
 use std::sync::{Arc, mpsc};
 
 use cpui::{Side, Ui};
-use cpui_icons::IconName;
 use tokio::sync::mpsc::unbounded_channel;
 use zenpie_agent::skills_discovery as skills;
 
 use super::WorkbenchProps;
-use super::skill_meta::friendly_tool_label;
 use super::skills_directory::{SKILLS_REPO_SHEET_KEY, SkillsDirectoryState, SkillsHubOp};
 use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
-use crate::tokens::{size, type_scale};
+use crate::tokens::type_scale;
 use crate::ui::components::{
-    bounded_scroll_box, c, c_alpha, hairline_h, label, mono_chip, mono_text, pointer_on_hover,
-    state_layer_hover, status_pill, tonal_section, weight,
+    bounded_scroll_box, c, c_alpha, hairline_h, label, mono_chip, mono_text, status_pill,
+    tonal_section, weight,
 };
 use crate::ui::hub_drawer::HubStream;
 
@@ -425,40 +423,10 @@ impl SkillsDirectoryState {
                             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                                 for col in active_cols {
                                     let on = modal.selected_agents.contains(&col.id);
-                                    let hover_bg = state_layer_hover(p, on);
-                                    let (_, resp) = ui
-                                        .row()
-                                        .h(28.0)
-                                        .px(11.0)
-                                        .rounded(size::COMPACT_TRACK_RADIUS)
-                                        .bg(c(if on {
-                                            p.primary_container
-                                        } else {
-                                            p.surface_container_high
-                                        }))
-                                        .hover(|s| s.bg(hover_bg))
-                                        .items_center()
-                                        .gap(5.0)
-                                        .children_with_response(|ui| {
-                                            if on {
-                                                ui.icon(IconName::Check)
-                                                    .size(11.0)
-                                                    .text_color(c(p.on_primary_container));
-                                            }
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                if on {
-                                                    p.on_primary_container
-                                                } else {
-                                                    p.text_primary
-                                                },
-                                                friendly_tool_label(&col.id),
-                                            )
-                                            .font_weight(weight(if on { 600 } else { 500 }));
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() && !modal.selected_agents.remove(&col.id) {
+                                    if super::inspector::render_agent_toggle_chip(
+                                        ui, p, &col.id, on,
+                                    ) && !modal.selected_agents.remove(&col.id)
+                                    {
                                         modal.selected_agents.insert(col.id.clone());
                                     }
                                 }

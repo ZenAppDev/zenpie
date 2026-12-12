@@ -1,6 +1,6 @@
 //! 管理面 API 契约（`127.0.0.1:3626` 的 `/api/v1/*` 与 SSE，01-architecture.md §6、ADR-0013）。
 //!
-//! 网关的 axum 路由与 `zenpie-client` 的请求方法共用这里的路径与类型；桌面端只认这层契约，
+//! 网关的 axum 路由与 `zenpie-desktop` 的 `AdminClient` 共用这里的路径与类型；桌面端只认这层契约，
 //! 不依赖网关实现（tests/deps 分层红线）。所有结构体对未知字段宽容，便于双端独立演进。
 //!
 //! `1.0` 起按 SemVer 演进（03-plugin-abi.md §8.1）：`1.x` 只追加路径常量、带 `#[serde(default)]` 的字段

@@ -220,13 +220,6 @@ enum Row1Action {
 }
 
 impl ShellView {
-    /// Construct a [`crate::plugins::PluginSessionTap`] for Phase 1 plugin integration tests.
-    pub fn wrap_plugin_session_tap(
-        rx: tokio::sync::mpsc::UnboundedReceiver<crate::plugins::PluginDispatchedEvent>,
-    ) -> crate::plugins::PluginSessionTap {
-        crate::plugins::PluginSessionTap::new(rx)
-    }
-
     /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉，并统一触发声明式界面与密钥池刷新。
     pub fn open_plugin_inspector(&mut self, plugin_id: String) {
         self.inspected_plugin_id = Some(plugin_id.clone());

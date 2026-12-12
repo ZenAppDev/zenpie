@@ -214,6 +214,10 @@ pub(crate) enum Command {
     },
     SaveMatrix(MatrixRow),
     SaveMatrixBatch(Vec<MatrixRow>),
+    RemoveMatrixEntry {
+        capability: crate::matrix::Capability,
+        entry_id: String,
+    },
     DeleteRemoteSkill {
         id: String,
     },
@@ -428,7 +432,12 @@ pub(crate) enum Update {
     RemoteProbeResult(Result<RemoteProbeReport, String>),
     RemoteConnectBusy(bool),
     RemoteConnectResult(Result<String, String>),
-    Snapshot(Vec<CapabilityPlugin>, Vec<MatrixRow>, Vec<String>),
+    Snapshot(
+        Vec<CapabilityPlugin>,
+        Vec<MatrixRow>,
+        Vec<String>,
+        Vec<ReflectedToolInfo>,
+    ),
     Overview(LiveOverview),
     KeyPools(Vec<PoolStatus>),
     Providers(Vec<ProviderDescriptorInfo>),

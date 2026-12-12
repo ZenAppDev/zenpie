@@ -19,8 +19,8 @@ pub use uri::{
 use std::path::{Path, PathBuf};
 
 use crate::client::{
-    AdminClient, ClientError, DiscoveredPeerHint, InstanceConfig, InstanceManager,
-    InstanceSnapshot, NodeAccessMode, NodeTrace,
+    AdminClient, ClientError, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
+    NodeTrace,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -673,25 +673,6 @@ impl FederationWorkspace {
         let updated = client.add_pool_key(plugin, pool, req).await?;
         let _ = self.manager.refresh_node(node_id).await;
         Ok(updated)
-    }
-
-    /// 直连目标服务器移除一把密钥，并即时刷新快照。
-    pub async fn remove_node_pool_key(
-        &mut self,
-        node_id: &str,
-        plugin: &str,
-        pool: &str,
-        key_id: u64,
-    ) -> Result<serde_json::Value, FederationError> {
-        let client = self.writable_client(node_id)?;
-        let updated = client.remove_pool_key(plugin, pool, key_id).await?;
-        let _ = self.manager.refresh_node(node_id).await;
-        Ok(updated)
-    }
-
-    /// 列出已连接服务器上报但尚未纳入桌面端直接管理的其他远程服务器提示。
-    pub fn discovered_hints(&self) -> Vec<DiscoveredPeerHint> {
-        self.manager.discovered_unmanaged_peers()
     }
 
     /// 在全部受管服务器上按 `X-Zenpie-Request-Id` 串起一次请求的完整调用链。

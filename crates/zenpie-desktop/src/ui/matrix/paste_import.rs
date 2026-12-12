@@ -8,20 +8,17 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cpui::{Side, Ui};
-use cpui_icons::IconName;
 use zenpie_agent::skills_discovery as skills;
 use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpServerInfo};
 
-use super::skill_meta::friendly_tool_label;
 use super::{MatrixSideEffect, MatrixWorkbenchState, PASTE_IMPORT_SHEET_KEY, WorkbenchProps};
 use crate::hub::{Request, Response, find_installed_mcp_server};
 use crate::matrix::Capability;
 use crate::matrix::paste::{ParsedMcpPasteItem, RecognizedPaste, recognize_paste_input};
 use crate::pages::Status;
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, label, pointer_on_hover, segmented_control, state_layer_hover,
-    status_pill, tonal_section, weight,
+    bounded_scroll_box, c, label, segmented_control, status_pill, tonal_section,
 };
 use crate::ui::hub_drawer::HubStream;
 
@@ -349,44 +346,9 @@ impl PasteImportState {
             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                 for agent in &self.agents {
                     let on = self.selected_agents.contains(agent);
-                    let hover_bg = state_layer_hover(p, on);
-                    let (_, resp) = ui
-                        .row()
-                        .h(28.0)
-                        .px(11.0)
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .bg(c(if on {
-                            p.primary_container
-                        } else {
-                            p.surface_container_high
-                        }))
-                        .hover(|s| s.bg(hover_bg))
-                        .items_center()
-                        .gap(5.0)
-                        .children_with_response(|ui| {
-                            if on {
-                                ui.icon(IconName::Check)
-                                    .size(11.0)
-                                    .text_color(c(p.on_primary_container));
-                            }
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                if on {
-                                    p.on_primary_container
-                                } else {
-                                    p.text_primary
-                                },
-                                friendly_tool_label(agent),
-                            )
-                            .font_weight(weight(if on {
-                                600
-                            } else {
-                                500
-                            }));
-                        });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() && !self.selected_agents.remove(agent) {
+                    if super::inspector::render_agent_toggle_chip(ui, p, agent, on)
+                        && !self.selected_agents.remove(agent)
+                    {
                         self.selected_agents.insert(agent.clone());
                     }
                 }

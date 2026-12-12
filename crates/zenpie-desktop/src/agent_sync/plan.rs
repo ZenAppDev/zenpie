@@ -1,12 +1,25 @@
 //! `agent.plan-sync` / `agent.plan-unsync` payload builders and end-to-end preview orchestration.
 
+mod progressive;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::client::AdminClient;
 use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, Preview};
-use zenpie_api::{InferenceModelItem, PluginState};
+use zenpie_api::{InferenceModelItem, PluginInfo, PluginState};
+
+#[cfg(test)]
+pub(super) use self::progressive::{
+    DYNAMIC_SKILLS_ROUTER_NAME, build_agent_mcp_description, extract_dynamic_skills,
+    extract_dynamic_skills_with_root,
+};
+pub(super) use self::progressive::{
+    MCP_DESCRIPTION_MAX_CHARS, collect_managed_skill_keep_names,
+    normalize_and_clamp_mcp_description,
+};
+use self::progressive::{load_agent_mcp_description, load_dynamic_skills_from_index};
 
 use super::inspect::{
     collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,
@@ -39,10 +52,14 @@ pub struct AgentSyncInputSpec<'a> {
     pub model_details: &'a [AgentModelDetail],
     /// Desired active-model reasoning effort (`gateway.reasoning_effort`).
     pub reasoning_effort: Option<&'a str>,
+    /// Compact `<= 250`-char MCP capability summary (`gateway.mcp_description`) for Turn-1 discovery.
+    pub mcp_description: Option<&'a str>,
     /// Optional global `AGENTS.md` managed rules body.
     pub rules: Option<&'a str>,
     /// Static skill bundles (`{"name": ..., "files": {...}}`).
     pub skills: &'a [Value],
+    /// On-demand dynamic skill entries (`{"name": ..., "description"?, "path"?, "files"?}`) routed via `zenpie-skills`.
+    pub dynamic_skills: &'a [Value],
     /// Stale previously-managed skill directory names to remove.
     pub remove_skills: &'a [String],
     /// Non-ZenPie skill file virtual paths to prune in `FullTakeover` mode.
@@ -84,6 +101,13 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
             Value::String(effort.to_ascii_lowercase()),
         );
     }
+    if spec.policy.sync_mcp
+        && let Some(desc) = spec
+            .mcp_description
+            .and_then(|raw| normalize_and_clamp_mcp_description(raw, MCP_DESCRIPTION_MAX_CHARS))
+    {
+        gateway.insert("mcp_description".into(), Value::String(desc));
+    }
 
     let mut root = Map::new();
     root.insert("scope".into(), Value::String("global".into()));
@@ -105,6 +129,12 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     if spec.policy.sync_skills {
         if !spec.skills.is_empty() {
             root.insert("skills".into(), Value::Array(spec.skills.to_vec()));
+        }
+        if !spec.dynamic_skills.is_empty() {
+            root.insert(
+                "dynamic_skills".into(),
+                Value::Array(spec.dynamic_skills.to_vec()),
+            );
         }
         if !spec.remove_skills.is_empty() {
             root.insert(
@@ -149,8 +179,10 @@ pub fn build_agent_sync_input(
         models,
         model_details: &[],
         reasoning_effort: None,
+        mcp_description: None,
         rules,
         skills,
+        dynamic_skills: &[],
         remove_skills: &[],
         prune_files: &[],
         policy: &policy,
@@ -178,8 +210,10 @@ pub fn build_agent_sync_input_with_policy(
         models,
         model_details: &[],
         reasoning_effort: policy.reasoning_effort.as_deref(),
+        mcp_description: None,
         rules,
         skills,
+        dynamic_skills: &[],
         remove_skills,
         prune_files,
         policy,
@@ -210,8 +244,10 @@ pub fn build_agent_sync_input_with_details(
         models,
         model_details,
         reasoning_effort,
+        mcp_description: None,
         rules,
         skills,
+        dynamic_skills: &[],
         remove_skills,
         prune_files,
         policy,
@@ -249,16 +285,27 @@ async fn resolve_agent_id(host: &LocalHost, plugin_id: &str) -> String {
         .to_string()
 }
 
-async fn load_router_settings(admin: &AdminClient) -> Option<Value> {
-    if let Ok(plugins) = admin.plugins().await
-        && let Some(router_id) = plugins
-            .into_iter()
-            .find(|p| {
-                matches!(p.state, PluginState::Active { .. })
-                    && p.slots.iter().any(|s| s.slot == "router")
-            })
-            .map(|p| p.id)
-        && let Ok(val) = admin.settings(&router_id, "default").await
+async fn load_router_settings(
+    admin: &AdminClient,
+    cached_plugins: Option<&[PluginInfo]>,
+) -> Option<Value> {
+    let fetched;
+    let plugins = match cached_plugins {
+        Some(list) => list,
+        None => {
+            fetched = admin.plugins().await.ok()?;
+            &fetched
+        }
+    };
+    let router_id = plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "router")
+        })
+        .map(|p| p.id.as_str())?;
+    if let Ok(val) = admin.settings(router_id, "default").await
+        && val.as_object().is_some_and(|o| !o.is_empty())
     {
         return Some(val);
     }
@@ -354,9 +401,14 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
     } else {
         None
     };
+    let cached_plugins = if policy.sync_models || policy.sync_mcp {
+        admin.plugins().await.ok()
+    } else {
+        None
+    };
 
     let (models, model_details, effective_effort) = if policy.sync_models {
-        let router_settings = load_router_settings(admin).await;
+        let router_settings = load_router_settings(admin, cached_plugins.as_deref()).await;
         let provider_models = admin.provider_models().await.ok();
         let model_policy = admin.model_policy().await.ok();
         let live_detailed_res = match api_key.as_deref() {
@@ -388,13 +440,29 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
             router_settings.as_ref(),
             provider_models.as_ref(),
         );
-        let preferred_default = policy.default_model.as_deref().filter(|def| {
-            let trimmed = def.trim();
-            !trimmed.is_empty()
-                && !passthrough_ids.contains(trimmed)
-                && !live_passthrough_ids.contains(trimmed)
-        });
-        let ordered = apply_agent_default_model(merged, preferred_default);
+        let preferred_default: Option<String> = policy
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|trimmed| {
+                !trimmed.is_empty()
+                    && !passthrough_ids.contains(*trimmed)
+                    && !live_passthrough_ids.contains(*trimmed)
+            })
+            .and_then(|trimmed| {
+                if router_settings.is_some() || merged.iter().any(|m| m == trimmed) {
+                    return Some(trimmed.to_string());
+                }
+                if trimmed.contains('/') {
+                    return Some(trimmed.to_string());
+                }
+                // Without an active Slot::Router plugin, never inject a bare model name that
+                // would fail with 503 router_plugin_required; map to a matching `{provider}/{model}`
+                // if present in the direct catalog.
+                let suffix = format!("/{trimmed}");
+                merged.iter().find(|m| m.ends_with(&suffix)).cloned()
+            });
+        let ordered = apply_agent_default_model(merged, preferred_default.as_deref());
         let live_detailed = filtered_live_detailed.unwrap_or_default();
         let details = build_agent_model_details(
             &ordered,
@@ -411,26 +479,31 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
         (Vec::new(), Vec::new(), None)
     };
 
+    let mcp_description = if policy.sync_mcp {
+        load_agent_mcp_description(admin, cached_plugins.as_deref(), &agent_id).await
+    } else {
+        None
+    };
+
     let rules = if policy.sync_rules {
         read_global_rules(config_dir)?
     } else {
         None
     };
 
-    let (skills, remove_skills, prune_files) = if policy.sync_skills {
-        let skills = if host.skills_hub().is_some() {
+    let (skills, dynamic_skills, remove_skills, prune_files) = if policy.sync_skills {
+        let (skills, dynamic_skills) = if host.skills_hub().is_some() {
             let index = host
                 .call_skills("list-index", json!({"scope": {"agent": agent_id}}))
                 .await
                 .map_err(|e| e.to_string())?;
-            extract_static_skills(&index)
+            let static_skills = extract_static_skills(&index);
+            let dyn_skills = load_dynamic_skills_from_index(host, &index).await;
+            (static_skills, dyn_skills)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        let keep_names: BTreeSet<String> = skills
-            .iter()
-            .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
-            .collect();
+        let keep_names = collect_managed_skill_keep_names(&skills, &dynamic_skills);
         let plugins_dir = host.dirs().plugins();
         let (remove_skills, prune_files) =
             if let (Some(home), Some(os_cfg)) = (user_home, os_config_dir) {
@@ -456,9 +529,9 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
             } else {
                 (Vec::new(), Vec::new())
             };
-        (skills, remove_skills, prune_files)
+        (skills, dynamic_skills, remove_skills, prune_files)
     } else {
-        (Vec::new(), Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
     };
 
     let input = build_agent_sync_input_for(AgentSyncInputSpec {
@@ -467,8 +540,10 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
         models: &models,
         model_details: &model_details,
         reasoning_effort: effective_effort.as_deref(),
+        mcp_description: mcp_description.as_deref(),
         rules: rules.as_deref(),
         skills: &skills,
+        dynamic_skills: &dynamic_skills,
         remove_skills: &remove_skills,
         prune_files: &prune_files,
         policy,

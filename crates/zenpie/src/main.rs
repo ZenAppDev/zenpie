@@ -9,7 +9,7 @@
 //! - Windows 默认构建（启用 `gui` feature）使用 `WINDOWS_GUI` 子系统，避免快捷方式、自启、双击或
 //!   OTA 重拉起时弹出黑色控制台窗口；从终端调用 CLI 命令或查询参数时挂接父终端并保留已重定向的
 //!   标准句柄（`zenpie mcp` 严禁挂接控制台以保证 stdio JSON-RPC 管道纯净）。
-//! - `--no-default-features` 无头构建（Linux / Docker 官方发行版）零 GPUI/X11/Vulkan/fontconfig
+//! - `--no-default-features` 无头构建（Linux / Docker 官方发行版）零 CPUI/winit/X11/Wayland
 //!   依赖，Windows 下使用原生 `console` 子系统。
 
 #![cfg_attr(

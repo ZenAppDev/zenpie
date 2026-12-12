@@ -37,6 +37,7 @@ use zenpie_api::{
     UpdateProviderModelsSelectionRequest, paths,
 };
 use zenpie_core::config::{ModelSelectionMode, ProviderModelSelection};
+use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
 use zenpie_x::now_unix_secs;
 
@@ -215,7 +216,7 @@ pub(crate) async fn refresh_models(
     futures_util::future::join_all(tasks).await;
 
     let mut snap = store.snapshot_for_active_plugins(now_unix_secs(), &s.config(), &active_set);
-    if filter.sync_routes {
+    if filter.sync_routes && s.bus.active(Slot::Router).is_some() {
         match sync_routes_for_entries(s, &snap.providers, &active_set) {
             Ok(added) if !added.is_empty() => {
                 snap.routes_added = added;

@@ -836,6 +836,9 @@ pub(super) fn sync_routes_for_entries(
     entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
 ) -> Result<Vec<String>, GatewayError> {
+    if s.bus.active(zenpie_host::Slot::Router).is_none() {
+        return Ok(Vec::new());
+    }
     let mut preview_cfg = s.config();
     let (preview_added, preview_pruned, preview_healed) =
         sync_routes_with_config_detailed(&mut preview_cfg, entries, active_plugins);

@@ -15,17 +15,16 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::ModelPolicyDto;
 
-use model_picker::{
-    ModelPickerEntry, build_model_picker_entries_with_keypools, resolve_model_entry,
-};
+use model_picker::{ModelPickerEntry, build_model_picker_entries_for_router, resolve_model_entry};
 use row::AgentRowViewFlags;
 use sheets::{AgentDefaultModelSheetState, open_agent_model_sheet_state, render_agent_model_sheet};
 
 use super::ShellView;
 use super::components::{
     c, dot, empty_state_card, hairline_h, label, padded_page, page_header_bar, pointer_on_hover,
-    scroll_column, state_layer_hover, tonal_section,
+    scroll_column, state_layer_hover, status_pill, tonal_section, weight,
 };
+use super::models::{RouterEngineAvailability, resolve_router_engine_availability};
 use crate::agent_sync::{AgentSyncPolicy, available_agent_models_with_keypools};
 use crate::pages::Status;
 use crate::plugins::PluginHost;
@@ -66,6 +65,12 @@ fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
 enum AgentUiAction {
     Redetect,
     OpenPluginsMarketplace,
+    OpenRouterMarketplace,
+    OpenCorePlugins,
+    EnableRouterPlugin {
+        id: String,
+        host: PluginHost,
+    },
     EnablePlugin(String),
     GotoRoutingPolicy,
     OpenModelSheet {
@@ -323,11 +328,20 @@ impl ShellView {
         };
 
         let is_local = live.active_workspace.is_local();
-        let (gateway_default_model, _) = available_agent_models_with_keypools(
-            &live.router_settings,
-            &live.provider_models,
-            Some(live.keypools.as_slice()),
+        let router_availability = resolve_router_engine_availability(
+            live.router_status.as_ref(),
+            live.local_plugins.as_ref(),
         );
+        let router_blocked = router_availability.is_blocked();
+        let (gateway_default_model, _) = if router_blocked {
+            (None, Vec::new())
+        } else {
+            available_agent_models_with_keypools(
+                &live.router_settings,
+                &live.provider_models,
+                Some(live.keypools.as_slice()),
+            )
+        };
         let drawer_open = live.agent_preview.is_some();
         let (detected_rows, inactive_rows) = partition_installed_agent_rows(&live.agent_rows);
 
@@ -377,6 +391,14 @@ impl ShellView {
                     );
 
                     scroll_column(ui).gap(16.0).children(|ui| {
+                        if router_blocked {
+                            render_agent_router_missing_banner(
+                                ui,
+                                &p,
+                                &router_availability,
+                                &mut actions,
+                            );
+                        }
                         if detected_rows.is_empty() {
                             let (empty_title, empty_desc) = if inactive_rows.is_empty() {
                                 (
@@ -399,13 +421,14 @@ impl ShellView {
                                 .iter()
                                 .map(|row| {
                                     let agent_id = canonical_agent_id(&row.plugin_id);
-                                    build_model_picker_entries_with_keypools(
+                                    build_model_picker_entries_for_router(
                                         &live.detailed_models,
                                         &live.provider_models,
                                         &live.router_settings,
                                         &live.model_policy,
                                         &agent_id,
                                         Some(live.keypools.as_slice()),
+                                        !router_blocked,
                                     )
                                 })
                                 .collect();
@@ -435,6 +458,7 @@ impl ShellView {
                                     let flags = AgentRowViewFlags {
                                         cols,
                                         gateway_default_model: gateway_default_model.as_deref(),
+                                        router_blocked,
                                         is_expanded: expanded_agent.as_deref()
                                             == Some(row.plugin_id.as_str()),
                                         is_effort_open: effort_picker_agent.as_deref()
@@ -483,8 +507,10 @@ impl ShellView {
             self.handle_agent_action(ui, action);
         }
 
-        // Render modal sheet if open.
-        render_agent_model_sheet(ui, &p, &tx_for_sheets);
+        // Render modal sheet if open (locked when core router plugin is missing/disabled).
+        if !router_blocked {
+            render_agent_model_sheet(ui, &p, &tx_for_sheets);
+        }
     }
 
     fn handle_agent_action(&mut self, ui: &mut Ui<'_>, action: AgentUiAction) {
@@ -497,6 +523,22 @@ impl ShellView {
             }
             AgentUiAction::OpenPluginsMarketplace => {
                 self.open_plugins(PluginSection::Marketplace, PluginCategory::Agent);
+            }
+            AgentUiAction::OpenRouterMarketplace => {
+                self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
+            }
+            AgentUiAction::OpenCorePlugins => {
+                self.open_plugins(PluginSection::Installed, PluginCategory::Core);
+            }
+            AgentUiAction::EnableRouterPlugin { id, host } => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.tx.send(Command::SwitchExclusive {
+                        id,
+                        slot: "router".to_string(),
+                        host,
+                    });
+                    live.message = Some("正在启用智能路由组件…".into());
+                }
             }
             AgentUiAction::EnablePlugin(pid) => {
                 if let Some(live) = &mut self.live {
@@ -603,6 +645,77 @@ impl ShellView {
             }
         }
     }
+}
+
+fn render_agent_router_missing_banner(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    availability: &RouterEngineAvailability,
+    actions: &mut Vec<AgentUiAction>,
+) {
+    let (pill, title, detail, primary_lbl, primary_act, secondary) = match availability {
+        RouterEngineAvailability::Disabled {
+            id,
+            host,
+            needs_confirm,
+        } => (
+            if *needs_confirm {
+                "待确认权限"
+            } else {
+                "已停用"
+            },
+            format!("路由核心组件（{id}）当前未启用，已锁定工具模型配置"),
+            "未启用核心路由组件时无法为 AI 工具选择默认模型；启用智能路由核心组件后即可配置并同步模型。",
+            if *needs_confirm {
+                "前往插件管理"
+            } else {
+                "立即启用"
+            },
+            if *needs_confirm {
+                AgentUiAction::OpenCorePlugins
+            } else {
+                AgentUiAction::EnableRouterPlugin {
+                    id: id.clone(),
+                    host: *host,
+                }
+            },
+            (!*needs_confirm).then_some(("插件管理", AgentUiAction::OpenCorePlugins)),
+        ),
+        _ => (
+            "未安装",
+            "未安装智能路由核心组件（router-core），已锁定工具模型配置".to_string(),
+            "请先在「插件管理 · 插件市场」安装并启用官方智能路由核心组件，之后即可为各款 AI 工具选择与同步默认模型。",
+            "前往插件市场安装",
+            AgentUiAction::OpenRouterMarketplace,
+            None,
+        ),
+    };
+    tonal_section(ui, p)
+        .p(14.0)
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .children(|ui| {
+            ui.column().w_fill().gap(3.0).children(|ui| {
+                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                    dot(ui, p, Status::Warn);
+                    label(ui, type_scale::BODY, p.text_primary, &title).font_weight(weight(600));
+                    status_pill(ui, p, Status::Warn, pill);
+                });
+                label(ui, type_scale::SUB, p.text_secondary, detail).w_fill();
+            });
+            ui.row().items_center().gap(6.0).children(|ui| {
+                if let Some((sec_lbl, sec_act)) = secondary
+                    && ui.button(sec_lbl).outline().small().clicked()
+                {
+                    actions.push(sec_act);
+                }
+                if ui.button(primary_lbl).primary().small().clicked() {
+                    actions.push(primary_act);
+                }
+            });
+        });
 }
 
 fn render_inactive_agents_section(

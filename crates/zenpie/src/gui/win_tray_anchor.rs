@@ -137,9 +137,9 @@ fn apply_popup_window_placement(
 }
 
 /// Strip the implicit `WS_CAPTION` non-client frame and any `WS_EX_NOACTIVATE` bit from
-/// `known_hwnd` (or the visible GPUI `WindowKind::PopUp` HWND on initial discovery when
-/// `known_hwnd == 0`), snap it to `target_physical_rect` if provided, and optionally show and
-/// bring it into the OS foreground.
+/// `known_hwnd` (or the visible tray popup HWND on initial discovery when `known_hwnd == 0`),
+/// snap it to `target_physical_rect` if provided, and optionally show and bring it into the
+/// OS foreground.
 fn configure_and_place_popup(
     known_hwnd: isize,
     target_physical_rect: Option<(i32, i32, i32, i32)>,
@@ -197,10 +197,6 @@ fn configure_and_place_popup(
     state.found_hwnd
 }
 
-fn configure_popup_windows_legacy() {
-    let _ = configure_and_place_popup(0, None, false);
-}
-
 fn hide_popup_hwnd(popup_hwnd: isize) {
     if popup_hwnd == 0 {
         return;
@@ -211,9 +207,9 @@ fn hide_popup_hwnd(popup_hwnd: isize) {
     }
 }
 
-/// Synchronously hide all currently visible GPUI popup HWNDs belonging to this process so
+/// Synchronously hide all currently visible tray popup HWNDs belonging to this process so
 /// switching between left-click popover and right-click quick menu never overlaps or lets
-/// `EnumWindows` match the retiring HWND before GPUI's async `DestroyWindow` completes.
+/// `EnumWindows` match the retiring HWND before async window destruction completes.
 pub(super) fn hide_visible_popups() {
     unsafe extern "system" fn hide_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let target_pid = lparam.0 as u32;
@@ -352,7 +348,6 @@ pub(super) fn probe_anchor(raw_physical_rect: Option<(f64, f64, f64, f64)>) -> O
 
 pub(super) fn register_probe() {
     zenpie_desktop::tray::register_anchor_probe(probe_anchor);
-    zenpie_desktop::tray::register_popup_window_configurator(configure_popup_windows_legacy);
     zenpie_desktop::tray::register_popup_platform_hooks(PopupPlatformHooks {
         configure_and_place: configure_and_place_popup,
         hide_hwnd: hide_popup_hwnd,

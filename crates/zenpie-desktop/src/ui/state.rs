@@ -484,10 +484,11 @@ impl ShellView {
                     self.pending_pairing_prefill = None;
                 }
             }
-            Update::Snapshot(caps, rows, agents) => {
+            Update::Snapshot(caps, rows, agents, reflected_tools) => {
                 self.capabilities = caps;
                 live.rows = rows;
                 live.agents = agents;
+                live.reflected_tools = reflected_tools;
                 live.snapshot_loaded = true;
                 recover_startup_connection_status(
                     &mut live.status,

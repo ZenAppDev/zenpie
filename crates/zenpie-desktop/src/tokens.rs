@@ -1,8 +1,8 @@
 //! ZenPie Desktop visual tokens, curated themes (`GraphiteLight` / `GraphiteDark` default per
 //! `ADR-0008`), dynamic accents, concentric radii, soft semantic fills, and typography scale.
 //!
-//! Pure data with zero `gpui` dependency so the rendering layer and headless layout tests share the
-//! exact same source of truth.
+//! Pure data with zero rendering-crate dependency so the rendering layer and headless layout
+//! tests share the exact same source of truth.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,13 +21,13 @@ use surfaces::{
     SURFACE_GRAPHITE_DARK, SURFACE_GRAPHITE_LIGHT, compose_palette, surface_for_preset,
 };
 
-/// Native window backdrop material mapped to GPUI `WindowBackgroundAppearance`.
+/// Native window backdrop material applied to the platform window handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WindowBackdrop {
     /// Solid opaque surface.
     #[default]
     Opaque,
-    /// Per-pixel transparent window surface where GPUI paints its own rounded card directly
+    /// Per-pixel transparent window surface where CPUI paints its own rounded card directly
     /// (used for Windows tray popups so DirectComposition alpha clips cleanly without DWM corner artifacts).
     Transparent,
     /// Windows 11 Mica backdrop (falls back to `Blurred` on macOS/Linux).
@@ -234,6 +234,18 @@ impl ThemePreset {
             self,
             Self::AuroraGlass | Self::MistGradient | Self::SunsetGlass | Self::SakuraGlass
         )
+    }
+
+    /// Fixed polarity forced when explicitly selecting a single-polarity preset (`None` for
+    /// dual-polarity gradient presets that preserve the current [`AppearanceMode`]).
+    pub const fn fixed_appearance_mode(self) -> Option<AppearanceMode> {
+        if self.is_gradient() {
+            None
+        } else if self.is_dark() {
+            Some(AppearanceMode::Dark)
+        } else {
+            Some(AppearanceMode::Light)
+        }
     }
 
     /// Adapt preset family to a requested light/dark polarity.
@@ -461,26 +473,6 @@ impl Palette {
         !matches!(self.backdrop, WindowBackdrop::Opaque)
     }
 
-    /// Outer chrome surface (`surface_shell`).
-    pub const fn surface_shell(&self) -> u32 {
-        self.sidebar
-    }
-
-    /// Main workspace inner sheet surface (`surface_canvas`).
-    pub const fn surface_canvas(&self) -> u32 {
-        self.canvas
-    }
-
-    /// Subtle inline expanded editor container (`surface_container_low`).
-    pub const fn surface_container_low(&self) -> u32 {
-        self.surface_container_low
-    }
-
-    /// Subtle tonal section container (`surface_container`).
-    pub const fn surface_container(&self) -> u32 {
-        self.surface_container
-    }
-
     /// Stronger tonal container (`surface_container_high`).
     pub const fn surface_container_high(&self) -> u32 {
         self.surface_container_high
@@ -496,11 +488,6 @@ impl Palette {
         self.accent
     }
 
-    /// Ink on `primary` (`on_primary`).
-    pub const fn on_primary(&self) -> u32 {
-        self.on_primary
-    }
-
     /// Tonal active pill surface (`primary_container`).
     pub const fn primary_container(&self) -> u32 {
         self.primary_container
@@ -514,41 +501,6 @@ impl Palette {
     /// High-contrast accent text color on `canvas` and `elevated`.
     pub const fn accent_text(&self) -> u32 {
         self.accent_text
-    }
-
-    /// Primary button hover fill.
-    pub const fn accent_hover(&self) -> u32 {
-        self.accent_hover
-    }
-
-    /// Primary button active fill.
-    pub const fn accent_active(&self) -> u32 {
-        self.accent_active
-    }
-
-    /// Subtle raised surface (table header, code chip, tonal section).
-    pub const fn surface_subtle(&self) -> u32 {
-        self.surface_container
-    }
-
-    /// Segmented control track fill.
-    pub const fn segment_track(&self) -> u32 {
-        self.segment_track
-    }
-
-    /// Segmented control elevated thumb fill.
-    pub const fn segment_thumb(&self) -> u32 {
-        self.segment_thumb
-    }
-
-    /// Legacy alias for segmented control active thumb fill.
-    pub const fn segment_active(&self) -> u32 {
-        self.segment_thumb
-    }
-
-    /// Stronger border for inputs, outlined buttons, and focused containers.
-    pub const fn border_strong(&self) -> u32 {
-        self.border_strong
     }
 
     /// Tertiary muted ink (timestamps, hints, placeholders).

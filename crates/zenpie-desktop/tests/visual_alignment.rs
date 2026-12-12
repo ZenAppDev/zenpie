@@ -413,3 +413,59 @@ fn tray_geometry_placement_and_offscreen_renders_align_across_dpi_and_platforms(
     let menu_png = encode_png(menu_target.snapshot(), true);
     assert!(menu_png.starts_with(b"\x89PNG\r\n\x1a\n") && menu_png.len() > 256);
 }
+
+#[core::prelude::v1::test]
+fn appearance_dynamic_font_switch_changes_rendered_pixels_without_recreating_renderer() {
+    use zenpie_desktop::tokens::fonts::FontScheme;
+
+    let fonts = build_font_set(None, None);
+    let palette = Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite);
+    let theme = palette_to_cpui_theme(&palette, true);
+
+    let mut target = Offscreen::with_fonts(1560.0, 960.0, 1.0, &fonts).expect("offscreen");
+    let mut ctx = Context::new(theme);
+    ctx.set_locale(Locale::zh_cn());
+
+    // Frame 1: System Default
+    let mut default_view = ShellView::new(
+        PageId::Settings(SettingsSection::Appearance),
+        ThemeMode::Light,
+        false,
+    )
+    .with_preview_live()
+    .with_preview_appearance(
+        ThemePreset::GraphiteLight,
+        AppearanceMode::Light,
+        AccentPreset::Graphite,
+        true,
+    );
+    ctx.frame(&mut target, &mut default_view);
+    ctx.frame(&mut target, &mut default_view);
+    let default_pixels = target.snapshot().pixels.clone();
+
+    // Frame 2: Switch dynamically on the SAME Offscreen renderer (no renderer recreation!)
+    let mut cjk_view = ShellView::new(
+        PageId::Settings(SettingsSection::Appearance),
+        ThemeMode::Light,
+        false,
+    )
+    .with_preview_live()
+    .with_preview_appearance(
+        ThemePreset::GraphiteLight,
+        AppearanceMode::Light,
+        AccentPreset::Graphite,
+        true,
+    )
+    .with_preview_fonts(
+        FontScheme::CjkModern.ui_font().map(str::to_string),
+        FontScheme::CjkModern.mono_font().map(str::to_string),
+    );
+    ctx.frame(&mut target, &mut cjk_view);
+    ctx.frame(&mut target, &mut cjk_view);
+    let cjk_pixels = target.snapshot().pixels.clone();
+
+    assert_ne!(
+        default_pixels, cjk_pixels,
+        "switching between SystemDefault and CjkModern must visibly re-render using the same CPUI renderer"
+    );
+}

@@ -270,25 +270,8 @@ impl DesktopPrefs {
     /// preserving the current [`AppearanceMode`] for dual-polarity ambient gradient presets.
     pub fn set_theme_preset(&mut self, preset: ThemePreset) {
         self.theme_preset = preset;
-        match preset {
-            ThemePreset::GraphiteDark
-            | ThemePreset::GoogleDark
-            | ThemePreset::EspressoDark
-            | ThemePreset::MidnightNord
-            | ThemePreset::FrostedObsidian => {
-                self.appearance_mode = AppearanceMode::Dark;
-            }
-            ThemePreset::GraphiteLight
-            | ThemePreset::GoogleLight
-            | ThemePreset::WarmPaper
-            | ThemePreset::NordicFrost
-            | ThemePreset::FrostedLight => {
-                self.appearance_mode = AppearanceMode::Light;
-            }
-            ThemePreset::AuroraGlass
-            | ThemePreset::MistGradient
-            | ThemePreset::SunsetGlass
-            | ThemePreset::SakuraGlass => {}
+        if let Some(mode) = preset.fixed_appearance_mode() {
+            self.appearance_mode = mode;
         }
     }
 

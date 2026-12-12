@@ -26,6 +26,7 @@ use crate::ui::state::LiveMatrix;
 pub(super) struct AgentRowViewFlags<'a> {
     pub(super) cols: AgentRowColumns,
     pub(super) gateway_default_model: Option<&'a str>,
+    pub(super) router_blocked: bool,
     pub(super) is_expanded: bool,
     pub(super) is_effort_open: bool,
     pub(super) is_context_open: bool,
@@ -140,37 +141,59 @@ pub(super) fn render_agent_stacked_row(
                             .truncate();
                     });
 
-                // Column 2: fixed-width default model pill
-                let (_, model_resp) = ui
-                    .row()
-                    .w(cols.model_w)
-                    .h(30.0)
-                    .px(12.0)
-                    .rounded_full()
-                    .bg(c(p.surface_container_high()))
-                    .hover(|s| s.bg(hover_bg))
-                    .items_center()
-                    .justify_between()
-                    .gap(6.0)
-                    .children_with_response(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, &model_pill_text)
-                            .w_fill()
-                            .font_weight(weight(500))
-                            .truncate();
-                        ui.icon(IconName::ChevronDown)
-                            .size(12.0)
-                            .text_color(c(p.text_secondary));
-                    });
-                pointer_on_hover(ui, &model_resp);
-                if model_resp.clicked() {
-                    actions.push(AgentUiAction::OpenModelSheet {
-                        plugin_id: pid.clone(),
-                        agent_name: display_name.clone(),
-                        policy: policy.clone(),
-                        model_policy: live.model_policy.clone(),
-                        gateway_default: flags.gateway_default_model.map(ToString::to_string),
-                        entries: entries.clone(),
-                    });
+                // Column 2: fixed-width default model pill (locked when core router plugin is unavailable)
+                if flags.router_blocked {
+                    ui.row()
+                        .w(cols.model_w)
+                        .h(30.0)
+                        .px(12.0)
+                        .rounded_full()
+                        .bg(c(p.surface_container))
+                        .border(1.0, c(p.hairline))
+                        .items_center()
+                        .justify_between()
+                        .gap(6.0)
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_tertiary, "需先启用智能路由")
+                                .w_fill()
+                                .font_weight(weight(500))
+                                .truncate();
+                            ui.icon(IconName::Warning)
+                                .size(12.0)
+                                .text_color(c(p.warn));
+                        });
+                } else {
+                    let (_, model_resp) = ui
+                        .row()
+                        .w(cols.model_w)
+                        .h(30.0)
+                        .px(12.0)
+                        .rounded_full()
+                        .bg(c(p.surface_container_high()))
+                        .hover(|s| s.bg(hover_bg))
+                        .items_center()
+                        .justify_between()
+                        .gap(6.0)
+                        .children_with_response(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, &model_pill_text)
+                                .w_fill()
+                                .font_weight(weight(500))
+                                .truncate();
+                            ui.icon(IconName::ChevronDown)
+                                .size(12.0)
+                                .text_color(c(p.text_secondary));
+                        });
+                    pointer_on_hover(ui, &model_resp);
+                    if model_resp.clicked() {
+                        actions.push(AgentUiAction::OpenModelSheet {
+                            plugin_id: pid.clone(),
+                            agent_name: display_name.clone(),
+                            policy: policy.clone(),
+                            model_policy: live.model_policy.clone(),
+                            gateway_default: flags.gateway_default_model.map(ToString::to_string),
+                            entries: entries.clone(),
+                        });
+                    }
                 }
 
                 // Column 3 (optional): fixed-width thinking effort pill
@@ -385,67 +408,47 @@ pub(super) fn render_agent_stacked_row(
 
         // Inline thinking-effort picker strip
         if flags.is_effort_open && !reasoning_efforts.is_empty() {
-            hairline_h(ui, p);
-            let strip_alpha = if p.is_translucent() { 0.65 } else { 0.55 };
-            ui.row()
-                .w_fill()
-                .px(18.0)
-                .py(10.0)
-                .bg(c_alpha(p.surface_container_high(), strip_alpha))
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(10.0)
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, "选择思考强度");
-                            ui.row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(6.0)
-                                .children(|ui| {
-                                    let is_default = explicit_effort.is_none();
-                                    let default_chip_label =
-                                        match highest_supported_effort(&reasoning_efforts) {
-                                            Some(top) => format!(
-                                                "默认 ({})",
-                                                effort_display_label(top, has_both_off_none)
-                                            ),
-                                            None => "默认".to_string(),
-                                        };
-                                    if inline_choice_pill(ui, p, &default_chip_label, is_default, false)
-                                    {
-                                        actions.push(AgentUiAction::SaveEffort {
-                                            plugin_id: pid.clone(),
-                                            agent_id: agent_id.clone(),
-                                            current_policy: policy.clone(),
-                                            current_model_policy: live.model_policy.clone(),
-                                            effort: None,
-                                        });
-                                    }
-
-                                    for level in &reasoning_efforts {
-                                        let selected = explicit_effort
-                                            .as_deref()
-                                            .is_some_and(|cur| cur.eq_ignore_ascii_case(level));
-                                        let lv_label =
-                                            effort_display_label(level, has_both_off_none);
-                                        if inline_choice_pill(ui, p, &lv_label, selected, false) {
-                                            actions.push(AgentUiAction::SaveEffort {
-                                                plugin_id: pid.clone(),
-                                                agent_id: agent_id.clone(),
-                                                current_policy: policy.clone(),
-                                                current_model_policy: live.model_policy.clone(),
-                                                effort: Some(level.clone()),
-                                            });
-                                        }
-                                    }
-                                });
+            render_inline_picker_strip(
+                ui,
+                p,
+                "选择思考强度",
+                actions,
+                |ui, actions| {
+                    let is_default = explicit_effort.is_none();
+                    let default_chip_label = match highest_supported_effort(&reasoning_efforts) {
+                        Some(top) => format!(
+                            "默认 ({})",
+                            effort_display_label(top, has_both_off_none)
+                        ),
+                        None => "默认".to_string(),
+                    };
+                    if inline_choice_pill(ui, p, &default_chip_label, is_default, false) {
+                        actions.push(AgentUiAction::SaveEffort {
+                            plugin_id: pid.clone(),
+                            agent_id: agent_id.clone(),
+                            current_policy: policy.clone(),
+                            current_model_policy: live.model_policy.clone(),
+                            effort: None,
                         });
+                    }
+
+                    for level in &reasoning_efforts {
+                        let selected = explicit_effort
+                            .as_deref()
+                            .is_some_and(|cur| cur.eq_ignore_ascii_case(level));
+                        let lv_label = effort_display_label(level, has_both_off_none);
+                        if inline_choice_pill(ui, p, &lv_label, selected, false) {
+                            actions.push(AgentUiAction::SaveEffort {
+                                plugin_id: pid.clone(),
+                                agent_id: agent_id.clone(),
+                                current_policy: policy.clone(),
+                                current_model_policy: live.model_policy.clone(),
+                                effort: Some(level.clone()),
+                            });
+                        }
+                    }
+                },
+                |ui, _actions| {
                     if ui
                         .button("关闭")
                         .icon(IconName::Close)
@@ -457,72 +460,47 @@ pub(super) fn render_agent_stacked_row(
                     {
                         with_agents_ui(|s| s.effort_picker_agent = None);
                     }
-                });
+                },
+            );
         }
 
         // Inline context cap picker strip or post-save resync hint strip
         if flags.is_context_open {
-            hairline_h(ui, p);
-            let strip_alpha = if p.is_translucent() { 0.65 } else { 0.55 };
-            ui.row()
-                .w_fill()
-                .px(18.0)
-                .py(10.0)
-                .bg(c_alpha(p.surface_container_high(), strip_alpha))
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(10.0)
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, "切换上下文上限");
-                            ui.row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(6.0)
-                                .children(|ui| {
-                                    let is_follow_global = explicit_context_cap.is_none();
-                                    let follow_label = match global_context_cap {
-                                        Some(g) => {
-                                            format!("跟随全局 ({})", format_context_tokens(g))
-                                        }
-                                        None => "跟随全局 (不限)".to_string(),
-                                    };
-                                    if inline_choice_pill(
-                                        ui,
-                                        p,
-                                        &follow_label,
-                                        is_follow_global,
-                                        true,
-                                    ) {
-                                        actions.push(AgentUiAction::SaveContextCap {
-                                            plugin_id: pid.clone(),
-                                            display_name: display_name.clone(),
-                                            current_model_policy: live.model_policy.clone(),
-                                            cap: None,
-                                            synced,
-                                        });
-                                    }
-
-                                    for &(preset_label, tokens) in AGENT_CONTEXT_PRESETS {
-                                        let selected = explicit_context_cap == Some(tokens);
-                                        if inline_choice_pill(ui, p, preset_label, selected, true) {
-                                            actions.push(AgentUiAction::SaveContextCap {
-                                                plugin_id: pid.clone(),
-                                                display_name: display_name.clone(),
-                                                current_model_policy: live.model_policy.clone(),
-                                                cap: Some(tokens),
-                                                synced,
-                                            });
-                                        }
-                                    }
-                                });
+            render_inline_picker_strip(
+                ui,
+                p,
+                "切换上下文上限",
+                actions,
+                |ui, actions| {
+                    let is_follow_global = explicit_context_cap.is_none();
+                    let follow_label = match global_context_cap {
+                        Some(g) => format!("跟随全局 ({})", format_context_tokens(g)),
+                        None => "跟随全局 (不限)".to_string(),
+                    };
+                    if inline_choice_pill(ui, p, &follow_label, is_follow_global, true) {
+                        actions.push(AgentUiAction::SaveContextCap {
+                            plugin_id: pid.clone(),
+                            display_name: display_name.clone(),
+                            current_model_policy: live.model_policy.clone(),
+                            cap: None,
+                            synced,
                         });
+                    }
 
+                    for &(preset_label, tokens) in AGENT_CONTEXT_PRESETS {
+                        let selected = explicit_context_cap == Some(tokens);
+                        if inline_choice_pill(ui, p, preset_label, selected, true) {
+                            actions.push(AgentUiAction::SaveContextCap {
+                                plugin_id: pid.clone(),
+                                display_name: display_name.clone(),
+                                current_model_policy: live.model_policy.clone(),
+                                cap: Some(tokens),
+                                synced,
+                            });
+                        }
+                    }
+                },
+                |ui, actions| {
                     ui.row().items_center().gap(6.0).children(|ui| {
                         if ui.button("全局策略 →").ghost().small().clicked() {
                             with_agents_ui(|s| s.context_picker_agent = None);
@@ -540,7 +518,8 @@ pub(super) fn render_agent_stacked_row(
                             with_agents_ui(|s| s.context_picker_agent = None);
                         }
                     });
-                });
+                },
+            );
         } else if is_local && flags.is_resync_hint && !flags.is_effort_open && synced {
             hairline_h(ui, p);
             ui.row()
@@ -725,4 +704,40 @@ impl ShellView {
             let _ = live.tx.send(Command::SaveModelPolicy(next_mp));
         }
     }
+}
+
+fn render_inline_picker_strip(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    actions: &mut Vec<AgentUiAction>,
+    choices: impl FnOnce(&mut Ui<'_>, &mut Vec<AgentUiAction>),
+    trailing: impl FnOnce(&mut Ui<'_>, &mut Vec<AgentUiAction>),
+) {
+    hairline_h(ui, p);
+    let strip_alpha = if p.is_translucent() { 0.65 } else { 0.55 };
+    ui.row()
+        .w_fill()
+        .px(18.0)
+        .py(10.0)
+        .bg(c_alpha(p.surface_container_high(), strip_alpha))
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .gap(10.0)
+                .children(|ui| {
+                    label(ui, type_scale::SUB, p.text_secondary, title);
+                    ui.row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(6.0)
+                        .children(|ui| choices(ui, actions));
+                });
+            trailing(ui, actions);
+        });
 }

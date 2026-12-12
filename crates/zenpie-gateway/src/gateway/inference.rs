@@ -43,6 +43,14 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+
+/// Zero-allocation byte-slice substring check shared by reasoning and web-search fast pre-scans.
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::paths;

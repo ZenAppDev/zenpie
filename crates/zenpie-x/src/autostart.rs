@@ -224,10 +224,7 @@ fn validate_label(label: &str) -> io::Result<()> {
 
 #[cfg(unix)]
 fn home_dir() -> io::Result<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("无法确定用户主目录"))
+    crate::dirs::home_dir().ok_or_else(|| io::Error::other("无法确定用户主目录"))
 }
 
 /// macOS `LaunchAgents` 目标路径。

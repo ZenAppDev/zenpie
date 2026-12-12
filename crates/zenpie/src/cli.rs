@@ -482,17 +482,21 @@ pub(super) fn dirs(home: Option<&PathBuf>) -> Result<zenpie_x::dirs::Dirs, Strin
 
 #[expect(
     unsafe_code,
-    reason = "Invokes linked mimalloc mi_collect(true) to reclaim freed allocator arenas in headless zenpie serve"
+    reason = "Invokes linked mimalloc mi_collect to reclaim freed allocator arenas in zenpie serve and tray-idle GUI"
 )]
-mod process_memory {
+pub(crate) mod process_memory {
     unsafe extern "C" {
         fn mi_collect(force: bool);
     }
 
-    fn collect_allocator() {
+    pub(crate) fn collect_allocator_force(force: bool) {
         // SAFETY: `mimalloc::MiMalloc` is this binary's `#[global_allocator]` and
         // `libmimalloc-sys` compiles `mi_collect` unconditionally in `static.c`.
-        unsafe { mi_collect(true) };
+        unsafe { mi_collect(force) };
+    }
+
+    fn collect_allocator() {
+        collect_allocator_force(true);
     }
 
     pub(super) fn register_gateway_hooks() {

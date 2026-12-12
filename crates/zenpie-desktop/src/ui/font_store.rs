@@ -1,5 +1,5 @@
-//! Installed-font detection, open-source font downloads (`~/.zenpie/data/fonts/`),
-//! and live GPUI registration (`cx.text_system().add_fonts(...)`).
+//! Installed-font detection (via `cpui::FontSpec::check()`), open-source font downloads
+//! (`~/.zenpie/data/fonts/`), and local cache scanning.
 //!
 //! Pure Rust with zero new Cargo dependencies: reuses `zenpie_x::dirs::Dirs`,
 //! `zenpie_x::proxy::load_network_config`, `zenpie_x::ota::http_client_with_network_config`,
@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::tokens::fonts::FontScheme;
+use cpui::FontSpec;
+
+use crate::tokens::fonts::{self, FontScheme};
 
 /// Hard size cap for a single downloaded TTF/OTF file (`30 MiB`).
 pub const MAX_FONT_BYTES: usize = 30 * 1024 * 1024;
@@ -21,7 +23,7 @@ const FONT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 /// Verified open-source font download specification (SIL OFL / Apache-2.0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DownloadableFont {
-    /// Exact internal TrueType/OpenType family name matched by GPUI after `add_fonts`.
+    /// Exact internal TrueType/OpenType family name matched by CPUI.
     pub family: &'static str,
     /// Concise display label used in status messages.
     pub label: &'static str,
@@ -108,7 +110,7 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
 /// Availability status of a font family on the current machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontAvailability {
-    /// System default (`""`) or already registered in GPUI (`all_font_names()`).
+    /// System default (`""`), installed on the OS, or cached locally in `~/.zenpie/data/fonts/`.
     Installed,
     /// Not installed locally, but backed by a verified open-source download entry.
     Downloadable(&'static DownloadableFont),
@@ -121,13 +123,56 @@ pub fn normalize_family(family: &str) -> String {
     family.trim().to_ascii_lowercase()
 }
 
-/// Build a case-insensitive lookup set from `cx.text_system().all_font_names()`.
+/// Build a case-insensitive lookup set from discovered font family names.
 pub fn installed_font_set(names: &[String]) -> BTreeSet<String> {
     names
         .iter()
         .map(|n| normalize_family(n))
         .filter(|n| !n.is_empty())
         .collect()
+}
+
+/// Probe which curated UI, monospace, and downloadable font families are genuinely available
+/// on this machine via CPUI (`FontSpec::Name(...).check()`) or cached in `~/.zenpie/data/fonts/`.
+///
+/// Invoke from a background thread on startup because the first `FontSpec::check()` call scans
+/// the platform font directories once inside `cpui-render`.
+pub fn probe_curated_system_fonts() -> BTreeSet<String> {
+    let mut candidates = BTreeSet::new();
+    for &(family, _) in fonts::UI_PRESETS.iter().chain(fonts::MONO_PRESETS.iter()) {
+        let trimmed = family.trim();
+        if !trimmed.is_empty() {
+            candidates.insert(trimmed.to_string());
+        }
+    }
+    for &scheme in FontScheme::ALL {
+        for fam in [scheme.ui_font(), scheme.mono_font()].into_iter().flatten() {
+            candidates.insert(fam.to_string());
+        }
+    }
+    for spec in DOWNLOADABLE_FONTS {
+        candidates.insert(spec.family.to_string());
+    }
+
+    let mut available = BTreeSet::new();
+    if let Some(dir) = fonts_dir() {
+        for spec in DOWNLOADABLE_FONTS {
+            let path = dir.join(spec.file_name);
+            if path.is_file() && FontSpec::Path(path).check().is_ok() {
+                available.insert(normalize_family(spec.family));
+            }
+        }
+    }
+    for family in candidates {
+        let key = normalize_family(&family);
+        if available.contains(&key) {
+            continue;
+        }
+        if FontSpec::Name(family).check().is_ok() {
+            available.insert(key);
+        }
+    }
+    available
 }
 
 /// Return `true` when `family` is empty (platform default) or present in `installed`.
@@ -313,7 +358,7 @@ pub fn read_cached_font_files(dir: &Path) -> Vec<Vec<u8>> {
 /// Download a verified open-source font into `dir/<file_name>` using ZenPie's network/proxy config,
 /// validating magic bytes and enforcing the `30 MiB` cap before writing atomically.
 ///
-/// Safe to invoke from a GPUI background executor task (spawns a lightweight local Tokio runtime
+/// Safe to invoke from a background worker thread (spawns a lightweight local Tokio runtime
 /// internally to drive `reqwest` without requiring a pre-existing Tokio context).
 pub fn download_font_blocking(
     spec: &'static DownloadableFont,
@@ -503,6 +548,13 @@ mod tests {
             vec!["Inter", "JetBrains Mono"]
         );
 
+        let plex_missing = missing_downloadables_for_scheme(FontScheme::PlexPro, &bare_installed)
+            .expect("PlexPro fonts are downloadable");
+        assert_eq!(
+            plex_missing.iter().map(|s| s.family).collect::<Vec<_>>(),
+            vec!["IBM Plex Sans", "IBM Plex Mono"]
+        );
+
         let wenkai_missing = missing_downloadables_for_scheme(FontScheme::WenKai, &bare_installed)
             .expect("WenKai fonts are downloadable");
         assert_eq!(
@@ -510,13 +562,26 @@ mod tests {
             vec!["LXGW WenKai", "JetBrains Mono"]
         );
 
+        assert!(
+            missing_downloadables_for_scheme(FontScheme::SystemDefault, &bare_installed)
+                .expect("SystemDefault always ready")
+                .is_empty()
+        );
+
         let all_installed = installed_font_set(&[
             "Inter".to_string(),
             "JetBrains Mono".to_string(),
+            "IBM Plex Sans".to_string(),
+            "IBM Plex Mono".to_string(),
             "LXGW WenKai".to_string(),
         ]);
         assert!(
             missing_downloadables_for_scheme(FontScheme::Developer, &all_installed)
+                .expect("ready")
+                .is_empty()
+        );
+        assert!(
+            missing_downloadables_for_scheme(FontScheme::PlexPro, &all_installed)
                 .expect("ready")
                 .is_empty()
         );

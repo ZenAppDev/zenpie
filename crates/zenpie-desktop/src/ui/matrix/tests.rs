@@ -387,3 +387,47 @@ fn matrix_missing_core_module_and_hide_to_tray_reset_cleanly_offscreen() {
     ctx.frame(&mut off, &mut shell);
     assert!(!off.snapshot().pixels.is_empty());
 }
+
+#[test]
+fn detached_generation_result_row_heals_title_and_renders_offscreen() {
+    let (mut live, _rx) = sample_live_matrix();
+    live.reflected_tools.clear();
+    live.rows = vec![MatrixRow {
+        capability: Capability::Mcp,
+        plugin_id: "mcp-hub".into(),
+        assignment: Assignment {
+            id: "tool:tools-media-gen".into(),
+            label: "Generation Result".into(),
+            enabled: true,
+            targets: Targets::Global,
+            load_mode: LoadMode::Dynamic,
+        },
+    }];
+
+    let props = super::WorkbenchProps {
+        palette: *ShellView::new(PageId::Mcp, ThemeMode::Dark, false).palette(),
+        hide_accounts: false,
+        workspace_is_local: true,
+        capability: Capability::Mcp,
+        plugin_id: "mcp-hub".into(),
+        tx: live.tx.clone(),
+        rows: live.rows.clone(),
+        agent_columns: vec![],
+        mcp_servers: vec![],
+        reflected_tools: vec![],
+        mcp_test_results: Default::default(),
+        keypools: vec![],
+        peers: vec![],
+        skills_checked: Default::default(),
+        external_skills: vec![],
+        external_skills_loading: false,
+        current_entry_id: None,
+        live_status: live.status,
+        live_message: None,
+    };
+    let rows = super::app_grid::compute_display_rows(&props, &[]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "图像与视频生成");
+    assert_eq!(rows[0].health_label, "插件未启用");
+    assert!(rows[0].summary_line.contains("未启用"));
+}

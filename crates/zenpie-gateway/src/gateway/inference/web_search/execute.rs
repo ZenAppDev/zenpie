@@ -424,170 +424,19 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
             HeaderValue::from_static("no-cache"),
         );
         tokio::spawn(async move {
-            let mut emitter_state: Option<Value> = None;
-            let mut total_usage = RoundUsage::default();
-            let mut req_json = params.round0_req_json.clone();
-            let mut cur_body = body0;
-            let mut _cur_hold = hold0;
-            let mut searches_done = 0usize;
-            let mut last_finish = String::from("stop");
-            let mut has_client_tools = false;
-
-            for round in 0..=max_rounds {
-                let raw = cur_body.collect().await.unwrap_or_default();
-                let Some(step) =
-                    plugin_parse_emit_round(&params, emitter_state.as_ref(), &raw).await
-                else {
-                    break;
-                };
-                emitter_state = Some(step.state);
-                if let Some(u) = step.parsed.get("usage") {
-                    total_usage.accumulate_from_json(u);
-                }
-                if let Some(fr) = step
-                    .parsed
-                    .get("finish_reason")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    last_finish = fr.to_string();
-                }
-                for f in step.frames {
-                    if tx.send(Ok(f.into())).await.is_err() {
-                        return;
-                    }
-                }
-
-                let client_calls = step
-                    .parsed
-                    .get("client_calls")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                if !client_calls.is_empty() {
-                    has_client_tools = true;
-                    if let Some(st) = emitter_state.as_ref()
-                        && let Some((tool_frames, _, next_st)) =
-                            plugin_emit_searches(&params, st, Some(&client_calls), None).await
-                    {
-                        emitter_state = Some(next_st);
-                        for f in tool_frames {
-                            if tx.send(Ok(f.into())).await.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    break;
-                }
-
-                let standin_calls = step
-                    .parsed
-                    .get("standin_calls")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                if standin_calls.is_empty() {
-                    break;
-                }
-
-                let limit_hit = round >= max_rounds || searches_done >= max_rounds;
-                let mut tool_results: Vec<(String, String, bool)> = Vec::new();
-                let mut remove_standin = limit_hit;
-                if limit_hit {
-                    for tc in &standin_calls {
-                        let cid = tc
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
-                        tool_results.push((
-                            cid,
-                            "No more searches: answer with what was found.".into(),
-                            true,
-                        ));
-                    }
-                } else {
-                    let outcomes = run_standin_searches(&params, &standin_calls).await;
-                    let mut search_items = Vec::with_capacity(outcomes.len());
-                    let mut meta_list = Vec::with_capacity(outcomes.len());
-                    for (call_id, query, outcome) in outcomes {
-                        searches_done += 1;
-                        total_usage.web_search_requests =
-                            total_usage.web_search_requests.saturating_add(1);
-                        let sid = mint_synthetic_search_id();
-                        match outcome {
-                            Ok(hits) => {
-                                search_items.push(json!({
-                                    "id": sid,
-                                    "query": query,
-                                    "hits": hits.iter().map(SearchHit::to_json).collect::<Vec<_>>(),
-                                }));
-                                meta_list.push((call_id, false));
-                            }
-                            Err(err) => {
-                                search_items.push(json!({
-                                    "id": sid,
-                                    "query": query,
-                                    "hits": [],
-                                    "error_code": "unavailable",
-                                    "error": err,
-                                }));
-                                meta_list.push((call_id, true));
-                            }
-                        }
-                    }
-                    if let Some(st) = emitter_state.as_ref()
-                        && let Some((search_frames, formatted_list, next_st)) =
-                            plugin_emit_searches(&params, st, None, Some(&search_items)).await
-                    {
-                        emitter_state = Some(next_st);
-                        for f in search_frames {
-                            if tx.send(Ok(f.into())).await.is_err() {
-                                return;
-                            }
-                        }
-                        for ((call_id, is_err), formatted) in
-                            meta_list.into_iter().zip(formatted_list)
-                        {
-                            tool_results.push((call_id, formatted, is_err));
-                        }
-                    } else {
-                        break;
-                    }
-                    if searches_done >= max_rounds {
-                        remove_standin = true;
-                    }
-                }
-
-                let Some(next_req) = plugin_append_round(
-                    &params,
-                    &req_json,
-                    &step.parsed,
-                    &tool_results,
-                    remove_standin,
-                )
-                .await
-                else {
-                    break;
-                };
-                req_json = next_req;
-                match call_provider_round(&params, &req_json).await {
-                    Ok((st, _, next_body, next_hold)) if st < 400 => {
-                        cur_body = next_body;
-                        _cur_hold = next_hold;
-                    }
-                    _ => break,
-                }
-            }
-
-            if let Some(st) = emitter_state.as_ref()
+            let Some(outcome) =
+                run_emulated_rounds(&params, body0, hold0, max_rounds, Some(&tx)).await
+            else {
+                return;
+            };
+            if let Some(st) = outcome.emitter_state.as_ref()
                 && let Some(fin) = plugin_finish(
                     &params,
                     st,
                     true,
-                    has_client_tools,
-                    &last_finish,
-                    &total_usage,
+                    outcome.has_client_tools,
+                    &outcome.last_finish,
+                    &outcome.total_usage,
                 )
                 .await
             {
@@ -607,147 +456,17 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
     }
 
     // Non-streaming multi-turn emulation
-    let mut emitter_state: Option<Value> = None;
-    let mut total_usage = RoundUsage::default();
-    let mut req_json = params.round0_req_json.clone();
-    let mut cur_body = body0;
-    let mut _cur_hold = hold0;
-    let mut searches_done = 0usize;
-    let mut last_finish = String::from("stop");
-    let mut has_client_tools = false;
-
-    for round in 0..=max_rounds {
-        let raw = cur_body.collect().await.unwrap_or_default();
-        let Some(step) = plugin_parse_emit_round(&params, emitter_state.as_ref(), &raw).await
-        else {
-            break;
-        };
-        emitter_state = Some(step.state);
-        if let Some(u) = step.parsed.get("usage") {
-            total_usage.accumulate_from_json(u);
-        }
-        if let Some(fr) = step
-            .parsed
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            last_finish = fr.to_string();
-        }
-        let client_calls = step
-            .parsed
-            .get("client_calls")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if !client_calls.is_empty() {
-            has_client_tools = true;
-            if let Some(st) = emitter_state.as_ref()
-                && let Some((_, _, next_st)) =
-                    plugin_emit_searches(&params, st, Some(&client_calls), None).await
-            {
-                emitter_state = Some(next_st);
-            }
-            break;
-        }
-        let standin_calls = step
-            .parsed
-            .get("standin_calls")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if standin_calls.is_empty() {
-            break;
-        }
-        let limit_hit = round >= max_rounds || searches_done >= max_rounds;
-        let mut tool_results: Vec<(String, String, bool)> = Vec::new();
-        let mut remove_standin = limit_hit;
-        if limit_hit {
-            for tc in &standin_calls {
-                let cid = tc
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                tool_results.push((
-                    cid,
-                    "No more searches: answer with what was found.".into(),
-                    true,
-                ));
-            }
-        } else {
-            let outcomes = run_standin_searches(&params, &standin_calls).await;
-            let mut search_items = Vec::with_capacity(outcomes.len());
-            let mut meta_list = Vec::with_capacity(outcomes.len());
-            for (call_id, query, outcome) in outcomes {
-                searches_done += 1;
-                total_usage.web_search_requests = total_usage.web_search_requests.saturating_add(1);
-                let sid = mint_synthetic_search_id();
-                match outcome {
-                    Ok(hits) => {
-                        search_items.push(json!({
-                            "id": sid,
-                            "query": query,
-                            "hits": hits.iter().map(SearchHit::to_json).collect::<Vec<_>>(),
-                        }));
-                        meta_list.push((call_id, false));
-                    }
-                    Err(err) => {
-                        search_items.push(json!({
-                            "id": sid,
-                            "query": query,
-                            "hits": [],
-                            "error_code": "unavailable",
-                            "error": err,
-                        }));
-                        meta_list.push((call_id, true));
-                    }
-                }
-            }
-            if let Some(st) = emitter_state.as_ref()
-                && let Some((_, formatted_list, next_st)) =
-                    plugin_emit_searches(&params, st, None, Some(&search_items)).await
-            {
-                emitter_state = Some(next_st);
-                for ((call_id, is_err), formatted) in meta_list.into_iter().zip(formatted_list) {
-                    tool_results.push((call_id, formatted, is_err));
-                }
-            } else {
-                break;
-            }
-            if searches_done >= max_rounds {
-                remove_standin = true;
-            }
-        }
-        let Some(next_req) = plugin_append_round(
-            &params,
-            &req_json,
-            &step.parsed,
-            &tool_results,
-            remove_standin,
-        )
+    let outcome = run_emulated_rounds(&params, body0, hold0, max_rounds, None)
         .await
-        else {
-            break;
-        };
-        req_json = next_req;
-        match call_provider_round(&params, &req_json).await {
-            Ok((st, _, next_body, next_hold)) if st < 400 => {
-                cur_body = next_body;
-                _cur_hold = next_hold;
-            }
-            _ => break,
-        }
-    }
-
-    let json_body = if let Some(st) = emitter_state.as_ref()
+        .unwrap_or_default();
+    let json_body = if let Some(st) = outcome.emitter_state.as_ref()
         && let Some(fin) = plugin_finish(
             &params,
             st,
             false,
-            has_client_tools,
-            &last_finish,
-            &total_usage,
+            outcome.has_client_tools,
+            &outcome.last_finish,
+            &outcome.total_usage,
         )
         .await
     {
@@ -768,4 +487,192 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
         hold: Vec::new(),
         leases: Vec::new(),
     })
+}
+
+struct EmulatedLoopOutcome {
+    emitter_state: Option<Value>,
+    total_usage: RoundUsage,
+    last_finish: String,
+    has_client_tools: bool,
+}
+
+impl Default for EmulatedLoopOutcome {
+    fn default() -> Self {
+        Self {
+            emitter_state: None,
+            total_usage: RoundUsage::default(),
+            last_finish: String::from("stop"),
+            has_client_tools: false,
+        }
+    }
+}
+
+/// Shared multi-turn standin web-search execution loop for both streaming (`stream_tx = Some`)
+/// and non-streaming (`stream_tx = None`) requests. Returns `None` if the streaming consumer
+/// dropped early.
+async fn run_emulated_rounds(
+    params: &EmulateParams,
+    body0: Body,
+    hold0: CallOutput,
+    max_rounds: usize,
+    stream_tx: Option<&tokio::sync::mpsc::Sender<Result<Bytes, PluginError>>>,
+) -> Option<EmulatedLoopOutcome> {
+    let mut outcome = EmulatedLoopOutcome::default();
+    let mut req_json = params.round0_req_json.clone();
+    let mut cur_body = body0;
+    let mut _cur_hold = hold0;
+    let mut searches_done = 0usize;
+
+    for round in 0..=max_rounds {
+        let raw = cur_body.collect().await.unwrap_or_default();
+        let Some(step) =
+            plugin_parse_emit_round(params, outcome.emitter_state.as_ref(), &raw).await
+        else {
+            break;
+        };
+        outcome.emitter_state = Some(step.state);
+        if let Some(u) = step.parsed.get("usage") {
+            outcome.total_usage.accumulate_from_json(u);
+        }
+        if let Some(fr) = step
+            .parsed
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            outcome.last_finish = fr.to_string();
+        }
+        if let Some(tx) = stream_tx {
+            for f in step.frames {
+                if tx.send(Ok(f.into())).await.is_err() {
+                    return None;
+                }
+            }
+        }
+
+        let client_calls = step
+            .parsed
+            .get("client_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if !client_calls.is_empty() {
+            outcome.has_client_tools = true;
+            if let Some(st) = outcome.emitter_state.as_ref()
+                && let Some((tool_frames, _, next_st)) =
+                    plugin_emit_searches(params, st, Some(&client_calls), None).await
+            {
+                outcome.emitter_state = Some(next_st);
+                if let Some(tx) = stream_tx {
+                    for f in tool_frames {
+                        if tx.send(Ok(f.into())).await.is_err() {
+                            return None;
+                        }
+                    }
+                }
+            }
+            break;
+        }
+
+        let standin_calls = step
+            .parsed
+            .get("standin_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if standin_calls.is_empty() {
+            break;
+        }
+
+        let limit_hit = round >= max_rounds || searches_done >= max_rounds;
+        let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+        let mut remove_standin = limit_hit;
+        if limit_hit {
+            for tc in &standin_calls {
+                let cid = tc
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                tool_results.push((
+                    cid,
+                    "No more searches: answer with what was found.".into(),
+                    true,
+                ));
+            }
+        } else {
+            let outcomes = run_standin_searches(params, &standin_calls).await;
+            let mut search_items = Vec::with_capacity(outcomes.len());
+            let mut meta_list = Vec::with_capacity(outcomes.len());
+            for (call_id, query, result) in outcomes {
+                searches_done += 1;
+                outcome.total_usage.web_search_requests =
+                    outcome.total_usage.web_search_requests.saturating_add(1);
+                let sid = mint_synthetic_search_id();
+                match result {
+                    Ok(hits) => {
+                        search_items.push(json!({
+                            "id": sid,
+                            "query": query,
+                            "hits": hits.iter().map(SearchHit::to_json).collect::<Vec<_>>(),
+                        }));
+                        meta_list.push((call_id, false));
+                    }
+                    Err(err) => {
+                        search_items.push(json!({
+                            "id": sid,
+                            "query": query,
+                            "hits": [],
+                            "error_code": "unavailable",
+                            "error": err,
+                        }));
+                        meta_list.push((call_id, true));
+                    }
+                }
+            }
+            if let Some(st) = outcome.emitter_state.as_ref()
+                && let Some((search_frames, formatted_list, next_st)) =
+                    plugin_emit_searches(params, st, None, Some(&search_items)).await
+            {
+                outcome.emitter_state = Some(next_st);
+                if let Some(tx) = stream_tx {
+                    for f in search_frames {
+                        if tx.send(Ok(f.into())).await.is_err() {
+                            return None;
+                        }
+                    }
+                }
+                for ((call_id, is_err), formatted) in meta_list.into_iter().zip(formatted_list) {
+                    tool_results.push((call_id, formatted, is_err));
+                }
+            } else {
+                break;
+            }
+            if searches_done >= max_rounds {
+                remove_standin = true;
+            }
+        }
+
+        let Some(next_req) = plugin_append_round(
+            params,
+            &req_json,
+            &step.parsed,
+            &tool_results,
+            remove_standin,
+        )
+        .await
+        else {
+            break;
+        };
+        req_json = next_req;
+        match call_provider_round(params, &req_json).await {
+            Ok((st, _, next_body, next_hold)) if st < 400 => {
+                cur_body = next_body;
+                _cur_hold = next_hold;
+            }
+            _ => break,
+        }
+    }
+
+    Some(outcome)
 }

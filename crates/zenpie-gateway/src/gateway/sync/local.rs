@@ -421,17 +421,7 @@ fn collect_policy_agents(policies_doc: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
-fn skills_local_dir(s: &Shared) -> PathBuf {
-    s.dirs.data.join("skills").join("local")
-}
-
-fn skills_lock_path(s: &Shared) -> PathBuf {
-    s.dirs.data.join("skills-lock.json")
-}
-
-fn agent_settings_path(s: &Shared) -> PathBuf {
-    s.dirs.data.join("agent-settings.json")
-}
+use crate::gateway::remote_agent::{agent_settings_path, skills_local_dir, skills_lock_path};
 
 fn is_valid_skill_id(id: &str) -> bool {
     !id.is_empty()

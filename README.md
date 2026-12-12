@@ -71,12 +71,12 @@ zenpie key add --api --label laptop
 
 ### Toggle MCP services & Skills in a 2D matrix with built-in Yellow Pages
 
-- **2D per-tool activation matrix.** Install the core `mcp-hub` and `skills-hub` components to assign remote HTTP MCP servers, web search (`web_search` / `fetch`), and `SKILL.md` skills across your installed AI coding tools in a single full-width grid—with one-click column bulk actions and always-on (`static`) or on-demand (`dynamic`) loading.
+- **2D per-tool activation matrix & progressive disclosure.** Install the core `mcp-hub` and `skills-hub` components to assign remote HTTP MCP servers, web search (`web_search` / `fetch`), media generation, and `SKILL.md` skills across your installed AI coding tools in a single full-width grid—with one-click column bulk actions and always-on (`static`) or on-demand (`dynamic`) loading backed by dynamic MCP capability instructions, ranked bilingual tool search, per-tool MCP summaries, and an on-demand `zenpie-skills` router skill.
 - **In-page Yellow Pages & paste-anywhere import.** Browse 4 MCP directories (Official Curated, Official Registry, Glama, Smithery) and curated / `skills.sh` / multi-skill GitHub repositories right inside the page, or paste `mcpServers` JSON, MCP URLs, and `owner/repo` links directly with automatic secret masking and pinned-commit safety checks.
 
 ### Quiet graphite workspace, system tray, and private Git sync
 
-- **Graphite-neutral UI & system tray.** Features a crisp `GraphiteLight` / `GraphiteDark` default palette alongside 12+ themes and WCAG AA verified accents, 7 font schemes with on-demand open-source font downloads, `0%` idle CPU/GPU spring motion, a `440px` tray quick-status popover, close-to-tray low-memory mode, and single-binary OTA updates. [Layout guide](docs/architecture/02-layout.md)
+- **Graphite-neutral UI, live flow topology & system tray.** Features a crisp `GraphiteLight` / `GraphiteDark` default palette alongside 12+ themes and WCAG AA verified accents, an Overview live flow topology card with 10-second post-completion retention and `0%` idle CPU usage, 6 curated OS-aware font schemes (`System Default` first, live runtime switching via CPUI `0.3.0`, and on-demand open-source font downloads), a `440px` tray quick-status popover, close-to-tray low-memory mode, and single-binary OTA updates. [Layout guide](docs/architecture/02-layout.md)
 - **Cross-device sync via your own private Git repo.** Sync routes, provider layouts, profiles, and optional end-to-end encrypted keys (`enc:sync:v1:`) across your personal Macs and PCs using system `git` with three-way conflict review—no cloud account required. [Cross-device sync](docs/architecture/13-cross-device-sync.md)
 
 ## Architecture

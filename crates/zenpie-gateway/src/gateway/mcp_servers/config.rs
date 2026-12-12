@@ -25,6 +25,34 @@ struct HeaderRef {
     bearer: bool,
 }
 
+fn add_header_pool_key(
+    cfg: &mut GatewayConfig,
+    master_key: &MasterKey,
+    plugin_id: &str,
+    pool: &str,
+    header_name: &str,
+    label: Option<&str>,
+    secret: &str,
+) -> Result<(), GatewayError> {
+    let key_label = label
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or(header_name);
+    cfg.add_pool_key(
+        master_key,
+        plugin_id,
+        pool,
+        NewPoolKey {
+            label: key_label,
+            secret,
+            weight: 1,
+            priority: 0,
+        },
+    )
+    .map_err(|e| GatewayError::Config(e.to_string()))?;
+    Ok(())
+}
+
 fn extract_server_header_refs(record: &Value) -> Vec<HeaderRef> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -353,24 +381,15 @@ pub(super) fn add_server_to_config(
             .ok_or_else(|| GatewayError::Invalid(format!("请填写请求头 `{name}` 的密钥")))?;
         let pool = allocate_pool_name(&id, idx, prefer_single_id, &used_pools);
         used_pools.insert(pool.clone());
-        let key_label = input
-            .label
-            .as_deref()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .unwrap_or(&name);
-        cfg.add_pool_key(
+        add_header_pool_key(
+            cfg,
             master_key,
             plugin_id,
             &pool,
-            NewPoolKey {
-                label: key_label,
-                secret,
-                weight: 1,
-                priority: 0,
-            },
-        )
-        .map_err(|e| GatewayError::Config(e.to_string()))?;
+            &name,
+            input.label.as_deref(),
+            secret,
+        )?;
         header_refs.push(HeaderRef {
             name,
             pool,
@@ -518,24 +537,15 @@ pub(super) fn update_server_in_config(
                     .map_err(|e| GatewayError::Config(e.to_string()))?;
                     rotated_keys.push((plugin_id.to_string(), pool.clone(), key_id));
                 } else {
-                    let key_label = input
-                        .label
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .unwrap_or(&name);
-                    cfg.add_pool_key(
+                    add_header_pool_key(
+                        cfg,
                         master_key,
                         plugin_id,
                         &pool,
-                        NewPoolKey {
-                            label: key_label,
-                            secret,
-                            weight: 1,
-                            priority: 0,
-                        },
-                    )
-                    .map_err(|e| GatewayError::Config(e.to_string()))?;
+                        &name,
+                        input.label.as_deref(),
+                        secret,
+                    )?;
                 }
             } else if !existed_on_server && !cfg.has_pool_keys(plugin_id, &pool) {
                 return Err(

@@ -524,6 +524,23 @@ pub(super) async fn dispatch_command(
                 }
             }
         }
+        Command::RemoveMatrixEntry {
+            capability,
+            entry_id,
+        } => match rt.matrix.remove(capability, &entry_id).await {
+            Ok(_) => {
+                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                    let _ = tx.send(update);
+                }
+                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
+                }
+                let _ = tx.send(Update::Notice("已移除失效条目".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("移除条目失败：{e}")));
+            }
+        },
         Command::DeleteRemoteSkill { id } => match rt.admin.delete_remote_skill(&id).await {
             Ok(_) => {
                 if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
