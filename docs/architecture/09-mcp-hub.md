@@ -22,7 +22,7 @@
 
 | 已落地能力 | 源码真源 |
 | --- | --- |
-| `Slot::Tools` 运行器（`60s` 超时）与多实例 `provider:<id>` 总线 | [`crates/zenpie-host/src/slot.rs`](../../crates/zenpie-host/src/slot.rs)、[`crates/zenpie-host/src/bus.rs`](../../crates/zenpie-host/src/bus.rs) |
+| `Slot::Tools` 运行器（宿主预算上限 `120s`，按插件声明收窄）与多实例 `provider:<id>` 总线 | [`crates/zenpie-host/src/slot.rs`](../../crates/zenpie-host/src/slot.rs)、[`crates/zenpie-host/src/bus.rs`](../../crates/zenpie-host/src/bus.rs) |
 | `/mcp` 端点、`Slot::Tools` 动态反射、`load-tool-schema`、远程服务器转发与模拟搜索循环 | [`crates/zenpie-gateway/src/gateway/tools_reflect.rs`](../../crates/zenpie-gateway/src/gateway/tools_reflect.rs)、[`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs) |
 | 受控临时媒体缓存（`/v1/media/{id}`）与零拷贝视频流代理（`/v1/videos/{id}/content`） | [`crates/zenpie-gateway/src/gateway/media.rs`](../../crates/zenpie-gateway/src/gateway/media.rs) |
 | Streamable HTTP 服务增删改查、多密钥加密与连通性测试委派 | [`crates/zenpie-gateway/src/gateway/mcp_servers.rs`](../../crates/zenpie-gateway/src/gateway/mcp_servers.rs) |

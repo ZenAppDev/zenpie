@@ -55,9 +55,19 @@ fn all_nine_slots_have_a_world() {
 #[test]
 fn package_identity_is_stable() {
     let resolve = parse();
-    let has_contract_package = resolve
+    let pkg = resolve
         .packages
         .iter()
-        .any(|(_, pkg)| pkg.name.namespace == "zenpie" && pkg.name.name == "plugin");
-    assert!(has_contract_package, "包标识必须是 zenpie:plugin");
+        .map(|(_, pkg)| pkg)
+        .find(|pkg| pkg.name.namespace == "zenpie" && pkg.name.name == "plugin")
+        .expect("包标识必须是 zenpie:plugin");
+    assert_eq!(
+        pkg.name
+            .version
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(zenpie_abi::core::WIT_VERSION),
+        "WIT 包版本必须与 ABI 常量表一致"
+    );
 }

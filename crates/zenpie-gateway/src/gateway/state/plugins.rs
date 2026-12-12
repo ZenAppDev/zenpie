@@ -127,6 +127,7 @@ impl Shared {
         let mut keep = BTreeSet::new();
         let mut lifecycle_events: Vec<Value> = Vec::new();
         let mut protocol_changed = false;
+        let mut reloaded_browser: BTreeSet<String> = BTreeSet::new();
         for (id, rec) in &mut records {
             let Some(c) = rec.candidate.clone() else {
                 continue;
@@ -173,6 +174,9 @@ impl Shared {
                             if let Some(act) = action {
                                 if slot_name == "protocol" {
                                     protocol_changed = true;
+                                }
+                                if act == "reloaded" && c.manifest.capabilities.browser_relay {
+                                    reloaded_browser.insert(id.clone());
                                 }
                                 lifecycle_events.push(json!({
                                     "plugin_id": id,
@@ -248,6 +252,38 @@ impl Shared {
             .map(|(id, r)| json!({"id": id, "state": serde_json::to_value(&r.state).unwrap_or(Value::Null)}))
             .collect();
         *lock(&self.plugins) = records;
+        let active_browser: BTreeMap<String, crate::gateway::browser::ActiveBrowserPlugin> = {
+            let loaded_gens: BTreeMap<String, u64> = self
+                .loader
+                .loaded()
+                .into_iter()
+                .map(|l| (l.id, l.generation))
+                .collect();
+            lock(&self.plugins)
+                .iter()
+                .filter_map(|(id, rec)| {
+                    if !matches!(rec.state, PluginState::Active { .. }) {
+                        return None;
+                    }
+                    let c = rec.candidate.as_ref()?;
+                    if !c.manifest.capabilities.browser_relay {
+                        return None;
+                    }
+                    Some((
+                        id.clone(),
+                        crate::gateway::browser::ActiveBrowserPlugin {
+                            id: id.clone(),
+                            dir: rec.dir.clone(),
+                            version: c.manifest.version.clone(),
+                            sha256: c.sha256.clone(),
+                            generation: loaded_gens.get(id).copied().unwrap_or(0),
+                        },
+                    ))
+                })
+                .collect()
+        };
+        self.browser
+            .sync_active_plugins(active_browser, &reloaded_browser);
 
         // 12 规范 §5.1：新激活的 middleware / observer 插件默认追加到 pipeline 末尾，确保顺序确定
         let active_mws = self.loader.loaded_for_slot(Slot::Middleware);
@@ -427,6 +463,15 @@ impl Shared {
             .reload(&dir, &c)
             .await
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        if c.manifest.capabilities.browser_relay {
+            self.browser.on_plugin_reloaded(
+                id,
+                &dir,
+                &c.manifest.version,
+                &c.sha256,
+                report.new_generation,
+            );
+        }
         if is_observer {
             self.pipeline.reconcile_observers(self).await;
         }

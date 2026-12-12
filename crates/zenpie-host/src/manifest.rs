@@ -113,6 +113,9 @@ pub struct Capabilities {
     pub agent_paths: Vec<String>,
     /// 允许探测版本的 CLI 二进制名（仅本地槽位可用）。
     pub probe_binaries: Vec<String>,
+    /// 是否开放宿主受控浏览器扩展通道（仅 `tools` 槽位插件可用）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_relay: bool,
 }
 
 impl Capabilities {
@@ -124,6 +127,7 @@ impl Capabilities {
             && !self.storage
             && self.agent_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.browser_relay
     }
 }
 
@@ -340,6 +344,16 @@ impl Manifest {
                 capability: "allow_private_network".to_string(),
                 slot: slot.as_str().to_string(),
                 allowed: vec![Slot::Provider.as_str().to_string()],
+            });
+        }
+
+        if self.capabilities.browser_relay
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Tools)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "browser_relay".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Tools.as_str().to_string()],
             });
         }
 

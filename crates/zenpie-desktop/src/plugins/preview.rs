@@ -106,6 +106,12 @@ impl ApprovalDialogModel {
                 value: bins,
             });
         }
+        if diff.added.browser_relay {
+            permission_diffs.push(PermissionDiffLine {
+                category: "浏览器扩展接管",
+                value: "允许与已安装的 ZenPie 浏览器扩展通信并在独立标签组中操作网页".into(),
+            });
+        }
         let no_new_permissions = permission_diffs.is_empty() && !diff.kind_escalated;
         let high_risk_amber = diff.requires_individual_confirmation
             || !permission_diffs.is_empty()
@@ -189,6 +195,12 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     let probe_bins = list("probe_binaries");
     if !probe_bins.is_empty() {
         rows.push(("检测本机命令", probe_bins.join(", ")));
+    }
+    if caps.get("browser_relay").and_then(Value::as_bool) == Some(true) {
+        rows.push((
+            "浏览器扩展接管",
+            "已开启（仅访问连接了 ZenPie 浏览器扩展的独立标签组）".into(),
+        ));
     }
     rows
 }

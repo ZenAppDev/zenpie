@@ -393,6 +393,40 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
             };
             Ok(store.data_mut().put_json(&envelope))
         }
+        Op::BrowserCall {
+            conn_id,
+            payload,
+            timeout,
+        } => {
+            let plugin_id = store.data().env.plugin_id.clone();
+            let browser = store
+                .data()
+                .env
+                .services
+                .browser
+                .clone()
+                .ok_or_else(|| CallError::Trap("browser 服务缺失".into()))?;
+            let envelope = match browser.call(&plugin_id, conn_id, payload, timeout).await {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "err": e.to_wire() }),
+            };
+            Ok(store.data_mut().put_json(&envelope))
+        }
+        Op::BrowserExtControl { cmd } => {
+            let plugin_id = store.data().env.plugin_id.clone();
+            let browser = store
+                .data()
+                .env
+                .services
+                .browser
+                .clone()
+                .ok_or_else(|| CallError::Trap("browser 服务缺失".into()))?;
+            let envelope = match browser.ext_control(&plugin_id, cmd).await {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "err": e.to_wire() }),
+            };
+            Ok(store.data_mut().put_json(&envelope))
+        }
         Op::Return(_) => Err(CallError::Trap("return 不应进入异步操作".into())),
     }
 }

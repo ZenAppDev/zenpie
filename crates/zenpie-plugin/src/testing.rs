@@ -28,6 +28,9 @@ pub struct PluginCapabilitiesSpec {
     /// 允许读取的本机 Agent 配置路径白名单（仅 `agent.*` 插件）。
     #[serde(default)]
     pub agent_paths: Vec<String>,
+    /// 是否允许通过宿主受控通道收发浏览器扩展调用。
+    #[serde(default)]
+    pub browser_relay: bool,
 }
 
 /// `FakeHost` 记录到的出站 HTTP 请求。
@@ -750,17 +753,7 @@ impl ConformanceSuite {
 }
 
 fn expected_world_for_slot(slot: &str) -> Option<&'static str> {
-    match slot {
-        "provider" => Some("provider-plugin"),
-        "router" => Some("router-plugin"),
-        "mcp" => Some("mcp-hub-plugin"),
-        "skills" => Some("skills-hub-plugin"),
-        "agent" => Some("agent-plugin"),
-        "middleware" => Some("middleware-plugin"),
-        "observer" => Some("observer-plugin"),
-        "protocol" => Some("protocol-plugin"),
-        _ => None,
-    }
+    abi::world_for_slot(slot).map(|w| w.name)
 }
 
 fn extract_host(url: &str) -> Option<String> {
@@ -807,6 +800,7 @@ mod tests {
                 storage: false,
                 use_slots: vec!["observer".into()],
                 agent_paths: vec![],
+                browser_relay: false,
             },
             decl_layout: PageLayout::FormSettings,
             decl_nodes: vec![DeclNode::Section {
@@ -873,6 +867,7 @@ mod tests {
             storage: true,
             use_slots: vec!["router".into()],
             agent_paths: vec!["~/.claude/settings.json".into()],
+            browser_relay: false,
         });
         host.add_pool_key("default", 1, "sk-one");
         host.add_pool_key("default", 2, "sk-two");

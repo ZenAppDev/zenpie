@@ -5,6 +5,8 @@
 mod discovery_sync;
 pub mod manager;
 mod sse;
+#[cfg(test)]
+mod tests;
 
 pub use manager::{
     DiscoveredPeerHint, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
@@ -30,6 +32,12 @@ use zenpie_api::{
 };
 pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
+/// 浏览器扩展压缩包下载体积上限（16 MiB），避免异常或恶意响应耗尽桌面端内存。
+pub const MAX_BROWSER_EXTENSION_ZIP_BYTES: usize = 16 * 1024 * 1024;
+
+/// 非 2xx 错误响应体读取上限（64 KiB），防止大体积错误页撑爆内存同时保留结构化 `ApiError`。
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 /// 客户端错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -50,6 +58,9 @@ pub enum ClientError {
     /// 响应格式错误。
     #[error("响应格式错误：{0}")]
     Decode(String),
+    /// 请求参数或目标路径被客户端安全策略拒绝。
+    #[error("请求被拒绝：{0}")]
+    InvalidRequest(String),
 }
 
 fn json_body<B: Serialize + ?Sized>(
@@ -69,17 +80,50 @@ pub(crate) fn http_err(e: &reqwest::Error) -> ClientError {
     ClientError::Http(e.to_string())
 }
 
-pub(crate) fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
+fn build_http_inner(
+    timeout: Option<Duration>,
+    follow_redirects: bool,
+) -> Result<reqwest::Client, ClientError> {
     let tls = zenpie_x::tls::client_config(true, &[], false)
         .map_err(|e| ClientError::Http(e.to_string()))?;
     let mut b = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .no_proxy()
         .connect_timeout(Duration::from_secs(5));
+    if !follow_redirects {
+        b = b.redirect(reqwest::redirect::Policy::none());
+    }
     if let Some(t) = timeout {
         b = b.timeout(t);
     }
     b.build().map_err(|e| http_err(&e))
+}
+
+pub(crate) fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
+    build_http_inner(timeout, true)
+}
+
+fn api_error_from_bytes(status: reqwest::StatusCode, bytes: &[u8]) -> ClientError {
+    let e: ApiError = serde_json::from_slice(bytes).unwrap_or_else(|_| {
+        let raw = String::from_utf8_lossy(bytes).trim().to_string();
+        let message = if raw.is_empty() {
+            status
+                .canonical_reason()
+                .unwrap_or("unexpected status")
+                .to_string()
+        } else {
+            raw
+        };
+        ApiError {
+            code: "http_error".into(),
+            message,
+        }
+    });
+    ClientError::Api {
+        status: status.as_u16(),
+        code: e.code,
+        message: e.message,
+    }
 }
 
 /// 管理面客户端。
@@ -115,18 +159,10 @@ impl AdminClient {
             .send()
             .await
             .map_err(|e| http_err(&e))?;
-        let status = resp.status().as_u16();
+        let status = resp.status();
         let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
-        if status >= 400 {
-            let e: ApiError = serde_json::from_slice(&bytes).unwrap_or(ApiError {
-                code: "http_error".into(),
-                message: String::from_utf8_lossy(&bytes).into_owned(),
-            });
-            return Err(ClientError::Api {
-                status,
-                code: e.code,
-                message: e.message,
-            });
+        if status.as_u16() >= 400 {
+            return Err(api_error_from_bytes(status, &bytes));
         }
         serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -672,5 +708,78 @@ impl AdminClient {
             path.push_str(&encode_query(id));
         }
         self.get(&path).await
+    }
+
+    /// 带管理面鉴权头下载浏览器扩展 Zip 字节流。
+    ///
+    /// 严格仅允许 [`paths::BROWSER_EXTENSION_ZIP`]，禁用重定向，非 2xx 复用 [`ApiError`]，
+    /// 并限制响应大小不超过 [`MAX_BROWSER_EXTENSION_ZIP_BYTES`]。
+    pub async fn download_browser_extension_zip(&self, path: &str) -> Result<Vec<u8>, ClientError> {
+        self.download_browser_extension_zip_with_limit(path, MAX_BROWSER_EXTENSION_ZIP_BYTES)
+            .await
+    }
+
+    async fn download_browser_extension_zip_with_limit(
+        &self,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ClientError> {
+        if path != paths::BROWSER_EXTENSION_ZIP {
+            return Err(ClientError::InvalidRequest(format!(
+                "不允许的下载路径 `{path}`（仅允许 `{}`）",
+                paths::BROWSER_EXTENSION_ZIP
+            )));
+        }
+        let url = format!("{}{}", self.base, paths::BROWSER_EXTENSION_ZIP);
+        let mut resp = build_http_inner(Some(Duration::from_secs(60)), false)?
+            .get(url)
+            .header(ADMIN_HEADER, &self.admin_key)
+            .header("accept", "application/zip, application/octet-stream")
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let mut err_buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| http_err(&e))? {
+                let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(err_buf.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                err_buf.extend_from_slice(&chunk[..take]);
+                if err_buf.len() >= MAX_ERROR_BODY_BYTES {
+                    break;
+                }
+            }
+            return Err(api_error_from_bytes(status, &err_buf));
+        }
+
+        if let Some(len) = resp.content_length()
+            && len > max_bytes as u64
+        {
+            return Err(ClientError::Decode(format!(
+                "浏览器扩展压缩包体积超出上限（{len} 字节 > {max_bytes} 字节）"
+            )));
+        }
+
+        let initial_cap = resp
+            .content_length()
+            .and_then(|n| usize::try_from(n).ok())
+            .map_or(0, |n| n.min(max_bytes).min(256 * 1024));
+        let mut buf = Vec::with_capacity(initial_cap);
+        while let Some(chunk) = resp.chunk().await.map_err(|e| http_err(&e))? {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(ClientError::Decode(format!(
+                    "浏览器扩展压缩包体积超出上限（最大 {max_bytes} 字节）"
+                )));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        if buf.is_empty() {
+            return Err(ClientError::Decode("浏览器扩展压缩包响应为空".into()));
+        }
+        Ok(buf)
     }
 }

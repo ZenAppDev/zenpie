@@ -207,3 +207,48 @@ fn world_table_matches_wit() {
         );
     }
 }
+
+#[test]
+fn wit_package_version_and_generation_gates_match_table() {
+    let resolve = resolve();
+    let pkg = resolve
+        .packages
+        .iter()
+        .map(|(_, p)| p)
+        .find(|p| p.name.namespace == "zenpie" && p.name.name == "plugin")
+        .expect("WIT 必须包含 zenpie:plugin 包");
+    assert_eq!(
+        pkg.name
+            .version
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(core::WIT_VERSION),
+        "WIT 包版本必须与 core::WIT_VERSION 一致"
+    );
+
+    assert_eq!(
+        core::GENERATIONS,
+        &[core::CURRENT, core::LEGACY_1_1, core::LEGACY_1_0]
+    );
+    for name in ["browser-list", "browser-call", "browser-ext-control"] {
+        assert!(
+            core::CURRENT
+                .import(core::CURRENT.host_module, name)
+                .is_some(),
+            "1.2 必须接受 {name}"
+        );
+        assert!(
+            core::LEGACY_1_1
+                .import(core::LEGACY_1_1.host_module, name)
+                .is_none(),
+            "1.1 必须拒绝 {name}"
+        );
+        assert!(
+            core::LEGACY_1_0
+                .import(core::LEGACY_1_0.host_module, name)
+                .is_none(),
+            "1.0 必须拒绝 {name}"
+        );
+    }
+}

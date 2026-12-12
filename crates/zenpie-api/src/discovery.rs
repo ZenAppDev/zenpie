@@ -345,6 +345,9 @@ pub struct CapabilityDiff {
     /// 新增本地探测二进制名。
     #[serde(default)]
     pub probe_binaries: Vec<String>,
+    /// 新开启受控浏览器扩展通道。
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub browser_relay: bool,
 }
 
 impl CapabilityDiff {
@@ -356,6 +359,7 @@ impl CapabilityDiff {
             && !self.storage
             && self.agent_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.browser_relay
     }
 }
 

@@ -175,6 +175,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .merge(super::mcp_servers::routes())
         .merge(super::tools_reflect::admin_routes())
         .merge(super::provider_models::admin_routes())
+        .merge(super::browser::admin_routes())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             require_admin,

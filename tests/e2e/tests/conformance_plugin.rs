@@ -29,6 +29,7 @@ async fn e2e_plugin_001_conformance_suite_and_host_alignment() {
         storage: false,
         use_slots: vec!["observer".into()],
         agent_paths: vec![],
+        browser_relay: false,
     };
     let input = ManifestCheckInput {
         id: "conformance-demo".into(),

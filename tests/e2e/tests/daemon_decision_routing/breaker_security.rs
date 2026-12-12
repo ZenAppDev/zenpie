@@ -504,6 +504,7 @@ async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
                 .map(|s| s.as_str().to_string())
                 .collect(),
             agent_paths: manifest.capabilities.agent_paths.clone(),
+            browser_relay: manifest.capabilities.browser_relay,
         },
         decl_layout,
         decl_nodes,

@@ -13,7 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 arc-swap.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 base64.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
@@ -27,6 +27,7 @@ zenpie-core.workspace = true
 zenpie-decl.workspace = true
 zenpie-host.workspace = true
 zenpie-x.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

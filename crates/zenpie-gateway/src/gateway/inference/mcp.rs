@@ -399,15 +399,24 @@ fn text_result(v: &Value, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": if let Some(s) = v.as_str() { s.to_string() } else { v.to_string() }}], "isError": is_error})
 }
 
+struct ToolRequestContext<'a> {
+    base_url: &'a str,
+    browser_session: Option<&'a str>,
+}
+
 async fn call_tool(
     s: &Shared,
     caller: &Caller,
-    base_url: &str,
+    request: ToolRequestContext<'_>,
     fed: &FederationContext,
     agent: Option<&str>,
     entry: &CatalogEntry,
     args: Value,
 ) -> (Value, Option<ToolTelemetry>) {
+    let ToolRequestContext {
+        base_url,
+        browser_session,
+    } = request;
     if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
         let available_media_models = available_media_models_for_caller(s, Some(caller));
         let payload = json!({
@@ -415,6 +424,7 @@ async fn call_tool(
                 "agent": agent,
                 "caller_key_id": caller.key_id,
                 "base_url": base_url,
+                "browser_session": browser_session,
                 "available_media_models": available_media_models,
                 "now_unix_secs": zenpie_x::now_unix_secs(),
             },
@@ -634,6 +644,12 @@ pub(super) async fn mcp(
         Ok(c) => c,
         Err(r) => return r,
     };
+    let browser_session = headers
+        .get(zenpie_api::BROWSER_SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 128)
+        .map(str::to_string);
     let req_t0 = Instant::now();
     let presented_key = presented_api_key(&headers).map(str::to_string);
     let extra_secrets: Vec<&str> = presented_key.iter().map(String::as_str).collect();
@@ -904,9 +920,19 @@ pub(super) async fn mcp(
                         match resolve_callable_entry(&entries, &target) {
                             Some(entry) => {
                                 let t0 = Instant::now();
-                                let (result, telemetry) =
-                                    call_tool(&s, &caller, &base_url, &fed, agent, entry, args)
-                                        .await;
+                                let (result, telemetry) = call_tool(
+                                    &s,
+                                    &caller,
+                                    ToolRequestContext {
+                                        base_url: &base_url,
+                                        browser_session: browser_session.as_deref(),
+                                    },
+                                    &fed,
+                                    agent,
+                                    entry,
+                                    args,
+                                )
+                                .await;
                                 let tool_ms = ms_since(t0);
                                 let ok = !result
                                     .get("isError")

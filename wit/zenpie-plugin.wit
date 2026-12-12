@@ -1,4 +1,4 @@
-package zenpie:plugin@1.1.0;
+package zenpie:plugin@1.2.0;
 
 interface types {
     type json-bytes = list<u8>;
@@ -78,6 +78,11 @@ interface host {
     storage-read:   func(key: string) -> result<option<list<u8>>, plugin-error>;
     storage-write:  func(key: string, data: list<u8>) -> result<_, plugin-error>;
     storage-delete: func(key: string) -> result<_, plugin-error>;
+
+    // 受控浏览器扩展通道（1.2 新增，仅 capabilities.browser_relay = true 时开放）
+    browser-list:        func(scope: json-bytes) -> result<json-bytes, plugin-error>;
+    browser-call:        func(conn-id: string, payload: json-bytes, timeout-ms: u32) -> result<json-bytes, plugin-error>;
+    browser-ext-control: func(cmd: json-bytes) -> result<json-bytes, plugin-error>;
 }
 
 // 仅 zenpie-agent 本地加载器向 local 槽位插件提供；无写入能力，受 agent_paths / probe_binaries 严格白名单约束

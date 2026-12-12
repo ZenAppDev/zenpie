@@ -88,6 +88,14 @@ pub(crate) enum Op {
         method: String,
         payload: Vec<u8>,
     },
+    BrowserCall {
+        conn_id: String,
+        payload: Value,
+        timeout: Duration,
+    },
+    BrowserExtControl {
+        cmd: Value,
+    },
     Return(Vec<u8>),
 }
 
@@ -582,6 +590,63 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
+    l.func_wrap(
+        HOST_MODULE,
+        "browser-list",
+        |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
+            let args = read_json(&c, p, n)?;
+            let scope = field(&args, "scope")?.clone();
+            let env = Arc::clone(&c.data().env);
+            let envelope = match browser_guard(&env).and_then(|b| b.list(&env.plugin_id, scope)) {
+                Ok(v) => ok_env(v),
+                Err(e) => err_env(&e),
+            };
+            Ok(c.data_mut().put_json(&envelope))
+        },
+    )?;
+
+    l.func_wrap(
+        HOST_MODULE,
+        "browser-call",
+        |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
+            let args = read_json(&c, p, n)?;
+            let conn_id = str_field(&args, "conn-id")?.to_string();
+            let payload = field(&args, "payload")?.clone();
+            let timeout_ms = field(&args, "timeout-ms")?
+                .as_u64()
+                .ok_or_else(|| violation("参数 `timeout-ms` 必须是整数"))?
+                .clamp(100, 120_000);
+            let env = Arc::clone(&c.data().env);
+            if let Err(e) = browser_guard(&env) {
+                let envelope = err_env(&e);
+                return Ok(c.data_mut().put_json(&envelope));
+            }
+            suspend(
+                &mut c,
+                Op::BrowserCall {
+                    conn_id,
+                    payload,
+                    timeout: Duration::from_millis(timeout_ms),
+                },
+            )
+        },
+    )?;
+
+    l.func_wrap(
+        HOST_MODULE,
+        "browser-ext-control",
+        |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
+            let args = read_json(&c, p, n)?;
+            let cmd = field(&args, "cmd")?.clone();
+            let env = Arc::clone(&c.data().env);
+            if let Err(e) = browser_guard(&env) {
+                let envelope = err_env(&e);
+                return Ok(c.data_mut().put_json(&envelope));
+            }
+            suspend(&mut c, Op::BrowserExtControl { cmd })
+        },
+    )?;
+
     // ------------------------------------------------ host-local-probe（仅 local-base 系列 world）
     l.func_wrap(
         LOCAL_PROBE_MODULE,
@@ -685,7 +750,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
     )?;
 
     // ------------------------------------------------ 兼容同主版本旧次版本代（core-wasm-abi.md §8 第 4 条）
-    // 将来 1.1+ 新增代时，把同一套实现经 alias_module 挂到旧模块名下。
+    // 将当前代实现经 alias_module 挂到同主版本旧代模块名下（旧代尚未引入的新导入已在 Stage 4 静态校验拦截）。
     for g in GENERATIONS.iter().filter(|g| **g != CURRENT) {
         for (from, to) in [
             (HOST_MODULE, g.host_module),
@@ -713,6 +778,20 @@ fn storage_guard<'a>(
         .storage
         .as_ref()
         .ok_or_else(|| unsupported("storage"))
+}
+
+fn browser_guard(
+    env: &PluginEnv,
+) -> Result<&Arc<dyn super::services::BrowserRelayService>, PluginError> {
+    if !env.caps.browser_relay {
+        return Err(PluginError::capability_denied(
+            "插件未声明 capabilities.browser_relay = true",
+        ));
+    }
+    env.services
+        .browser
+        .as_ref()
+        .ok_or_else(|| unsupported("browser_relay"))
 }
 
 fn probe(

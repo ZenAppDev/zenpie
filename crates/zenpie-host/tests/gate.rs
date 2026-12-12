@@ -134,8 +134,33 @@ fn capability_expansion_lists_only_new_items() {
             storage: true,
             agent_paths: vec![],
             probe_binaries: vec![],
+            browser_relay: false,
         })]
     );
+}
+
+#[test]
+fn browser_relay_expansion_requires_reconfirmation() {
+    let c = candidate("tools-browser", "tools");
+    let mut ledger = trusted(&[&c]);
+    let mut grown = c.clone();
+    grown.manifest.abi_version = "1.2".to_string();
+    grown.manifest.capabilities.browser_relay = true;
+
+    assert_eq!(
+        ledger.evaluate(&grown),
+        vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
+            browser_relay: true,
+            ..CapabilityDelta::default()
+        })]
+    );
+    assert!(ledger.evaluate(&c).is_empty());
+
+    ledger.confirm(&grown);
+    let toml = ledger.to_toml().expect("serialize browser_relay ledger");
+    let restored = TrustLedger::from_toml(&toml).expect("parse browser_relay ledger");
+    assert_eq!(restored, ledger);
+    assert!(restored.evaluate(&grown).is_empty());
 }
 
 #[test]

@@ -34,11 +34,12 @@ pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY, live_body_handl
 pub use instance::{CallError, CallOptions};
 pub use net::ReqwestTransport;
 pub use services::{
-    DirStorage, EventSink, FsLocalProbe, HostGrants, HostKeyPools, HostServices, HttpPolicy,
-    HttpTransport, InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, KeyPoolReportHook,
-    LocalProbe, LogRecord, LogSink, MAX_VOLATILE_BYTES_PER_PLUGIN, MAX_VOLATILE_KEYS_PER_PLUGIN,
-    MAX_VOLATILE_VALUE_BYTES, MemorySettings, MemorySink, OutboundRequest, PersistedKeyHealth,
-    PluginStorage, SettingsProvider, VOLATILE_CAS_MAGIC, VOLATILE_KEY_PREFIX, validate_storage_key,
+    BrowserRelayService, DirStorage, EventSink, FsLocalProbe, HostGrants, HostKeyPools,
+    HostServices, HttpPolicy, HttpTransport, InboundResponse, KeyLease, KeyOutcome,
+    KeyPoolRegistry, KeyPoolReportHook, LocalProbe, LogRecord, LogSink,
+    MAX_VOLATILE_BYTES_PER_PLUGIN, MAX_VOLATILE_KEYS_PER_PLUGIN, MAX_VOLATILE_VALUE_BYTES,
+    MemorySettings, MemorySink, OutboundRequest, PersistedKeyHealth, PluginStorage,
+    SettingsProvider, VOLATILE_CAS_MAGIC, VOLATILE_KEY_PREFIX, validate_storage_key,
 };
 pub use validate::{AbiSection, LoadError, validate_module};
 
@@ -241,6 +242,9 @@ impl WasmRuntime {
         {
             // 未注入内网客户端时保持 None，让 http-send 明确返回 unsupported。
             services.http = services.http_private.clone();
+        }
+        if slots.is_empty() || !slots.iter().all(|s| *s == Slot::Tools) {
+            services.browser = None;
         }
         Arc::new(WasmPlugin {
             runtime: self.clone(),

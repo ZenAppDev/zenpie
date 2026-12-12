@@ -206,7 +206,7 @@ pub fn validate_module(
     };
     let section: AbiSection =
         serde_json::from_slice(data).map_err(|e| LoadError::AbiSectionInvalid(e.to_string()))?;
-    // 按段里的 abi / wit 选出对应的代（当前仅 1.0），之后的导入导出都按这一代的命名核对
+    // 按段里的 abi / wit 选出对应的代（支持 1.2 / 1.1 / 1.0），之后的导入导出都按这一代的命名与白名单核对
     let generation = match core::generation(&section.abi, &section.wit) {
         Some(g) if section.abi == manifest.abi_version => g,
         _ => {

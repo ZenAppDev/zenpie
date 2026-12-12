@@ -382,6 +382,7 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
                 "call-tool" => {
                     assert_eq!(v["name"], "generate_image");
                     assert_eq!(v["ctx"]["caller_key_id"], "k_scoped");
+                    assert_eq!(v["ctx"]["browser_session"], "stdio-a1b2");
                     json!({
                         "content": [{"type": "text", "text": "Generated 1 image."}],
                         "isError": false,
@@ -460,6 +461,7 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
         .post(format!("{base_url}/mcp"))
         .header("authorization", format!("Bearer {scoped_key}"))
         .header("content-type", "application/json")
+        .header(zenpie_api::BROWSER_SESSION_HEADER, "stdio-a1b2")
         .body(
             json!({
                 "jsonrpc": "2.0",

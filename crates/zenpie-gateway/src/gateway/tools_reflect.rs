@@ -320,7 +320,13 @@ pub(crate) async fn invoke_tools_plugin(
     method: &str,
     payload: Value,
 ) -> Result<Value, zenpie_host::bus::PluginError> {
-    let call_ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+    // `browser_wait` 等工具可声明最长 100s；WasmPlugin 会再按插件清单与宿主硬上限收窄。
+    let budget = if method == "call-tool" {
+        std::time::Duration::from_secs(120)
+    } else {
+        CONTROL_BUDGET
+    };
+    let call_ctx = CallContext::host().with_budget(budget);
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     if let Ok(plugin) = s.loader.plugin(plugin_id).await {
         let out = plugin

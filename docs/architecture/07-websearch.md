@@ -42,8 +42,8 @@ ZenPie 不内置聊天界面，Core 与桌面端也不内嵌搜索引擎厂商�
 
 ### 2.2 插件分派与 AI 工具接入
 
-- **宿主直派 `Slot::Tools`**：`zenpie serve` 在 `/mcp` 收到 `tool:<plugin_id>::<name>` 调用时，经完整 API Key 鉴权、Middleware 与 `RequestTrace` 后直派所属 `Slot::Tools` 插件（`60s` 单次调用预算），在 `ctx` 中传入 `{agent, caller_key_id, base_url, available_media_models, now_unix_secs}`。
-- **HTTP / stdio / 按需加载一致**：`zenpie mcp` stdio 桥接直接复用 `/mcp` 的调用密钥鉴权与按工具可见性过滤；设为按需加载（`dynamic`）时，AI 工具先经 `zenpie_find_tools` 检索，再经 `zenpie_call_tool` 动态调用 `load-tool-schema` 展开定义并执行。
+- **宿主直派 `Slot::Tools`**：`zenpie serve` 在 `/mcp` 收到 `tool:<plugin_id>::<name>` 调用时，经完整 API Key 鉴权、Middleware 与 `RequestTrace` 后直派所属 `Slot::Tools` 插件（宿主调用预算上限 `120s`，实际仍按插件 `[limits].call_timeout_ms` 收窄），在 `ctx` 中传入 `{agent, caller_key_id, base_url, browser_session, available_media_models, now_unix_secs}`；`browser_session` 来自可选的 `X-Zenpie-Browser-Session` 请求头，仅用于浏览器插件隔离会话。
+- **HTTP / stdio / 按需加载一致**：`zenpie mcp` stdio 桥接直接复用 `/mcp` 的调用密钥鉴权与按工具可见性过滤，并按临时 Key（或进程 ID）自动附加独立的 `X-Zenpie-Browser-Session`；设为按需加载（`dynamic`）时，AI 工具先经 `zenpie_find_tools` 检索，再经 `zenpie_call_tool` 动态调用 `load-tool-schema` 展开定义并执行。
 
 ### 2.3 推理面三模式路由与纯插件化 WebSearch
 

@@ -194,6 +194,9 @@ pub struct CapabilityDelta {
     pub agent_paths: Vec<String>,
     /// 新增的可探测二进制。
     pub probe_binaries: Vec<String>,
+    /// 新开启了宿主受控浏览器扩展通道。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_relay: bool,
 }
 
 impl CapabilityDelta {
@@ -211,6 +214,7 @@ impl CapabilityDelta {
             storage: actual.storage && !trusted.storage,
             agent_paths: new_items(&trusted.agent_paths, &actual.agent_paths),
             probe_binaries: new_items(&trusted.probe_binaries, &actual.probe_binaries),
+            browser_relay: actual.browser_relay && !trusted.browser_relay,
         }
     }
 
@@ -222,6 +226,7 @@ impl CapabilityDelta {
             && !self.storage
             && self.agent_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.browser_relay
     }
 }
 

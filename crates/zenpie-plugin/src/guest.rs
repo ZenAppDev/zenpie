@@ -3,11 +3,11 @@
 //!
 //! 作者不直接碰指针：
 //! - ABI `1.0` 插件使用 [`crate::abi_section!`]、[`crate::export!`] 与 [`host`]；
-//! - ABI `1.1` 插件（如 `protocol-plugin`）使用 [`crate::abi_section_1_1!`]、[`crate::export_1_1!`] 与 [`v1_1::host`]。
+//! - ABI `1.1` 插件（如 `protocol-plugin`）使用 [`crate::abi_section_1_1!`]、[`crate::export_1_1!`] 与 [`v1_1::host`]；
+//! - ABI `1.2` 插件（如声明 `browser_relay` 的 `tools-plugin`）使用 [`crate::abi_section_1_2!`]、[`crate::export_1_2!`] 与 [`v1_2::host`]。
 //!
-//! 之所以用显式模块而非 Cargo feature 区分 `1.0`/`1.1`，是为了避免同一 workspace 同时构建
-//! `1.0` 与 `1.1` 插件时触发 Cargo 特性统一导致 `1.0` 插件被意外升级成 `1.1` 导入导出。
-//!
+//! 之所以用显式模块而非 Cargo feature 区分 `1.0`/`1.1`/`1.2`，是为了避免同一 workspace 同时构建
+//! 不同 ABI 代插件时触发 Cargo 特性统一导致旧插件被意外升级成新代导入导出。
 //! **异步语义**：宿主导入在 Wasm 端都是同步阻塞调用（宿主侧用 resumable 挂起实现异步，§5.4），
 //! 所以这里的 API 全部是同步函数，不存在并发执行。
 
@@ -74,8 +74,50 @@ pub fn ret(value: &Value) -> i64 {
     (((ptr as u32) as i64) << 32) | len as i64
 }
 
+macro_rules! define_browser_imports {
+    (false, $host_mod:literal) => {};
+    (true, $host_mod:literal) => {
+        #[link(wasm_import_module = $host_mod)]
+        unsafe extern "C" {
+            #[link_name = "browser-list"]
+            fn host_browser_list(ptr: *const u8, len: usize) -> i64;
+            #[link_name = "browser-call"]
+            fn host_browser_call(ptr: *const u8, len: usize) -> i64;
+            #[link_name = "browser-ext-control"]
+            fn host_browser_ext_control(ptr: *const u8, len: usize) -> i64;
+        }
+    };
+}
+
+macro_rules! define_browser_wrappers {
+    (false) => {};
+    (true) => {
+        /// 查询当前调用方可见的已连接浏览器扩展实例（ABI `1.2`，须声明 `capabilities.browser_relay = true`）。
+        pub fn browser_list(scope: &Value) -> Result<Value, PluginError> {
+            call_result(host_browser_list, &json!({"scope": scope}))
+        }
+
+        /// 向指定浏览器扩展连接发送 JSON 载荷并挂起等待回包（ABI `1.2`，须声明 `capabilities.browser_relay = true`）。
+        pub fn browser_call(
+            conn_id: &str,
+            payload: &Value,
+            timeout_ms: u32,
+        ) -> Result<Value, PluginError> {
+            call_result(
+                host_browser_call,
+                &json!({"conn-id": conn_id, "payload": payload, "timeout-ms": timeout_ms}),
+            )
+        }
+
+        /// 查询或控制宿主浏览器扩展资产部署状态（ABI `1.2`，须声明 `capabilities.browser_relay = true`）。
+        pub fn browser_ext_control(cmd: &Value) -> Result<Value, PluginError> {
+            call_result(host_browser_ext_control, &json!({"cmd": cmd}))
+        }
+    };
+}
+
 macro_rules! define_guest_abi {
-    ($mod_name:ident, $host_mod:literal, $probe_mod:literal, $abi_mod:literal) => {
+    ($mod_name:ident, $host_mod:literal, $probe_mod:literal, $abi_mod:literal, $has_browser:tt) => {
         /// 对应 ABI 代的 Wasm 端宿主导入与分发入口。
         pub mod $mod_name {
             use super::*;
@@ -118,6 +160,7 @@ macro_rules! define_guest_abi {
                 fn host_storage_delete(kp: *const u8, kl: usize) -> i64;
             }
 
+            define_browser_imports!($has_browser, $host_mod);
             #[link(wasm_import_module = $probe_mod)]
             unsafe extern "C" {
                 #[link_name = "path-exists"]
@@ -365,6 +408,7 @@ macro_rules! define_guest_abi {
                     status(unsafe { host_storage_delete(key.as_ptr(), key.len()) }).map(|_| ())
                 }
 
+                define_browser_wrappers!($has_browser);
                 /// 本地只读探测：路径是否存在（仅 `skills` / `agent` 插件）。
                 pub fn path_exists(virtual_path: &str) -> Result<bool, PluginError> {
                     call_result(probe_path_exists, &json!({"virtual-path": virtual_path}))
@@ -417,15 +461,24 @@ define_guest_abi!(
     v1_0,
     "zenpie:plugin/host@1.0.0",
     "zenpie:plugin/host-local-probe@1.0.0",
-    "zenpie:abi@1.0"
+    "zenpie:abi@1.0",
+    false
 );
 
 define_guest_abi!(
     v1_1,
     "zenpie:plugin/host@1.1.0",
     "zenpie:plugin/host-local-probe@1.1.0",
-    "zenpie:abi@1.1"
+    "zenpie:abi@1.1",
+    false
 );
 
+define_guest_abi!(
+    v1_2,
+    "zenpie:plugin/host@1.2.0",
+    "zenpie:plugin/host-local-probe@1.2.0",
+    "zenpie:abi@1.2",
+    true
+);
 /// 默认导出 ABI `1.0` 入口，保持全部存量 `1.0` 插件源码零改动兼容。
 pub use v1_0::{dispatch, host, init};

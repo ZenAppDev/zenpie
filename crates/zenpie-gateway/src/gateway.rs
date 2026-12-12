@@ -10,6 +10,7 @@
 //! → 管理 Key 引导 → 插件 Stage 0–7 → 绑定双端口与 IPC。
 
 pub(crate) mod admin;
+pub(crate) mod browser;
 pub mod discovery;
 pub mod federation;
 pub(crate) mod inference;
@@ -467,6 +468,9 @@ async fn start_inner(
     let inference_addr = inference.local_addr().map_err(cfg_err)?;
     let admin_addr = admin.local_addr().map_err(cfg_err)?;
     *lock(&shared.inference_addr) = inference_addr.to_string();
+    shared
+        .browser
+        .set_inference_addr(inference_addr.to_string());
     *lock(&shared.admin_addr) = admin_addr.to_string();
 
     // 当监听 IPv4 回环（127.0.0.1）时，尽力同端口附加 IPv6 回环（[::1]）监听，

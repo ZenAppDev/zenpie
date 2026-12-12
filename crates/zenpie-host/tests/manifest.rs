@@ -231,9 +231,9 @@ fn with_abi(abi: &str) -> Manifest {
 }
 
 #[test]
-fn accepts_current_and_legacy_1_0_abi() {
-    // 1.1 是当前代，1.0 是同主版本兼容代；预发布 0.1 已退役（ADR-0011）。
-    for abi in ["1.1", "1.0"] {
+fn accepts_current_and_legacy_1_x_abi() {
+    // 1.2 是当前代，1.1 / 1.0 是同主版本兼容代；预发布 0.1 已退役（ADR-0011）。
+    for abi in ["1.2", "1.1", "1.0"] {
         with_abi(abi)
             .validate(&HostPolicy::default())
             .unwrap_or_else(|e| panic!("{abi} 应兼容：{e}"));
@@ -244,7 +244,7 @@ fn accepts_current_and_legacy_1_0_abi() {
 fn rejects_unsupported_abi() {
     // 预发布 0.1 已退役；1.x 次版本高于宿主、主版本不同、格式不对：一律拒绝
     for abi in [
-        "0.1", "0.0.1", "1.2", "2.0", "0.9", "0.2", "1.0.0", "x.y", "",
+        "0.1", "0.0.1", "1.3", "2.0", "0.9", "0.2", "1.0.0", "x.y", "",
     ] {
         let err = with_abi(abi)
             .validate(&HostPolicy::default())
@@ -391,6 +391,7 @@ fn capabilities_default_to_nothing() {
     let caps = zenpie_host::Capabilities::default();
     assert!(caps.is_empty());
     assert!(!caps.storage);
+    assert!(!caps.browser_relay);
 }
 
 #[test]
@@ -472,6 +473,31 @@ fn private_network_capability_is_provider_only() {
         err,
         ManifestError::CapabilityNotAllowedForSlot { capability, .. }
             if capability == "allow_private_network"
+    ));
+}
+
+#[test]
+fn browser_relay_capability_is_tools_only() {
+    let tools = AGENT_CODEX
+        .replace("abi_version = \"1.0\"", "abi_version = \"1.2\"")
+        .replace("slot = \"agent\"", "slot = \"tools\"")
+        .replace(
+            "agent_paths = [\"$HOME/.codex/**\"]",
+            "agent_paths = []\nbrowser_relay = true",
+        )
+        .replace("probe_binaries = [\"codex\"]", "probe_binaries = []");
+    let m = parse_ok(&tools);
+    assert!(m.capabilities.browser_relay);
+    assert_eq!(m.abi_version, "1.2");
+    let mcp = MCP_HUB.replace("storage = true", "storage = true\nbrowser_relay = true");
+    let m = Manifest::parse(&mcp).expect("语法合法");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("非 tools 不得声明 browser_relay");
+    assert!(matches!(
+        err,
+        ManifestError::CapabilityNotAllowedForSlot { capability, .. }
+            if capability == "browser_relay"
     ));
 }
 

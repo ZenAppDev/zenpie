@@ -91,6 +91,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::FEDERATION_CATALOG, get(federation_catalog))
         .route("/mcp", post(mcp))
         .merge(super::media::routes())
+        .merge(super::browser::inference_routes())
         .fallback(dynamic_protocol_proxy)
         .layer(DefaultBodyLimit::max(16 << 20))
         .with_state(shared)

@@ -304,6 +304,28 @@ impl EventSink for MemorySink {
     }
 }
 
+/// 受控浏览器扩展通道：`browser-list` / `browser-call` / `browser-ext-control` 经 `browser_relay` 权限校验后交给它。
+pub trait BrowserRelayService: Send + Sync + 'static {
+    /// 列出指定作用域可见的已连接浏览器扩展实例。
+    fn list(&self, plugin_id: &str, scope: Value) -> Result<Value, PluginError>;
+
+    /// 向指定连接发送 JSON 请求并等待扩展响应。
+    fn call(
+        &self,
+        plugin_id: &str,
+        conn_id: String,
+        payload: Value,
+        timeout: Duration,
+    ) -> BoxFuture<'static, Result<Value, PluginError>>;
+
+    /// 查询或控制扩展资产状态（写出本机目录、获取版本与连接概览等）。
+    fn ext_control(
+        &self,
+        plugin_id: &str,
+        cmd: Value,
+    ) -> BoxFuture<'static, Result<Value, PluginError>>;
+}
+
 // ------------------------------------------------------------------ 装配
 
 /// 一个插件运行时可用的全部宿主服务。缺省的服务对应导入一律返回 `unsupported`。
@@ -331,6 +353,8 @@ pub struct HostServices {
     pub bus: Option<Arc<SlotBus>>,
     /// 本地只读探测（仅 `zenpie-agent`）。
     pub local_probe: Option<Arc<dyn LocalProbe>>,
+    /// 受控浏览器扩展通道（仅 `zenpie-gateway` 向声明 `browser_relay` 的 `tools` 插件提供）。
+    pub browser: Option<Arc<dyn BrowserRelayService>>,
 }
 
 impl fmt::Debug for HostServices {
@@ -347,6 +371,7 @@ impl fmt::Debug for HostServices {
             .field("keypools", &self.keypools.is_some())
             .field("bus", &self.bus.is_some())
             .field("local_probe", &self.local_probe.is_some())
+            .field("browser", &self.browser.is_some())
             .finish()
     }
 }

@@ -324,6 +324,7 @@ impl Shared {
             })?;
         }
         self.loader.deactivate(id).await;
+        self.browser.on_plugin_deactivated(id);
         if let Some(staged) = lock(&self.staged).remove(id)
             && staged.dir.exists()
         {

@@ -405,3 +405,295 @@ async fn tools_slot_wasm_enforces_and_executes_ui_decl_exports() {
         .expect("call tools#discover-tools");
     assert_eq!(disc.value.expect("json")["ok"]["title"], "Plugin Cleaner");
 }
+
+#[test]
+fn browser_relay_imports_require_abi_1_2() {
+    let rt = WasmRuntime::default();
+    let tools_wat = |abi: &str, wit_ver: &str, imports: &str| {
+        let section = format!(
+            r#"{{"abi":"{abi}","wit":"zenpie:plugin@{wit_ver}","worlds":["tools-plugin"],"sdk":"wat"}}"#
+        );
+        let wat = format!(
+            r#"(module
+  (@custom "zenpie:abi" "{escaped}")
+  {imports}
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/tools@{wit_ver}#discover-tools") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/tools@{wit_ver}#load-tool-schema") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/tools@{wit_ver}#call-tool") (param i32 i32) (result i64) i64.const 0)
+)"#,
+            escaped = section.replace('"', "\\\""),
+        );
+        wat::parse_str(&wat).unwrap_or_else(|e| panic!("WAT 不合法：{e}\n{wat}"))
+    };
+
+    // 1.0 与 1.1 旧代必须拒绝 browser-list / browser-call / browser-ext-control 导入
+    for (abi, wit_ver) in [("1.0", "1.0.0"), ("1.1", "1.1.0")] {
+        let m = manifest_with_abi("tools", abi);
+        for name in ["browser-list", "browser-call", "browser-ext-control"] {
+            let imp = format!(
+                r#"(import "zenpie:plugin/host@{wit_ver}" "{name}" (func (param i32 i32) (result i64)))"#
+            );
+            let err = rt
+                .compile(&tools_wat(abi, wit_ver, &imp), &m)
+                .expect_err(&format!("ABI {abi} 不得允许导入 {name}"));
+            assert_eq!(err.code(), "abi_import_unknown", "abi={abi} import={name}");
+        }
+        let cross_gen = r#"(import "zenpie:plugin/host@1.2.0" "browser-list" (func (param i32 i32) (result i64)))"#;
+        let err = rt
+            .compile(&tools_wat(abi, wit_ver, cross_gen), &m)
+            .expect_err(&format!("ABI {abi} 不得跨代导入 1.2 host"));
+        assert_eq!(err.code(), "abi_import_unknown");
+    }
+
+    // 1.2 新代必须接受三个 browser-* 导入，且仍严格校验签名
+    let m12 = manifest_with_abi("tools", "1.2");
+    let all_three = r#"
+  (import "zenpie:plugin/host@1.2.0" "browser-list" (func (param i32 i32) (result i64)))
+  (import "zenpie:plugin/host@1.2.0" "browser-call" (func (param i32 i32) (result i64)))
+  (import "zenpie:plugin/host@1.2.0" "browser-ext-control" (func (param i32 i32) (result i64)))
+"#;
+    rt.compile(&tools_wat("1.2", "1.2.0", all_three), &m12)
+        .expect("ABI 1.2 必须接受三个 browser-* 导入");
+
+    let bad_sig =
+        r#"(import "zenpie:plugin/host@1.2.0" "browser-call" (func (param i32) (result i64)))"#;
+    let err = rt
+        .compile(&tools_wat("1.2", "1.2.0", bad_sig), &m12)
+        .expect_err("签名错误的 browser-call 必须拒绝");
+    assert_eq!(err.code(), "abi_import_signature");
+
+    // protocol-plugin 在 1.1 与 1.2 均允许，1.0 拒绝
+    let protocol_wat = |abi: &str, wit_ver: &str| {
+        let section = format!(
+            r#"{{"abi":"{abi}","wit":"zenpie:plugin@{wit_ver}","worlds":["protocol-plugin"],"sdk":"wat"}}"#
+        );
+        let wat = format!(
+            r#"(module
+  (@custom "zenpie:abi" "{escaped}")
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/protocol@{wit_ver}#capabilities") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/protocol@{wit_ver}#translate-request") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/protocol@{wit_ver}#translate-response") (param i32 i32) (result i64) i64.const 0)
+)"#,
+            escaped = section.replace('"', "\\\""),
+        );
+        wat::parse_str(&wat).unwrap_or_else(|e| panic!("WAT 不合法：{e}\n{wat}"))
+    };
+    assert_eq!(
+        rt.compile(
+            &protocol_wat("1.0", "1.0.0"),
+            &manifest_with_abi("protocol", "1.0")
+        )
+        .expect_err("1.0 不允许 protocol-plugin")
+        .code(),
+        "abi_incompatible"
+    );
+    rt.compile(
+        &protocol_wat("1.1", "1.1.0"),
+        &manifest_with_abi("protocol", "1.1"),
+    )
+    .expect("1.1 允许 protocol-plugin");
+    rt.compile(
+        &protocol_wat("1.2", "1.2.0"),
+        &manifest_with_abi("protocol", "1.2"),
+    )
+    .expect("1.2 允许 protocol-plugin");
+}
+
+#[tokio::test]
+async fn browser_relay_wasm_enforces_capability_and_roundtrips_async_ops() {
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use zenpie_host::bus::{BoxFuture, CallContext, ErrorCode, PluginError};
+    use zenpie_host::wasm::{BrowserRelayService, HostServices};
+
+    #[derive(Default)]
+    struct FakeBrowserRelay {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl BrowserRelayService for FakeBrowserRelay {
+        fn list(&self, plugin_id: &str, scope: Value) -> Result<Value, PluginError> {
+            self.calls
+                .lock()
+                .expect("lock")
+                .push(format!("list:{plugin_id}"));
+            Ok(json!([{
+                "conn_id": "b1",
+                "agent": scope["agent"],
+                "version": "1.0.0",
+                "own": true,
+                "since_ms": 1234
+            }]))
+        }
+
+        fn call(
+            &self,
+            plugin_id: &str,
+            conn_id: String,
+            payload: Value,
+            timeout: Duration,
+        ) -> BoxFuture<'static, Result<Value, PluginError>> {
+            self.calls.lock().expect("lock").push(format!(
+                "call:{plugin_id}:{conn_id}:{}",
+                timeout.as_millis()
+            ));
+            Box::pin(async move {
+                Ok(json!({
+                    "conn_id": conn_id,
+                    "echo": payload,
+                    "timeout_ms": timeout.as_millis() as u64,
+                }))
+            })
+        }
+
+        fn ext_control(
+            &self,
+            plugin_id: &str,
+            cmd: Value,
+        ) -> BoxFuture<'static, Result<Value, PluginError>> {
+            self.calls
+                .lock()
+                .expect("lock")
+                .push(format!("ext:{plugin_id}"));
+            Box::pin(async move { Ok(json!({ "installed": true, "cmd": cmd })) })
+        }
+    }
+
+    let wat = r#"(module
+  (@custom "zenpie:abi" "{\"abi\":\"1.2\",\"wit\":\"zenpie:plugin@1.2.0\",\"worlds\":[\"tools-plugin\"],\"sdk\":\"wat\"}")
+  (import "zenpie:plugin/host@1.2.0" "browser-list" (func $browser_list (param i32 i32) (result i64)))
+  (import "zenpie:plugin/host@1.2.0" "browser-call" (func $browser_call (param i32 i32) (result i64)))
+  (import "zenpie:plugin/host@1.2.0" "browser-ext-control" (func $browser_ext_control (param i32 i32) (result i64)))
+  (import "zenpie:abi@1.2" "take" (func $take (param i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/tools@1.2.0#discover-tools") (param $p i32) (param $n i32) (result i64)
+    (local $len i64)
+    (local.set $len (call $browser_list (local.get $p) (local.get $n)))
+    (call $take (i32.const 4096) (i32.wrap_i64 (local.get $len)))
+    (i64.or (i64.shl (i64.const 4096) (i64.const 32)) (local.get $len))
+  )
+  (func (export "zenpie:plugin/tools@1.2.0#load-tool-schema") (param $p i32) (param $n i32) (result i64)
+    (local $len i64)
+    (local.set $len (call $browser_call (local.get $p) (local.get $n)))
+    (call $take (i32.const 4096) (i32.wrap_i64 (local.get $len)))
+    (i64.or (i64.shl (i64.const 4096) (i64.const 32)) (local.get $len))
+  )
+  (func (export "zenpie:plugin/tools@1.2.0#call-tool") (param $p i32) (param $n i32) (result i64)
+    (local $len i64)
+    (local.set $len (call $browser_ext_control (local.get $p) (local.get $n)))
+    (call $take (i32.const 4096) (i32.wrap_i64 (local.get $len)))
+    (i64.or (i64.shl (i64.const 4096) (i64.const 32)) (local.get $len))
+  )
+)"#;
+    let bytes = wat::parse_str(wat).expect("parse browser_relay wat");
+    let rt = WasmRuntime::default();
+    let list_args = serde_json::to_vec(&json!({ "scope": { "agent": "chrome" } })).expect("json");
+    let call_args = serde_json::to_vec(&json!({
+        "conn-id": "b1",
+        "payload": { "action": "tabs" },
+        "timeout-ms": 50
+    }))
+    .expect("json");
+    let ext_args = serde_json::to_vec(&json!({ "cmd": { "op": "status" } })).expect("json");
+
+    // 1. 未声明 capabilities.browser_relay = true：即使宿主注入了服务也返回 capability-denied
+    let denied_manifest = manifest_with_abi("tools", "1.2");
+    let compiled = rt.compile(&bytes, &denied_manifest).expect("compile");
+    let fake = Arc::new(FakeBrowserRelay::default());
+    let denied_plugin = rt.plugin(
+        compiled.clone(),
+        &denied_manifest,
+        HostServices {
+            browser: Some(Arc::clone(&fake) as Arc<dyn BrowserRelayService>),
+            ..HostServices::default()
+        },
+    );
+    for (func, args) in [
+        ("discover-tools", &list_args),
+        ("load-tool-schema", &call_args),
+        ("call-tool", &ext_args),
+    ] {
+        let err = denied_plugin
+            .call(&CallContext::host(), "tools", func, args.clone())
+            .await
+            .expect("wasm call")
+            .into_result()
+            .expect_err("未授权必须拒绝");
+        assert_eq!(err.code, ErrorCode::CapabilityDenied, "func={func}");
+    }
+    assert!(fake.calls.lock().expect("lock").is_empty());
+
+    // 2. 声明了 capabilities.browser_relay = true 但宿主未注入服务：返回 unsupported
+    let mut allowed_manifest = manifest_with_abi("tools", "1.2");
+    allowed_manifest.capabilities.browser_relay = true;
+    let unsupported_plugin =
+        rt.plugin(compiled.clone(), &allowed_manifest, HostServices::default());
+    for (func, args) in [
+        ("discover-tools", &list_args),
+        ("load-tool-schema", &call_args),
+        ("call-tool", &ext_args),
+    ] {
+        let err = unsupported_plugin
+            .call(&CallContext::host(), "tools", func, args.clone())
+            .await
+            .expect("wasm call")
+            .into_result()
+            .expect_err("缺服务必须报 unsupported");
+        assert_eq!(err.code, ErrorCode::Unsupported, "func={func}");
+    }
+
+    // 3. 授权 + 宿主服务就绪：三个原语完整往返，且 browser-call 的 timeout-ms 钳制到 [100, 120_000]
+    let active_plugin = rt.plugin(
+        compiled,
+        &allowed_manifest,
+        HostServices {
+            browser: Some(Arc::clone(&fake) as Arc<dyn BrowserRelayService>),
+            ..HostServices::default()
+        },
+    );
+    let listed = active_plugin
+        .call(&CallContext::host(), "tools", "discover-tools", list_args)
+        .await
+        .expect("list")
+        .into_result()
+        .expect("list ok");
+    assert_eq!(listed[0]["conn_id"], "b1");
+    assert_eq!(listed[0]["agent"], "chrome");
+
+    let called = active_plugin
+        .call(&CallContext::host(), "tools", "load-tool-schema", call_args)
+        .await
+        .expect("call")
+        .into_result()
+        .expect("call ok");
+    assert_eq!(called["conn_id"], "b1");
+    assert_eq!(called["echo"]["action"], "tabs");
+    assert_eq!(called["timeout_ms"], 100);
+
+    let ext = active_plugin
+        .call(&CallContext::host(), "tools", "call-tool", ext_args)
+        .await
+        .expect("ext_control")
+        .into_result()
+        .expect("ext ok");
+    assert_eq!(ext["installed"], true);
+    assert_eq!(ext["cmd"]["op"], "status");
+
+    assert_eq!(
+        *fake.calls.lock().expect("lock"),
+        vec![
+            "list:wat-fixture".to_string(),
+            "call:wat-fixture:b1:100".to_string(),
+            "ext:wat-fixture".to_string(),
+        ]
+    );
+}

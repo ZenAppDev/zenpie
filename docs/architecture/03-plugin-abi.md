@@ -1,8 +1,8 @@
 # ZenPie 插件 ABI 契约、Core Wasm 二进制协议与加载器规范
 
-> 状态：ABI `1.1`（当前代 `1.1`，向下兼容 `1.0`；预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
+> 状态：ABI `1.2`（当前代 `1.2`，向下兼容 `1.1` 与 `1.0`；预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[06-e2e-testing.md](06-e2e-testing.md)、[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
-> 适用范围：定义 `zenpie-abi`、`zenpie-plugin`（含 `testing` 合规测试特性）、`zenpie-host` 与 `zenpie-agent` 的契约边界、9 类槽位、Core Wasm `1.1` 调用约定、打包分发格式与 7 阶段加载器生命周期。
+> 适用范围：定义 `zenpie-abi`、`zenpie-plugin`（含 `testing` 合规测试特性）、`zenpie-host` 与 `zenpie-agent` 的契约边界、9 类槽位、Core Wasm `1.2` 调用约定、打包分发格式与 7 阶段加载器生命周期。
 
 ---
 
@@ -38,7 +38,7 @@ ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0023](../ad
 | `skills` | `exclusive` | `zenpie-agent` | 无宿主内置运行时回退；由桌面端内嵌 `zenpie-agent` 运行 `skills-hub`（或替代插件） |
 | `provider` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；单插件可注册多个 `provider_id` |
 | `agent` | `multi` | `zenpie-agent` | 允许同时激活 `0..N` 个；一 AI 工具一插件，注册唯一 `agent_id` |
-| `tools` | `multi` | `zenpie serve` | 实用工具插件（如联网搜索、媒体生成、清理批处理），支持动态反射到 `/mcp` 并按需渲染 `ui-decl` |
+| `tools` | `multi` | `zenpie serve` | 实用工具插件（如联网搜索、媒体生成、浏览器控制、清理批处理），支持动态反射到 `/mcp` 并按需渲染 `ui-decl`；ABI `1.2` 下可申请 `capabilities.browser_relay = true` |
 | `middleware` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；按 `gateway.json` 显式顺序执行请求/响应拦截链 |
 | `observer` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；异步只读订阅脱敏后的请求与用量事件 |
 
@@ -61,19 +61,19 @@ ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0023](../ad
 
 ## 3. WIT 接口契约与 `BodyHandle` 流式直通
 
-语言无关的接口真源位于 [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)（当前 `package zenpie:plugin@1.1.0;`），对应的 Core Wasm 常量表位于 [`crates/zenpie-abi/src/core.rs`](../../crates/zenpie-abi/src/core.rs)，由 [`crates/zenpie-abi/tests/core_table.rs`](../../crates/zenpie-abi/tests/core_table.rs) 经 `wit-parser` 逐函数强制核对：
+语言无关的接口真源位于 [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)（当前 `package zenpie:plugin@1.2.0;`），对应的 Core Wasm 常量表位于 [`crates/zenpie-abi/src/core.rs`](../../crates/zenpie-abi/src/core.rs)，由 [`crates/zenpie-abi/tests/core_table.rs`](../../crates/zenpie-abi/tests/core_table.rs) 经 `wit-parser` 逐函数强制核对：
 
 - **World 分层**：
-  - `gateway-base`（`import host; export ui-decl;`）：直接承载带界面的 `tools` 插件，并派生 6 个网关插件 world：`provider-plugin`、`router-plugin`、`mcp-hub-plugin`、`protocol-plugin`、`middleware-plugin`、`observer-plugin`。
+  - `gateway-base`（`import host; export ui-decl;`）：派生 7 个网关插件 world：`provider-plugin`、`router-plugin`、`mcp-hub-plugin`、`protocol-plugin`、`tools-plugin`、`middleware-plugin`、`observer-plugin`。
   - `local-base`（在 `gateway-base` 上追加只读 `import host-local-probe;`）：承载桌面端 `zenpie-agent` 内的 `skills-hub-plugin` 与 `agent-plugin`；无头 `zenpie serve` 永不挂载 `host-local-probe`。
 - **`BodyHandle` 流式语义**：
   - 宿主为单次调用维护独立句柄表（默认上限 `64` 个活跃句柄），调用结束、超时或 Trap 时自动回收全部未释放句柄。
   - **直通路径（零拷贝）**：不改写响应体时原样回传 `http-send` 的 `body-handle`，宿主直接将底层 HTTP 字节流桥接到响应，字节帧不进入 Wasm 内存。
-  - **改写路径（流式管道）**：调用 `body-new-pipe` 获取 `(read_handle, write_handle)`，先经 `zenpie:abi@1.1#return` 提前交出响应头，再循环 `body-read-chunk` / `body-write-chunk`，结束时调用 `body-finish`。
+  - **改写路径（流式管道）**：调用 `body-new-pipe` 获取 `(read_handle, write_handle)`，先经 `zenpie:abi@1.2#return` 提前交出响应头，再循环 `body-read-chunk` / `body-write-chunk`，结束时调用 `body-finish`。
 
 ---
 
-## 4. Core Wasm ABI `1.1` 二进制规范（`wasmi` 调用约定）
+## 4. Core Wasm ABI `1.2` 二进制规范（`wasmi` 调用约定）
 
 `wasmi` 执行标准 Core Wasm（`wasm32-unknown-unknown`），不启用 Component Model、Canonical ABI 或 WASI（[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)）。本节规定 WIT 函数在 Core Wasm 层的模块形态、编码与挂起协议。
 
@@ -94,7 +94,7 @@ ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0023](../ad
 模块必须且只能包含一个名为 `zenpie:abi` 的自定义段，载荷为 UTF-8 JSON（宿主只解析模块字节，不执行代码）：
 
 ```json
-{"abi":"1.1","wit":"zenpie:plugin@1.1.0","worlds":["protocol-plugin"],"sdk":"zenpie-plugin/1.1.0"}
+{"abi":"1.2","wit":"zenpie:plugin@1.2.0","worlds":["tools-plugin"],"sdk":"zenpie-plugin/0.0.5"}
 ```
 
 - `abi`：与 `plugin.toml` 的 `abi_version` 一致，且属于宿主 `GENERATIONS`。
@@ -104,11 +104,11 @@ ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0023](../ad
 
 导入与导出沿用 Component Model Core 命名约定，**只允许以下三类导入模块**（出现 `env`、`wasi_snapshot_preview1`、`__wbindgen_placeholder__` 等其他模块时，Stage 4 以 `abi_import_unknown` 拒绝）：
 
-| 方向 | 模块名 / 导出名格式 | `1.1` 示例 |
+| 方向 | 模块名 / 导出名格式 | `1.2` 示例 |
 | --- | --- | --- |
-| 宿主导入（WIT `import`） | 模块 `zenpie:plugin/<interface>@<version>`，函数名 kebab-case | `("zenpie:plugin/host@1.1.0", "http-send")` |
-| 插件导出（WIT `export`） | `zenpie:plugin/<interface>@<version>#<function>` | `zenpie:plugin/protocol@1.1.0#translate-request` |
-| ABI 运行时导入（非 WIT） | 模块 `zenpie:abi@<abi>`：`take`（§4.4.2）、`return`（§4.4.5） | `("zenpie:abi@1.1", "take")` |
+| 宿主导入（WIT `import`） | 模块 `zenpie:plugin/<interface>@<version>`，函数名 kebab-case | `("zenpie:plugin/host@1.2.0", "browser-call")` |
+| 插件导出（WIT `export`） | `zenpie:plugin/<interface>@<version>#<function>` | `zenpie:plugin/tools@1.2.0#call-tool` |
+| ABI 运行时导入（非 WIT） | 模块 `zenpie:abi@<abi>`：`take`（§4.4.2）、`return`（§4.4.5） | `("zenpie:abi@1.2", "take")` |
 
 ### 4.3 值编码（WIT 类型 → UTF-8 JSON）
 
@@ -151,7 +151,7 @@ WIT 中出现上表以外的类型（`variant`、`flags`、`resource`、`stream`
 
 1. 插件在自身内存准备好参数对象并传入 `(ptr, len)`，宿主只读且不跨挂起点保留切片；调用返回后由插件自行释放。
 2. 宿主执行（可能经 resumable host trap 挂起并由 `tokio` 异步恢复），将完整 WIT 返回值 JSON（含 `result` 信封）放入该实例唯一的**收件箱**，返回字节长度 `n`（无返回值函数返回 `0`）。
-3. `n > 0` 时，插件分配 `n` 字节并调用 `("zenpie:abi@1.1", "take")(ptr: i32, len: i32)`（`1.0` 插件为 `zenpie:abi@1.0`）取回；`len` 必须等于 `n`，取回或导出结束时收件箱清空。
+3. `n > 0` 时，插件分配 `n` 字节并调用 `("zenpie:abi@1.2", "take")(ptr: i32, len: i32)`（旧代为 `zenpie:abi@1.1` / `zenpie:abi@1.0`）取回；`len` 必须等于 `n`，取回或导出结束时收件箱清空。
 
 采用收件箱而非宿主回调 `zenpie_alloc` 写回，可保持“插件挂起期间宿主不执行任何插件代码”的不变量（见 [ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)）。
 
@@ -179,7 +179,7 @@ WIT 中出现上表以外的类型（`variant`、`flags`、`resource`、`stream`
 
 #### 5. 提前返回（`return`）与流式改写
 
-流式响应改写（`provider.call`、`middleware.on-response`、`protocol.translate-response`）需在交出响应头后继续推送分片，因此提供 `("zenpie:abi@1.1", "return")(ptr: i32, len: i32)`（语义同 Component Model `task.return`）：
+流式响应改写（`provider.call`、`middleware.on-response`、`protocol.translate-response`）需在交出响应头后继续推送分片，因此提供 `("zenpie:abi@1.2", "return")(ptr: i32, len: i32)`（语义同 Component Model `task.return`）：
 
 1. 插件在导出中途调用 `return` 交付完整 WIT 返回值 JSON，宿主复制后立即向调用方返回响应头，插件继续占用当前实例执行 `body-read-chunk` → 转换 → `body-write-chunk` → `body-finish`。
 2. 调用过 `return` 的导出函数结束时必须返回 `0`。
@@ -201,6 +201,7 @@ WIT 中出现上表以外的类型（`variant`、`flags`、`resource`、`stream`
 `zenpie-plugin` 封装全部线性内存分配、收件箱读取与提前返回细节，源码见 [`crates/zenpie-plugin/src/lib.rs`](../../crates/zenpie-plugin/src/lib.rs) 与 [`crates/zenpie-plugin/src/guest.rs`](../../crates/zenpie-plugin/src/guest.rs)：
 
 - **按代显式宏（避免同工作区 Cargo 特性合并）**：
+  - ABI `1.2` 插件（含声明 `browser_relay` 的 `tools-plugin`）：使用 `abi_section_1_2!(...)`、`export_1_2!(iface, fn, handler)` 与 `guest::v1_2::host`（提供 `browser_list` / `browser_call` / `browser_ext_control`）。
   - ABI `1.1` 插件（含 `protocol-plugin`）：使用 `abi_section_1_1!(...)`、`export_1_1!(iface, fn, handler)` 与 `guest::v1_1::host`。
   - ABI `1.0` 插件：使用 `abi_section!(...)`、`export!(iface, fn, handler)` 与 `guest::host`。
 - **结果信封与阻塞语义**：`result` / `unwrap_result` / `PluginError` 统一封装 `{"ok"}` / `{"err"}`；在 Wasm 端所有宿主导入均为顺序阻塞调用（由宿主侧 `call_resumable` 异步驱动）。
@@ -229,7 +230,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 - `schema_version` 固定为 `1`；`abi_version` 与可选 `decl_version` 仅支持 `1.x`（`0.1` 已退役）。
 - `[[modules]]` 至少 1 项，`cardinality` 必须与宿主槽位内置基数一致；`[ui].nav_slot = "capability"` 仅允许独占槽位声明，多例插件必须为 `"none"`。
-- `[capabilities]` 默认全关：`storage = true` 开放 `data/` 与 `mem.*`；`agent_paths` 与 `probe_binaries` 仅限 `skills` / `agent` 本地槽位；`allow_private_network = true` 仅限纯 `provider` 插件访问白名单主机解析出的局域网地址（如 RFC1918 / IPv6 ULA，回环、链路本地与云元数据地址仍拒绝）。
+- `[capabilities]` 默认全关：`storage = true` 开放 `data/` 与 `mem.*`；`agent_paths` 与 `probe_binaries` 仅限 `skills` / `agent` 本地槽位；`allow_private_network = true` 仅限纯 `provider` 插件访问白名单主机解析出的局域网地址（如 RFC1918 / IPv6 ULA，回环、链路本地与云元数据地址仍拒绝）；`browser_relay = true` 仅限 `tools` 槽位插件使用，用于放行 ABI `1.2` 新增的 `browser-list` / `browser-call` / `browser-ext-control` 受控浏览器扩展通道原语，首次启用或扩张均须用户重新确认。
 
 ---
 
@@ -240,7 +241,7 @@ cargo build --target wasm32-unknown-unknown --release
 1. **Stage 0 / 1（静态扫描与确定性摘要）**：只读 `plugin.toml` 并按固定顺序计算 `plugin.toml` + `plugin.wasm` + `assets/` 联合 SHA-256，零代码执行。
 2. **Stage 2（版本、策略、基数与已授权权限核验）**：校验版本矩阵、无头拒绝 `rust-dylib`、独占槽位唯一性，并比对本地权限账本 `(id, version, source, sha256, kind, capabilities)`；首次安装、摘要变更或新增权限均进入 `PendingConfirmation`，等待桌面端确认对话框或 `zenpie plugins confirm` 放行。
 3. **Stage 3（懒加载与字节码共享）**：`activation = "lazy"` 插件启动期保持 `Dormant`，首次命中经 single-flight 锁编译为 `Arc<wasmi::Module>`（`CompilationMode::LazyTranslation`）供 `StorePool` 共享。
-4. **Stage 4（静态校验与实例化）**：实例化前按序核验：① `zenpie:abi` 段唯一且 `abi`/`wit` 匹配已登记的代、`worlds` 覆盖全部声明槽位；② 导入模块仅属 §4.2 三类且签名完全一致（`host-local-probe` 仅对 `local-base` 开放）；③ 导出包含 `memory`、`zenpie_alloc`、`zenpie_free` 与全部声明 world 导出（`ui-decl` 仅在声明了 `[ui]` 或 `decl_version` 时强制要求，含 `Slot::Tools`）；④ 无 `start` 段与非函数导入；⑤ world 内导入全部链接，具体权限在调用期按 `[capabilities]` 逐次判定（未授权返回 `capability-denied`）。
+4. **Stage 4（静态校验与实例化）**：实例化前按序核验：① `zenpie:abi` 段唯一且 `abi`/`wit` 匹配已登记的代、`worlds` 覆盖全部声明槽位且属于本代允许范围（如 `protocol-plugin` 仅 `1.1+` 允许）；② 导入模块仅属 §4.2 三类、函数位于本代允许白名单（如 `browser-list` / `browser-call` / `browser-ext-control` 仅 `1.2+` 允许，旧代导入以 `abi_import_unknown` 拒绝）且签名完全一致（`host-local-probe` 仅对 `local-base` 开放）；③ 导出包含 `memory`、`zenpie_alloc`、`zenpie_free` 与全部声明 world 导出（`ui-decl` 仅在声明了 `[ui]` 或 `decl_version` 时强制要求，含 `Slot::Tools`）；④ 无 `start` 段与非函数导入；⑤ world 内导入全部链接，具体权限在调用期按 `[capabilities]` 逐次判定（未授权返回 `capability-denied`）。
 5. **Stage 5（运行期隔离与闲置回收）**：强制执行域名/局域网策略、总线槽位白名单、真实路径防符号链接逃逸、1M Fuel 分片 + 墙钟超时；`lazy` 插件超过 `idle_reclaim_secs` 无调用自动回收实例池。
 6. **Stage 6（无停机重载与排空）**：旁路预热新代（`gen + 1`）通过 Stage 1–4 后经 `ArcSwap` 原子切流，旧代按在途租约排空归零后完整释放内存。
 7. **Stage 7（崩溃探针与全局安全模式）**：实例化前写入 `<state-dir>/loading-probe.json`，成功后立即删除；残留探针自动将该 `(plugin_id, sha256)` 标为 `Quarantined`（异常停用）跳过。60 秒内连续 3 次非正常退出自动进入全局安全模式，跳过第三方插件并保留桌面端插件管理与 `zenpie safe-mode status|clear` 恢复入口。
@@ -255,9 +256,9 @@ cargo build --target wasm32-unknown-unknown --release
 
 | 代标识 | `abi` / `wit` | 允许的导入模块 | 导出名模板 | 说明 |
 | --- | --- | --- | --- | --- |
-| `CURRENT` | `1.1` / `zenpie:plugin@1.1.0` | `zenpie:plugin/host@1.1.0`、`zenpie:plugin/host-local-probe@1.1.0`、`zenpie:abi@1.1` | `zenpie:plugin/<iface>@1.1.0#<fn>` | 当前默认代，含独占 `protocol` 槽位（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） |
-| `LEGACY_1_0` | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `1.0` 稳定代插件免重编兼容 |
-
+| `CURRENT` | `1.2` / `zenpie:plugin@1.2.0` | `zenpie:plugin/host@1.2.0`、`zenpie:plugin/host-local-probe@1.2.0`、`zenpie:abi@1.2` | `zenpie:plugin/<iface>@1.2.0#<fn>` | 当前默认代，新增受控浏览器扩展通道原语（`browser-list` / `browser-call` / `browser-ext-control`） |
+| `LEGACY_1_1` | `1.1` / `zenpie:plugin@1.1.0` | `zenpie:plugin/host@1.1.0`、`zenpie:plugin/host-local-probe@1.1.0`、`zenpie:abi@1.1` | `zenpie:plugin/<iface>@1.1.0#<fn>` | `1.1` 稳定代（含独占 `protocol` 槽位，[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)），不含 `1.2` `browser-*` 导入 |
+| `LEGACY_1_0` | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `1.0` 稳定代插件免重编兼容，不含 `protocol-plugin` 与 `browser-*` 导入 |
 - **严格同代一致性**：同一模块不得混用不同代的导入/导出命名；未登记的代（含已退役的 `0.1`）或与 `plugin.toml` `abi_version` 不一致的模块均以 `abi_incompatible` 拒绝。后续若引入本机识别模型宿主导入（如 `host-detect`，见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)），同样按 `1.x` 新代加法扩展。
 - **4 个公开契约 crate 统一跟随工作区版本**：`zenpie-decl`（`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`（含可选 `testing` 合规测试特性）自 `0.0.3` 起与宿主工作区共享统一版本号（`version.workspace = true`），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 

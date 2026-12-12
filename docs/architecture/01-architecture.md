@@ -90,6 +90,7 @@
 
 - **四维编排与 `Plan-Only` 落盘**：按全局或项目组合「模型与路线、MCP 服务、技能库、`AGENTS.md` 指令规则」。6 款官方 `agent.*` 插件仅通过只读 `host-local-probe` 探测白名单路径并输出 `SyncPlan`（结构化配置编辑、受管 Markdown 区块、技能目录链接/拷贝、专属文件托管）；宿主核验白名单并备份快照，经用户确认 Diff 后由 `zenpie-agent::edit` 保留原有注释与缩进原子写入，支持一键回滚。
 - **双端口与加密体系**：AI 接口（默认 `127.0.0.1:3625`）使用 AI 调用密钥哈希鉴权并按目标工具收窄模型与 MCP 可见集；管理接口（默认 `127.0.0.1:3626`）使用 `X-Zenpie-Admin-Key` 常量时间哈希鉴权；所有已保存的上游密钥与插件机密字段均经纯 Rust AEAD + HKDF（`enc:v1:`）加密落盘，主密钥或密文损坏时严格拒绝启动（fail-closed）。
+- **浏览器扩展盲中继**：`tools-browser` 等声明 `browser_relay` 的活跃 `tools` 插件经 ABI `1.2` 调用 `browser-list` / `browser-call` / `browser-ext-control`；宿主在 `/v1/browser/extension` 仅校验扩展 Origin、专用 Browser Key、保活与请求 ID，不解释浏览器动作。Browser Key 只能用于该 WebSocket，密文持久化且不可调用模型、MCP 或管理接口；插件停用、重载或卸载立即断连并清空其 `mem.*` 会话状态。
 
 ---
 

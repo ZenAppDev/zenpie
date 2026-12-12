@@ -273,6 +273,8 @@ pub struct Shared {
     pub(crate) protocol: super::protocol::ProtocolManager,
     /// 供应商配额 60 秒服务端 TTL 缓存与 Single-Flight 去重器。
     pub(crate) quota_cache: super::admin::ProviderQuotaCache,
+    /// 受控浏览器扩展薄中继服务（向声明 `browser_relay` 的 `tools` 插件提供）。
+    pub(crate) browser: super::browser::BrowserRelay,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -424,6 +426,14 @@ impl Shared {
             Arc::clone(&plugin_transport),
         ));
         let discovery_http = clients.discovery_http;
+        let storage = Arc::new(DirStorage::new(dirs.plugins()));
+        let shutdown = watch::channel(false).0;
+        let browser = super::browser::BrowserRelay::open(
+            dirs.clone(),
+            key.clone(),
+            Arc::clone(&storage),
+            shutdown.subscribe(),
+        )?;
         let services = HostServices {
             http: Some(Arc::clone(&plugin_transport) as Arc<dyn HttpTransport>),
             http_private: Some(Arc::clone(&plugin_private_transport) as Arc<dyn HttpTransport>),
@@ -435,10 +445,13 @@ impl Shared {
             })),
             events: Some(logs.clone()),
             logs: Some(logs.clone()),
-            storage: Some(Arc::new(DirStorage::new(dirs.plugins()))),
+            storage: Some(storage),
             keypools: Some(keypools.clone()),
             bus: Some(Arc::clone(&bus)),
             local_probe: None,
+            browser: Some(
+                Arc::new(browser.clone()) as Arc<dyn zenpie_host::wasm::BrowserRelayService>
+            ),
         };
         let protocol_max_instances = config
             .read()
@@ -484,12 +497,13 @@ impl Shared {
             pipeline: super::pipeline::PipelineManager::default(),
             protocol: super::protocol::ProtocolManager::default(),
             quota_cache: super::admin::ProviderQuotaCache::default(),
+            browser,
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,
             host_policy,
             started: Instant::now(),
-            shutdown: watch::channel(false).0,
+            shutdown,
             logs,
             safe_mode,
             inference_addr: Mutex::new(String::new()),
@@ -561,6 +575,7 @@ impl Shared {
     /// 请求优雅停机（管理面 `/api/v1/shutdown`、IPC `stop`、信号处理共用）。
     pub fn request_shutdown(&self) {
         self.shutdown.send_replace(true);
+        self.browser.disconnect_all("网关正在停机");
     }
 
     /// 本节点全局唯一不可变身份。

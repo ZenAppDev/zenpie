@@ -50,6 +50,9 @@ pub(crate) fn one() -> u32 {
 /// 管理面鉴权头（§6）。
 pub const ADMIN_HEADER: &str = "x-zenpie-admin-key";
 
+/// 浏览器工具会话头：区分同一网关下并发运行的多个 stdio / MCP Agent 会话，使各会话在独立标签组中工作。
+pub const BROWSER_SESSION_HEADER: &str = "x-zenpie-browser-session";
+
 /// 多实例对等联邦协议版本（08-multi-instance-federation.md §8.1）。
 pub const FEDERATION_PROTOCOL_VERSION: u32 = 1;
 
@@ -154,6 +157,14 @@ pub mod paths {
     pub const PEERS: &str = "/api/v1/peers";
     /// 推理面只读联邦自有能力目录（08 规范 §8.1）。
     pub const FEDERATION_CATALOG: &str = "/v1/federation/catalog";
+    /// 推理面受控浏览器扩展 WebSocket 接入端点。
+    pub const BROWSER_EXTENSION_WS: &str = "/v1/browser/extension";
+    /// 管理面浏览器扩展连接状态查询。
+    pub const BROWSER_STATUS: &str = "/api/v1/browser";
+    /// 管理面写出/更新本机浏览器扩展目录。
+    pub const BROWSER_SETUP: &str = "/api/v1/browser/setup";
+    /// 管理面打包下载带受限 Browser Key 的浏览器扩展 Zip（容器 / 远程场景）。
+    pub const BROWSER_EXTENSION_ZIP: &str = "/api/v1/browser/extension.zip";
     /// 安全域 Profile（08 规范 §4.4：API Key 绑定后按 Key ∩ Profile 收窄可用安全域）。
     pub const ZONE_PROFILES: &str = "/api/v1/zone-profiles";
     /// 跨节点请求追踪记录（08 规范 §6.2「用量与日志」联邦视图，按 `X-Zenpie-Request-Id` 关联）。

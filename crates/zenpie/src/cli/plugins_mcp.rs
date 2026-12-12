@@ -305,6 +305,11 @@ pub(super) fn mcp_stdio(
         }
     };
 
+    let browser_session = ephemeral_id.as_ref().map_or_else(
+        || format!("stdio-{}", std::process::id()),
+        |id| format!("stdio-{id}"),
+    );
+
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -342,6 +347,7 @@ pub(super) fn mcp_stdio(
                 .post(&url)
                 .header("authorization", format!("Bearer {token}"))
                 .header("content-type", "application/json")
+                .header(zenpie_api::BROWSER_SESSION_HEADER, &browser_session)
                 .body(trimmed.to_string())
                 .send()
                 .await
