@@ -369,7 +369,6 @@ impl PluginInspectorState {
                     let btn_resp = ui.key(format!("decl-act-{}", act.id), |ui| {
                         let btn = ui
                             .button(&btn_text)
-                            .small()
                             .disabled(self.busy_saving || any_running);
                         let styled = match act.style {
                             ActionStyle::Primary => btn.primary(),
@@ -489,8 +488,8 @@ impl PluginInspectorState {
                                                     opt_label,
                                                     active,
                                                     super::decl_form::DeclChipStyle {
-                                                        height: 28.0,
-                                                        px: 10.0,
+                                                        height: 32.0,
+                                                        px: 12.0,
                                                         inactive_bg: p.surface_container,
                                                         show_check: false,
                                                     },
@@ -505,13 +504,12 @@ impl PluginInspectorState {
                         }
 
                         ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                            if ui.button("取消").ghost().small().clicked() {
+                            if ui.button("取消").ghost().clicked() {
                                 cancel_pending = true;
                             }
                             let conf_resp = ui
                                 .button("确认执行")
                                 .primary()
-                                .small()
                                 .disabled(self.busy_saving || any_running)
                                 .response();
                             record_debug_bounds(shell, "decl-act-confirm", conf_resp.rect());
@@ -615,7 +613,7 @@ impl PluginInspectorState {
                                 },
                             );
                         });
-                        if ui.button("收起").ghost().small().clicked() {
+                        if ui.button("收起").ghost().clicked() {
                             dismiss_clicked = true;
                         }
                     });

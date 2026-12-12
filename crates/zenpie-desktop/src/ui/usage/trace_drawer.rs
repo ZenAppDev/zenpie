@@ -13,8 +13,8 @@ use crate::federation::TraceRow;
 use crate::pages::Status;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    c, c_alpha, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover, scroll_column,
-    state_layer_hover, status_pill, tonal_section, weight,
+    c, c_alpha, dot, hairline_h, label, mask_account, mono_text, scroll_column, status_pill,
+    tonal_section, weight,
 };
 
 /// User actions produced by the trace detail drawer during a single CPUI frame.
@@ -89,7 +89,6 @@ pub(in crate::ui) fn render_trace_drawer(
 ) -> TraceDrawerOutcome {
     let mut out = TraceDrawerOutcome::default();
     let st = trace_status_kind(t);
-    let hover_bg = state_layer_hover(p, false);
 
     let status_label = if (200..300).contains(&t.status) {
         format!("{} 成功", t.status)
@@ -249,19 +248,14 @@ pub(in crate::ui) fn render_trace_drawer(
                                 label(ui, type_scale::GROUP, p.text_primary, &t.target).truncate();
                                 status_pill(ui, p, st, &status_label);
                             });
-                            let (_, close_resp) = ui
-                                .row()
-                                .size(28.0, 28.0)
-                                .rounded_full()
-                                .center()
-                                .hover(|s| s.bg(hover_bg))
-                                .children_with_response(|ui| {
-                                    ui.icon(IconName::Close)
-                                        .size(15.0)
-                                        .text_color(c(p.text_secondary));
-                                });
-                            pointer_on_hover(ui, &close_resp);
-                            if close_resp.clicked() {
+                            if ui
+                                .button("关闭")
+                                .icon(IconName::Close)
+                                .ghost()
+                                .icon_only()
+                                .tooltip("关闭详情")
+                                .clicked()
+                            {
                                 out.close_clicked = true;
                             }
                         });

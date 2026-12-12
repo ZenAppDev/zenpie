@@ -347,8 +347,8 @@ fn render_third_party_confirm_panel(
                                 };
                                 let (_, resp) = ui
                                     .row()
-                                    .h(28.0)
-                                    .px(10.0)
+                                    .h(32.0)
+                                    .px(12.0)
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .bg(c(if active {
                                         p.primary_container

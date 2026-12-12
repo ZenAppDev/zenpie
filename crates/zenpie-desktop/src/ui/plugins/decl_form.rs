@@ -319,7 +319,7 @@ impl PluginInspectorState {
                                     opt_label,
                                     active,
                                     DeclChipStyle {
-                                        height: 30.0,
+                                        height: 32.0,
                                         px: 12.0,
                                         inactive_bg: p.surface_container_high,
                                         show_check: false,
@@ -354,8 +354,8 @@ impl PluginInspectorState {
                                     opt_label,
                                     active,
                                     DeclChipStyle {
-                                        height: 30.0,
-                                        px: 11.0,
+                                        height: 32.0,
+                                        px: 12.0,
                                         inactive_bg: p.surface_container_high,
                                         show_check: true,
                                     },

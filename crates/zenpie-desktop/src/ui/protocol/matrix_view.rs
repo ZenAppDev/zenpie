@@ -54,13 +54,7 @@ fn render_endpoint_detail_and_copy(
             .w(PROTOCOL_ENDPOINT_COPY_COL_W)
             .justify_end()
             .children(|ui| {
-                if ui
-                    .button("复制地址")
-                    .icon(IconName::Copy)
-                    .ghost()
-                    .small()
-                    .clicked()
-                {
+                if ui.button("复制地址").icon(IconName::Copy).ghost().clicked() {
                     ui.copy_text(url);
                     actions.push(ProtocolAction::CopyNotice(format!(
                         "已复制 {} 接口地址",

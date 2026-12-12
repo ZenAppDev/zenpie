@@ -169,7 +169,7 @@ fn pill_tab_bar<S: AsRef<str>>(
             let active = idx == selected;
             let (_, resp) = ui
                 .row()
-                .h(28.0)
+                .h(32.0)
                 .px(12.0)
                 .rounded_full()
                 .bg(c(if active {

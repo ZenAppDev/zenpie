@@ -410,12 +410,12 @@ impl ShellView {
                 if banner.primary_action.is_some() || banner.secondary_action.is_some() {
                     ui.row().items_center().gap(8.0).children(|ui| {
                         if let Some((lbl, act)) = &banner.secondary_action
-                            && ui.button(*lbl).outline().small().clicked()
+                            && ui.button(*lbl).outline().clicked()
                         {
                             triggered = Some(act.clone());
                         }
                         if let Some((lbl, act)) = &banner.primary_action
-                            && ui.button(*lbl).primary().small().clicked()
+                            && ui.button(*lbl).primary().clicked()
                         {
                             triggered = Some(act.clone());
                         }
@@ -712,14 +712,14 @@ fn render_inline_option_pills(
     ui.row().items_center().gap(6.0).children(|ui| {
         label(ui, type_scale::SUB, p.text_secondary, title);
         ui.row()
-            .p(2.0)
+            .p(size::TRACK_PADDING)
             .gap(2.0)
             .rounded(size::COMPACT_TRACK_RADIUS)
             .bg(c(p.surface_container_high))
             .items_center()
             .children(|ui| {
                 for (opt_idx, lbl) in options.iter().enumerate() {
-                    if inline_option_pill(ui, p, hover_bg, lbl, active_idx == opt_idx, (24.0, 9.0))
+                    if inline_option_pill(ui, p, hover_bg, lbl, active_idx == opt_idx, (26.0, 11.0))
                     {
                         clicked = Some(opt_idx);
                     }

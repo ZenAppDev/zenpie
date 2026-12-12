@@ -588,18 +588,13 @@ impl ShellView {
                             .gap(10.0)
                             .children(|ui| {
                                 label(ui, type_scale::H1, p.text_primary, &title).w_fill();
-                                let (_, close_resp) = ui
-                                    .row()
-                                    .size(28.0, 28.0)
-                                    .rounded_full()
-                                    .hover(|s| s.bg(hover_bg))
-                                    .center()
-                                    .children_with_response(|ui| {
-                                        ui.icon(IconName::Close)
-                                            .size(15.0)
-                                            .text_color(c(p.text_secondary));
-                                    });
-                                pointer_on_hover(ui, &close_resp);
+                                let close_resp = ui
+                                    .button("关闭")
+                                    .icon(IconName::Close)
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("关闭")
+                                    .response();
                                 bounds_close = Some(close_resp.rect());
                                 if close_resp.clicked() {
                                     close_clicked = true;

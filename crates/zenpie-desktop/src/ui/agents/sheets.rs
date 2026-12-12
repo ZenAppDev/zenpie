@@ -79,7 +79,6 @@ pub(super) fn open_agent_model_sheet_state(
 }
 
 fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) -> bool {
-    let hover_bg = state_layer_hover(p, false);
     let mut close_clicked = false;
     ui.row()
         .w_fill()
@@ -95,19 +94,14 @@ fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &st
                     .truncate();
                 label(ui, type_scale::SUB, p.text_secondary, subtitle).line_clamp(2);
             });
-            let (_, close_resp) = ui
-                .row()
-                .size(28.0, 28.0)
-                .rounded_full()
-                .hover(|s| s.bg(hover_bg))
-                .center()
-                .children_with_response(|ui| {
-                    ui.icon(IconName::Close)
-                        .size(15.0)
-                        .text_color(c(p.text_secondary));
-                });
-            pointer_on_hover(ui, &close_resp);
-            if close_resp.clicked() {
+            if ui
+                .button("关闭")
+                .icon(IconName::Close)
+                .ghost()
+                .icon_only()
+                .tooltip("关闭")
+                .clicked()
+            {
                 close_clicked = true;
             }
         });
@@ -462,8 +456,8 @@ fn provider_filter_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) 
     let hover = state_layer_hover(p, active);
     let (_, resp) = ui
         .row()
-        .h(28.0)
-        .px(12.0)
+        .h(32.0)
+        .px(14.0)
         .rounded_full()
         .bg(c(if active {
             p.primary_container()

@@ -22,8 +22,8 @@ use crate::shell::{PageId, PluginCategory};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column, state_layer_hover,
-    status_pill, tonal_section,
+    c, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column, status_pill,
+    tonal_section,
 };
 use crate::ui::models::RoutingSection;
 
@@ -527,19 +527,13 @@ impl PluginInspectorState {
                             reload_ui_clicked = true;
                         }
 
-                        let hover_bg = state_layer_hover(&p, false);
-                        let (_, close_resp) = ui
-                            .row()
-                            .size(28.0, 28.0)
-                            .rounded_full()
-                            .hover(|s| s.bg(hover_bg))
-                            .center()
-                            .children_with_response(|ui| {
-                                ui.icon(IconName::Close)
-                                    .size(15.0)
-                                    .text_color(c(p.text_secondary));
-                            });
-                        pointer_on_hover(ui, &close_resp);
+                        let close_resp = ui
+                            .button("关闭")
+                            .icon(IconName::Close)
+                            .ghost()
+                            .icon_only()
+                            .tooltip("关闭详情")
+                            .response();
                         record_debug_bounds(shell, "inspector-close", close_resp.rect());
                         if close_resp.clicked() {
                             host_action = Some(InspectorHostAction::Close);
@@ -798,7 +792,6 @@ impl PluginInspectorState {
                                         "保存设置"
                                     })
                                     .primary()
-                                    .small()
                                     .disabled(self.busy || !self.detail_loaded)
                                     .clicked()
                                 });

@@ -636,8 +636,8 @@ pub(super) fn render_agent_toggle_chip(
     let hover_bg = state_layer_hover(p, active);
     let (_, resp) = ui
         .row()
-        .h(28.0)
-        .px(11.0)
+        .h(32.0)
+        .px(12.0)
         .rounded(size::COMPACT_TRACK_RADIUS)
         .bg(c(if active {
             p.primary_container
@@ -748,7 +748,7 @@ fn render_inspector_peer_mcp_card(
         label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
         if peer.is_none() {
             ui.row().w_fill().justify_end().children(|ui| {
-                if ui.button("移除旧条目").danger().small().clicked() {
+                if ui.button("移除旧条目").danger().clicked() {
                     let _ = props.tx.send(Command::RemoveMatrixEntry {
                         capability: row.capability,
                         entry_id: row.assignment.id.clone(),

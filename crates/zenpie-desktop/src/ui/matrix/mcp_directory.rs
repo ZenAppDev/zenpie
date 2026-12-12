@@ -400,8 +400,8 @@ impl MatrixWorkbenchState {
                                     let hover_bg = state_layer_hover(&p, false);
                                     let (_, resp) = ui
                                         .row()
-                                        .h(26.0)
-                                        .px(10.0)
+                                        .h(32.0)
+                                        .px(12.0)
                                         .rounded(size::COMPACT_TRACK_RADIUS)
                                         .bg(c(if active {
                                             p.segment_thumb
@@ -424,7 +424,7 @@ impl MatrixWorkbenchState {
                                         .children_with_response(|ui| {
                                             label(
                                                 ui,
-                                                type_scale::CAPTION,
+                                                type_scale::SUB,
                                                 if active {
                                                     p.text_primary
                                                 } else {
@@ -489,7 +489,7 @@ impl MatrixWorkbenchState {
                             let hover_bg = state_layer_hover(&p, active);
                             let (_, resp) = ui
                                 .row()
-                                .h(28.0)
+                                .h(32.0)
                                 .px(12.0)
                                 .rounded(size::COMPACT_TRACK_RADIUS)
                                 .bg(c(if active {
