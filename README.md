@@ -1,13 +1,9 @@
 <div align="center">
   <h1>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/brand/png/banner/zenpie-readme-banner-dark.png">
-      <img alt="ZenPie" src="assets/brand/png/banner/zenpie-readme-banner-light.png" width="1440">
-    </picture>
+    <img alt="ZenPie" src="assets/banner/zenpie-banner-dotmatrix.png" width="1440">
   </h1>
-  <p><strong>A lightweight desktop workspace for all your coding AI tools</strong></p>
-  <p>Manage model providers, automatic fallback routes, MCP services, Skills, and remote Docker servers in one place.<br>
-  Built on a pure Rust zero-C core and swappable plugins.</p>
+  <p><strong>A lightweight desktop workspace for all your AI tools</strong></p>
+  <p>Unify model routing, MCPs, and Skills across all your AI agents in one native Rust app—with multi-key failover, API translation, diff-safe configs, remote Docker support, and private sync.</p>
   <p>
     <a href="https://zenappdev.com/"><img alt="Official Website" src="https://img.shields.io/badge/Website-zenappdev.com-1C1C21?style=for-the-badge"></a>
     <a href="https://github.com/ZenAppDev/zenpie/releases"><img alt="Download ZenPie" src="https://img.shields.io/badge/Download%20ZenPie-2563EB?style=for-the-badge"></a>
