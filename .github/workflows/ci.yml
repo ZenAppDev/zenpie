@@ -23,7 +23,6 @@ on:
 permissions:
   contents: read
 
-# 同一分支 / PR 的新推送取消旧运行，避免 Runner 积压
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -36,8 +35,6 @@ env:
 
 jobs:
   fmt:
-    # 所有常规质量检查均在 PR 合并前（或手动 workflow_dispatch）门禁完成，
-    # main 推送不再重复跑整套检查，命中 [release] 时直接进入发版构建与发布。
     if: &pr-checks ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
     name: Format
     runs-on: ubuntu-latest
@@ -58,6 +55,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
+      - uses: Swatinem/rust-cache@v2
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check bans licenses sources
@@ -83,7 +81,7 @@ jobs:
 
   publishable:
     if: *pr-checks
-    # §8：五个「独立发版」的 1.0 契约 crate 必须能干净打包。
+    # §8：四个「独立发版」的 1.x 契约 crate 必须能干净打包。
     # 一旦它们顺手 path 依赖了宿主实现，cargo package 会在 crates.io 索引里找不到包而失败。
     name: Contract Crates Package
     runs-on: ubuntu-latest
@@ -93,8 +91,9 @@ jobs:
         with:
           toolchain: nightly
       - uses: Swatinem/rust-cache@v2
-      # zenpie-plugin 依赖 zenpie-abi：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
-      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin -p zenpie-plugin-test
+      # zenpie-plugin 依赖 zenpie-abi / zenpie-decl：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
+      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
+      - run: cargo check -p zenpie-plugin --features testing
 
   test:
     if: github.event_name == 'workflow_dispatch'
@@ -220,11 +219,13 @@ jobs:
 
   release-plan:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       release: ${{ steps.plan.outputs.release }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -238,11 +239,12 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/release_plan.py --before "$BEFORE" --head "$GITHUB_SHA"
+        run: python3 scripts/release/release_plan.py --mode auto --before "$BEFORE" --head "$GITHUB_SHA"
 
   release-build:
     needs: release-plan
     if: needs.release-plan.outputs.release == 'true'
+    timeout-minutes: 90
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -254,6 +256,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
+      PROFILE: ${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
     defaults:
       run:
         shell: bash
@@ -265,6 +268,10 @@ jobs:
         with:
           toolchain: nightly
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
+          cache-on-failure: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -318,15 +325,15 @@ jobs:
         with:
           tool: cargo-auditable
       - name: Build zenpie (macOS and Windows)
-        run: python scripts/release/cargo_release_build.py --target "$TARGET" -p zenpie --bin zenpie
+        run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie
       - name: Sign and notarize macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/dist/zenpie" --notarize
-      - run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/dist" --out dist
+        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/$PROFILE/zenpie" --notarize
+      - run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
       - name: Package, sign, and notarize macOS DMG
         if: runner.os == 'macOS'
         env:
@@ -335,7 +342,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           python3 -m pip install -r scripts/release/requirements-dmg.txt
-          bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/dist" dist
+          bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/$PROFILE" dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -348,6 +355,7 @@ jobs:
   release-image:
     needs: release-plan
     if: needs.release-plan.outputs.release == 'true'
+    timeout-minutes: 90
     # 04-cicd-ota.md §3.6：两种架构各在原生 Runner 上构建（不走 QEMU 模拟编译），
     # 只按摘要推送、不挂任何标签；Release 创建成功后才由 release-image-tags 挂上 vX.Y.Z
     name: Release Image (${{ matrix.arch }})
@@ -377,6 +385,8 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
+          build-args: |
+            CARGO_PROFILE=${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
           # 关闭默认 provenance attestation，避免多架构索引在 GHCR 中多出 unknown/unknown 条目
           provenance: false
           labels: |
@@ -387,8 +397,8 @@ jobs:
             org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}
+          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
+          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
@@ -406,6 +416,7 @@ jobs:
   release-publish:
     needs: [release-plan, release-build, release-image]
     if: needs.release-plan.outputs.release == 'true'
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -414,6 +425,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.release-plan.outputs.tag }}
       VERSION: ${{ needs.release-plan.outputs.version }}
+      PRERELEASE: ${{ needs.release-plan.outputs.prerelease }}
       SHA: ${{ needs.release-plan.outputs.sha }}
       PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
     steps:
@@ -433,12 +445,19 @@ jobs:
           python3 scripts/release/verify_assets.py dist "$VERSION"
           python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
           python3 scripts/release/publish_tag.py --tag "$TAG" --sha "$SHA" --title "ZenPie $TAG"
-          gh release create "$TAG" dist/* --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md
-          python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
+          gh_args=(release create "$TAG" dist/* --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md)
+          if [ "$PRERELEASE" = "true" ]; then
+            gh_args+=(--prerelease)
+          fi
+          gh "${gh_args[@]}"
+          if [ "$PRERELEASE" != "true" ]; then
+            python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
+          fi
 
   release-image-tags:
     # 独立成作业：挂标签失败时可单独「Re-run failed jobs」，不会重跑已成功的 gh release create
     needs: [release-plan, release-publish]
+    timeout-minutes: 20
     name: Release Image Tags
     runs-on: ubuntu-latest
     permissions:
@@ -463,7 +482,7 @@ jobs:
       - name: Tag multi-arch image
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
           sources=()
           for arch in amd64 arm64; do
             digest=$(cat "$RUNNER_TEMP/digests/$arch")
@@ -481,7 +500,8 @@ jobs:
 
   release-image-latest:
     # 本次 Release 恰好是 GitHub 上的 Latest 时才把 :latest 指过来；预发布不动 :latest
-    needs: release-image-tags
+    needs: [release-plan, release-image-tags]
+    if: needs.release-plan.outputs.prerelease != 'true'
     permissions:
       contents: read
       packages: write
@@ -489,6 +509,7 @@ jobs:
 
   release-cleanup:
     if: always() && needs.release-plan.outputs.cleanup_ref != ''
+    timeout-minutes: 10
     needs: [release-plan, release-build, release-image, release-publish]
     runs-on: ubuntu-latest
     permissions:
@@ -498,5 +519,5 @@ jobs:
       - env:
           TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
         run: |
-          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
           git push origin --delete "$TEMP_REF"
