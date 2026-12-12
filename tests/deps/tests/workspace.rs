@@ -263,9 +263,8 @@ fn workspace_enforces_plugin_boundary_frozen_abi_and_gateway_modules() {
         violations.push(format!("[{}] {}", v.rule, v.detail));
     }
 
-    // Rule A1 & A2: Zero plugin-specific/browser-extension coupling & zero MCP protocol leaks in host.
-    // (Rule A3 `check_agent_hardcoding` is unit-tested in `plugin_boundary.rs` and unlocks here
-    // immediately after `_wt_zenpie_decouple` merges.)
+    // Rule A1, A2 & A3: Zero plugin-specific/browser-extension coupling, zero MCP protocol leaks in
+    // host, and zero hardcoded agent tool names in core production code.
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(&repo_root)
@@ -295,6 +294,9 @@ fn workspace_enforces_plugin_boundary_frozen_abi_and_gateway_modules() {
         for v in zenpie_deps_guard::plugin_boundary::check_core_plugin_coupling(rel, &src)
             .into_iter()
             .chain(zenpie_deps_guard::plugin_boundary::check_host_wasm_protocol_leak(rel, &src))
+            .chain(zenpie_deps_guard::plugin_boundary::check_agent_hardcoding(
+                rel, &src,
+            ))
         {
             violations.push(format!("[{}] {}", v.rule, v.detail));
         }
