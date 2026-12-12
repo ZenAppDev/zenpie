@@ -1,69 +1,21 @@
-//! Per-agent inference API key storage (OS keyring with `0600` file fallback per ADR-0005)
-//! and idempotent key issuance/reuse against the local gateway.
+//! Per-agent inference API key storage (`<data-dir>/desktop-agent-keys.json`, `0600` regular file,
+//! zero OS keyring dependency) and idempotent key issuance/reuse against the local gateway.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::client::AdminClient;
 use serde::{Deserialize, Serialize};
 use zenpie_api::NewKeyRequest;
 
-use crate::federation::{
-    AdminKeyStorage, FileOnly, KEYRING_SERVICE, SECRET_STORE_ENV, SecretBackend,
-};
-
 use super::schema_v1;
 
 pub(super) const AGENT_KEYS_FILE: &str = "desktop-agent-keys.json";
 
-/// 操作系统安全存储中的 Agent 推理 API Key 后端（与节点管理 Key 使用不同账户前缀隔离，ADR-0005）。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AgentKeyring;
-
-fn agent_keyring_entry(agent_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("agent-api-key:{agent_id}"))
-        .map_err(|e| e.to_string())
-}
-
-impl SecretBackend for AgentKeyring {
-    fn set(&self, agent_id: &str, secret: &str) -> Result<(), String> {
-        agent_keyring_entry(agent_id)?
-            .set_password(secret)
-            .map_err(|e| e.to_string())
-    }
-
-    fn get(&self, agent_id: &str) -> Result<Option<String>, String> {
-        match agent_keyring_entry(agent_id)?.get_password() {
-            Ok(s) => Ok(Some(s)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-
-    fn delete(&self, agent_id: &str) -> Result<(), String> {
-        match agent_keyring_entry(agent_id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-}
-
-/// 按环境选择 Agent API Key 的默认安全存储后端（遵循 `ZENPIE_SECRET_STORE=file`）。
-pub fn default_agent_secret_backend() -> Arc<dyn SecretBackend> {
-    match std::env::var(SECRET_STORE_ENV) {
-        Ok(v) if v.eq_ignore_ascii_case("file") => Arc::new(FileOnly),
-        _ => Arc::new(AgentKeyring),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredAgentKey {
     key_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    secret: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    storage: Option<AdminKeyStorage>,
+    secret: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,24 +35,17 @@ impl Default for AgentKeyStoreFile {
     }
 }
 
-/// 桌面端按 Agent 复用的推理 API Key 本地缓存（`<data-dir>/desktop-agent-keys.json` + 系统安全存储）。
+/// 桌面端按 Agent 复用的推理 API Key 本地文件存储（`<data-dir>/desktop-agent-keys.json`，`0600`）。
 #[derive(Debug, Clone)]
 pub struct AgentKeyStore {
     path: PathBuf,
-    secrets: Arc<dyn SecretBackend>,
 }
 
 impl AgentKeyStore {
-    /// 指向 `<data-dir>/desktop-agent-keys.json`，优先使用系统安全存储。
+    /// 指向 `<data-dir>/desktop-agent-keys.json`（`0600` 权限普通文件）。
     pub fn in_data_dir(data_dir: impl AsRef<Path>) -> Self {
-        Self::with_backend(data_dir, default_agent_secret_backend())
-    }
-
-    /// 指定安全存储后端（测试可传内存或纯文件后端）。
-    pub fn with_backend(data_dir: impl AsRef<Path>, secrets: Arc<dyn SecretBackend>) -> Self {
         Self {
             path: data_dir.as_ref().join(AGENT_KEYS_FILE),
-            secrets,
         }
     }
 
@@ -113,47 +58,33 @@ impl AgentKeyStore {
         }
     }
 
-    /// 读取指定 Agent 缓存的 `(key_id, secret)`；缺失或后端读不到时返回 `Ok(None)`。
+    /// 读取指定 Agent 缓存的 `(key_id, secret)`；缺失或为空时返回 `Ok(None)`。
     pub fn get(&self, agent_id: &str) -> Result<Option<(String, String)>, String> {
         let file = self.read_file()?;
         let Some(rec) = file.agents.get(agent_id) else {
             return Ok(None);
         };
-        let secret = match rec.storage {
-            Some(AdminKeyStorage::System) => match self.secrets.get(agent_id) {
-                Ok(Some(s)) if !s.is_empty() => Some(s),
-                _ => rec.secret.clone().filter(|s| !s.is_empty()),
-            },
-            _ => rec.secret.clone().filter(|s| !s.is_empty()),
-        };
-        Ok(secret.map(|s| (rec.key_id.clone(), s)))
+        if rec.secret.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((rec.key_id.clone(), rec.secret.clone())))
     }
 
-    /// 保存指定 Agent 的 `(key_id, secret)`，返回实际存放位置。
-    pub fn save(
-        &self,
-        agent_id: &str,
-        key_id: &str,
-        secret: &str,
-    ) -> Result<AdminKeyStorage, String> {
+    /// 保存指定 Agent 的 `(key_id, secret)` 到 `0600` 文件。
+    pub fn save(&self, agent_id: &str, key_id: &str, secret: &str) -> Result<(), String> {
         let mut file = self.read_file().unwrap_or_default();
-        let (stored_secret, storage) = match self.secrets.set(agent_id, secret) {
-            Ok(()) => (None, AdminKeyStorage::System),
-            Err(_) => (Some(secret.to_string()), AdminKeyStorage::File),
-        };
         file.agents.insert(
             agent_id.to_string(),
             StoredAgentKey {
                 key_id: key_id.to_string(),
-                secret: stored_secret,
-                storage: Some(storage),
+                secret: secret.to_string(),
             },
         );
         let bytes = serde_json::to_vec_pretty(&file)
             .map_err(|e| format!("序列化 {AGENT_KEYS_FILE} 失败：{e}"))?;
         zenpie_x::atomic_write_restricted(&self.path, &bytes)
             .map_err(|e| format!("写入 {AGENT_KEYS_FILE} 失败：{e}"))?;
-        Ok(storage)
+        Ok(())
     }
 }
 

@@ -251,15 +251,23 @@ macro_rules! define_guest_abi {
                     status(unsafe { host_body_read_chunk(body, buf.as_mut_ptr(), buf.len()) })
                 }
 
-                /// 读完整条流并释放句柄。
+                /// 读完整条流并释放句柄（出错时同样释放句柄，避免宿主侧句柄泄漏）。
                 pub fn body_read_all(body: u32) -> Result<Vec<u8>, PluginError> {
                     let mut out = Vec::new();
                     let mut buf = vec![0u8; 16 * 1024];
-                    while let Some(n) = body_read_chunk(body, &mut buf)? {
-                        out.extend_from_slice(&buf[..n]);
+                    loop {
+                        match body_read_chunk(body, &mut buf) {
+                            Ok(Some(n)) => out.extend_from_slice(&buf[..n]),
+                            Ok(None) => {
+                                body_drop(body);
+                                return Ok(out);
+                            }
+                            Err(e) => {
+                                body_drop(body);
+                                return Err(e);
+                            }
+                        }
                     }
-                    body_drop(body);
-                    Ok(out)
                 }
 
                 /// 新建管道，返回 `(读句柄, 写句柄)`。

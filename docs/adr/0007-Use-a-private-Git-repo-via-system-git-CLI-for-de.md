@@ -9,7 +9,11 @@ created: 2026-12-08
 ## 背景
 
 M4 跨设备同步方案此前未定案（`E2E-ECO-002`）。
-方案必须同时守住 [PRODUCT.md](../../PRODUCT.md)（不做 SaaS、手动优先）、[ADR-0021](0021-Use-CPUI-with-zero-C-guard.md)（核心与宿主零 C 编译）与 [11-persistence-and-caching.md](../architecture/11-persistence-and-caching.md)（单写者边界）。
+方案必须守住三条约束，缺一不可：
+
+- [PRODUCT.md](../../PRODUCT.md)：不做 SaaS，手动优先；
+- [ADR-0021](0021-Use-CPUI-with-zero-C-guard.md)：核心与宿主零 C 编译；
+- [11-persistence-and-caching.md](../architecture/11-persistence-and-caching.md)：单写者边界。
 
 ## 结论
 
@@ -17,7 +21,7 @@ M4 跨设备同步方案此前未定案（`E2E-ECO-002`）。
 
 1. **存储与离线测试**：由用户自选私有 Git 仓库承载，零 SaaS 依赖；E2E 使用本地 `git init --bare` 离线验证。
 2. **传输零 C 依赖**：经 `zenpie-x` 受控调用宿主机 `git` CLI（零新增 crate），复用 `ssh-agent`、系统凭据管理器与代理，并禁钩子与符号链接防 RCE。
-3. **单写者与安全边界**：同步协调器只经规范导入/导出快照与双宿主交换数据；默认关同步与密文上传，开启 E2EE 时用独立 `SyncKey`（按 [ADR-0005](0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md) 存钥匙串）+ `AES-256-GCM`（`enc:sync:v1:`），硬排除本机身份与账本文件，冲突时三方哈希暂停人工裁决。
+3. **单写者与安全边界**：同步协调器经规范快照与网关、桌面端交换数据，不直接改写对端文件。同步默认关闭，密钥默认不上传。开启端到端加密时，使用独立 `SyncKey`（按 [ADR-0022](0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md) 存于 `.zenpie/data/sync.key`，`0600`）加密（`enc:sync:v1:`，`AES-256-GCM`）。本机身份、密钥原文件和账本永不导出。冲突时按三方哈希暂停，由用户逐文件裁决。
 
 ## 否决的方案
 

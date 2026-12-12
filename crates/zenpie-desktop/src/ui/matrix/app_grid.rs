@@ -4,17 +4,21 @@
 //! - 表头：与下方行严格对齐的已检测 AI 工具列头（`GRID_HEADER_PX = 24 + 14 + 1 = 39px`，实时计数 `已启用/总数` + 列悬停高亮 + 点击弹出当前筛选范围内的 `全部开启 / 全部关闭`）
 //! - 单行渲染位于 `ui/matrix/grid_rows.rs`。
 
+use std::collections::BTreeSet;
+
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{McpServerInfo, ReflectedToolInfo};
-use zenpie_decl::LoadMode;
+use zenpie_decl::{Assignment, LoadMode};
 
 use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::paste::{RecognizedPaste, recognize_paste_input};
 use crate::matrix::{
-    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, TOOL_PREFIX, apply_column_bulk_toggle,
-    assignment_is_unassigned, is_agent_enabled_on_assignment,
+    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle,
+    assignment_is_unassigned, friendly_tool_plugin_label, is_agent_enabled_on_assignment,
+    merge_tool_assignments, reflected_tool_plugin_id, reflected_tool_summary, tool_plugin_id,
+    unified_tool_assignment_id,
 };
 use crate::pages::Status;
 use crate::tokens::{size, type_scale};
@@ -99,11 +103,22 @@ fn reflected_tool_visuals(tool: Option<&ReflectedToolInfo>) -> (IconName, String
     }
 }
 
+pub(super) fn tools_for_plugin<'a>(
+    reflected_tools: &'a [ReflectedToolInfo],
+    plugin_id: &str,
+) -> Vec<&'a ReflectedToolInfo> {
+    reflected_tools
+        .iter()
+        .filter(|t| reflected_tool_plugin_id(t) == plugin_id)
+        .collect()
+}
+
 pub(super) fn compute_display_rows(
     props: &WorkbenchProps,
     failed_row_ids: &[String],
 ) -> Vec<DisplayGridRow> {
     let col_ids: Vec<String> = props.agent_columns.iter().map(|c| c.id.clone()).collect();
+    let mut seen_tool_plugins: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
 
     for row in &props.rows {
@@ -118,41 +133,76 @@ pub(super) fn compute_display_rows(
 
         match props.capability {
             Capability::Mcp => {
-                if let Some(rest) = id.strip_prefix(TOOL_PREFIX) {
-                    let tool_info = props.reflected_tools.iter().find(|t| t.tool_id == id);
-                    let (icon, source_chip, source_is_accent) = reflected_tool_visuals(tool_info);
-                    let (health_status, health_label, is_unhealthy) = if has_cell_err {
+                if let Some(t_pid) = tool_plugin_id(id) {
+                    if !seen_tool_plugins.insert(t_pid.to_string()) {
+                        continue;
+                    }
+                    let sibling_rows: Vec<&MatrixRow> = props
+                        .rows
+                        .iter()
+                        .filter(|r| tool_plugin_id(&r.assignment.id) == Some(t_pid))
+                        .collect();
+                    let plugin_tools = tools_for_plugin(&props.reflected_tools, t_pid);
+                    let plugin_name = plugin_tools
+                        .iter()
+                        .find_map(|t| {
+                            (!t.plugin_name.trim().is_empty()).then_some(t.plugin_name.trim())
+                        })
+                        .unwrap_or("");
+                    let friendly_title =
+                        friendly_tool_plugin_label(t_pid, plugin_name, &plugin_tools);
+                    let candidate_assignments: Vec<&Assignment> =
+                        sibling_rows.iter().map(|r| &r.assignment).collect();
+                    let canonical_id = if plugin_tools.is_empty() && sibling_rows.len() == 1 {
+                        sibling_rows[0].assignment.id.clone()
+                    } else {
+                        unified_tool_assignment_id(t_pid)
+                    };
+                    let merged = merge_tool_assignments(
+                        &canonical_id,
+                        &friendly_title,
+                        &candidate_assignments,
+                        plugin_tools.len() > 1
+                            || sibling_rows.len() > 1
+                            || t_pid == "tools-web-search"
+                            || t_pid == "tools-media-gen",
+                    );
+                    let normalized_underlying = vec![MatrixRow {
+                        capability: row.capability,
+                        plugin_id: row.plugin_id.clone(),
+                        assignment: merged.clone(),
+                    }];
+                    let any_cell_err = sibling_rows
+                        .iter()
+                        .any(|r| failed_row_ids.iter().any(|fid| fid == &r.assignment.id))
+                        || failed_row_ids.iter().any(|fid| fid == &canonical_id);
+                    let (icon, source_chip, source_is_accent) =
+                        reflected_tool_visuals(plugin_tools.first().copied());
+                    let (health_status, health_label, is_unhealthy) = if any_cell_err {
                         (Status::Error, "同步失败".into(), true)
-                    } else if tool_info.is_none() {
+                    } else if plugin_tools.is_empty() {
                         (Status::Warn, "插件未启用".into(), true)
-                    } else if !row.assignment.enabled {
+                    } else if !merged.enabled {
                         (Status::Idle, "已停用".into(), false)
                     } else {
                         (Status::Ok, "正常".into(), false)
                     };
-                    let summary_line = match tool_info {
-                        Some(t) if !t.description.trim().is_empty() => {
-                            format!("{} · {}", t.plugin_name, t.description.trim())
-                        }
-                        Some(t) => format!("{} · {}", t.plugin_name, t.name),
-                        None => format!(
-                            "所属工具插件未启用（{rest}），可在右侧详情中停用或前往插件管理启用"
-                        ),
-                    };
+                    let summary_line = reflected_tool_summary(t_pid, &plugin_tools);
+                    let merged_unassigned = assignment_is_unassigned(&merged, &col_ids);
                     out.push(DisplayGridRow {
-                        row_id: row.assignment.id.clone(),
-                        underlying_rows: vec![row.clone()],
+                        row_id: canonical_id,
+                        underlying_rows: normalized_underlying,
                         icon,
-                        title,
+                        title: merged.label,
                         source_chip,
                         source_is_accent,
                         summary_line,
                         health_status,
                         health_label,
                         is_unhealthy,
-                        is_unassigned,
-                        enabled: row.assignment.enabled,
-                        load_mode: row.assignment.load_mode,
+                        is_unassigned: merged_unassigned,
+                        enabled: merged.enabled,
+                        load_mode: merged.load_mode,
                     });
                 } else if let Some(peer_id) = id.strip_prefix(PEER_PREFIX) {
                     let detached = title.contains("（已移除）");

@@ -8,7 +8,7 @@ ZenPie 是一个面向多款 AI 编程工具的原生本地工作台与后台接
 
 ZenPie 采用统一微内核加 9 类标准插件槽位的结构，两者权责分明：
 
-- **Core 负责开箱体验、底层安全原语与默认兜底。** Core 提供统一的单二进制入口 `zenpie`（macOS / Windows 原生桌面界面 `--gui` + CLI/本地服务，Linux 官方多架构 Docker 镜像）、一致的视觉与交互框架、已保存密钥的加密存储与自动轮换、配置文件保格式落盘执行器（`SyncExecutor`）、安装前权限变更确认、`<data>/skills/` 受管库与固定提交安全审阅原语，以及默认内置的模型路由与四格式兜底转换；宿主不再保留内置 MCP/Skills 运行时回退或黄页抓取器（见 [ADR-0019](docs/adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。插件不能自由绘制任意窗口，也不能绕过 Core 直接改写用户的本地文件。
+- **Core 负责开箱体验、底层安全原语与零拷贝透传骨架。** Core 提供统一的单二进制入口 `zenpie`（macOS / Windows 原生桌面界面 `--gui` + CLI/本地服务，Linux 官方多架构 Docker 镜像）、一致的视觉与交互框架、已保存密钥的加密存储与自动轮换、配置文件保格式落盘执行器（`SyncExecutor`）、安装前权限变更确认、`<data>/skills/` 受管库与固定提交安全审阅原语，以及动态协议路由表、同格式零拷贝流式透传与 `{provider}/{model}` 直连转发；宿主不再保留内置路由引擎、协议编解码器、MCP/Skills 运行时回退或黄页抓取器（见 [ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。插件不能自由绘制任意窗口，也不能绕过 Core 直接改写用户的本地文件。
 - **Plugin 负责核心组件演进、外部接入与按需扩展。** 4 类核心组件槽位（`router`、`mcp`、`skills`、`protocol`）承载路由引擎、MCP 服务与发现黄页、技能库及接口格式转换，可由官方或社区核心插件整块接管；5 类扩展插件槽位——模型供应商（`provider`）、AI 工具适配（`agent`）、实用工具（`tools`）、请求处理（`middleware`）和用量统计（`observer`）支持多插件并行运行。未启用的插件不产生运行开销，关闭即停止，卸载不留残留。官方插件与社区插件共用同一公开接口和权限门禁，官方没有内核特权。
 
 ## 目标用户与演进顺序

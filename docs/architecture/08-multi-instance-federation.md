@@ -1,6 +1,6 @@
 # ZenPie 远程服务器连接、工作区直管与单跳转发规范
 
-> 状态：已落地（管理密钥系统安全存储见 [ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)，跨格式入口兜底转换见 [14-protocol-translation.md](14-protocol-translation.md)）。
+> 状态：已落地。管理密钥 `0600` 文件化存储见 [ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)；跨格式入口转换见 [14-protocol-translation.md](14-protocol-translation.md)。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)、[13-cross-device-sync.md](13-cross-device-sync.md)。
 > 术语约定：产品界面与用户文档统一使用日常用语 **「远程服务器 / 连接远程服务器 / 本机 ▾ / 切回本机 / 网络范围（本机、局域网、公网）」**（「多设备同步」专指 [13-cross-device-sync.md](13-cross-device-sync.md) 的私有 Git 配置同步）；底层线上协议路径（`/v1/federation/catalog`、`/api/v1/peers`、`/api/v1/zone-profiles`）与 HTTP 头保持稳定向后兼容。
 
@@ -8,9 +8,9 @@
 
 ## 1. 场景定位与设计原则
 
-开发者常在个人电脑（macOS / Windows 桌面端）之外，还在家庭 NAS、公司局域网 GPU 机或云主机上通过 Docker（`ghcr.io/zenappdev/zenpie`）运行 `zenpie serve`。如果把远程服务器当成普通 OpenAI 供应商串联，桌面端就只能看到一个黑盒 URL，看不到服务器上的供应商密钥健康度、插件、MCP 服务与请求日志；如果仅做孤立切换，本机 AI 编程工具又无法在不改配置文件的前提下同时调用本机与远程服务器的模型和工具。
+用户除了在本机桌面端工作，还会在家庭 NAS、公司局域网 GPU 机或云主机上用 Docker 运行 `zenpie serve`。如果把远程服务器当成普通供应商串进路由，桌面端只能看到一个黑盒 URL，看不到服务器上的密钥健康度、插件、MCP 与日志。
 
-ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发」** 架构，遵守四条边界：
+ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发」**，四条边界：
 
 1. **首启一键配对与零黑盒直管**：Linux Docker 或无头 `zenpie serve` 首次启动时（若未设 `ZENPIE_MASTER_KEY` 且无主密钥文件则自动生成 `<data-dir>/master.key` `0600`），自动签发初始管理密钥与 AI 调用密钥，并在日志中**仅首次打印一次**包含 `zenpie://connect?url=...&key=...&api_key=...&name=...` 配对码的连接信息框（后续可随时用 `zenpie key list|add|pair|remove|rotate` 管理）。在 Windows / macOS 桌面端粘贴该配对串即可一键完成连接，既可在顶栏切到该远程服务器直接管理全部配置，也可勾选允许本机直接转发调用其 AI 模型与 MCP 工具。
 2. **对称角色与单跳止步（不支持多级跳转）**：每台 `zenpie` 服务角色完全对等，支持任意互联（含 `A ↔ B` 双向关联）；**每台服务器只对外导出自身直接托管的模型与 MCP 工具，绝不把从其他服务器引来的能力再次转手**，从根源上消除环路与多级重试风暴。
@@ -26,7 +26,7 @@ ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发�
 | 密钥类型 | 权限范围 | 存放位置 | 安全边界 |
 | --- | --- | --- | --- |
 | **远程服务器 AI 调用密钥** | 仅可访问对端 `:3625`（`/v1/*`、`/mcp` 与只读 `/v1/federation/catalog`），可绑定模型与工具白名单 | 本机 `data/gateway.json`（`enc:v1:` 加密） | 无法访问对端 `:3626` 管理接口，无法读取对端配置或上游密钥 |
-| **远程服务器管理密钥（`X-Zenpie-Admin-Key`）** | 桌面端直连对端 `:3626`（`/api/v1/*` 与 `/api/v1/events` SSE） | **仅存于本地桌面端**：优先操作系统钥匙串，不可用时回退 `desktop-nodes.json` `0600`（[ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)），并同步以本机 `MasterKey`（`enc:v1:`）加密备份至 `data/desktop-nodes.keys.json` 以支持跨设备 E2EE 同步与密钥恢复 | **任何 `zenpie serve` 网关绝不保存其他服务器的管理密钥**；单台服务器失守不波及其他服务器管理权 |
+| **远程服务器管理密钥（`X-Zenpie-Admin-Key`）** | 桌面端直连对端 `:3626`（`/api/v1/*` 与 `/api/v1/events` SSE） | **仅存于本地桌面端**：直接写入 `.zenpie/data/desktop-nodes.json`（`0600` 普通文件，零 OS 钥匙串依赖，见 [ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)），开启多设备密钥同步时经 `SyncKey` 加密同步至对端 `desktop-nodes.json` | **任何 `zenpie serve` 网关绝不保存其他服务器的管理密钥**；单台服务器失守不波及其他服务器管理权 |
 
 ### 2.2 纯 Rust TLS、独立代理与按工具权限收窄
 
@@ -82,7 +82,7 @@ ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发�
 | --- | --- |
 | `zenpie-api` / `zenpie-core` | 远程服务器契约、追踪头常量、`instance_id` / `zone` / `peers` 配置与 `enc:v1:` 调用密钥加密 |
 | `zenpie-gateway` / `zenpie` | 首启配对码生成、`zenpie key` CLI、`/v1/federation/catalog`、健康探活、单跳零拷贝流式转发与防环门禁 |
-| `zenpie-desktop`（含 `client`） | 多服务器 `AdminClient` 与 SSE 连接管理（[`crates/zenpie-desktop/src/client.rs`](../../crates/zenpie-desktop/src/client.rs)）、系统钥匙串管理密钥存取（[`crates/zenpie-desktop/src/federation.rs`](../../crates/zenpie-desktop/src/federation.rs)）、顶栏工作区切换与一键配对面板 |
+| `zenpie-desktop`（含 `client`） | 多服务器 `AdminClient` 与 SSE 连接管理（[`crates/zenpie-desktop/src/client.rs`](../../crates/zenpie-desktop/src/client.rs)）、`desktop-nodes.json`（`0600`）远程管理密钥存取（[`crates/zenpie-desktop/src/federation.rs`](../../crates/zenpie-desktop/src/federation.rs)）、顶栏工作区切换与一键配对面板 |
 | `router-core` / `mcp-hub` | `target = "peer"` 路线编排、模型别名、跨范围备用开关与远程服务器 MCP 工具矩阵 |
 
 ---

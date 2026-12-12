@@ -8,18 +8,19 @@ use crate::client::AdminClient;
 use serde::Deserialize;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    McpServerInfo, ModelPolicyDto, ProviderQuotaResponse, ProviderQuotaStatus, RequestTrace,
-    RouterConfigDto, Status as GatewayStatus,
+    McpServerInfo, ModelPolicyDto, PluginInfo, PluginState, ProviderQuotaResponse,
+    ProviderQuotaStatus, ReflectedToolInfo, RequestTrace, RouterConfigDto, Status as GatewayStatus,
 };
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
 
 use crate::agent_sync::load_agent_sync_policies;
 use crate::daemonctl::{ADMIN_KEY_FILE, DaemonCtl};
+use crate::matrix::{MODULE as MATRIX_MODULE, PEER_PREFIX, active_mcp_capabilities};
 
 use super::{
     TrayAgentItem, TrayMcpItem, TrayQuotaItem, TrayRequestItem, TrayStore, aggregate_today_usage,
-    format_compact_tokens,
+    format_compact_tokens, format_endpoint_url,
 };
 
 #[derive(Debug, Deserialize)]
@@ -217,19 +218,59 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
     items
 }
 
-fn build_mcp_items(servers: Vec<McpServerInfo>) -> Vec<TrayMcpItem> {
-    servers
-        .into_iter()
-        .map(|s| TrayMcpItem {
-            label: if s.label.trim().is_empty() {
-                s.id.clone()
-            } else {
-                s.label
-            },
-            id: s.id,
-            url: s.url,
+fn active_mcp_hub_id(plugins: &[PluginInfo]) -> Option<String> {
+    plugins
+        .iter()
+        .find(|p| {
+            p.enabled
+                && matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "mcp")
         })
-        .collect()
+        .map(|p| p.id.clone())
+}
+
+/// Build the tray popover's enabled MCP list from the exact same plugin-grouped capability model
+/// used by the main window MCP matrix (`crate::matrix::active_mcp_capabilities`).
+///
+/// Combines active `Slot::Tools` plugins (1 entry per plugin), enabled external MCP servers, and
+/// active federated peers while excluding disabled, unassigned, detached-plugin, and removed-peer
+/// rows. Never injects demo fixtures into live runtime state.
+pub(super) fn build_mcp_items(
+    mcp_hub_id: &str,
+    mcp_settings: &serde_json::Value,
+    servers: &[McpServerInfo],
+    peers: &[(String, String)],
+    reflected_tools: &[ReflectedToolInfo],
+    known_agents: &[String],
+    gateway_addr: &str,
+) -> Vec<TrayMcpItem> {
+    let local_mcp_url = format!("{}/mcp", format_endpoint_url(gateway_addr));
+    active_mcp_capabilities(
+        mcp_hub_id,
+        mcp_settings,
+        servers,
+        peers,
+        reflected_tools,
+        known_agents,
+    )
+    .into_iter()
+    .map(|cap| {
+        let url = if cap.is_tool_plugin || cap.id.starts_with(PEER_PREFIX) {
+            local_mcp_url.clone()
+        } else {
+            servers
+                .iter()
+                .find(|s| s.id == cap.id)
+                .map(|s| s.url.clone())
+                .unwrap_or_else(|| cap.detail.clone())
+        };
+        TrayMcpItem {
+            id: cap.id,
+            label: cap.label,
+            url,
+        }
+    })
+    .collect()
 }
 
 fn count_skills_in_settings_value(val: &serde_json::Value) -> Option<usize> {
@@ -460,12 +501,52 @@ pub(super) async fn pull_live_snapshot(
     let (router, model_policy) = tokio::join!(admin.router_config(), admin.model_policy());
     let router = router.ok();
     let model_policy = model_policy.ok();
+    let agents = build_agent_items(host, &dirs.config, router.as_ref(), model_policy.as_ref());
+    let active_agents = agents.len();
+    let known_agents: Vec<String> = agents.iter().map(|a| a.agent_id.clone()).collect();
+
     let mcp_servers = if status.mcp_enabled {
-        admin
-            .mcp_servers()
-            .await
-            .map(build_mcp_items)
-            .unwrap_or_default()
+        let (plugins_res, servers_res, tools_res, peers_res) = tokio::join!(
+            admin.plugins(),
+            admin.mcp_servers(),
+            admin.mcp_tools(),
+            admin.peers(),
+        );
+        let hub_id = match plugins_res {
+            Ok(plugins) => active_mcp_hub_id(&plugins),
+            Err(_) => Some("mcp-hub".to_string()),
+        };
+        if let Some(hub_id) = hub_id {
+            let mcp_settings = admin
+                .settings(&hub_id, MATRIX_MODULE)
+                .await
+                .unwrap_or(serde_json::Value::Null);
+            let servers = servers_res.unwrap_or_default();
+            let reflected_tools = tools_res.map(|r| r.tools).unwrap_or_default();
+            let peers: Vec<(String, String)> = peers_res
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| {
+                    let name = if p.name.is_empty() {
+                        p.id.clone()
+                    } else {
+                        p.name
+                    };
+                    (p.id, name)
+                })
+                .collect();
+            build_mcp_items(
+                &hub_id,
+                &mcp_settings,
+                &servers,
+                &peers,
+                &reflected_tools,
+                &known_agents,
+                &gateway_addr,
+            )
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -479,8 +560,6 @@ pub(super) async fn pull_live_snapshot(
     } else {
         0
     };
-    let agents = build_agent_items(host, &dirs.config, router.as_ref(), model_policy.as_ref());
-    let active_agents = agents.len();
 
     store.update(|snap| {
         snap.summary.gateway_running = true;

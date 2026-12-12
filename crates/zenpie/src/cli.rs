@@ -480,8 +480,52 @@ pub(super) fn dirs(home: Option<&PathBuf>) -> Result<zenpie_x::dirs::Dirs, Strin
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "Invokes linked mimalloc mi_collect(true) to reclaim freed allocator arenas in headless zenpie serve"
+)]
+mod process_memory {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+
+    fn collect_allocator() {
+        // SAFETY: `mimalloc::MiMalloc` is this binary's `#[global_allocator]` and
+        // `libmimalloc-sys` compiles `mi_collect` unconditionally in `static.c`.
+        unsafe { mi_collect(true) };
+    }
+
+    pub(super) fn register_gateway_hooks() {
+        zenpie_gateway::gateway::register_allocator_collect_hook(collect_allocator);
+    }
+}
+
+const DEFAULT_MIN_WORKER_THREADS: usize = 2;
+const DEFAULT_MAX_WORKER_THREADS: usize = 4;
+const WORKER_THREAD_STACK_SIZE: usize = 1024 * 1024;
+const MAX_BLOCKING_THREADS: usize = 8;
+
+fn resolve_worker_threads(env_override: Option<&str>, available_parallelism: usize) -> usize {
+    env_override
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            available_parallelism.clamp(DEFAULT_MIN_WORKER_THREADS, DEFAULT_MAX_WORKER_THREADS)
+        })
+}
+
 pub(super) fn runtime() -> tokio::runtime::Runtime {
+    let available = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(DEFAULT_MIN_WORKER_THREADS);
+    let workers = resolve_worker_threads(
+        std::env::var("ZENPIE_WORKER_THREADS").ok().as_deref(),
+        available,
+    );
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .thread_stack_size(WORKER_THREAD_STACK_SIZE)
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
         .enable_all()
         .build()
         .unwrap_or_else(|e| panic!("无法创建 tokio 运行时：{e}"))
@@ -494,7 +538,10 @@ pub(super) fn try_ipc(
 ) -> Result<serde_json::Value, IpcError> {
     let d = dirs(home).map_err(IpcError::Remote)?;
     let endpoint = zenpie_x::ipc::Endpoint::for_runtime(&d.runtime);
-    let raw = runtime()
+    let raw = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| panic!("无法创建 tokio 运行时：{e}"))
         .block_on(zenpie_x::ipc::call(
             &endpoint,
             &serde_json::to_vec(&request).unwrap_or_default(),
@@ -556,15 +603,18 @@ pub(crate) fn run_command(home: Option<&PathBuf>, command: Command) -> ExitCode 
             zone,
             env,
             dev_allow_private_network,
-        } => serve_ota::serve(
-            home,
-            inference_addr,
-            admin_addr,
-            headless,
-            zone,
-            env,
-            dev_allow_private_network,
-        ),
+        } => {
+            process_memory::register_gateway_hooks();
+            serve_ota::serve(
+                home,
+                inference_addr,
+                admin_addr,
+                headless,
+                zone,
+                env,
+                dev_allow_private_network,
+            )
+        }
         Command::Stop => ipc_print(home, serde_json::json!({"cmd": "stop"})),
         Command::Status => ipc_print(home, serde_json::json!({"cmd": "status"})),
         Command::Mcp { profile, api_key } => plugins_mcp::mcp_stdio(home, profile, api_key),
@@ -787,5 +837,32 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
                 serde_json::json!({"cmd": "sync.resolve", "path": path, "choice": choice}),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_worker_threads_clamped_and_honors_env_override() {
+        assert_eq!(resolve_worker_threads(None, 1), 2);
+        assert_eq!(resolve_worker_threads(None, 2), 2);
+        assert_eq!(resolve_worker_threads(None, 3), 3);
+        assert_eq!(resolve_worker_threads(None, 4), 4);
+        assert_eq!(resolve_worker_threads(None, 16), 4);
+        assert_eq!(resolve_worker_threads(Some("6"), 16), 6);
+        assert_eq!(resolve_worker_threads(Some(" 1 "), 16), 1);
+        // Zero or invalid values fall back to clamped parallelism.
+        assert_eq!(resolve_worker_threads(Some("0"), 16), 4);
+        assert_eq!(resolve_worker_threads(Some("abc"), 2), 2);
+        assert_eq!(resolve_worker_threads(Some(""), 8), 4);
+    }
+
+    #[test]
+    fn runtime_builder_succeeds_with_bounded_pool_and_stack() {
+        let rt = runtime();
+        let sum = rt.block_on(async { 2usize + 2 });
+        assert_eq!(sum, 4);
     }
 }

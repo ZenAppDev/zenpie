@@ -33,7 +33,7 @@
 
 ### 2.1 `middleware.*` 对称短路、故障策略与保护边界
 
-- **上下文与短路**：宿主传入 `ctx`（含 `request_id`、`surface` `"inference"|"mcp"`、`agent_id`、`model`、`target_zone`、`short_circuited_by` 与单插件上限 `64 KiB` 的只读 `middleware_meta`）。当 `M2.on-request` 返回 `short_circuit = Some(resp)` 时，跳过后续中间件与上游，仅逆序执行外层 `M1.on-response`；同时返回 `req` 与 `short_circuit` 视为 `invalid-input`。
+- **上下文与短路**：宿主传入 `ctx`（含 `request_id`、`surface`（`inference` / `mcp`）、`agent_id`、`model`、`target_zone`、`short_circuited_by` 与单插件上限 `64 KiB` 的只读 `middleware_meta`）。当 `M2.on-request` 返回 `short_circuit` 时，跳过后续中间件与上游，仅逆序执行外层 `M1.on-response`；同时返回 `req` 与 `short_circuit` 视为 `invalid-input`。
 - **故障隔离策略（`on_error`）**：
   - `fail_open`（常规默认）：超时、Fuel 耗尽或返回错误时记录告警并原样旁路跳过。
   - `fail_closed`（脱敏等安全插件推荐）：`on-request` 故障立即返回 `503 (middleware_failed)`，**绝不将未脱敏载荷发往上游**；`on-response` 在响应头发出前返回 `503`，已流式发出响应头时以流错误终止管道并作废该 Wasm 实例。
@@ -41,7 +41,7 @@
 
 ### 2.2 `observer.*` 有界队列、脱敏与停机排空
 
-- **独立背压与异常自动避开**：每插件独立 `mpsc::channel`（默认容量 `1024`，上限 `8192`），主路径只做非阻塞 `try_send`（共享同一份脱敏 `Arc<ObserverEvent>`，满队列按 `drop_newest` 计入 `dropped_events`）；连续失败达阈值（默认 5 次）自动进入 30 秒冷却，到期半开探活恢复。
+- **独立背压与异常自动避开**：每插件独立有界通道（默认容量 `1024`，上限 `8192`），主路径只做非阻塞发送（满队列按 `drop_newest` 计入 `dropped_events`）；连续失败达默认 5 次后冷却 30 秒，到期半开探活。
 - **强制脱敏与标准事件**：入队前自动抹除所有已保存密钥、`Authorization` / `X-Api-Key` / `X-Zenpie-Admin-Key` 与 OAuth 令牌，默认不含请求/响应正文；标准事件覆盖 `request.started`、`request.completed`、`request.failed`、`keypool.outcome`、`mcp.tool_called` 与 `plugin.lifecycle`。
 - **有序刷盘（`flush`）**：周期性（默认 30 秒且有新事件）、手动调用 `POST /api/v1/observers/{id}/flush`、插件重载或 `zenpie stop` 停止服务时，在排空预算内处理剩余队列并执行 `observer.flush()`。
 

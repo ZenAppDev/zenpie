@@ -418,12 +418,12 @@ cardinality = "multi"
     }
 
     #[test]
-    fn stable_page_keys_preserve_all_16_pages_and_smoke_aliases() {
+    fn stable_page_keys_preserve_all_17_pages_and_smoke_aliases() {
         use zenpie_desktop::shell::PageId;
 
-        assert_eq!(STABLE_PAGE_KEYS.len(), 16);
+        assert_eq!(STABLE_PAGE_KEYS.len(), 17);
         let pages = all_stable_pages();
-        assert_eq!(pages.len(), 16);
+        assert_eq!(pages.len(), 17);
         for (&key, page) in STABLE_PAGE_KEYS.iter().zip(pages.iter()) {
             assert_eq!(page.as_key(), key);
             assert_eq!(PageId::parse(key), Some(page.clone()));

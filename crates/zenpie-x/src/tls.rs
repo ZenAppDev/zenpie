@@ -5,7 +5,7 @@
 //! - 加载内置 `webpki-roots` 与自定义企业 CA PEM 根证书；
 //! - 配置安全的默认 TLS 协议版本及 `h2` / `http/1.1` ALPN。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
@@ -23,9 +23,20 @@ pub enum TlsError {
     Config(String),
 }
 
-/// 纯 Rust `CryptoProvider`（`rustls-graviola`）。
+static CRYPTO_PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+static EMPTY_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+static WEBPKI_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+static NATIVE_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+static FULL_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+
+static EMPTY_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static WEBPKI_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static NATIVE_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static FULL_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+
+/// 纯 Rust `CryptoProvider`（`rustls-graviola`，进程内单例共享）。
 pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls_graviola::default_provider())
+    Arc::clone(CRYPTO_PROVIDER.get_or_init(|| Arc::new(rustls_graviola::default_provider())))
 }
 
 /// 构造包含 Mozilla 内置根证书（`webpki-roots`）的根证书库。
@@ -67,6 +78,30 @@ pub fn add_native_roots(store: &mut rustls::RootCertStore) {
     }
 }
 
+/// 按选项返回进程内共享的 `Arc<rustls::RootCertStore>`，避免重复加载 `webpki-roots` 与系统证书库。
+pub fn shared_root_store(
+    include_webpki_roots: bool,
+    include_native_roots: bool,
+) -> Arc<rustls::RootCertStore> {
+    let slot = match (include_webpki_roots, include_native_roots) {
+        (false, false) => &EMPTY_ROOTS,
+        (true, false) => &WEBPKI_ROOTS,
+        (false, true) => &NATIVE_ROOTS,
+        (true, true) => &FULL_ROOTS,
+    };
+    Arc::clone(slot.get_or_init(|| {
+        let mut store = if include_webpki_roots {
+            webpki_root_store()
+        } else {
+            rustls::RootCertStore::empty()
+        };
+        if include_native_roots {
+            add_native_roots(&mut store);
+        }
+        Arc::new(store)
+    }))
+}
+
 /// 按选项组装根证书库。
 pub fn root_store(
     include_webpki_roots: bool,
@@ -74,23 +109,16 @@ pub fn root_store(
     extra_roots_pem: &[&[u8]],
     require_non_empty_pem: bool,
 ) -> Result<rustls::RootCertStore, TlsError> {
-    let mut store = if include_webpki_roots {
-        webpki_root_store()
-    } else {
-        rustls::RootCertStore::empty()
-    };
-    if include_native_roots {
-        add_native_roots(&mut store);
-    }
+    let mut store = (*shared_root_store(include_webpki_roots, include_native_roots)).clone();
     for pem in extra_roots_pem {
         let _ = add_pem_roots(&mut store, pem, require_non_empty_pem)?;
     }
     Ok(store)
 }
 
-/// 使用给定根证书库和 `rustls-graviola` provider 构建 `rustls::ClientConfig`（启用 `h2` / `http/1.1` ALPN）。
-pub fn client_config_with_roots(
-    roots: rustls::RootCertStore,
+/// 使用共享根证书库和 `rustls-graviola` provider 构建 `rustls::ClientConfig`（启用 `h2` / `http/1.1` ALPN）。
+pub fn client_config_with_shared_roots(
+    roots: Arc<rustls::RootCertStore>,
 ) -> Result<rustls::ClientConfig, TlsError> {
     let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
@@ -101,13 +129,51 @@ pub fn client_config_with_roots(
     Ok(tls)
 }
 
+/// 使用给定根证书库和 `rustls-graviola` provider 构建 `rustls::ClientConfig`（启用 `h2` / `http/1.1` ALPN）。
+pub fn client_config_with_roots(
+    roots: rustls::RootCertStore,
+) -> Result<rustls::ClientConfig, TlsError> {
+    client_config_with_shared_roots(Arc::new(roots))
+}
+
+/// 返回进程内共享的无额外 PEM 根证书的 `Arc<rustls::ClientConfig>`。
+///
+/// 克隆该配置仅增加底层 `Arc<ServerCertVerifier>`（含 `Arc<RootCertStore>`）与 `Arc<CryptoProvider>` 引用计数，
+/// 不重复拷贝证书库或重新调用系统证书枚举 API。
+pub fn shared_client_config(
+    include_webpki_roots: bool,
+    include_native_roots: bool,
+) -> Result<Arc<rustls::ClientConfig>, TlsError> {
+    let slot = match (include_webpki_roots, include_native_roots) {
+        (false, false) => &EMPTY_CLIENT_CONFIG,
+        (true, false) => &WEBPKI_CLIENT_CONFIG,
+        (false, true) => &NATIVE_CLIENT_CONFIG,
+        (true, true) => &FULL_CLIENT_CONFIG,
+    };
+    let cached = slot.get_or_init(|| {
+        let roots = shared_root_store(include_webpki_roots, include_native_roots);
+        client_config_with_shared_roots(roots)
+            .map(Arc::new)
+            .map_err(|e| e.to_string())
+    });
+    match cached {
+        Ok(cfg) => Ok(Arc::clone(cfg)),
+        Err(msg) => Err(TlsError::Config(msg.clone())),
+    }
+}
+
 /// 按完整选项（`webpki-roots` + 系统根证书 + 企业 PEM）构建纯 Rust `rustls::ClientConfig`。
+///
+/// 无 `extra_roots_pem` 时直接复用进程内共享 [`shared_client_config`]，避免重复分配根证书库与验证器。
 pub fn client_config_with_options(
     include_webpki_roots: bool,
     include_native_roots: bool,
     extra_roots_pem: &[&[u8]],
     require_non_empty_pem: bool,
 ) -> Result<rustls::ClientConfig, TlsError> {
+    if extra_roots_pem.is_empty() {
+        return Ok((*shared_client_config(include_webpki_roots, include_native_roots)?).clone());
+    }
     let roots = root_store(
         include_webpki_roots,
         include_native_roots,
@@ -142,6 +208,22 @@ mod tests {
             cfg.alpn_protocols,
             vec![b"h2".to_vec(), b"http/1.1".to_vec()]
         );
+    }
+
+    #[test]
+    fn shares_crypto_provider_root_store_and_client_config() {
+        let p1 = crypto_provider();
+        let p2 = crypto_provider();
+        assert!(Arc::ptr_eq(&p1, &p2));
+
+        let r1 = shared_root_store(true, false);
+        let r2 = shared_root_store(true, false);
+        assert!(Arc::ptr_eq(&r1, &r2));
+        assert!(!r1.is_empty());
+
+        let c1 = shared_client_config(true, false).expect("shared client config 1");
+        let c2 = shared_client_config(true, false).expect("shared client config 2");
+        assert!(Arc::ptr_eq(&c1, &c2));
     }
 
     #[test]

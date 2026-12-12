@@ -190,12 +190,12 @@ impl ShellView {
                         if is_skills {
                             "尚未启用技能库核心组件"
                         } else {
-                            "尚未启用 MCP 工具核心组件"
+                            "尚未启用 MCP 服务核心组件"
                         },
                         if is_skills {
                             "在「插件管理 · 插件市场」一键安装官方「技能库（skills-hub）」核心组件后，即可浏览精选技能黄页并按需分配给各款 AI 工具。"
                         } else {
-                            "在「插件管理 · 插件市场」一键安装官方「MCP 工具与联网搜索（mcp-hub）」核心组件后，即可浏览在线黄页、接入远程 MCP 服务并开启内置网页搜索。"
+                            "在「插件管理 · 插件市场」一键安装官方「MCP 服务（mcp-hub）」核心组件后，即可浏览发现黄页、接入远程 MCP 服务，并按 AI 工具统一分配联网搜索等扩展工具。"
                         },
                         |ui| {
                             if ui
@@ -266,10 +266,6 @@ impl ShellView {
         for effect in effects {
             self.apply_matrix_side_effect(ui, effect);
         }
-
-        if let Some(toast) = self.matrix_search.modal_sheets.render(ui, &p, &tx) {
-            self.push_toast(toast, false);
-        }
     }
 
     fn apply_matrix_side_effect(&mut self, ui: &mut Ui<'_>, effect: MatrixSideEffect) {
@@ -306,19 +302,13 @@ impl ShellView {
                 pool,
                 title,
             } => {
-                self.matrix_search
-                    .modal_sheets
-                    .open_add_key(ui, plugin, pool, title);
+                self.open_secret_add_sheet(plugin, pool, title);
             }
             MatrixSideEffect::OpenEditKey { plugin, pool, key } => {
-                self.matrix_search
-                    .modal_sheets
-                    .open_edit_key(ui, plugin, pool, key);
+                self.open_secret_edit_sheet(plugin, pool, key);
             }
             MatrixSideEffect::OpenEditMcpServer(server) => {
-                self.matrix_search
-                    .modal_sheets
-                    .open_edit_mcp_server(ui, server);
+                self.open_mcp_server_editor(server);
             }
             MatrixSideEffect::OpenPluginConfig { plugin_id } => {
                 ui.close_dialog(INSPECTOR_SHEET_KEY);

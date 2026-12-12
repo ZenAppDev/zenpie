@@ -1,13 +1,12 @@
-//! CPUI system tray coordinator: manages `cpui-desktop::Tray`, background `TraySyncHandle`,
-//! floating CPUI `tray-popover` / `tray-menu` windows, anchor placement, blur-toggle debounce,
-//! and graceful quit orchestration.
+//! CPUI system tray coordinator: manages native OS tray icon events, background
+//! `TraySyncHandle`, floating CPUI `tray-popover` / `tray-menu` windows, anchor placement,
+//! blur-toggle debounce, and graceful quit orchestration.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use cpui::{AppControl, Ui, Waker, Window};
-use cpui_desktop::TrayEvent as CpuiTrayEvent;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_desktop::prefs::{DESKTOP_PREFS_FILE, DesktopPrefs};
 use zenpie_desktop::shell::PageId;
@@ -22,10 +21,7 @@ use zenpie_desktop::tray_popover::{
 };
 
 use super::launcher::build_tray_popup_options;
-use super::native_tray::{
-    MENU_OPEN, MENU_POPOVER, MENU_QUICK_MENU, MENU_QUIT_ALL, MENU_QUIT_UI, MENU_TOGGLE_GW,
-    MENU_UPDATE_NOW, NativeTray, note_tray_click, resolve_popover_anchor,
-};
+use super::native_tray::{NativeTray, NativeTrayEvent, note_tray_click, resolve_popover_anchor};
 use super::single_instance::SingleInstanceRelease;
 #[cfg(windows)]
 use super::win_tray_anchor;
@@ -232,7 +228,7 @@ impl TrayCoordinator {
         self.sync.set_idle(false);
 
         let prefs = self.load_prefs_cached();
-        let anchor = opt_anchor.unwrap_or_else(resolve_popover_anchor);
+        let anchor = opt_anchor.unwrap_or_else(|| resolve_popover_anchor(None));
         let height = fixed_popover_height(prefs.text_scale);
         let placement = compute_popover_placement(&anchor, height);
 
@@ -295,7 +291,7 @@ impl TrayCoordinator {
         self.sync.set_idle(false);
 
         let prefs = self.load_prefs_cached();
-        let anchor = opt_anchor.unwrap_or_else(resolve_popover_anchor);
+        let anchor = opt_anchor.unwrap_or_else(|| resolve_popover_anchor(None));
         let height = desired_quick_menu_height(prefs.text_scale);
         let placement = compute_quick_menu_placement(&anchor, height);
 
@@ -383,7 +379,7 @@ impl TrayCoordinator {
             }
         }
 
-        let native_events: Vec<CpuiTrayEvent> = self
+        let native_events: Vec<NativeTrayEvent> = self
             .native_tray
             .as_ref()
             .map(NativeTray::drain_events)
@@ -392,20 +388,20 @@ impl TrayCoordinator {
         for ev in native_events {
             note_tray_click();
             match ev {
-                CpuiTrayEvent::Clicked => {
-                    self.toggle_popover(None, app);
+                NativeTrayEvent::Primary(raw_rect) => {
+                    let anchor = resolve_popover_anchor(raw_rect);
+                    self.toggle_popover(Some(anchor), app);
                 }
-                CpuiTrayEvent::Menu(id) => match id.as_str() {
-                    MENU_OPEN => actions.push(TrayAction::OpenMain(None)),
-                    MENU_POPOVER => self.toggle_popover(None, app),
-                    MENU_QUICK_MENU => self.toggle_quick_menu(None, app),
-                    MENU_TOGGLE_GW => self.sync.toggle_gateway(),
-                    MENU_UPDATE_NOW => self.sync.update_now(),
-                    MENU_QUIT_UI => actions.push(TrayAction::QuitUiOnly),
-                    MENU_QUIT_ALL => actions.push(TrayAction::QuitAll),
-                    _ => {}
-                },
-                _ => {}
+                #[cfg(windows)]
+                NativeTrayEvent::ContextMenu(raw_rect) => {
+                    let anchor = resolve_popover_anchor(raw_rect);
+                    self.toggle_quick_menu(Some(anchor), app);
+                }
+                #[cfg(windows)]
+                NativeTrayEvent::OpenMain => {
+                    self.close_popups(app);
+                    actions.push(TrayAction::OpenMain(None));
+                }
             }
         }
 
@@ -421,6 +417,7 @@ impl TrayCoordinator {
                 TrayEvent::ToggleGateway => self.sync.toggle_gateway(),
                 TrayEvent::CheckUpdates => self.sync.check_updates(),
                 TrayEvent::UpdateNow => self.sync.update_now(),
+                TrayEvent::EnsureQuotasCached => self.sync.ensure_quotas_cached(),
                 TrayEvent::RefreshQuotas => self.sync.refresh_quotas(),
                 TrayEvent::RefreshNow => self.sync.refresh_all(),
                 TrayEvent::QuitUiOnly => actions.push(TrayAction::QuitUiOnly),

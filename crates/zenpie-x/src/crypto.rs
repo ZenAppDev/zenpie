@@ -17,6 +17,7 @@ use base64::Engine as _;
 use graviola::aead::AesGcm;
 use graviola::hashing::hmac::Hmac;
 use graviola::hashing::{Hash, HashContext, Sha256};
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 use crate::archive::STREAM_CHUNK_BYTES;
@@ -220,7 +221,23 @@ pub fn random_bytes(out: &mut [u8]) -> Result<(), CryptoPrimitiveError> {
     graviola::random::fill(out).map_err(|_| CryptoPrimitiveError::Random)
 }
 
-fn parse_master_key_bytes(text: &str) -> Result<[u8; 32], CryptoPrimitiveError> {
+/// 常量时间字节比较（防计时侧信道）。
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.ct_eq(b).into()
+}
+
+/// 生成带前缀的 256 位随机凭据：`<prefix>_<43 位 Base64url>`。
+pub fn generate_prefixed_secret(prefix: &str) -> Result<String, CryptoPrimitiveError> {
+    let mut b = [0u8; 32];
+    random_bytes(&mut b)?;
+    Ok(format!(
+        "{prefix}_{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+    ))
+}
+
+/// 解析 32 字节主密钥文本（支持 64 位十六进制或标准 Base64）。
+pub fn parse_master_key_bytes(text: &str) -> Result<[u8; 32], CryptoPrimitiveError> {
     let t = text.trim();
     let bytes = if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
         (0..32)
@@ -496,5 +513,9 @@ mod tests {
             open_enc_v1(&mk, "desktop_nodes/other/admin_key", &sealed),
             Err(CryptoPrimitiveError::Decrypt)
         );
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreu"));
+        let token = generate_prefixed_secret("zp").expect("gen secret");
+        assert!(token.starts_with("zp_") && token.len() == 46);
     }
 }

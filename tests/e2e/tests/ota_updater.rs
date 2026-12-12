@@ -388,8 +388,9 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
         Err(OtaError::SizeLimitExceeded { .. })
     ));
 
-    // 4. `zenpie update check --json` CLI 冒烟验证
+    // 4. `zenpie update check --json` CLI 冒烟验证（显式隔离 ZENPIE_HOME，避免读宿主机 ~/.zenpie/config/update-prefs.json）
     let cli_out = Command::new(zenpie_bin())
+        .env("ZENPIE_HOME", root.path())
         .args([
             "update",
             "check",

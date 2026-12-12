@@ -218,19 +218,25 @@ fn trace_row_links_peer_hop_to_downstream_node_record() {
 }
 
 #[test]
-fn admin_keys_go_to_secret_store_and_upsert_remove_work_cleanly() {
+fn admin_keys_persist_directly_in_0600_file_and_upsert_remove_work_cleanly() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let secrets = Arc::new(MemorySecrets::default());
-    let store = DesktopNodeStore::with_backend(tmp.path(), secrets.clone());
+    let store = DesktopNodeStore::in_data_dir(tmp.path());
     store.save(&sample_records()).expect("save");
+    assert!(store.path().ends_with("desktop-nodes.json"));
     let raw = std::fs::read_to_string(store.path()).expect("read");
-    assert!(!raw.contains("adm-secret-for-desktop-only"));
-    assert!(raw.contains("\"admin_key_storage\": \"system\""));
+    assert!(raw.contains("adm-secret-for-desktop-only"));
+    assert!(!tmp.path().join("desktop-nodes.keys.json").exists());
     assert_eq!(store.load().expect("load"), sample_records());
-    assert_eq!(
-        store.storage_of().expect("storage"),
-        vec![("corp-gpu".to_string(), AdminKeyStorage::System)]
-    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(store.path())
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     let after_upsert = store
         .upsert(DesktopNodeRecord {
@@ -244,39 +250,10 @@ fn admin_keys_go_to_secret_store_and_upsert_remove_work_cleanly() {
         })
         .expect("upsert");
     assert_eq!(after_upsert.len(), 2);
-    assert_eq!(
-        secrets.get("home-nas").expect("get"),
-        Some("zp_adm_home".into())
-    );
+    assert_eq!(after_upsert[1].admin_key.as_deref(), Some("zp_adm_home"));
 
     let after_rm = store.remove("corp-gpu").expect("remove");
     assert_eq!(after_rm.len(), 1);
-    assert_eq!(secrets.get("corp-gpu").expect("get"), None);
-
-    // 清空系统安全存储时自动从 desktop-nodes.keys.json 解密恢复并回填系统存储
-    secrets.delete("home-nas").expect("delete");
-    let recovered = store.load().expect("load recovered");
-    assert_eq!(recovered[0].admin_key.as_deref(), Some("zp_adm_home"));
-    assert_eq!(
-        secrets.get("home-nas").expect("backfilled"),
-        Some("zp_adm_home".into())
-    );
-
-    // 若系统存储与加密备份均被删除，则返回 None
-    secrets.delete("home-nas").expect("delete again");
-    std::fs::remove_file(store.keys_path()).expect("remove keys backup");
-    assert!(store.load().expect("load")[0].admin_key.is_none());
-}
-
-#[test]
-fn falls_back_to_0600_file_when_secret_store_unavailable() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let store = DesktopNodeStore::with_backend(tmp.path(), Arc::new(FileOnly));
-    store.save(&sample_records()).expect("save");
-    assert_eq!(store.load().expect("load"), sample_records());
-    assert_eq!(
-        store.storage_of().expect("storage"),
-        vec![("corp-gpu".to_string(), AdminKeyStorage::File)]
-    );
-    assert!(store.path().ends_with("desktop-nodes.json"));
+    assert_eq!(after_rm[0].id, "home-nas");
+    assert_eq!(after_rm[0].admin_key.as_deref(), Some("zp_adm_home"));
 }

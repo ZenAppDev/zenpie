@@ -377,6 +377,31 @@ impl ProviderModelItem {
         !want.is_empty() && self.output_modalities().iter().any(|m| m == &want)
     }
 
+    /// 模型是否支持任意媒体生成（纯媒体模型，或含 `"image"`/`"video"` 输出的多模态对话模型）。
+    pub fn supports_media_generation(&self) -> bool {
+        self.is_media_only_model()
+            || self.supports_output_modality("image")
+            || self.supports_output_modality("video")
+    }
+
+    /// 返回模型支持的媒体类型标签列表（从 `"image"`、`"video"` 中归一化提取）。
+    pub fn media_kinds(&self) -> Vec<&'static str> {
+        let mut kinds = Vec::new();
+        for (kind, alias) in [("image", "images"), ("video", "videos")] {
+            let match_tag = |s: &str| {
+                let low = s.trim().to_ascii_lowercase();
+                low == kind || low == alias || low.contains(kind)
+            };
+            if self.supports_output_modality(kind)
+                || self.protocols.iter().any(|p| match_tag(p))
+                || self.supported_apis.iter().any(|a| match_tag(a))
+            {
+                kinds.push(kind);
+            }
+        }
+        kinds
+    }
+
     /// 是否为非对话纯媒体模型（仅声明 `image`/`video` 输出且不含 `text`，或协议/接口全为 `images`/`videos`）。
     ///
     /// 这类模型应排除在自动对话路由生成之外，仅通过 `Slot::Tools`（如 `tools-media-gen`）反射的 MCP 工具调用。

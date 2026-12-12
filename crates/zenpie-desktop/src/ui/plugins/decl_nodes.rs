@@ -1,18 +1,13 @@
-//! `zenpie-decl 1.1` `ActionSpec` 动作面板与只读 `DeclNode`（键值对、表格、进度条、图表、链接）渲染层（CPUI 即时模式）。
+//! `zenpie-decl 1.1` 只读 `DeclNode`（键值对、表格、进度条、图表、链接）渲染层（CPUI 即时模式）。
 
 use cpui::Ui;
-use serde_json::{Map, Value};
-use zenpie_decl::{ActionSpec, ActionStyle, DeclNode, FieldKind};
+use zenpie_decl::DeclNode;
 
 use super::inspector::PluginInspectorState;
 use super::search::record_debug_bounds;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{
-    c, hairline_h, label, mask_account, mono_text, pointer_on_hover, state_layer_hover,
-    tonal_section, weight,
-};
+use crate::ui::components::{c, hairline_h, label, mask_account, mono_text, tonal_section, weight};
 
 /// 只读 `DeclNode::Table` 最大直接展示行数，超出部分在底部汇总提示。
 pub(super) const DECL_TABLE_ROW_LIMIT: usize = 40;
@@ -47,195 +42,6 @@ pub(super) fn render_decl_key_value_row(
 }
 
 impl PluginInspectorState {
-    pub(super) fn render_actions_section(
-        &mut self,
-        shell: &ShellView,
-        ui: &mut Ui<'_>,
-        all_actions: &[ActionSpec],
-    ) {
-        if all_actions.is_empty() {
-            return;
-        }
-        let p = self.palette;
-        let mut clicked_action: Option<ActionSpec> = None;
-        let mut cancel_pending = false;
-        let mut confirm_pending = false;
-
-        tonal_section(ui, &p).p(14.0).gap(10.0).children(|ui| {
-            label(ui, type_scale::GROUP, p.text_primary, "快捷操作");
-
-            ui.flow().w_fill().gap(8.0).children(|ui| {
-                for act in all_actions {
-                    let act_label = if act.label.trim().is_empty() {
-                        act.id.as_str()
-                    } else {
-                        act.label.as_str()
-                    };
-                    let btn_resp = ui.key(format!("decl-act-{}", act.id), |ui| {
-                        let btn = ui.button(act_label).small();
-                        let styled = match act.style {
-                            ActionStyle::Primary => btn.primary(),
-                            ActionStyle::Danger => btn.danger(),
-                            ActionStyle::Default | ActionStyle::Unknown | _ => btn.outline(),
-                        };
-                        styled.response()
-                    });
-                    record_debug_bounds(
-                        shell,
-                        format!("decl-action-btn-{}", act.id),
-                        btn_resp.rect(),
-                    );
-                    if btn_resp.clicked() {
-                        clicked_action = Some(act.clone());
-                    }
-                }
-            });
-
-            if let Some(pending) = self.pending_action.as_mut() {
-                let confirm_msg = pending
-                    .action
-                    .confirm
-                    .clone()
-                    .unwrap_or_else(|| format!("确认执行「{}」？", pending.action.label));
-                let hover_bg = state_layer_hover(&p, false);
-
-                let (_, panel_resp) = ui
-                    .column()
-                    .w_fill()
-                    .p(12.0)
-                    .rounded(size::CARD_RADIUS)
-                    .bg(c(p.surface_container_high))
-                    .gap(8.0)
-                    .children_with_response(|ui| {
-                        label(ui, type_scale::BODY, p.text_primary, &confirm_msg);
-
-                        for field in &pending.action.inputs {
-                            let flabel = if field.label.trim().is_empty() {
-                                field.key.as_str()
-                            } else {
-                                field.label.as_str()
-                            };
-                            let ph = field.placeholder.as_deref().unwrap_or("");
-                            ui.key(format!("act-in-{}", field.key), |ui| {
-                                if let Some(val) = pending.text_inputs.get_mut(&field.key) {
-                                    ui.column().w_fill().gap(4.0).children(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, flabel);
-                                        ui.text_input(val).placeholder(ph).w_fill();
-                                    });
-                                } else if let Some(checked) =
-                                    pending.bool_inputs.get_mut(&field.key)
-                                {
-                                    ui.row().w_fill().items_center().justify_between().children(
-                                        |ui| {
-                                            label(ui, type_scale::SUB, p.text_secondary, flabel);
-                                            ui.switch(checked, "");
-                                        },
-                                    );
-                                } else if let (FieldKind::Select { options }, Some(cur_val)) =
-                                    (&field.kind, pending.select_inputs.get_mut(&field.key))
-                                {
-                                    ui.column().w_fill().gap(4.0).children(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, flabel);
-                                        ui.flow().w_fill().gap(6.0).children(|ui| {
-                                            for opt in options {
-                                                let active = cur_val.as_str() == opt.value.as_str();
-                                                let opt_label = if opt.label.trim().is_empty() {
-                                                    opt.value.as_str()
-                                                } else {
-                                                    opt.label.as_str()
-                                                };
-                                                let (_, resp) = ui.key(
-                                                    format!("act-sel-{}-{}", field.key, opt.value),
-                                                    |ui| {
-                                                        ui.row()
-                                                            .h(28.0)
-                                                            .px(10.0)
-                                                            .rounded(size::COMPACT_TRACK_RADIUS)
-                                                            .bg(c(if active {
-                                                                p.primary_container
-                                                            } else {
-                                                                p.surface_container
-                                                            }))
-                                                            .when(!active, |r| {
-                                                                r.hover(|s| s.bg(hover_bg))
-                                                            })
-                                                            .items_center()
-                                                            .children_with_response(|ui| {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::SUB,
-                                                                    if active {
-                                                                        p.on_primary_container
-                                                                    } else {
-                                                                        p.text_primary
-                                                                    },
-                                                                    opt_label,
-                                                                )
-                                                                .font_weight(weight(if active {
-                                                                    600
-                                                                } else {
-                                                                    400
-                                                                }));
-                                                            })
-                                                    },
-                                                );
-                                                pointer_on_hover(ui, &resp);
-                                                if resp.clicked() {
-                                                    *cur_val = opt.value.clone();
-                                                }
-                                            }
-                                        });
-                                    });
-                                }
-                            });
-                        }
-
-                        ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                            if ui.button("取消").ghost().small().clicked() {
-                                cancel_pending = true;
-                            }
-                            let conf_resp = ui.button("确认执行").primary().small().response();
-                            record_debug_bounds(shell, "decl-act-confirm", conf_resp.rect());
-                            if conf_resp.clicked() {
-                                confirm_pending = true;
-                            }
-                        });
-                    });
-                record_debug_bounds(shell, "inspector-pending-action-panel", panel_resp.rect());
-            }
-        });
-
-        if let Some(act) = clicked_action {
-            self.start_action_or_invoke(act);
-        } else if cancel_pending {
-            self.pending_action = None;
-        } else if confirm_pending && let Some(pa) = self.pending_action.take() {
-            let mut map = Map::new();
-            for (k, v) in &pa.text_inputs {
-                map.insert(k.clone(), Value::String(v.trim().to_string()));
-            }
-            for (k, &b) in &pa.bool_inputs {
-                map.insert(k.clone(), Value::Bool(b));
-            }
-            for (k, s) in &pa.select_inputs {
-                map.insert(k.clone(), Value::String(s.clone()));
-            }
-            let _ = self.tx.send(Command::InvokePluginAction {
-                plugin_id: self.row.id.clone(),
-                action_id: pa.action.id.clone(),
-                payload: Value::Object(map),
-            });
-            self.notice = Some(format!(
-                "已执行「{}」",
-                if pa.action.label.trim().is_empty() {
-                    pa.action.id
-                } else {
-                    pa.action.label
-                }
-            ));
-        }
-    }
-
     pub(super) fn render_decl_nodes_section(
         &mut self,
         shell: &ShellView,
@@ -331,7 +137,6 @@ impl PluginInspectorState {
                     .rounded(8.0)
                     .bg(c(p.surface_container_high))
                     .children(|ui| {
-                        // Header row
                         ui.row()
                             .w_fill()
                             .px(10.0)
@@ -357,7 +162,6 @@ impl PluginInspectorState {
                             });
                         hairline_h(ui, p);
 
-                        // Body rows (capped at DECL_TABLE_ROW_LIMIT = 40)
                         for (r_idx, row) in rows.iter().take(DECL_TABLE_ROW_LIMIT).enumerate() {
                             if r_idx > 0 {
                                 hairline_h(ui, p);

@@ -221,7 +221,7 @@ fn pipeline_config_defaults_and_validation() {
 }
 
 #[test]
-fn sync_router_legacy_mirror_preserves_decision_and_candidate_metadata() {
+fn router_config_preserves_decision_and_candidate_metadata_without_legacy_mirror() {
     let decision_cfg = serde_json::json!({
         "enabled": true,
         "kind": "openai_chat",
@@ -264,27 +264,34 @@ fn sync_router_legacy_mirror_preserves_decision_and_candidate_metadata() {
         ]
     });
 
-    let mut cfg = GatewayConfig {
+    let cfg = GatewayConfig {
         router: RouterConfig::from_legacy_value(&router_val),
         ..GatewayConfig::default()
     };
-    cfg.sync_router_legacy_mirror();
 
-    let mirrored = cfg.settings("router-core", "default");
-    assert_eq!(mirrored["routes"][0]["decision"], decision_cfg);
-    assert_eq!(mirrored["routes"][0]["candidates"][0]["id"], "fast-tier");
+    assert!(!cfg.plugin_settings.contains_key("router-core"));
+    let roundtripped = cfg.router.to_legacy_value();
+    assert_eq!(roundtripped["routes"][0]["decision"], decision_cfg);
     assert_eq!(
-        mirrored["routes"][0]["candidates"][0]["description"],
+        roundtripped["routes"][0]["candidates"][0]["id"],
+        "fast-tier"
+    );
+    assert_eq!(
+        roundtripped["routes"][0]["candidates"][0]["description"],
         "Simple lookups"
     );
     assert_eq!(
-        mirrored["routes"][0]["candidates"][0]["supports_images"],
+        roundtripped["routes"][0]["candidates"][0]["supports_images"],
         false
     );
-    assert!(mirrored["routes"][1].get("decision").is_none());
-    assert!(mirrored["routes"][1]["candidates"][0].get("id").is_none());
+    assert!(roundtripped["routes"][1].get("decision").is_none());
     assert!(
-        mirrored["routes"][1]["candidates"][0]
+        roundtripped["routes"][1]["candidates"][0]
+            .get("id")
+            .is_none()
+    );
+    assert!(
+        roundtripped["routes"][1]["candidates"][0]
             .get("description")
             .is_none()
     );

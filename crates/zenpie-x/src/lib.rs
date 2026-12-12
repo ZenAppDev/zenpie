@@ -2,14 +2,15 @@
 //!
 //! 已落地：
 //!
-//! - [`archive`]：纯 Rust 安全 `.tar.gz` 解压与流式限额哈希；
+//! - [`archive`]：纯 Rust 确定性 `.tar.gz` 打包、安全解压与流式限额哈希；
 //! - [`atomic_write`]：原子写（§2.2「原子写与动态加载」）；
 //! - [`autostart`]：三平台用户级开机自启（LaunchAgent / systemd --user / HKCU Run）；
-//! - [`crypto`]：基于 `graviola` 的统一纯 Rust 密码学原语（SHA-256、HMAC、HKDF、AES-256-GCM、CSPRNG）；
-//! - [`dirs`]：三平台标准目录与 `ZENPIE_HOME` 隔离；
+//! - [`crypto`]：基于 `graviola` + `subtle` 的统一纯 Rust 密码学原语（SHA-256、HMAC、HKDF、AES-256-GCM、`enc:v1:` 主密钥、CSPRNG）；
+//! - [`dirs`]：三平台标准目录与 `ZENPIE_HOME` 隔离（根模块另提供 [`default_os_config_dir`] 与 [`is_valid_allow_host`]）；
 //! - [`ipc`]：本机 IPC 与单实例（Unix 域套接字 / Windows 命名管道）；
 //! - [`logging`]：按日轮转持久化诊断日志与设置页日志列表/尾部读取；
 //! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）；
+//! - [`protocol`]：全工作区统一的推理协议规范 ID 归一化与 `supported_apis` 映射；
 //! - [`proxy`]：统一单机代理配置（`config/network.toml`）、跨平台系统代理探测与连通性测试；
 //! - [`single_flight`]：基于 `tokio::sync::watch` 的同键并发请求去重器；
 //! - [`tls`]：纯 Rust `rustls-graviola` 客户端 TLS 配置原语。
@@ -25,6 +26,7 @@ pub mod local_time;
 pub mod logging;
 pub mod ota;
 pub mod process;
+pub mod protocol;
 pub mod proxy;
 pub mod single_flight;
 pub mod sync;
@@ -42,6 +44,38 @@ use serde::de::DeserializeOwned;
 
 /// 同进程内单调序号，避免 Windows 系统时钟粒度较粗时同纳秒构造出重复临时文件名。
 static UNIQUE_STAMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 校验单个插件 `http_allow_hosts` 域名条目：纯主机名（不含协议、路径、端口与通配符，符合 DNS 标签规范）。
+pub fn is_valid_allow_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.contains("://") || host.contains('/') || host.contains(':') || host.contains('*') {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    })
+}
+
+/// 平台 CLI 配置目录：Windows `%APPDATA%`（回退 `<home>/AppData/Roaming`）；其余平台 `$XDG_CONFIG_HOME` 或 `<home>/.config`。
+pub fn default_os_config_dir(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(a) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(a);
+        }
+        return home.join("AppData/Roaming");
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from)
+}
 
 /// 当前 Unix 时间戳（秒）。
 pub fn now_unix_secs() -> u64 {
@@ -507,5 +541,17 @@ mod tests {
         assert!(!dir.exists());
         // Missing path is a no-op
         remove_dir_all_resilient(&dir).expect("missing ok");
+
+        assert!(is_valid_allow_host("api.openai.com"));
+        assert!(is_valid_allow_host("localhost"));
+        assert!(!is_valid_allow_host("https://api.openai.com"));
+        assert!(!is_valid_allow_host("*.openai.com"));
+        assert!(!is_valid_allow_host("api.openai.com:443"));
+        assert!(!is_valid_allow_host("-bad.example.com"));
+        assert!(
+            !default_os_config_dir(Path::new("/tmp/home"))
+                .as_os_str()
+                .is_empty()
+        );
     }
 }

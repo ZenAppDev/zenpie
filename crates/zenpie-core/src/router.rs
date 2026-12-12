@@ -1,11 +1,9 @@
-//! Built-in pure-Rust inference router engine (Route B).
+//! First-class router configuration model (`GatewayConfig::router`) and shared protocol normalization.
 //!
-//! Replaces the external `router-core.wasm` dependency so ZenPie routes models out-of-the-box
-//! while preserving full compatibility with `router-core` settings (`routes`, `aliases`,
-//! `default_route`, `failover` / `round_robin` / `random`, 3-failure circuit breaker, and
-//! two-tier same-protocol-first + translatable-protocol fallback).
+//! Runtime candidate selection, round-robin cursors, and circuit breakers execute in `Slot::Router`
+//! plugins (`core/router-core`), while direct `{provider}/{model}` and `{peer}/{model}` fallbacks
+//! live in the gateway.
 
-mod engine;
 #[cfg(test)]
 mod tests;
 
@@ -14,56 +12,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-pub use engine::{RouteOutcome, RoutedModel, RoutedModelOrigin, RouterEngine, SelectedCandidate};
-
-/// Consecutive failures before a candidate is demoted to the tail of its tier.
-pub const BREAKER_THRESHOLD: u64 = 3;
-
-/// Canonical chat/generation inference protocols eligible for cross-protocol translation via `Slot::Protocol`.
-pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
-
-/// Canonical non-chat inference protocols restricted strictly to same-protocol passthrough.
-pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "systemone"];
-
-/// All canonical inference protocols supported natively by the gateway (`CHAT_PROTOCOLS` + `PASSTHROUGH_PROTOCOLS`).
-pub const STANDARD_PROTOCOLS: &[&str] = &[
-    "openai_chat",
-    "openai_responses",
-    "anthropic",
-    "gemini",
-    "embeddings",
-    "rerank",
-    "systemone",
-];
-
-/// Normalize protocol names into canonical IDs (trimmed, case-insensitive).
-pub fn normalize_protocol(raw: &str) -> String {
-    let lower = raw.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "openai" | "openai_chat" | "openai-chat" | "chat" => "openai_chat".to_string(),
-        "responses" | "openai_responses" | "openai-responses" => "openai_responses".to_string(),
-        "anthropic" | "claude" => "anthropic".to_string(),
-        "gemini" | "google" => "gemini".to_string(),
-        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
-            "embeddings".to_string()
-        }
-        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => "rerank".to_string(),
-        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
-            "systemone".to_string()
-        }
-        _ => lower,
-    }
-}
-
-/// Whether `raw` normalizes to a non-chat passthrough-only protocol (`embeddings`, `rerank`, `systemone`).
-pub fn is_passthrough_only_protocol(raw: &str) -> bool {
-    PASSTHROUGH_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
-}
-
-/// Whether `raw` normalizes to one of the 4 chat/generation protocols (`CHAT_PROTOCOLS`).
-pub fn is_chat_protocol(raw: &str) -> bool {
-    CHAT_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
-}
+pub use zenpie_x::protocol::{
+    CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, STANDARD_PROTOCOLS, is_chat_protocol,
+    is_passthrough_only_protocol, normalize_protocol,
+};
 
 fn yes() -> bool {
     true
@@ -409,7 +361,8 @@ impl RouterConfig {
         None
     }
 
-    pub(super) fn resolve_route(&self, model: &str) -> Option<RouteGroupConfig> {
+    /// Resolve a route with fallback to `default_route`.
+    pub fn resolve_route(&self, model: &str) -> Option<RouteGroupConfig> {
         if let Some(r) = self.resolve_route_exact(model) {
             return Some(r);
         }

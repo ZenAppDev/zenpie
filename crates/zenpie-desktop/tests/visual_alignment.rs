@@ -2,7 +2,7 @@
 //! regression tests.
 //!
 //! Covers:
-//! - All 16 stable `PageId` keys rendered headlessly via `cpui::Offscreen` + `cpui::Context`
+//! - All 17 stable `PageId` keys rendered headlessly via `cpui::Offscreen` + `cpui::Context`
 //!   with non-blank pixel & valid PNG verification;
 //! - Light / Dark / Translucent Glass (`SakuraGlass` / `FrostedObsidian`) theme pixel divergence
 //!   and luminance ordering;
@@ -32,12 +32,13 @@ use zenpie_desktop::tray_popover::{
 };
 use zenpie_desktop::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 
-fn all_16_pages() -> Vec<PageId> {
+fn all_17_pages() -> Vec<PageId> {
     vec![
         PageId::Overview,
         PageId::Agents,
         PageId::Mcp,
         PageId::Skills,
+        PageId::GlobalRules,
         PageId::Providers,
         PageId::Routing,
         PageId::Gateway,
@@ -97,12 +98,12 @@ fn pixel_stats(snap: &Snapshot) -> (usize, usize, f64) {
 }
 
 #[core::prelude::v1::test]
-fn all_16_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
-    let pages = all_16_pages();
-    assert_eq!(pages.len(), 16);
+fn all_17_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
+    let pages = all_17_pages();
+    assert_eq!(pages.len(), 17);
     let fonts = build_font_set(None, None);
 
-    let mut rendered_pages: Vec<(String, Vec<u32>)> = Vec::with_capacity(16);
+    let mut rendered_pages: Vec<(String, Vec<u32>)> = Vec::with_capacity(17);
     let preset = ThemeMode::Light.default_preset();
     let palette = Palette::for_preset(preset, AccentPreset::Graphite);
     for page in pages {
@@ -134,7 +135,7 @@ fn all_16_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
         rendered_pages.push((page.as_key(), snap.pixels.clone()));
     }
 
-    // All 16 live pages under the same theme must render distinct frames (no fallback stub collisions).
+    // All 17 live pages under the same theme must render distinct frames (no fallback stub collisions).
     for i in 0..rendered_pages.len() {
         for j in (i + 1)..rendered_pages.len() {
             assert_ne!(

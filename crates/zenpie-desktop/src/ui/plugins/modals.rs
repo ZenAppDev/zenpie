@@ -21,6 +21,16 @@ use crate::ui::components::{
 use crate::ui::motion::overlay_shadow;
 use crate::ui::state::{ApprovalLoadingContext, ApprovalModalState};
 
+/// 密钥弹窗渲染单帧回执。
+pub(super) struct SecretModalOutcome {
+    pub(super) closed: bool,
+    pub(super) notice: Option<String>,
+    /// 新增密钥成功时返回对应的 KeyPool 名称（用于立即刷新 UI 描述与按需联动开关）。
+    pub(super) added_pool: Option<String>,
+    /// 修改密钥成功时也返回对应的 KeyPool 名称以刷新状态视图。
+    pub(super) updated_pool: Option<String>,
+}
+
 /// 声明式 `FieldKind::Secret` 字段的添加/修改密钥本地弹窗状态。
 pub(super) struct SecretKeyModalState {
     pub(super) plugin_id: String,
@@ -89,15 +99,21 @@ impl SecretKeyModalState {
         }
     }
 
-    /// 渲染密钥添加/修改弹窗；返回 `(closed, saved_notice)`。
+    /// 渲染密钥添加/修改弹窗；返回关闭状态、提示文案及成功写入的密钥池名。
     pub(super) fn render(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
         tx: &UnboundedSender<Command>,
-    ) -> (bool, Option<String>) {
+    ) -> SecretModalOutcome {
         if let Some(notice) = self.poll_inflight(ui) {
-            return (true, Some(notice));
+            let is_edit = self.edit_key_id.is_some();
+            return SecretModalOutcome {
+                closed: true,
+                notice: Some(notice),
+                added_pool: (!is_edit).then(|| self.pool.clone()),
+                updated_pool: is_edit.then(|| self.pool.clone()),
+            };
         }
 
         let is_edit = self.edit_key_id.is_some();
@@ -219,7 +235,12 @@ impl SecretKeyModalState {
             }
         }
 
-        (close_clicked, None)
+        SecretModalOutcome {
+            closed: close_clicked,
+            notice: None,
+            added_pool: None,
+            updated_pool: None,
+        }
     }
 
     fn dispatch(&mut self, tx: &UnboundedSender<Command>, request: hub::Request) {
@@ -313,12 +334,26 @@ impl ShellView {
                                 );
                             });
 
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                p.text_secondary,
-                                "卸载后会立即停用该插件并清理安装文件；你已保存的密钥、技能库与 AI 工具配置备份会安全保留。",
-                            );
+                            let remove_impact = if model.slots.iter().any(|s| s == "router")
+                                || model.id == "router-core"
+                            {
+                                "卸载后将停用并清理该路由插件的独立运行数据；你在「路由与转发」中配置的默认模型、备用路线与别名会安全保留，但多供应商自动故障转移与逻辑路线选路将暂停（直连 provider/model 仍可使用）。随时可在插件市场重新安装恢复。"
+                            } else if model.slots.iter().any(|s| s == "protocol")
+                                || model.id == "protocol-bridge"
+                            {
+                                "卸载后将停用跨协议格式互转（4×4）能力，同格式请求直连透传不受影响；已保存的格式兼容配置会安全保留，重新安装后即刻恢复。"
+                            } else if model.slots.iter().any(|s| s == "mcp")
+                                || model.id == "mcp-hub"
+                            {
+                                "卸载后将暂停外部 MCP 服务与扩展工具的统一分发；已登记的远程 MCP 服务清单与加密密钥会安全保留，重新安装后可继续使用。"
+                            } else if model.slots.iter().any(|s| s == "skills")
+                                || model.id == "skills-hub"
+                            {
+                                "卸载后将暂停技能库分发与更新；本机已保存的技能文件、全局规则与 AI 工具配置备份会完整保留。"
+                            } else {
+                                "卸载后会立即停用该插件并清理其安装包与插件独立设置；你已保存的密钥、模型路线、技能库与 AI 工具配置备份会安全保留。"
+                            };
+                            label(ui, type_scale::BODY, p.text_secondary, remove_impact).w_fill();
 
                             if model.active {
                                 let active_warn = if model.host == PluginHost::Local {

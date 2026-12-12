@@ -53,7 +53,7 @@ docker run -d --name zenpie \
 ```
 
 - **One-paste desktop pairing.** On first boot, `zenpie serve` automatically creates `/data/master.key` (when `ZENPIE_MASTER_KEY` is unset), mints an initial **Management Key** and **AI Access Key**, and prints a connection box **once** in `docker logs zenpie` containing a `zenpie://connect?url=...&key=...` pairing code.
-- **Direct workspace management.** Click **`Local ▾ → + Connect Remote Server…`** (`本机 ▾ → + 连接远程服务器…`) in the desktop TopBar (or paste into `Ctrl/Cmd + K`) to pair in one step. Switch the TopBar workspace between **Local** and any **Remote Server** to manage its providers, keys, fallback routes, plugins, MCP services, and logs directly from your desktop, while forwarding local AI requests in a single hop.
+- **Direct workspace management.** Click **`Local ▾ → + Connect Remote Server…`** (`本机 ▾ → + 连接远程服务器…`) in the desktop TopBar (or paste into `Ctrl/Cmd + K`) to pair in one step. Switch the TopBar workspace between **Local** and any **Remote Server** to manage its providers, keys, routes, plugins, MCP services, and logs directly from your desktop, while forwarding local AI requests in a single hop.
 - **Manage keys anytime via CLI.** Issue new pairing codes or rotate keys inside the container or on any local gateway:
 
 ```bash
@@ -64,10 +64,10 @@ zenpie key add --api --label laptop
 
 ## What you can do
 
-### Share model providers, multi-key rotation, and 4×4 format compatibility
+### Share model providers, multi-key rotation, and gateway protocol endpoints
 
 - **Providers & inline multi-key rotation.** Organize providers by brand, add and test multiple API keys inline with automatic round-robin or priority failover and rate-limit cooldown, browse full model catalogs with capability filters, and check subscription or pay-as-you-go quotas on demand.
-- **Automatic fallback routes & 4×4 format translation.** Route across **OpenAI Chat** (`/v1/chat/completions`), **OpenAI Responses** (`/v1/responses`), **Anthropic Messages** (`/v1/messages`), and **Gemini** (`/v1beta/models/...`)—same-format requests stream zero-copy, cross-format requests translate automatically, and non-chat endpoints (`/v1/embeddings`, `/v1/rerank`, `/v1/systemone`) pass through intact.
+- **Gateway endpoints & plugin translation.** The host serves OpenAI Chat (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), and Gemini (`/v1beta/models/...`) endpoints and passes same-format requests through zero-copy. Routing and cross-format translation run in the `router-core` and `protocol-bridge` plugins ([ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)); without them, direct `{provider}/{model}` calls still work. Non-chat endpoints (`/v1/embeddings`, `/v1/rerank`, `/v1/systemone`) pass through intact.
 
 ### Toggle MCP services & Skills in a 2D matrix with built-in Yellow Pages
 
@@ -93,7 +93,7 @@ zenpie key add --api --label laptop
 | Runtime mode | Responsibility |
 | --- | --- |
 | **`zenpie --gui`** (`zenpie-desktop`) | Hosts `zenpie-agent` for local `skills` and `agent.*` plugins (read-only `$ZENPIE_SKILLS/**`, pinned-commit safety review, format-preserving `SyncExecutor`), renders `zenpie-decl 1.1` plugin views, switches seamlessly between Local and Remote Server workspaces, and spawns local `zenpie serve` from the same binary. |
-| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. Ships built-in routing, 4-format fallback translation, encrypted multi-key pools, and bounded WebSearch emulation, and runs 7 gateway plugin slots (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Zero-C ADR](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
+| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. The host is a thin shell: dynamic protocol table, same-protocol zero-copy passthrough, `{provider}/{model}` direct calls, and encrypted multi-key pools. Route selection and cross-format translation run in plugins (`router-core`, `protocol-bridge`); missing plugins return `503 router_plugin_required` / `503 protocol_plugin_required`. Seven gateway plugin slots run here (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Gateway pluginization ADR](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) · [Zero-C ADR](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## Plugin ecosystem (9 slots · 7 categories)
 

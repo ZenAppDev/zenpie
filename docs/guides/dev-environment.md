@@ -25,7 +25,7 @@ sudo apt-get install -y fonts-dejavu-core fonts-noto-cjk
 
 使用 Rust 的 `*-pc-windows-msvc` 主机工具链。安装 Visual Studio 或 Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载，包含 MSVC 工具集和 Windows SDK，以便链接程序并编译桌面资源。
 
-`zenpie` 启用默认 `gui` 特性时在 Windows 上以 `WINDOWS_GUI` 子系统构建（无头 `--no-default-features` 构建使用 `WINDOWS_CUI` 控制台子系统），并在后台拉起自身 `serve`、`git` 与 `reg.exe` 等子进程时统一附带 `CREATE_NO_WINDOW`，避免出现黑色控制台窗口。在终端中使用 CLI 子命令或 `--help` 时会自动挂接父终端并保留已重定向的标准输出/错误句柄（`mcp` stdio 桥接不挂接控制台）。
+`zenpie` 启用默认 `gui` 特性时在 Windows 上以 GUI 子系统构建，拉起自身及子进程时使用 `CREATE_NO_WINDOW` 避免黑色控制台窗口；在终端运行 CLI 时会自动挂接父终端。
 
 ## 本地运行
 
@@ -47,7 +47,7 @@ cargo run --locked -p zenpie -- --gui --demo --page capability:mcp-hub
 cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve
 ```
 
-若已有实例占用 `3625` 或 `3626`，可停止该实例，或用 `serve --inference-addr 127.0.0.1:3635 --admin-addr 127.0.0.1:3636` 为独立网关换一组端口，并访问 `http://127.0.0.1:3635/healthz`。桌面端联调使用默认端口。要隔离桌面联调的 ZenPie 数据，启动前将 `ZENPIE_HOME` 设为单独的开发目录。
+若已有实例占用 `3625` 或 `3626`，可用 `serve --inference-addr 127.0.0.1:3635 --admin-addr 127.0.0.1:3636` 换一组端口，并访问 `http://127.0.0.1:3635/healthz`。桌面联调使用默认端口。
 
 ## 验证改动
 

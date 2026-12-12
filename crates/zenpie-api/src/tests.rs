@@ -410,12 +410,8 @@ fn request_trace_telemetry_fields_default_and_roundtrip() {
 }
 
 #[test]
-#[expect(deprecated)]
 fn route_b_hub_and_provider_capability_dtos_roundtrip() {
     assert_eq!(paths::ROUTER, "/api/v1/router");
-    assert_eq!(paths::MCP_CONFIG, "/api/v1/mcp/config");
-    assert_eq!(paths::MCP_SEARCH, "/api/v1/mcp/search");
-    assert_eq!(paths::SKILLS_CONFIG, "/api/v1/skills/config");
     assert_eq!(paths::PROTOCOL, "/api/v1/protocol");
     assert_eq!(
         paths::plugin_ui("provider-std", "describe"),
@@ -510,39 +506,7 @@ fn route_b_hub_and_provider_capability_dtos_roundtrip() {
         router
     );
 
-    let search = SearchConfigDto {
-        sources: vec![SearchSourceDto {
-            id: "anysearch".into(),
-            kind: "anysearch".into(),
-            pool: Some("anysearch".into()),
-            ..Default::default()
-        }],
-    };
-    let mcp = McpConfigDto {
-        enabled: true,
-        servers: vec![],
-        assignments: vec![Assignment {
-            id: "web_search".into(),
-            load_mode: LoadMode::Dynamic,
-            ..Default::default()
-        }],
-        search,
-    };
-    assert_eq!(
-        serde_json::from_str::<McpConfigDto>(&serde_json::to_string(&mcp).expect("ser mcp"))
-            .expect("de mcp"),
-        mcp
-    );
-
-    let skills = SkillsConfigDto { enabled: false };
-    assert_eq!(
-        serde_json::from_str::<SkillsConfigDto>(
-            &serde_json::to_string(&skills).expect("ser skills")
-        )
-        .expect("de skills"),
-        skills
-    );
-    // Legacy Status JSON without mcp_enabled/skills_enabled/web_search_mode.
+    // Status JSON without optional mcp_enabled/skills_enabled/web_search_mode uses defaults.
     let legacy_status: Status = serde_json::from_value(serde_json::json!({
         "version": "0.4.0",
         "inference_addr": "127.0.0.1:3625",

@@ -140,7 +140,6 @@ enum InstalledRowAction {
     UpgradeApp,
     Inspect {
         id: String,
-        should_load_ui: bool,
     },
     ToggleEnabled {
         id: String,
@@ -590,13 +589,7 @@ impl ShellView {
         });
         pointer_on_hover(ui, &row_resp);
         if action.is_none() && !switch_interacted && row_resp.clicked() {
-            let should_load_ui = self.live.as_ref().is_some_and(|l| {
-                !l.plugin_ui_cache.contains_key(&row.id) && !l.plugin_ui_loading.contains(&row.id)
-            });
-            action = Some(InstalledRowAction::Inspect {
-                id: row.id.clone(),
-                should_load_ui,
-            });
+            action = Some(InstalledRowAction::Inspect { id: row.id.clone() });
         }
         record_debug_bounds(
             self,
@@ -661,11 +654,8 @@ impl ShellView {
             InstalledRowAction::UpgradeApp => {
                 self.goto(PageId::Settings(SettingsSection::Storage));
             }
-            InstalledRowAction::Inspect { id, should_load_ui } => {
-                self.open_plugin_inspector(id.clone());
-                if should_load_ui && let Some(live) = &self.live {
-                    let _ = live.tx.send(Command::LoadPluginUi(id));
-                }
+            InstalledRowAction::Inspect { id } => {
+                self.open_plugin_inspector(id);
             }
             InstalledRowAction::ToggleEnabled {
                 id,

@@ -3,6 +3,7 @@
 mod config_routes;
 mod keys;
 mod providers;
+mod quota_cache;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,7 @@ use self::keys::{
 };
 use self::providers::{list_providers, providers_quota};
 pub(crate) use self::providers::{parse_provider_descriptors, redact_quota_message};
+pub(crate) use self::quota_cache::{ProviderQuotaCache, background_quota_refresh_loop};
 use super::{GatewayError, Shared, discovery};
 
 /// 管理面错误响应。
@@ -349,8 +351,19 @@ async fn put_settings(
             "设置必须是 JSON 对象",
         ));
     }
+    let is_active_router = s
+        .bus
+        .active(zenpie_host::Slot::Router)
+        .is_some_and(|r| r.plugin_id == id)
+        || id == "router-core";
     s.mutate_config("plugin.settings", |cfg| {
-        if module == "default" && id == "router-core" {
+        if module == "default"
+            && is_active_router
+            && let Some(obj) = value.as_object()
+            && (obj.contains_key("routes")
+                || obj.contains_key("aliases")
+                || obj.contains_key("default_route"))
+        {
             cfg.router = RouterConfig::from_legacy_value(&value);
         }
         cfg.plugin_settings

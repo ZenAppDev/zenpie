@@ -285,25 +285,4 @@ impl GatewayConfig {
             }
         }
     }
-
-    /// Mirror first-class `router` config back into `plugin_settings["router-core"]["default"]`
-    /// so `router-core` 1.x plugins continue reading synchronized route rules.
-    pub fn sync_router_legacy_mirror(&mut self) {
-        let mut base = match self.settings("router-core", "default") {
-            Value::Object(m) => m,
-            _ => serde_json::Map::new(),
-        };
-        if let Value::Object(router_obj) = self.router.to_legacy_value() {
-            for (k, v) in router_obj {
-                base.insert(k, v);
-            }
-            if self.router.default_route.is_none() {
-                base.remove("default_route");
-            }
-        }
-        self.plugin_settings
-            .entry("router-core".to_string())
-            .or_default()
-            .insert("default".to_string(), Value::Object(base));
-    }
 }

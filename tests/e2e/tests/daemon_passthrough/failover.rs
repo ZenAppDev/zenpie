@@ -19,10 +19,12 @@ use crate::{
 async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_backfill() {
     let up = Upstream::start().await;
     let home = tempfile::tempdir().expect("home");
+    install_gateway_plugin(home.path(), "e2e-router", Slot::Router, false);
     install_gateway_plugin(home.path(), "e2e-provider", Slot::Provider, true);
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
+    activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
 
     admin

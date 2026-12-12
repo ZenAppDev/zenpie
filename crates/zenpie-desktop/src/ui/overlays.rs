@@ -107,80 +107,119 @@ impl ShellView {
                         picked_mode = Some(mode);
                     }
 
-                    // 5x3 compact zero-scroll grid displaying all 14 themes in one view
-                    ui.grid_cols(5).w_fill().gap(5.0).children(|ui| {
-                        for &preset in ThemePreset::ALL {
-                            let active = active_preset == preset;
-                            let (shell_rgb, canvas_rgb, pill_rgb) =
-                                preset.preview_colors(dark_preview);
-                            let preview_grad = preset.preview_gradient(dark_preview);
-                            let hover_bg = state_layer_hover(&p, active);
+                    // Polarity-aligned compact zero-scroll swatch rows (5 solid/frosted + 4 gradients)
+                    let solid_presets: &[ThemePreset] = if dark_preview {
+                        &[
+                            ThemePreset::GraphiteDark,
+                            ThemePreset::GoogleDark,
+                            ThemePreset::EspressoDark,
+                            ThemePreset::MidnightNord,
+                            ThemePreset::FrostedObsidian,
+                        ]
+                    } else {
+                        &[
+                            ThemePreset::GraphiteLight,
+                            ThemePreset::GoogleLight,
+                            ThemePreset::WarmPaper,
+                            ThemePreset::NordicFrost,
+                            ThemePreset::FrostedLight,
+                        ]
+                    };
+                    let gradient_presets: &[ThemePreset] = &[
+                        ThemePreset::AuroraGlass,
+                        ThemePreset::MistGradient,
+                        ThemePreset::SunsetGlass,
+                        ThemePreset::SakuraGlass,
+                    ];
 
-                            let (_, resp) = ui
-                                .column()
-                                .w_fill()
-                                .p(4.0)
-                                .gap(3.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(c(if active {
-                                    p.primary_container
-                                } else {
-                                    p.surface_container
-                                }))
-                                .border(1.0, c(if active { p.accent } else { p.hairline }))
-                                .hover(|s| s.bg(hover_bg))
-                                .children_with_response(|ui| {
-                                    ui.row()
+                    for (cols, group) in [(5u32, solid_presets), (4u32, gradient_presets)] {
+                        ui.grid_cols(cols)
+                            .w_fill()
+                            .gap(5.0)
+                            .items_stretch()
+                            .children(|ui| {
+                                for &preset in group {
+                                    let active = active_preset == preset;
+                                    let (shell_rgb, canvas_rgb, pill_rgb) =
+                                        preset.preview_colors(dark_preview);
+                                    let preview_grad = preset.preview_gradient(dark_preview);
+                                    let hover_bg = state_layer_hover(&p, active);
+
+                                    let (_, resp) = ui
+                                        .column()
                                         .w_fill()
-                                        .h(15.0)
-                                        .p(2.0)
-                                        .gap(2.0)
-                                        .rounded(4.0)
-                                        .items_center()
-                                        .border(1.0, c_alpha(p.hairline, 0.55))
-                                        .when_some(preview_grad, |r, grad| {
-                                            r.bg_gradient(gradient_from_spec(grad))
-                                        })
-                                        .when(preview_grad.is_none(), |r| r.bg(c(shell_rgb)))
-                                        .children(|ui| {
-                                            ui.row().size(9.0, 5.0).rounded_full().bg(c(pill_rgb));
+                                        .p(4.0)
+                                        .gap(3.0)
+                                        .rounded(size::COMPACT_TRACK_RADIUS)
+                                        .bg(c(if active {
+                                            p.primary_container
+                                        } else {
+                                            p.surface_container
+                                        }))
+                                        .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                        .hover(|s| s.bg(hover_bg))
+                                        .children_with_response(|ui| {
                                             ui.row()
                                                 .w_fill()
-                                                .h_fill()
-                                                .rounded(3.0)
-                                                .bg(c(canvas_rgb));
-                                        });
+                                                .h(16.0)
+                                                .p(2.0)
+                                                .gap(2.0)
+                                                .rounded(4.0)
+                                                .items_center()
+                                                .border(1.0, c_alpha(p.hairline, 0.55))
+                                                .when_some(preview_grad, |r, grad| {
+                                                    r.bg_gradient(gradient_from_spec(grad))
+                                                })
+                                                .when(preview_grad.is_none(), |r| {
+                                                    r.bg(c(shell_rgb))
+                                                })
+                                                .children(|ui| {
+                                                    ui.row()
+                                                        .size(9.0, 5.0)
+                                                        .rounded_full()
+                                                        .bg(c(pill_rgb));
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .h_fill()
+                                                        .rounded(3.0)
+                                                        .bg(c(canvas_rgb));
+                                                });
 
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(2.0)
-                                        .children(|ui| {
-                                            ui.text(preset.label())
+                                            ui.row()
                                                 .w_fill()
-                                                .text_size(10.5)
-                                                .font_weight(weight(if active { 600 } else { 500 }))
-                                                .line_height(13.5)
-                                                .text_color(c(if active {
-                                                    p.on_primary_container
-                                                } else {
-                                                    p.text_primary
-                                                }))
-                                                .truncate();
-                                            if active {
-                                                ui.icon(IconName::Check)
-                                                    .size(9.5)
-                                                    .text_color(c(p.on_primary_container));
-                                            }
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(2.0)
+                                                .children(|ui| {
+                                                    ui.text(preset.label())
+                                                        .w_fill()
+                                                        .text_size(10.5)
+                                                        .font_weight(weight(if active {
+                                                            600
+                                                        } else {
+                                                            500
+                                                        }))
+                                                        .line_height(14.0)
+                                                        .text_color(c(if active {
+                                                            p.on_primary_container
+                                                        } else {
+                                                            p.text_primary
+                                                        }))
+                                                        .truncate();
+                                                    if active {
+                                                        ui.icon(IconName::Check)
+                                                            .size(9.5)
+                                                            .text_color(c(p.on_primary_container));
+                                                    }
+                                                });
                                         });
-                                });
-                            pointer_on_hover(ui, &resp);
-                            if resp.clicked() {
-                                picked_preset = Some(preset);
-                            }
-                        }
-                    });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        picked_preset = Some(preset);
+                                    }
+                                }
+                            });
+                    }
 
                     hairline_h(ui, &p);
 

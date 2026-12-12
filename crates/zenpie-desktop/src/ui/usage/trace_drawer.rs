@@ -43,7 +43,7 @@ fn render_kv_cell(
     value_color: u32,
     is_mono: bool,
 ) {
-    ui.column().w(214.0).gap(2.0).children(|ui| {
+    ui.column().w_fill().gap(2.0).children(|ui| {
         label(ui, type_scale::SUB, p.text_secondary, title);
         if is_mono {
             mono_text(ui, value_color, value)
@@ -277,45 +277,70 @@ pub(super) fn render_trace_drawer(
                     // Section 1: 模型与路线
                     tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "模型与路线");
-                        ui.flow().w_fill().gap(12.0).children(|ui| {
-                            render_kv_cell(
-                                ui,
-                                p,
-                                "AI 工具 / 密钥",
-                                &agent_key_val,
-                                p.text_primary,
-                                false,
-                            );
-                            render_kv_cell(ui, p, "模型供应商", &t.provider, p.text_primary, false);
-                            render_kv_cell(ui, p, "请求模型", &t.target, p.text_primary, true);
-                            render_kv_cell(
-                                ui,
-                                p,
-                                "实际调用模型",
-                                &actual_val,
-                                if actual_changed {
-                                    p.warn
-                                } else {
-                                    p.text_primary
-                                },
-                                true,
-                            );
-                            render_kv_cell(
-                                ui,
-                                p,
-                                "供应商返回模型",
-                                &served_val,
-                                if served_changed {
-                                    p.warn
-                                } else {
-                                    p.text_primary
-                                },
-                                true,
-                            );
-                            render_kv_cell(ui, p, "思考强度", &effort_val, p.text_primary, false);
-                            render_kv_cell(ui, p, "接口格式", &proto_val, p.text_primary, false);
-                            render_kv_cell(ui, p, "结束原因", &stop_val, p.text_primary, false);
-                        });
+                        ui.grid_cols(2)
+                            .w_fill()
+                            .gap(12.0)
+                            .items_start()
+                            .children(|ui| {
+                                render_kv_cell(
+                                    ui,
+                                    p,
+                                    "AI 工具 / 密钥",
+                                    &agent_key_val,
+                                    p.text_primary,
+                                    false,
+                                );
+                                render_kv_cell(
+                                    ui,
+                                    p,
+                                    "模型供应商",
+                                    &t.provider,
+                                    p.text_primary,
+                                    false,
+                                );
+                                render_kv_cell(ui, p, "请求模型", &t.target, p.text_primary, true);
+                                render_kv_cell(
+                                    ui,
+                                    p,
+                                    "实际调用模型",
+                                    &actual_val,
+                                    if actual_changed {
+                                        p.warn
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    true,
+                                );
+                                render_kv_cell(
+                                    ui,
+                                    p,
+                                    "供应商返回模型",
+                                    &served_val,
+                                    if served_changed {
+                                        p.warn
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    true,
+                                );
+                                render_kv_cell(
+                                    ui,
+                                    p,
+                                    "思考强度",
+                                    &effort_val,
+                                    p.text_primary,
+                                    false,
+                                );
+                                render_kv_cell(
+                                    ui,
+                                    p,
+                                    "接口格式",
+                                    &proto_val,
+                                    p.text_primary,
+                                    false,
+                                );
+                                render_kv_cell(ui, p, "结束原因", &stop_val, p.text_primary, false);
+                            });
 
                         hairline_h(ui, p);
                         ui.row()
@@ -355,7 +380,7 @@ pub(super) fn render_trace_drawer(
                     // Section 2: Token 与性能
                     tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "Token 与性能");
-                        ui.row().w_fill().gap(8.0).children(|ui| {
+                        ui.row().w_fill().gap(8.0).items_stretch().children(|ui| {
                             render_mini_tile(ui, p, "输入 Token", &inp_str, p.text_primary);
                             render_mini_tile(ui, p, "输出 Token", &out_str, p.text_primary);
                             render_mini_tile(ui, p, "思考 Token", &reason_str, p.accent_text());
@@ -391,49 +416,53 @@ pub(super) fn render_trace_drawer(
                                     .as_deref()
                                     .is_some_and(|m| !m.trim().is_empty())
                             {
-                                ui.flow().w_fill().gap(12.0).children(|ui| {
-                                    if let Some(offered) = t.tools_offered {
-                                        render_kv_cell(
-                                            ui,
-                                            p,
-                                            "声明可用工具数",
-                                            &format!("{offered} 个"),
-                                            p.text_primary,
-                                            false,
-                                        );
-                                    }
-                                    if let Some(ws_count) = t.web_search_requests {
-                                        let ws_text = match t
+                                ui.grid_cols(2)
+                                    .w_fill()
+                                    .gap(12.0)
+                                    .items_start()
+                                    .children(|ui| {
+                                        if let Some(offered) = t.tools_offered {
+                                            render_kv_cell(
+                                                ui,
+                                                p,
+                                                "声明可用工具数",
+                                                &format!("{offered} 个"),
+                                                p.text_primary,
+                                                false,
+                                            );
+                                        }
+                                        if let Some(ws_count) = t.web_search_requests {
+                                            let ws_text = match t
+                                                .web_search_mode
+                                                .as_deref()
+                                                .filter(|s| !s.trim().is_empty())
+                                            {
+                                                Some(mode) => format!("{ws_count} 次（{mode}）"),
+                                                None => format!("{ws_count} 次"),
+                                            };
+                                            render_kv_cell(
+                                                ui,
+                                                p,
+                                                "联网搜索",
+                                                &ws_text,
+                                                p.text_primary,
+                                                false,
+                                            );
+                                        } else if let Some(mode) = t
                                             .web_search_mode
                                             .as_deref()
                                             .filter(|s| !s.trim().is_empty())
                                         {
-                                            Some(mode) => format!("{ws_count} 次（{mode}）"),
-                                            None => format!("{ws_count} 次"),
-                                        };
-                                        render_kv_cell(
-                                            ui,
-                                            p,
-                                            "联网搜索",
-                                            &ws_text,
-                                            p.text_primary,
-                                            false,
-                                        );
-                                    } else if let Some(mode) = t
-                                        .web_search_mode
-                                        .as_deref()
-                                        .filter(|s| !s.trim().is_empty())
-                                    {
-                                        render_kv_cell(
-                                            ui,
-                                            p,
-                                            "联网搜索模式",
-                                            mode,
-                                            p.text_primary,
-                                            false,
-                                        );
-                                    }
-                                });
+                                            render_kv_cell(
+                                                ui,
+                                                p,
+                                                "联网搜索模式",
+                                                mode,
+                                                p.text_primary,
+                                                false,
+                                            );
+                                        }
+                                    });
                             }
 
                             if t.tool_calls.is_empty() {

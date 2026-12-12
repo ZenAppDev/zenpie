@@ -1,13 +1,11 @@
 //! `zenpie-decl 1.1` `StatusView` 与 `ConfigSchema` 声明式表单渲染及字段校验合并（CPUI 即时模式）。
 
-use std::time::Duration;
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, StatusView};
 
 use super::decl_merge::{is_field_visible, status_tone_to_status};
-use super::inspector::{PluginInspectorState, SAVE_BLOCKED_NOT_LOADED};
+use super::inspector::PluginInspectorState;
 use super::modals::SecretKeyModalState;
 use super::search::record_debug_bounds;
 use crate::pages::Status;
@@ -95,19 +93,13 @@ impl PluginInspectorState {
 
             for notice in &sv.notices {
                 if !notice.trim().is_empty() {
-                    label(ui, type_scale::SUB, p.warn, notice);
+                    label(ui, type_scale::SUB, p.warn, notice).w_fill();
                 }
             }
         });
     }
 
-    pub(super) fn render_schema_form_section(
-        &mut self,
-        shell: &ShellView,
-        ui: &mut Ui<'_>,
-        schema: &ConfigSchema,
-        clock_offset: Duration,
-    ) {
+    pub(super) fn render_schema_form_section(&mut self, ui: &mut Ui<'_>, schema: &ConfigSchema) {
         let p = self.palette;
         let preview_map = self.current_draft_preview_map();
         let mut normal_groups: Vec<(String, Vec<FieldSpec>)> = Vec::new();
@@ -135,19 +127,16 @@ impl PluginInspectorState {
             }
         }
 
-        let mut save_clicked = false;
-        let blocked = (!self.busy && !self.detail_loaded).then_some(SAVE_BLOCKED_NOT_LOADED);
-
         tonal_section(ui, &p).p(16.0).gap(14.0).children(|ui| {
             if let Some(title) = schema.title.as_deref().filter(|s| !s.trim().is_empty()) {
-                label(ui, type_scale::GROUP, p.text_primary, title);
+                label(ui, type_scale::GROUP, p.text_primary, title).w_fill();
             }
             if let Some(desc) = schema
                 .description
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
             {
-                label(ui, type_scale::SUB, p.text_secondary, desc);
+                label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
             }
 
             for (g_idx, (g_name, fields)) in normal_groups.iter().enumerate() {
@@ -155,7 +144,7 @@ impl PluginInspectorState {
                     hairline_h(ui, &p);
                 }
                 if normal_groups.len() > 1 {
-                    label(ui, type_scale::SUB, p.text_secondary, g_name);
+                    label(ui, type_scale::SUB, p.text_secondary, g_name).w_fill();
                 }
                 for field in fields {
                     self.render_field(ui, field);
@@ -194,29 +183,7 @@ impl PluginInspectorState {
                     }
                 });
             }
-
-            save_row(shell, ui, &p, blocked, |ui| {
-                if ui
-                    .button(if self.busy && self.busy_saving {
-                        "保存中…"
-                    } else if self.busy {
-                        "读取中…"
-                    } else {
-                        "保存配置"
-                    })
-                    .primary()
-                    .small()
-                    .disabled(self.busy || !self.detail_loaded)
-                    .clicked()
-                {
-                    save_clicked = true;
-                }
-            });
         });
-
-        if save_clicked {
-            self.save_schema_form(schema, clock_offset);
-        }
     }
 
     fn render_field(&mut self, ui: &mut Ui<'_>, field: &FieldSpec) {
@@ -250,9 +217,10 @@ impl PluginInspectorState {
                         .children(|ui| {
                             ui.column().w_fill().gap(2.0).children(|ui| {
                                 label(ui, type_scale::BODY, p.text_primary, &label_display)
-                                    .font_weight(weight(500));
+                                    .font_weight(weight(500))
+                                    .w_fill();
                                 if let Some(d) = desc {
-                                    label(ui, type_scale::SUB, p.text_secondary, d);
+                                    label(ui, type_scale::SUB, p.text_secondary, d).w_fill();
                                 }
                             });
                             ui.switch(checked, "");
@@ -476,7 +444,8 @@ impl PluginInspectorState {
                             type_scale::SUB,
                             p.text_secondary,
                             "当前版本暂不支持该图形配置项，可在页面底部「原始设置」中修改。",
-                        );
+                        )
+                        .w_fill();
                     });
                 }
             }
@@ -542,7 +511,8 @@ impl PluginInspectorState {
                         type_scale::SUB,
                         p.text_secondary,
                         "尚未添加密钥（保存后在本地自动加密存储）",
-                    );
+                    )
+                    .w_fill();
                 } else {
                     for k in &keys {
                         hairline_h(ui, &p);
@@ -606,9 +576,11 @@ impl PluginInspectorState {
 
 fn render_field_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {
     ui.column().w_fill().gap(2.0).children(|ui| {
-        label(ui, type_scale::BODY, p.text_primary, label_display).font_weight(weight(500));
+        label(ui, type_scale::BODY, p.text_primary, label_display)
+            .font_weight(weight(500))
+            .w_fill();
         if let Some(d) = desc {
-            label(ui, type_scale::SUB, p.text_secondary, d);
+            label(ui, type_scale::SUB, p.text_secondary, d).w_fill();
         }
     });
 }

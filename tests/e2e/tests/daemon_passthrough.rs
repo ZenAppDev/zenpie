@@ -170,11 +170,13 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     );
 
     let home = tempfile::tempdir().expect("home");
+    install_gateway_plugin(home.path(), "e2e-router", Slot::Router, false);
     install_gateway_plugin(home.path(), "e2e-provider", Slot::Provider, true);
     install_protocol_plugin(home.path(), "e2e-protocol");
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
+    activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
     activate(&admin, "e2e-protocol").await;
 
@@ -497,6 +499,7 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
+    activate(&admin, "ext-router").await;
     activate(&admin, "e2e-provider").await;
     activate(&admin, "e2e-protocol").await;
 
@@ -666,7 +669,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
     }
 
     // 4. 外部自定义 router 插件守门验证（异协议候选直接跳过不调 protocol 插件；need_prompt_digest 不构造摘要不重入）
-    activate(&admin, "ext-router").await;
     admin
         .put_settings(
             "ext-router",

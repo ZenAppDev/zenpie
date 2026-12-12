@@ -6,6 +6,7 @@
 //!   接口格式兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
 //!   context/thinking policy, and inline `4×4` format compatibility matrix.
 
+mod capabilities;
 mod catalog;
 mod custom_std;
 mod keys_tab;
@@ -680,10 +681,8 @@ mod tests {
     use serde_json::json;
     use zenpie_api::{ProviderCapabilityInfo, ProviderModelItem};
 
-    use super::catalog::{
-        ProviderGroupContext, build_provider_groups, model_has_reasoning, model_has_vision,
-        recommended_model_ids,
-    };
+    use super::capabilities::{model_has_reasoning, model_has_vision, recommended_model_ids};
+    use super::catalog::{ProviderGroupContext, build_provider_groups};
     use super::custom_std::derive_std_instance_id;
     use super::route_catalog::{
         effective_router_config, parse_context_tokens_input, router_config_to_legacy_settings,

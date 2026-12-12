@@ -12,7 +12,6 @@ use zenpie_api::{
 use zenpie_desktop::agent_sync::{
     AgentKeyStore, AgentSyncPolicy, plan_agent_sync_with_store_policy,
 };
-use zenpie_desktop::federation::MemorySecrets;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};
 use zenpie_host::Slot;
@@ -59,6 +58,7 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     let zh = zenpie_home.path();
     let uh = user_home.path();
 
+    install_gateway_plugin(zh, "e2e-router", Slot::Router, false);
     install_gateway_plugin(zh, "e2e-provider", Slot::Provider, false);
     install_protocol_plugin(zh, "e2e-protocol");
 
@@ -74,6 +74,7 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     let admin = daemon.admin_client();
     let inference_url = daemon.inference_url();
 
+    activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
     activate(&admin, "e2e-protocol").await;
 
@@ -333,8 +334,7 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     host.refresh().await.expect("refresh local host");
     activate_local_plugin(&host, "agent-codex").await;
 
-    let store =
-        AgentKeyStore::with_backend(&data_dir, std::sync::Arc::new(MemorySecrets::default()));
+    let store = AgentKeyStore::in_data_dir(&data_dir);
     let preview = plan_agent_sync_with_store_policy(
         &admin,
         &host,
@@ -403,12 +403,14 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     // plan_agent_sync 依赖实时 GET /v1/models 返回的 InferenceModelItem.protocols 同样能过滤纯透传模型。
     let zh2 = tempfile::tempdir().expect("zenpie home 2");
     let uh2 = tempfile::tempdir().expect("user home 2");
+    install_gateway_plugin(zh2.path(), "e2e-router", Slot::Router, false);
     install_gateway_plugin(zh2.path(), "e2e-provider", Slot::Provider, false);
     let cfg2 = zh2.path().join("config");
     std::fs::create_dir_all(&cfg2).expect("mkdir cfg2");
     let daemon2 = Daemon::start(zh2.path(), &DaemonOptions::default());
     let admin2 = daemon2.admin_client();
     let inf2 = daemon2.inference_url();
+    activate(&admin2, "e2e-router").await;
     activate(&admin2, "e2e-provider").await;
     admin2
         .put_router_config(&RouterConfigDto {
@@ -466,7 +468,7 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         .expect("open host2");
     host2.refresh().await.expect("refresh host2");
     activate_local_plugin(&host2, "agent-codex").await;
-    let store2 = AgentKeyStore::with_backend(&data2, std::sync::Arc::new(MemorySecrets::default()));
+    let store2 = AgentKeyStore::in_data_dir(&data2);
     let preview2 = plan_agent_sync_with_store_policy(
         &admin2,
         &host2,

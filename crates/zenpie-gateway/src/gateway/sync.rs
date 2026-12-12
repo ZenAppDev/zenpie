@@ -150,8 +150,20 @@ fn load_sync_key(s: &Shared) -> Result<Option<SyncKey>, SyncError> {
     SyncKey::load_from_env_or_file(&s.dirs.sync_key_path()).map_err(SyncError::from)
 }
 
+fn load_git_token(s: &Shared) -> Option<String> {
+    if let Ok(env_tok) = std::env::var("ZENPIE_SYNC_GIT_TOKEN")
+        && !env_tok.trim().is_empty()
+    {
+        return Some(env_tok.trim().to_string());
+    }
+    std::fs::read_to_string(s.dirs.sync_git_token_path())
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
 fn build_git_runner(s: &Shared, cfg: &SyncConfig) -> Result<GitRunner, SyncError> {
-    let token = std::env::var("ZENPIE_SYNC_GIT_TOKEN").ok();
+    let token = load_git_token(s);
     let net_cfg = zenpie_x::proxy::load_network_config(&s.dirs).unwrap_or_default();
     Ok(
         GitRunner::new(s.dirs.sync_empty_hooks_dir(), cfg.proxy.clone())?
@@ -513,6 +525,10 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     }
 
     let mut applied_files = Vec::new();
+    let path_ctx = PathContext::current(&s.dirs, None);
+    let (local_applied, pending_sync_agents) = import_local_files(s, &local_updates, &path_ctx)?;
+    applied_files.extend(local_applied);
+
     let mut pending_install_plugins = Vec::new();
     let mut next_pending_agent_active = state.pending_agent_active.clone();
     if !gw_files.is_empty() || !decrypted_secrets.is_empty() {
@@ -532,10 +548,6 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
                 extract_pending_agent_active(&gw_files, &pending_install_plugins);
         }
     }
-
-    let path_ctx = PathContext::current(&s.dirs, None);
-    let (local_applied, pending_sync_agents) = import_local_files(s, &local_updates, &path_ctx)?;
-    applied_files.extend(local_applied);
     if remote_scoped.contains_key("secrets/secrets.enc.json")
         && plan
             .remote_ahead
@@ -687,6 +699,16 @@ async fn sync_push_with_cfg(
                     }
                 }
             }
+            if !local_in.is_empty() {
+                let path_ctx = PathContext::current(&s.dirs, None);
+                let (_, pending_agents) = import_local_files(s, &local_in, &path_ctx)?;
+                if !pending_agents.is_empty() {
+                    let mut merged: BTreeSet<String> =
+                        state.pending_sync_agents.into_iter().collect();
+                    merged.extend(pending_agents);
+                    state.pending_sync_agents = merged.into_iter().collect();
+                }
+            }
             if !gw_in.is_empty() || !decrypted.is_empty() {
                 let had_desired = gw_in.contains_key("gateway/plugins-desired.json");
                 let imp = import_gateway_snapshot(
@@ -701,16 +723,6 @@ async fn sync_push_with_cfg(
                 if had_desired {
                     state.pending_agent_active =
                         extract_pending_agent_active(&gw_in, &state.pending_install_plugins);
-                }
-            }
-            if !local_in.is_empty() {
-                let path_ctx = PathContext::current(&s.dirs, None);
-                let (_, pending_agents) = import_local_files(s, &local_in, &path_ctx)?;
-                if !pending_agents.is_empty() {
-                    let mut merged: BTreeSet<String> =
-                        state.pending_sync_agents.into_iter().collect();
-                    merged.extend(pending_agents);
-                    state.pending_sync_agents = merged.into_iter().collect();
                 }
             }
             auto_merged = plan.remote_ahead.clone();

@@ -1,6 +1,6 @@
 # ZenPie 本地优先持久化与多层缓存架构规范
 
-> 状态：已落地（单二进制目录与日志命名对齐 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)，插件隔离黄页缓存对齐 [ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。
+> 状态：已落地（单二进制目录与日志命名对齐 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)，插件隔离黄页缓存与薄宿主边界对齐 [ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[13-cross-device-sync.md](13-cross-device-sync.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
 
 ---
@@ -32,13 +32,14 @@ macOS / Linux 默认位于 `~/.zenpie/`（`0700`），Windows 默认位于 `%USE
 │   ├── peers.toml                       # 远程服务器列表与网络范围标记（08-multi-instance-federation.md）
 │   └── sync.toml                        # 多设备私有 Git 同步配置（默认关闭，13-cross-device-sync.md）
 ├── data/                                # [真源] 核心业务配置、加密密钥、已授权权限与已装资产
-│   ├── master.key / instance.json       # 本机主密钥回退文件（0600，首启按需生成）与不可变实例 ID
+│   ├── master.key / instance.json       # 本机主密钥文件（0600，首启按需生成）与不可变实例 ID
+│   ├── sync.key / sync-git.token        # 多设备同步加密密钥与可选 HTTPS Git 令牌（均为 0600，硬排除出同步仓库）
 │   ├── gateway.json                     # 网关配置（密钥哈希、路由、WebSearchMode、已启用插件、enc:v1: 密钥池）
 │   ├── trust-ledger.toml                # 网关侧插件已授权权限账本（联合 SHA-256 + 权限快照）
 │   ├── agent-trust-ledger.toml          # 桌面端 zenpie-agent 本机插件已授权权限账本
 │   ├── agent-active.json / agent-settings.json # 本机启用插件集合与技能分配（仅存 POSIX 相对路径）
-│   ├── desktop-nodes.json / desktop-nodes.keys.json # 远程服务器清单与 MasterKey 加密管理密钥备份（0600）
-│   ├── desktop-agent-keys.json          # 本机 AI 工具专用调用密钥索引（钥匙串优先，0600 回退）
+│   ├── desktop-nodes.json               # 远程服务器清单与管理密钥（0600 普通文件，与 gateway.json 隔离，零 OS 钥匙串）
+│   ├── desktop-agent-keys.json          # 本机 AI 工具专用调用密钥缓存（0600 普通文件，零 OS 钥匙串）
 │   ├── fonts/                           # 按需一键下载的开源界面/等宽字体文件
 │   ├── plugin-state/<id>.json           # 已装插件来源绑定与版本锁定标记
 │   ├── plugins/<id>/ & .rollback/       # 已装插件平铺目录（<id>/data/ 含插件隔离黄页 SWR 缓存）与上一版回退快照
@@ -81,9 +82,9 @@ macOS / Linux 默认位于 `~/.zenpie/`（`0700`），Windows 默认位于 `%USE
 ## 3. 接口读写分离与性能预算
 
 - **纯本地秒读 vs 显式后台同步**：
-  - `GET /api/v1/plugins`、`GET /api/v1/plugins/catalog`、`GET /api/v1/plugins/updates` 为**纯本地只读接口**（`< 1 ms`，`0` 次外网请求）；桌面端收到 `plugin.*` SSE 事件时只调本地只读接口刷新画面，根除 SSE 回流请求风暴。
-  - `POST /api/v1/plugins/sync` 独立触发过期订阅源的 Single-Flight + `ETag` 后台刷新（`304 Not Modified` 仅更新 `fetched_at`）。
-  - `mcp-hub` 与 `skills-hub` 的发现黄页搜索/详情缓存保存在各自插件隔离存储 `data/plugins/<id>/data/`（搜索 `15 min`、详情 `60 min` TTL，64 条 LRU）。
+  - `GET /api/v1/plugins`、`GET /api/v1/plugins/catalog`、`GET /api/v1/plugins/updates` 为**纯本地只读接口**（`< 1 ms`，`0` 次外网请求）；桌面端收到 `plugin.*` SSE 事件时只调本地只读接口刷新画面，避免 SSE 回流风暴。
+  - `POST /api/v1/plugins/sync` 触发过期订阅源的后台刷新（Single-Flight + `ETag`，`304` 时仅更新 `fetched_at`）。
+  - `mcp-hub` 与 `skills-hub` 的发现黄页缓存保存在各自插件隔离存储 `data/plugins/<id>/data/`（搜索 15 分钟、详情 60 分钟 TTL，64 条 LRU）。
 - **核心性能与空间预算**：打开「插件管理」本地视图 p95 `< 16 ms`；桌面冷启动至首帧可见已装资产 p95 `< 150 ms`；`cache/` + `logs/` 默认可丢弃总预算 `<= 512 MiB`（超限自动 LRU 清理）。
 
 ---

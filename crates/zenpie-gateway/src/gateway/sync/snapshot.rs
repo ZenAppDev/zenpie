@@ -313,40 +313,23 @@ pub(crate) fn export_gateway_snapshot_with_pending(
                     secrets.insert(format!("peers/{}/api_key", peer.id), plain);
                 }
             }
-            let desktop_keys_path = s.dirs.data.join("desktop-nodes.keys.json");
-            if desktop_keys_path.is_file() {
-                let raw = fs::read_to_string(&desktop_keys_path)
-                    .map_err(|e| SyncError::Io(e.to_string()))?;
-                let keys_map: BTreeMap<String, String> =
-                    serde_json::from_str(&raw).map_err(|e| {
-                        SyncError::Invalid(format!("desktop-nodes.keys.json 格式错误：{e}"))
-                    })?;
-                for (node_id, sealed) in keys_map {
-                    let ctx = format!("desktop_nodes/{node_id}/admin_key");
-                    let plain_bytes = s
-                        .key
-                        .open(&ctx, &sealed)
-                        .map_err(|e| SyncError::DecryptFailed(e.to_string()))?;
-                    let plain = String::from_utf8(plain_bytes).map_err(|_| {
-                        SyncError::DecryptFailed(format!("节点 `{node_id}` admin_key 非法 UTF-8"))
-                    })?;
-                    secrets.insert(ctx, plain);
-                }
-            }
             let desktop_nodes_path = s.dirs.data.join("desktop-nodes.json");
-            if desktop_nodes_path.is_file()
-                && let Ok(raw) = fs::read_to_string(&desktop_nodes_path)
-                && let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw)
-            {
-                for item in items {
-                    if let (Some(id), Some(plain)) = (
-                        item.get("id").and_then(Value::as_str),
-                        item.get("admin_key").and_then(Value::as_str),
-                    ) && !plain.trim().is_empty()
-                    {
-                        secrets
-                            .entry(format!("desktop_nodes/{id}/admin_key"))
-                            .or_insert_with(|| plain.to_string());
+            if desktop_nodes_path.is_file() {
+                let raw = fs::read_to_string(&desktop_nodes_path)
+                    .map_err(|e| SyncError::Io(e.to_string()))?;
+                let items = serde_json::from_str::<Value>(&raw)
+                    .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
+                if let Some(arr) = items.as_array() {
+                    for item in arr {
+                        if let (Some(id), Some(plain)) = (
+                            item.get("id").and_then(Value::as_str),
+                            item.get("admin_key").and_then(Value::as_str),
+                        ) && !id.trim().is_empty()
+                            && !plain.trim().is_empty()
+                        {
+                            secrets
+                                .insert(format!("desktop_nodes/{id}/admin_key"), plain.to_string());
+                        }
                     }
                 }
             }
@@ -786,7 +769,7 @@ pub(crate) async fn import_gateway_snapshot(
         }
     }
 
-    // 将同步解密的桌面端远程服务器管理密钥使用本机 MasterKey 封装写入 desktop-nodes.keys.json（0600）
+    // 将同步解密的桌面端远程服务器管理密钥直接写回 desktop-nodes.json（0600 普通文件，零 OS 钥匙串）
     let mut imported_desktop_keys: BTreeMap<String, String> = BTreeMap::new();
     for (secret_path, plain) in &snapshot.secrets {
         if let Some(node_id) = secret_path
@@ -798,23 +781,31 @@ pub(crate) async fn import_gateway_snapshot(
         }
     }
     if !imported_desktop_keys.is_empty() {
-        let keys_path = s.dirs.data.join("desktop-nodes.keys.json");
-        let mut keys_map: BTreeMap<String, String> = fs::read_to_string(&keys_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        for (node_id, plain) in imported_desktop_keys {
-            let ctx = format!("desktop_nodes/{node_id}/admin_key");
-            let sealed = s
-                .key
-                .seal(&ctx, plain.as_bytes())
-                .map_err(|e| SyncError::DecryptFailed(e.to_string()))?;
-            keys_map.insert(node_id, sealed);
-            imported_secrets += 1;
+        let nodes_path = s.dirs.data.join("desktop-nodes.json");
+        if nodes_path.is_file() {
+            let raw = fs::read_to_string(&nodes_path).map_err(|e| SyncError::Io(e.to_string()))?;
+            let mut val: Value = serde_json::from_str(&raw)
+                .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
+            if let Some(arr) = val.as_array_mut() {
+                let mut changed = false;
+                for item in arr.iter_mut() {
+                    if let Some(obj) = item.as_object_mut()
+                        && let Some(id) = obj.get("id").and_then(Value::as_str)
+                        && let Some(plain) = imported_desktop_keys.get(id)
+                    {
+                        obj.insert("admin_key".into(), json!(plain));
+                        imported_secrets += 1;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let bytes = serde_json::to_vec_pretty(&val)
+                        .map_err(|e| SyncError::Invalid(e.to_string()))?;
+                    atomic_write_restricted(&nodes_path, &bytes)
+                        .map_err(|e| SyncError::Io(e.to_string()))?;
+                }
+            }
         }
-        let bytes =
-            serde_json::to_vec_pretty(&keys_map).map_err(|e| SyncError::Invalid(e.to_string()))?;
-        atomic_write_restricted(&keys_path, &bytes).map_err(|e| SyncError::Io(e.to_string()))?;
     }
 
     s.rebuild_keypools()

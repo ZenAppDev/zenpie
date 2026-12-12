@@ -68,17 +68,7 @@ pub struct FsLocalProbe {
 
 /// 平台配置目录：Windows `%APPDATA%`；其余平台 `$XDG_CONFIG_HOME` 或 `~/.config`
 /// （opencode、zed 等 CLI 工具在 macOS 上同样使用 `~/.config`）。
-fn default_config_dir(home: &Path) -> PathBuf {
-    if cfg!(windows) {
-        if let Some(a) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            return PathBuf::from(a);
-        }
-        return home.join("AppData/Roaming");
-    }
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| home.join(".config"), PathBuf::from)
-}
+use zenpie_x::default_os_config_dir as default_config_dir;
 
 fn default_local_app_data_dir(home: &Path) -> PathBuf {
     if cfg!(windows)

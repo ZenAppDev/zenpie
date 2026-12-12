@@ -77,6 +77,7 @@ impl ShellView {
             pending_delete_mcp: None,
             router_settings: Value::Null,
             router_config: RouterConfigDto::default(),
+            router_status: None,
             provider_std_settings: Value::Null,
             peers: Vec::new(),
             api_keys: Vec::new(),
@@ -95,6 +96,7 @@ impl ShellView {
             network_test_result: None,
             network_testing: false,
             provider_quotas: None,
+            provider_quotas_fetched_at: None,
             provider_quotas_loading: false,
             sse_connected: true,
             usage_last_refreshed: None,
@@ -115,7 +117,6 @@ impl ShellView {
             marketplace_plugin_category: PluginCategory::All,
             snapshot_loaded: true,
             pending_focus_agent: None,
-            pending_open_agents_md: false,
             mcp_enabled: true,
             skills_enabled: true,
             plugin_ui_cache: BTreeMap::new(),
@@ -123,6 +124,8 @@ impl ShellView {
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
             plugin_action_results: BTreeMap::new(),
+            plugin_action_latest: BTreeMap::new(),
+            plugin_action_running: BTreeMap::new(),
             install_info,
             approval: None,
             approval_request_seq: 0,
@@ -227,17 +230,99 @@ impl ShellView {
         }
     }
 
-    /// 注入指定插件快捷动作的返回值载荷（用于验证 `test_redact` 等对比预览界面）。
+    /// 注入指定插件快捷动作的返回值载荷（同时更新通用最新结果与分动作结果缓存）。
     pub fn set_plugin_action_result(
         &mut self,
         plugin_id: impl Into<String>,
         action_id: impl Into<String>,
         result: Value,
     ) {
+        let plugin_id = plugin_id.into();
+        let action_id = action_id.into();
         if let Some(live) = &mut self.live {
+            live.plugin_action_running.remove(&plugin_id);
             live.plugin_action_results
-                .insert((plugin_id.into(), action_id.into()), result);
+                .insert((plugin_id.clone(), action_id.clone()), result.clone());
+            live.plugin_action_latest
+                .insert(plugin_id, (action_id, result));
         }
+    }
+
+    /// 模拟指定插件快捷动作处于运行中（或清空运行状态）。
+    pub fn set_plugin_action_running(
+        &mut self,
+        plugin_id: impl Into<String>,
+        action_id: Option<String>,
+    ) {
+        let plugin_id = plugin_id.into();
+        if let Some(live) = &mut self.live {
+            match action_id {
+                Some(aid) => {
+                    live.plugin_action_running.insert(plugin_id, aid);
+                }
+                None => {
+                    live.plugin_action_running.remove(&plugin_id);
+                }
+            }
+        }
+    }
+
+    /// 修改抽屉内声明式表单的文本字段草稿（供 E2E 持久化与自动保存回归测试使用）。
+    pub fn set_plugin_inspector_text_field(
+        &self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) {
+        let key = key.into();
+        let value = value.into();
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
+                v.text_fields.insert(key, value);
+            }
+        });
+    }
+
+    /// 修改抽屉内声明式表单的布尔开关草稿。
+    pub fn set_plugin_inspector_bool_field(&self, key: impl Into<String>, value: bool) {
+        let key = key.into();
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
+                v.bool_fields.insert(key, value);
+            }
+        });
+    }
+
+    /// 修改抽屉内额外允许访问域名草稿。
+    pub fn set_plugin_inspector_hosts_text(&self, value: impl Into<String>) {
+        let value = value.into();
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
+                v.hosts_input = value;
+            }
+        });
+    }
+
+    /// 读取抽屉内声明式表单的文本字段当前值。
+    pub fn plugin_inspector_text_field(&self, key: &str) -> Option<String> {
+        read_plugins_ui(self, None, |st| {
+            st.inspector.as_ref()?.text_fields.get(key).cloned()
+        })
+    }
+
+    /// 读取抽屉内声明式表单的布尔开关当前值。
+    pub fn plugin_inspector_bool_field(&self, key: &str) -> Option<bool> {
+        read_plugins_ui(self, None, |st| {
+            st.inspector.as_ref()?.bool_fields.get(key).copied()
+        })
+    }
+
+    /// 查询抽屉内声明式表单是否存在未保存的草稿修改。
+    pub fn plugin_inspector_has_unsaved_changes(&self) -> bool {
+        read_plugins_ui(self, false, |st| {
+            st.inspector
+                .as_ref()
+                .is_some_and(|v| v.has_unsaved_schema_changes())
+        })
     }
 
     /// 当前正在查看详情抽屉的插件 ID。
@@ -334,6 +419,7 @@ impl ShellView {
                         streaming: true,
                     }],
                     supports_strict: true,
+                    endpoints: Vec::new(),
                 }),
                 ..ProtocolStatus::default()
             };

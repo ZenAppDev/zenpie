@@ -11,6 +11,8 @@ mod popup;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_mcp_quota;
 mod updates;
 mod worker;
 
@@ -107,6 +109,18 @@ pub const fn decide_window_close(input: CloseDecisionInput) -> CloseAction {
 
 const TRAY_CLICK_REOPEN_SUPPRESSION: Duration = Duration::from_millis(500);
 
+/// Cache TTL (`60s`) for tray popover provider quota reads so repeatedly opening or switching to
+/// the `用量` tab serves cached quotas without hammering upstream providers.
+pub const TRAY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Decide whether the tray sync worker should query provider quotas now.
+///
+/// Explicit manual refreshes (`force = true`) always run; passive tab opens/switches only fetch
+/// when no quota snapshot has been fetched yet or the 60-second cache TTL has expired.
+pub fn should_refresh_tray_quotas(last_fetched_elapsed: Option<Duration>, force: bool) -> bool {
+    force || last_fetched_elapsed.is_none_or(|elapsed| elapsed >= TRAY_QUOTA_CACHE_TTL)
+}
+
 /// Decide whether an OS reopen event should restore the main window.
 ///
 /// macOS can emit `applicationShouldHandleReopen` while a status-item click is opening the tray
@@ -167,7 +181,9 @@ pub enum TrayEvent {
     /// Emitted by the tray sync worker once an OTA `--relaunch` replacer is armed and local
     /// `zenpie` has been drained, instructing the app coordinator to tear down cleanly and exit.
     QuitForUpdate,
-    /// Trigger an on-demand provider quota refresh from the mini popover `用量` tab.
+    /// Ensure provider quotas are populated using the 60-second cache (fetches only if empty/stale).
+    EnsureQuotasCached,
+    /// Trigger an explicit manual provider quota refresh from the mini popover `用量` tab.
     RefreshQuotas,
     /// Request an immediate lightweight snapshot refresh.
     RefreshNow,
@@ -284,15 +300,28 @@ pub struct TrayQuotaItem {
     pub healthy: bool,
 }
 
-/// Compact MCP server summary rendered in the mini popover `工具与技能` tab.
+/// Compact MCP capability or server summary rendered in the mini popover `工具与技能` tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMcpItem {
-    /// Server ID.
+    /// Canonical matrix assignment ID (`github`, `tool:tools-web-search`, `peer:node-1`, etc.).
     pub id: String,
-    /// Display label.
+    /// Plain everyday-Chinese display label.
     pub label: String,
     /// Endpoint URL.
     pub url: String,
+}
+
+impl TrayMcpItem {
+    /// Jargon-free right-side tag shown beside the item label in the tray popover.
+    pub fn display_tag(&self) -> &str {
+        if self.id.starts_with(crate::matrix::TOOL_PREFIX) {
+            "扩展工具"
+        } else if self.id.starts_with(crate::matrix::PEER_PREFIX) {
+            "远程服务"
+        } else {
+            &self.id
+        }
+    }
 }
 
 /// Compact recent gateway request row rendered in the mini popover `请求记录` tab.
@@ -491,14 +520,19 @@ impl TraySnapshot {
             quotas_loading: false,
             mcp_servers: vec![
                 TrayMcpItem {
+                    id: "tool:tools-web-search".into(),
+                    label: "联网搜索与网页抓取".into(),
+                    url: "http://127.0.0.1:3625/mcp".into(),
+                },
+                TrayMcpItem {
+                    id: "tool:tools-media-gen".into(),
+                    label: "生图与生视频工具".into(),
+                    url: "http://127.0.0.1:3625/mcp".into(),
+                },
+                TrayMcpItem {
                     id: "context7".into(),
                     label: "Context7 文档检索".into(),
                     url: "https://mcp.context7.com/mcp".into(),
-                },
-                TrayMcpItem {
-                    id: "web-search".into(),
-                    label: "内置联网搜索".into(),
-                    url: "http://127.0.0.1:3625/mcp".into(),
                 },
             ],
             recent_requests: vec![
@@ -534,6 +568,39 @@ impl TraySnapshot {
                     is_error: false,
                     tokens_label: Some("940 Token".into()),
                     tool_call_count: 1,
+                },
+                TrayRequestItem {
+                    request_id: "demo-req-4".into(),
+                    time_label: "14:27:19".into(),
+                    target: "claude-opus-4".into(),
+                    agent_label: "Claude Code".into(),
+                    latency_label: "2.1 s".into(),
+                    status: 200,
+                    is_error: false,
+                    tokens_label: Some("4.60K Token".into()),
+                    tool_call_count: 3,
+                },
+                TrayRequestItem {
+                    request_id: "demo-req-5".into(),
+                    time_label: "14:24:02".into(),
+                    target: "deepseek-r1".into(),
+                    agent_label: "OpenCode".into(),
+                    latency_label: "890 ms".into(),
+                    status: 200,
+                    is_error: false,
+                    tokens_label: Some("1.12K Token".into()),
+                    tool_call_count: 0,
+                },
+                TrayRequestItem {
+                    request_id: "demo-req-6".into(),
+                    time_label: "14:20:33".into(),
+                    target: "gpt-5.2-codex".into(),
+                    agent_label: "Codex".into(),
+                    latency_label: "430 ms".into(),
+                    status: 200,
+                    is_error: false,
+                    tokens_label: Some("620 Token".into()),
+                    tool_call_count: 0,
                 },
             ],
             skills_count: 5,
@@ -593,6 +660,47 @@ impl TrayMenuModel {
                     id: MENU_ID_UPDATE,
                     label: tray_update_menu_label(summary, checking_updates),
                     enabled: !checking_updates,
+                },
+                TrayMenuItem::Separator,
+                TrayMenuItem::Action {
+                    id: MENU_ID_QUIT_UI,
+                    label: "仅退出界面（保持本地服务运行）".into(),
+                    enabled: true,
+                },
+                TrayMenuItem::Action {
+                    id: MENU_ID_QUIT_ALL,
+                    label: "全部退出（含本地服务）".into(),
+                    enabled: true,
+                },
+            ],
+        }
+    }
+
+    /// Build the CPUI right-click quick menu model directly from the live [`TraySnapshot`],
+    /// matching [`crate::tray_popover::TrayMenuView`] item for item with zero abstract labels.
+    pub fn from_snapshot(snap: &TraySnapshot) -> Self {
+        let update_busy = snap.update_phase.is_busy();
+        Self {
+            items: vec![
+                TrayMenuItem::Action {
+                    id: MENU_ID_OPEN,
+                    label: "打开 ZenPie 主窗口".into(),
+                    enabled: true,
+                },
+                TrayMenuItem::Action {
+                    id: MENU_ID_GATEWAY,
+                    label: tray_gateway_menu_label(&snap.summary, snap.gateway_busy),
+                    enabled: !snap.gateway_busy,
+                },
+                TrayMenuItem::Action {
+                    id: MENU_ID_COPY_ADDR,
+                    label: "复制服务地址".into(),
+                    enabled: true,
+                },
+                TrayMenuItem::Action {
+                    id: MENU_ID_UPDATE,
+                    label: tray_update_phase_label(&snap.summary, &snap.update_phase),
+                    enabled: !update_busy,
                 },
                 TrayMenuItem::Separator,
                 TrayMenuItem::Action {

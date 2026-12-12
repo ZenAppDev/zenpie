@@ -228,11 +228,13 @@ pub enum PageId {
     Mcp,
     /// 工具与技能 · 技能库 (strictly omitted when `!skills_enabled`).
     Skills,
+    /// 工具与技能 · 全局规则 (`AGENTS.md`, built-in sibling page always visible).
+    GlobalRules,
     /// 工具与技能 · 社区扩展核心组件 (e.g. `translate-hub`).
     Capability(String),
     /// 模型与服务 · 模型供应商.
     Providers,
-    /// 模型与服务 · 路由与限制.
+    /// 模型与服务 · 路由与转发.
     Routing,
     /// 模型与服务 · 服务与密钥.
     Gateway,
@@ -256,6 +258,7 @@ impl PageId {
             PageId::Agents => "agents".into(),
             PageId::Mcp => "mcp".into(),
             PageId::Skills => "skills".into(),
+            PageId::GlobalRules => "rules".into(),
             PageId::Capability(id) => format!("capability:{id}"),
             PageId::Providers => "providers".into(),
             PageId::Routing => "routing".into(),
@@ -275,6 +278,7 @@ impl PageId {
             "agents" => PageId::Agents,
             "mcp" | "capability:mcp-hub" => PageId::Mcp,
             "skills" | "capability:skills-hub" => PageId::Skills,
+            "rules" | "global_rules" | "global-rules" => PageId::GlobalRules,
             "providers" | "models" => PageId::Providers,
             "routing" => PageId::Routing,
             "gateway" => PageId::Gateway,
@@ -296,7 +300,9 @@ impl PageId {
     /// Which collapsible parent group owns this page, if any.
     pub fn parent_group(&self) -> Option<NavGroupId> {
         match self {
-            PageId::Mcp | PageId::Skills | PageId::Capability(_) => Some(NavGroupId::Capabilities),
+            PageId::Mcp | PageId::Skills | PageId::GlobalRules | PageId::Capability(_) => {
+                Some(NavGroupId::Capabilities)
+            }
             PageId::Providers | PageId::Routing | PageId::Gateway => {
                 Some(NavGroupId::ModelsGateway)
             }
@@ -325,9 +331,9 @@ pub struct CapabilityPlugin {
 pub enum NavSection {
     /// Top-level entry (`总览`).
     Top,
-    /// 工作台 (`AI 工具` + collapsible `工具与技能` when enabled).
+    /// 工作台 (`AI 工具` + collapsible `工具与技能` with built-in `全局规则`).
     Work,
-    /// 模型与服务 (`模型供应商`, `路由与限制`, `服务与密钥`).
+    /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
     ModelsGateway,
     /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
     Insights,
@@ -351,9 +357,9 @@ impl NavSection {
 /// Collapsible 2-level navigation parent group identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavGroupId {
-    /// 工具与技能 (`MCP 工具`, `技能库`, and any active community capability slots).
+    /// 工具与技能 (`MCP 工具`, `技能库`, built-in `全局规则`, and any active community capability slots).
     Capabilities,
-    /// 模型与服务 (`模型供应商`, `路由与限制`, `服务与密钥`).
+    /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
     ModelsGateway,
     /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
     Insights,
@@ -519,6 +525,12 @@ impl NavModel {
         if skills_enabled {
             capability_children.push(leaf(PageId::Skills, &skills_label, "S", NavSection::Work));
         }
+        capability_children.push(leaf(
+            PageId::GlobalRules,
+            "全局规则",
+            "规",
+            NavSection::Work,
+        ));
         capability_children.extend(extra_cap_children);
 
         let mut nodes = vec![
@@ -526,7 +538,8 @@ impl NavModel {
             NavNode::Item(leaf(PageId::Agents, "AI 工具", "A", NavSection::Work)),
         ];
 
-        // Strictly omit Capabilities parent if zero children are enabled.
+        // Capabilities parent always remains present for built-in `全局规则`, while MCP / Skills
+        // children appear only when their corresponding core plugins are enabled.
         if let Some(first_cap) = capability_children.first() {
             nodes.push(NavNode::Group(NavGroup {
                 id: NavGroupId::Capabilities,
@@ -551,7 +564,7 @@ impl NavModel {
                 ),
                 leaf(
                     PageId::Routing,
-                    "路由与限制",
+                    "路由与转发",
                     "路",
                     NavSection::ModelsGateway,
                 ),
@@ -658,7 +671,7 @@ pub fn template_for(page: &PageId, capabilities: &[CapabilityPlugin]) -> PageLay
             PageLayout::MasterDetail
         }
         PageId::Agents | PageId::Plugins => PageLayout::GridCards,
-        PageId::Gateway | PageId::Settings(_) => PageLayout::FormSettings,
+        PageId::Gateway | PageId::GlobalRules | PageId::Settings(_) => PageLayout::FormSettings,
         PageId::Capability(id) => capabilities
             .iter()
             .find(|c| &c.plugin_id == id)
@@ -676,8 +689,9 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
         PageId::Agents => "AI 工具".into(),
         PageId::Mcp => "MCP 工具".into(),
         PageId::Skills => "技能库".into(),
+        PageId::GlobalRules => "全局规则".into(),
         PageId::Providers => "模型供应商".into(),
-        PageId::Routing => "路由与限制".into(),
+        PageId::Routing => "路由与转发".into(),
         PageId::Gateway => "服务与密钥".into(),
         PageId::Usage => "用量与额度".into(),
         PageId::Requests => "请求记录".into(),
@@ -708,6 +722,7 @@ mod tests {
             PageId::Agents,
             PageId::Mcp,
             PageId::Skills,
+            PageId::GlobalRules,
             PageId::Capability("translate-hub".into()),
             PageId::Providers,
             PageId::Routing,
@@ -791,14 +806,21 @@ mod tests {
         let caps = nav
             .group(NavGroupId::Capabilities)
             .expect("capabilities group");
-        assert_eq!(caps.children.len(), 1);
+        assert_eq!(caps.children.len(), 2);
+        assert_eq!(caps.children[0].page, PageId::Mcp);
+        assert_eq!(caps.children[1].page, PageId::GlobalRules);
         assert_eq!(nav.ignored, vec!["mcp-b".to_string()]);
     }
 
     #[test]
-    fn capabilities_group_is_strictly_omitted_when_disabled() {
+    fn capabilities_strictly_omit_disabled_plugins_while_keeping_global_rules() {
         let nav = NavModel::build_with_visibility(&[], false, false);
-        assert!(nav.group(NavGroupId::Capabilities).is_none());
+        let group = nav
+            .group(NavGroupId::Capabilities)
+            .expect("capabilities group stays visible for built-in global rules");
+        assert_eq!(group.children.len(), 1);
+        assert_eq!(group.children[0].page, PageId::GlobalRules);
+        assert_eq!(group.default_page, PageId::GlobalRules);
         assert!(
             !nav.items
                 .iter()
@@ -809,14 +831,18 @@ mod tests {
         let group = mcp_only
             .group(NavGroupId::Capabilities)
             .expect("mcp-only capabilities");
-        assert_eq!(group.children.len(), 1);
-        assert_eq!(group.children[0].page, PageId::Mcp);
+        assert_eq!(
+            group.children.iter().map(|c| &c.page).collect::<Vec<_>>(),
+            vec![&PageId::Mcp, &PageId::GlobalRules]
+        );
 
         let skills_only = NavModel::build_with_visibility(&[], false, true);
         let group = skills_only
             .group(NavGroupId::Capabilities)
             .expect("skills-only capabilities");
-        assert_eq!(group.children.len(), 1);
-        assert_eq!(group.children[0].page, PageId::Skills);
+        assert_eq!(
+            group.children.iter().map(|c| &c.page).collect::<Vec<_>>(),
+            vec![&PageId::Skills, &PageId::GlobalRules]
+        );
     }
 }

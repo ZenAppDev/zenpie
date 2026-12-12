@@ -8,8 +8,7 @@ use zenpie_api::PeerHealth;
 use super::ShellView;
 use super::components::{
     c, dot, hairline_h, label, mask_account, metric_text, padded_page, page_header_bar,
-    pointer_on_hover, scroll_column, section_divider, state_layer_hover, status_color,
-    tonal_section, weight,
+    pointer_on_hover, scroll_column, state_layer_hover, status_color, tonal_section, weight,
 };
 use crate::federation::{TraceRow, zone_label};
 use crate::pages::Status;
@@ -154,7 +153,7 @@ fn overview_quick_links(
         ),
         (
             "ov-q-routing",
-            "路由与限制",
+            "路由与转发",
             IconName::ArrowLeftRight,
             PageId::Routing,
         ),
@@ -323,7 +322,7 @@ impl ShellView {
         let mut copy_endpoint = false;
         let mut probe_peer_id: Option<String> = None;
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(14.0).children(|ui| {
             page_header_bar(ui, &p, "总览", None, |ui| {
                 ui.row().items_center().gap(8.0).children(|ui| {
                     dot(ui, &p, gw_status);
@@ -331,45 +330,79 @@ impl ShellView {
                 });
             });
 
-            scroll_column(ui).gap(16.0).children(|ui| {
-                // 4-column tonal metric strip
-                tonal_section(ui, &p).flex_row().children(|ui| {
+            scroll_column(ui).pb(16.0).gap(14.0).children(|ui| {
+                // Equal-width 4-column tonal metric strip with aligned baselines & tabular numerals
+                tonal_section(ui, &p).children(|ui| {
+                    ui.grid_cols(4).w_fill().items_stretch().children(|ui| {
                         for (idx, (key, title, value, sub, target)) in
                             metric_cells.into_iter().enumerate()
                         {
-                            if idx > 0 {
-                                ui.column()
-                                    .w(1.0)
-                                    .h_fill()
-                                    .my(14.0)
-                                    .bg(c(p.outline_variant()));
-                            }
-                            ui.key(key, |ui| {
-                                let (_, resp) = ui
-                                    .column()
-                                    .w_fill()
-                                    .px(20.0)
-                                    .py(18.0)
-                                    .gap(6.0)
-                                    .hover(|s| s.bg(hover_bg))
-                                    .children_with_response(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, title);
-                                        metric_text(ui, p.text_primary, value);
-                                        label(ui, type_scale::SUB, p.text_tertiary(), sub)
-                                            .truncate();
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    nav_target = Some(target);
+                            ui.row().w_fill().h_fill().items_stretch().children(|ui| {
+                                if idx > 0 {
+                                    ui.column()
+                                        .w(1.0)
+                                        .h_fill()
+                                        .my(14.0)
+                                        .bg(c(p.outline_variant()));
                                 }
+                                ui.key(key, |ui| {
+                                    let (_, resp) = ui
+                                        .column()
+                                        .w_fill()
+                                        .px(20.0)
+                                        .py(16.0)
+                                        .gap(6.0)
+                                        .hover(|s| s.bg(hover_bg))
+                                        .children_with_response(|ui| {
+                                            ui.row()
+                                                .w_fill()
+                                                .h(20.0)
+                                                .items_center()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_secondary,
+                                                        title,
+                                                    )
+                                                    .truncate();
+                                                });
+                                            ui.row()
+                                                .w_fill()
+                                                .h(32.0)
+                                                .items_baseline()
+                                                .children(|ui| {
+                                                    metric_text(ui, p.text_primary, value)
+                                                        .truncate();
+                                                });
+                                            ui.row()
+                                                .w_fill()
+                                                .h(20.0)
+                                                .items_center()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_tertiary(),
+                                                        sub,
+                                                    )
+                                                    .tabular_nums(true)
+                                                    .w_fill()
+                                                    .truncate();
+                                                });
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        nav_target = Some(target);
+                                    }
+                                });
                             });
                         }
                     });
-
-                section_divider(ui, &p);
+                });
 
                 // Section 1: 网关状态 + 常用入口
-                tonal_section(ui, &p).p(20.0).gap(16.0).children(|ui| {
+                tonal_section(ui, &p).p(18.0).gap(14.0).children(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
@@ -454,14 +487,12 @@ impl ShellView {
                     });
                 });
 
-                section_divider(ui, &p);
-
                 // Section 2: 最近请求速览
                 tonal_section(ui, &p).children(|ui| {
                     ui.row()
                         .w_fill()
                         .px(20.0)
-                        .py(16.0)
+                        .py(14.0)
                         .items_center()
                         .justify_between()
                         .gap(12.0)
@@ -535,7 +566,7 @@ impl ShellView {
                                 let (_, resp) = ui
                                     .row()
                                     .w_fill()
-                                    .h(52.0)
+                                    .h(48.0)
                                     .px(20.0)
                                     .hover(|s| s.bg(hover_bg))
                                     .items_center()
@@ -574,48 +605,65 @@ impl ShellView {
 
                                         // Fixed-width right-aligned monospace numeric columns
                                         ui.row().items_center().gap(12.0).children(|ui| {
-                                            ui.row().w(72.0).justify_end().children(|ui| {
-                                                let (tok_col, tok_val) = if tok_text.is_empty() {
-                                                    (p.text_tertiary(), "—")
-                                                } else {
-                                                    (p.text_secondary, tok_text.as_str())
-                                                };
-                                                label(ui, type_scale::SUB, tok_col, tok_val)
+                                            ui.row()
+                                                .w(76.0)
+                                                .items_center()
+                                                .justify_end()
+                                                .children(|ui| {
+                                                    let (tok_col, tok_val) = if tok_text.is_empty()
+                                                    {
+                                                        (p.text_tertiary(), "—")
+                                                    } else {
+                                                        (p.text_secondary, tok_text.as_str())
+                                                    };
+                                                    label(ui, type_scale::SUB, tok_col, tok_val)
+                                                        .mono()
+                                                        .tabular_nums(true)
+                                                        .text_align(Align::End)
+                                                        .truncate();
+                                                });
+                                            ui.row()
+                                                .w(68.0)
+                                                .items_center()
+                                                .justify_end()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_secondary,
+                                                        format!("{} ms", tr.total_ms),
+                                                    )
                                                     .mono()
                                                     .tabular_nums(true)
                                                     .text_align(Align::End)
                                                     .truncate();
-                                            });
-                                            ui.row().w(68.0).justify_end().children(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    p.text_secondary,
-                                                    format!("{} ms", tr.total_ms),
-                                                )
-                                                .mono()
-                                                .tabular_nums(true)
-                                                .text_align(Align::End)
-                                                .truncate();
-                                            });
-                                            ui.row().w(36.0).justify_end().children(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    status_color(&p, row_status),
-                                                    tr.status,
-                                                )
-                                                .mono()
-                                                .font_weight(weight(500))
-                                                .tabular_nums(true)
-                                                .text_align(Align::End)
-                                                .truncate();
-                                            });
-                                            ui.row().w(14.0).justify_end().children(|ui| {
-                                                ui.icon(IconName::ChevronRight)
-                                                    .size(14.0)
-                                                    .text_color(c(p.text_tertiary()));
-                                            });
+                                                });
+                                            ui.row()
+                                                .w(36.0)
+                                                .items_center()
+                                                .justify_end()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        status_color(&p, row_status),
+                                                        tr.status,
+                                                    )
+                                                    .mono()
+                                                    .font_weight(weight(500))
+                                                    .tabular_nums(true)
+                                                    .text_align(Align::End)
+                                                    .truncate();
+                                                });
+                                            ui.row()
+                                                .w(14.0)
+                                                .items_center()
+                                                .justify_end()
+                                                .children(|ui| {
+                                                    ui.icon(IconName::ChevronRight)
+                                                        .size(14.0)
+                                                        .text_color(c(p.text_tertiary()));
+                                                });
                                         });
                                     });
                                 pointer_on_hover(ui, &resp);
@@ -630,12 +678,11 @@ impl ShellView {
 
                 // Section 3: 多设备连接 (only when peers exist)
                 if !live.peers.is_empty() {
-                    section_divider(ui, &p);
                     tonal_section(ui, &p).children(|ui| {
                         ui.row()
                             .w_fill()
                             .px(20.0)
-                            .py(16.0)
+                            .py(14.0)
                             .items_center()
                             .justify_between()
                             .gap(12.0)
@@ -684,7 +731,7 @@ impl ShellView {
                             ui.key(("ov-peer", &peer.id), |ui| {
                                 ui.row()
                                     .w_fill()
-                                    .h(52.0)
+                                    .h(48.0)
                                     .px(20.0)
                                     .items_center()
                                     .justify_between()

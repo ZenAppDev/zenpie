@@ -539,8 +539,12 @@ impl MatrixWorkbenchState {
                     );
                 } else {
                     let (hover_blur, hover_oy, hover_col) = card_hover_shadow(&p);
-                    ui.flow().w_fill().gap(size::GRID_GAP).children(|ui| {
-                        for (idx, item) in filtered.iter().enumerate() {
+                    ui.grid_cols(cols as u32)
+                        .w_fill()
+                        .gap(size::GRID_GAP)
+                        .items_stretch()
+                        .children(|ui| {
+                            for (idx, item) in filtered.iter().enumerate() {
                             let installed = find_installed_mcp_server(
                                 &props.mcp_servers,
                                 None,
@@ -560,7 +564,7 @@ impl MatrixWorkbenchState {
 
                             ui.key(("mcp-card", (idx, item.name.as_str())), |ui| {
                                 ui.column()
-                                    .w(card_w)
+                                    .w_fill()
                                     .p(16.0)
                                     .rounded(size::CARD_RADIUS)
                                     .bg(c(p.canvas))

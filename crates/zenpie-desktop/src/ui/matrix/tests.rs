@@ -60,6 +60,17 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
             annotations: Some(serde_json::json!({"readOnlyHint": true})),
         },
         ReflectedToolInfo {
+            tool_id: "tool:tools-web-search::fetch".into(),
+            plugin_id: "tools-web-search".into(),
+            plugin_name: "联网搜索".into(),
+            name: "fetch".into(),
+            title: Some("Web Fetch".into()),
+            description: "Fetch web page".into(),
+            category: Some("search".into()),
+            input_schema: None,
+            annotations: Some(serde_json::json!({"readOnlyHint": true})),
+        },
+        ReflectedToolInfo {
             tool_id: "tool:tools-media::generate_image".into(),
             plugin_id: "tools-media".into(),
             plugin_name: "媒体生成".into(),
@@ -78,6 +89,17 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
             assignment: Assignment {
                 id: "tool:tools-web-search::web_search".into(),
                 label: "Web Search".into(),
+                enabled: true,
+                targets: Targets::Global,
+                load_mode: LoadMode::Static,
+            },
+        },
+        MatrixRow {
+            capability: Capability::Mcp,
+            plugin_id: "mcp-hub".into(),
+            assignment: Assignment {
+                id: "tool:tools-web-search::fetch".into(),
+                label: "Web Fetch".into(),
                 enabled: true,
                 targets: Targets::Global,
                 load_mode: LoadMode::Static,
@@ -146,19 +168,28 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
     ctx.frame(&mut off, &mut shell);
 
     let probes = &shell.matrix_search.workbench.test_probes;
-    assert!(
+    assert_eq!(
         probes
             .row_ids_rendered
             .iter()
-            .any(|id| id == "tool:tools-web-search::web_search"),
-        "reflected web_search tool must render dynamically as its own 2D matrix row"
+            .filter(|id| id.starts_with("tool:tools-web-search"))
+            .count(),
+        1,
+        "web_search and fetch from tools-web-search must merge into a single unified 2D matrix row"
     );
     assert!(
         probes
             .row_ids_rendered
             .iter()
-            .any(|id| id == "tool:tools-media::generate_image"),
-        "reflected generate_image tool must render dynamically as its own 2D matrix row"
+            .any(|id| id == "tool:tools-web-search"),
+        "reflected tools-web-search plugin must normalize to unified row id `tool:tools-web-search`"
+    );
+    assert!(
+        probes
+            .row_ids_rendered
+            .iter()
+            .any(|id| id == "tool:tools-media"),
+        "reflected tools-media plugin must normalize to unified row id `tool:tools-media`"
     );
     assert!(probes.row_ids_rendered.iter().any(|id| id == "context7"));
     assert_eq!(

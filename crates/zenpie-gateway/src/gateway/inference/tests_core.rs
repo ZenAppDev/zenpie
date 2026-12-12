@@ -10,7 +10,43 @@ use super::auth::{error_payload, presented_api_key, presented_api_key_with_query
 use super::mcp::matches_find_tools_query;
 use super::route_resolve::collect_forward_headers;
 use super::telemetry::{StreamTelemetryTracker, count_offered_tools};
-use super::{InferenceProtocol, parse_gemini_target, sanitize_gemini_query};
+use super::{InboundProtocol, sanitize_query_api_key};
+use crate::gateway::protocol::table::parse_action_path_target;
+
+fn parse_gemini_target(
+    publisher: Option<&str>,
+    rest: &str,
+    sanitized_query: Option<String>,
+    query_api_key: Option<String>,
+) -> Result<super::PathModelTarget, String> {
+    parse_action_path_target(
+        publisher,
+        rest,
+        Some(":streamGenerateContent"),
+        sanitized_query,
+        query_api_key,
+    )
+}
+
+fn sanitize_gemini_query(raw: Option<&str>) -> (Option<String>, Option<String>) {
+    sanitize_query_api_key(raw)
+}
+
+fn proto_oai_chat() -> InboundProtocol {
+    InboundProtocol::openai_chat()
+}
+
+fn proto_oai_resp() -> InboundProtocol {
+    InboundProtocol::from_id("openai_responses")
+}
+
+fn proto_anthropic() -> InboundProtocol {
+    InboundProtocol::from_id("anthropic")
+}
+
+fn proto_gemini() -> InboundProtocol {
+    InboundProtocol::gemini()
+}
 
 #[test]
 fn gemini_target_parses_standard_slashed_encoded_and_publisher_paths() {
@@ -122,7 +158,7 @@ fn api_key_extraction_supports_bearer_x_api_key_x_goog_api_key_and_query() {
 #[test]
 fn gemini_error_payload_uses_google_status_and_numeric_code() {
     let err = error_payload(
-        InferenceProtocol::Gemini,
+        &proto_gemini(),
         StatusCode::NOT_FOUND,
         "model_not_found",
         "missing".into(),
@@ -133,7 +169,7 @@ fn gemini_error_payload_uses_google_status_and_numeric_code() {
     assert_eq!(err["error"]["message"], "missing");
 
     let oa = error_payload(
-        InferenceProtocol::OpenAiChat,
+        &proto_oai_chat(),
         StatusCode::NOT_FOUND,
         "model_not_found",
         "missing".into(),
@@ -252,8 +288,7 @@ fn find_tools_query_matches_dynamic_web_search_and_web_fetch_queries() {
 
 #[test]
 fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache() {
-    let mut tracker =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+    let mut tracker = StreamTelemetryTracker::new(proto_oai_chat(), true, Instant::now());
     // 首包仅含 role 预热，不应误判为首字 TTFT
     assert!(!tracker.feed_at(
         b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
@@ -280,8 +315,7 @@ fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache()
     assert_eq!(tel.cache_write_tokens, Some(100));
 
     // OpenAI Responses API 流式事件
-    let mut resp_api =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+    let mut resp_api = StreamTelemetryTracker::new(proto_oai_chat(), true, Instant::now());
     assert!(!resp_api.feed_at(b"data: {\"type\":\"response.created\"}\n\n", 80));
     assert!(resp_api.feed_at(
         b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n",
@@ -298,8 +332,7 @@ fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache()
     assert_eq!(rtel.cache_read_tokens, Some(400));
 
     // 非流式 JSON（含 DeepSeek prompt_cache_hit_tokens 变体）
-    let mut non_stream =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, false, Instant::now());
+    let mut non_stream = StreamTelemetryTracker::new(proto_oai_chat(), false, Instant::now());
     non_stream.feed_at(
         br#"{"id":"cmpl_1","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":800,"completion_tokens":64,"prompt_cache_hit_tokens":640}}"#,
         720,
@@ -314,8 +347,7 @@ fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache()
 
 #[test]
 fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
-    let mut tracker =
-        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+    let mut tracker = StreamTelemetryTracker::new(proto_anthropic(), true, Instant::now());
     // message_start 仅含元数据和初始 input/cache usage，不应触发 TTFT
     assert!(!tracker.feed_at(
         b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":750,\"output_tokens\":1}}}\n\n",
@@ -343,8 +375,7 @@ fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
     assert_eq!(tel.cache_write_tokens, Some(200));
 
     // 非流式 /v1/messages JSON
-    let mut non_stream =
-        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, false, Instant::now());
+    let mut non_stream = StreamTelemetryTracker::new(proto_anthropic(), false, Instant::now());
     non_stream.feed_at(
         br#"{"id":"msg_1","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":100,"cache_read_input_tokens":300,"cache_creation_input_tokens":100,"output_tokens":45}}"#,
         850,
@@ -360,7 +391,7 @@ fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
 #[test]
 fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
     // 1) ?alt=sse 流式响应
-    let mut sse = StreamTelemetryTracker::new(InferenceProtocol::Gemini, true, Instant::now());
+    let mut sse = StreamTelemetryTracker::new(proto_gemini(), true, Instant::now());
     assert!(sse.feed_at(
         b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":900,\"candidatesTokenCount\":10,\"cachedContentTokenCount\":600}}\n\n",
         280
@@ -376,7 +407,7 @@ fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
     assert_eq!(stel.cache_read_tokens, Some(600));
 
     // 2) 无 ?alt=sse 的 JSON 数组流式响应
-    let mut arr = StreamTelemetryTracker::new(InferenceProtocol::Gemini, false, Instant::now());
+    let mut arr = StreamTelemetryTracker::new(proto_gemini(), false, Instant::now());
     assert!(arr.feed_at(
         br#"[{"candidates":[{"content":{"parts":[{"text":"A"}]}}]},"#,
         190
@@ -395,7 +426,7 @@ fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
 #[test]
 fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_across_protocols() {
     // 1) OpenAI Chat streaming with reasoning_content + completion_tokens_details.reasoning_tokens
-    let mut oai = StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+    let mut oai = StreamTelemetryTracker::new(proto_oai_chat(), true, Instant::now());
     oai.feed_at(
         b"data: {\"model\":\"o3-2025-04-16\",\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n",
         100,
@@ -411,8 +442,7 @@ fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_acr
     assert_eq!(otel.stop_reason.as_deref(), Some("stop"));
 
     // 2) OpenAI Responses API with output_tokens_details.reasoning_tokens
-    let mut resp =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, true, Instant::now());
+    let mut resp = StreamTelemetryTracker::new(proto_oai_resp(), true, Instant::now());
     resp.feed_at(
         b"data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"plan\"}\n\n",
         120,
@@ -428,7 +458,7 @@ fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_acr
     assert_eq!(rtel.stop_reason.as_deref(), Some("completed"));
 
     // 3) Anthropic Messages streaming with thinking delta (no separate reasoning token count)
-    let mut ant = StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+    let mut ant = StreamTelemetryTracker::new(proto_anthropic(), true, Instant::now());
     ant.feed_at(
         b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-6-20260201\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n",
         100,
@@ -451,7 +481,7 @@ fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_acr
     assert_eq!(atel.stop_reason.as_deref(), Some("end_turn"));
 
     // 4) Gemini SSE with modelVersion + thoughtsTokenCount + finishReason
-    let mut gem = StreamTelemetryTracker::new(InferenceProtocol::Gemini, true, Instant::now());
+    let mut gem = StreamTelemetryTracker::new(proto_gemini(), true, Instant::now());
     gem.feed_at(
         b"data: {\"modelVersion\":\"gemini-2.5-pro-001\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":300,\"candidatesTokenCount\":50,\"thoughtsTokenCount\":120}}\n\n",
         600,
@@ -475,46 +505,39 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
     };
 
     // 0) Inbound tools_offered counting
+    assert_eq!(count_offered_tools(&proto_oai_chat(), &json!({})), None);
     assert_eq!(
-        count_offered_tools(InferenceProtocol::OpenAiChat, &json!({})),
-        None
-    );
-    assert_eq!(
-        count_offered_tools(InferenceProtocol::OpenAiChat, &json!({"tools": []})),
+        count_offered_tools(&proto_oai_chat(), &json!({"tools": []})),
         None
     );
     assert_eq!(
         count_offered_tools(
-            InferenceProtocol::OpenAiChat,
+            &proto_oai_chat(),
             &json!({"tools": [{"type": "function"}, {"type": "function"}]})
         ),
         Some(2)
     );
     assert_eq!(
         count_offered_tools(
-            InferenceProtocol::OpenAiResponses,
+            &proto_oai_resp(),
             &json!({"tools": [{"type": "function"}, {"type": "custom"}, {"type": "web_search"}]})
         ),
         Some(3)
     );
     assert_eq!(
-        count_offered_tools(
-            InferenceProtocol::Anthropic,
-            &json!({"tools": [{"name": "read"}]})
-        ),
+        count_offered_tools(&proto_anthropic(), &json!({"tools": [{"name": "read"}]})),
         Some(1)
     );
     assert_eq!(
         count_offered_tools(
-            InferenceProtocol::Gemini,
+            &proto_gemini(),
             &json!({"tools": [{"functionDeclarations": [{"name": "a"}, {"name": "b"}]}, {"googleSearch": {}}]})
         ),
         Some(3)
     );
 
     // 1) OpenAI Chat streaming (dedup by index across chunks) & non-streaming
-    let mut oai_sse =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+    let mut oai_sse = StreamTelemetryTracker::new(proto_oai_chat(), true, Instant::now());
     oai_sse.feed_at(
         br#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":""}}]}}]}"#,
         100,
@@ -540,8 +563,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         vec![tc("read", "function", 2), tc("grep", "function", 1)]
     );
 
-    let mut oai_json =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, false, Instant::now());
+    let mut oai_json = StreamTelemetryTracker::new(proto_oai_chat(), false, Instant::now());
     oai_json.feed_at(
         br#"{"choices":[{"message":{"tool_calls":[{"id":"c1","type":"function","function":{"name":"bash"}},{"id":"c2","type":"function","function":{"name":"bash"}}]}}]}"#,
         100,
@@ -552,8 +574,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
     );
 
     // 2) OpenAI Responses streaming (dedup across added/done/completed) & non-streaming
-    let mut resp_sse =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, true, Instant::now());
+    let mut resp_sse = StreamTelemetryTracker::new(proto_oai_resp(), true, Instant::now());
     resp_sse.feed_at(
         br#"data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","name":"read"}}"#,
         100,
@@ -579,8 +600,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         vec![tc("read", "function", 1), tc("apply_patch", "custom", 1)]
     );
 
-    let mut resp_json =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, false, Instant::now());
+    let mut resp_json = StreamTelemetryTracker::new(proto_oai_resp(), false, Instant::now());
     resp_json.feed_at(
         br#"{"object":"response","status":"completed","output":[{"id":"fc_a","type":"function_call","name":"edit"},{"id":"fc_b","type":"custom_tool_call","name":"patch"}]}"#,
         100,
@@ -591,8 +611,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
     );
 
     // 3) Anthropic streaming & non-streaming (tool_use + server_tool_use)
-    let mut ant_sse =
-        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+    let mut ant_sse = StreamTelemetryTracker::new(proto_anthropic(), true, Instant::now());
     ant_sse.feed_at(
         br#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"read"}}"#,
         100,
@@ -613,8 +632,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         vec![tc("read", "function", 1), tc("web_search", "server", 1)]
     );
 
-    let mut ant_json =
-        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, false, Instant::now());
+    let mut ant_json = StreamTelemetryTracker::new(proto_anthropic(), false, Instant::now());
     ant_json.feed_at(
         br#"{"content":[{"type":"tool_use","id":"t1","name":"grep"},{"type":"server_tool_use","id":"t2","name":"web_search"},{"type":"tool_use","id":"t3","name":"grep"}]}"#,
         100,
@@ -625,7 +643,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
     );
 
     // 4) Gemini streaming & non-streaming
-    let mut gem_sse = StreamTelemetryTracker::new(InferenceProtocol::Gemini, true, Instant::now());
+    let mut gem_sse = StreamTelemetryTracker::new(proto_gemini(), true, Instant::now());
     gem_sse.feed_at(
         br#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"search","args":{}}}]}}]}"#,
         100,
@@ -641,8 +659,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         vec![tc("search", "function", 2), tc("read", "function", 1)]
     );
 
-    let mut gem_json =
-        StreamTelemetryTracker::new(InferenceProtocol::Gemini, false, Instant::now());
+    let mut gem_json = StreamTelemetryTracker::new(proto_gemini(), false, Instant::now());
     gem_json.feed_at(
         br#"{"candidates":[{"content":{"parts":[{"functionCall":{"id":"g1","name":"ls"}},{"functionCall":{"id":"g1","name":"ls"}}]}}]}"#,
         100,
@@ -656,8 +673,7 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
 #[test]
 fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normalization() {
     // 1) OpenAI Chat with protocol-bridge prompt_tokens_details.cache_write_tokens + trailing 0 chunk
-    let mut oai_chat =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+    let mut oai_chat = StreamTelemetryTracker::new(proto_oai_chat(), true, Instant::now());
     oai_chat.feed_at(
         br#"data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":1000,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":250}}}"#,
         100,
@@ -675,8 +691,7 @@ fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normaliza
     assert_eq!(t1.cache_write_tokens, Some(250));
 
     // 2) OpenAI Responses with input_tokens_details.cache_write_tokens & uncached-only input_tokens normalization
-    let mut oai_resp =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, false, Instant::now());
+    let mut oai_resp = StreamTelemetryTracker::new(proto_oai_resp(), false, Instant::now());
     oai_resp.feed_at(
         br#"{"object":"response","status":"completed","usage":{"input_tokens":120,"output_tokens":40,"input_tokens_details":{"cached_tokens":800,"cache_write_tokens":300}}}"#,
         100,
@@ -688,7 +703,7 @@ fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normaliza
     assert_eq!(t2.cache_write_tokens, Some(300));
 
     // 3) Anthropic message_start with ephemeral_5m + ephemeral_1h cache_creation, followed by message_delta with 0s
-    let mut ant = StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+    let mut ant = StreamTelemetryTracker::new(proto_anthropic(), true, Instant::now());
     ant.feed_at(
         br#"data: {"type":"message_start","message":{"usage":{"input_tokens":150,"output_tokens":1,"cache_read_input_tokens":500,"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":100}}}}"#,
         100,
@@ -706,8 +721,7 @@ fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normaliza
     assert_eq!(t3.output_tokens, Some(88));
 
     // 4) JSON null short-circuit and zero-shadowing must NOT hide real non-zero fallback fields
-    let mut oai_null_zero =
-        StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, false, Instant::now());
+    let mut oai_null_zero = StreamTelemetryTracker::new(proto_oai_chat(), false, Instant::now());
     oai_null_zero.feed_at(
         br#"{"usage":{"prompt_tokens":null,"input_tokens":1000,"completion_tokens":null,"output_tokens":50,"prompt_tokens_details":{"cached_tokens":null,"cache_write_tokens":0},"cache_read_input_tokens":600,"cache_creation_input_tokens":200}}"#,
         100,
@@ -718,8 +732,7 @@ fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normaliza
     assert_eq!(t4.cache_read_tokens, Some(600));
     assert_eq!(t4.cache_write_tokens, Some(200));
 
-    let mut ant_zero_shadow =
-        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, false, Instant::now());
+    let mut ant_zero_shadow = StreamTelemetryTracker::new(proto_anthropic(), false, Instant::now());
     ant_zero_shadow.feed_at(
         br#"{"usage":{"input_tokens":100,"output_tokens":30,"cache_read_input_tokens":null,"cache_read_tokens":450,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":180,"ephemeral_1h_input_tokens":70}}}"#,
         100,

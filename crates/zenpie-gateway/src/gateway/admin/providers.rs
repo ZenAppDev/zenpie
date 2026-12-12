@@ -513,21 +513,17 @@ pub(super) async fn list_providers(
         .map(|(plugin_id, plugin_name)| {
             let s = Arc::clone(&s);
             async move {
-                let Ok(plugin) = s.loader.plugin(&plugin_id).await else {
-                    return Vec::new();
-                };
-                let Ok(out) = plugin
-                    .call(
+                let Ok(raw) = s
+                    .loader
+                    .call_cached_metadata(
+                        &plugin_id,
                         &CallContext::host().with_budget(QUOTA_LIST_BUDGET),
                         "provider",
                         "list-providers",
-                        b"{}".to_vec(),
+                        b"{}",
                     )
                     .await
                 else {
-                    return Vec::new();
-                };
-                let Ok(raw) = unwrap_result(out.value.unwrap_or(Value::Null)) else {
                     return Vec::new();
                 };
                 parse_provider_descriptors(&raw)
@@ -569,6 +565,9 @@ pub(super) struct ProvidersQuotaQuery {
     /// 仅返回已配置对应 KeyPool 且支持配额查询的供应商条目（桌面端自适应隐藏未绑定区域/供应商）。
     #[serde(default)]
     configured_only: bool,
+    /// 显式强制绕过 60 秒服务端缓存并重新向上游拉取配额（仅在用户手动点击刷新时使用）。
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -646,16 +645,31 @@ pub(super) fn retain_configured_quota_entry(
     }
 }
 
-/// `GET /api/v1/providers/quota`：按需并发查询全部已激活 `provider` 插件的配额与余额（03-plugin-abi.md §3.3）。
+/// `GET /api/v1/providers/quota`：服务端 60 秒 TTL 缓存 + Single-Flight 并发查询全部已激活 `provider` 插件的配额与余额（03-plugin-abi.md §3.3）。
 ///
 /// 单个插件或 provider 的超时、未配置、不支持或报错均局部隔离，绝不拖垮其它条目，且全部提示文本经宿主强制脱敏。
-/// 传入 `?configured_only=true` 时，自动跳过未配置 KeyPool 的供应商与不支持配额的供应商（例如仅绑定 `minimax-cn` 时隐藏 `minimax-global`）。
+/// 传入 `?configured_only=true` 时，自动跳过未配置 KeyPool 的供应商与不支持配额的供应商（例如仅绑定 `minimax-cn` 时隐藏 `minimax-global`）；
+/// 传入 `?force=true` 时绕过 60 秒缓存立即刷新。
 pub(super) async fn providers_quota(
     State(s): State<Arc<Shared>>,
     Query(query): Query<ProvidersQuotaQuery>,
 ) -> Json<ProviderQuotaResponse> {
+    let now = zenpie_x::now_unix_secs();
+    let resp = s
+        .quota_cache
+        .get_or_fetch(query.configured_only, query.force, now, || {
+            fetch_providers_quota(&s, query.configured_only)
+        })
+        .await;
+    Json(resp)
+}
+
+/// 并发向上游活跃 `provider` 插件拉取实时配额快照（由 `ProviderQuotaCache` 与 60 秒后台保鲜循环调用）。
+pub(super) async fn fetch_providers_quota(
+    s: &Arc<Shared>,
+    configured_only: bool,
+) -> ProviderQuotaResponse {
     let cfg = s.config();
-    let configured_only = query.configured_only;
     let mut provider_plugins: Vec<(String, String)> = s
         .plugin_infos()
         .into_iter()
@@ -671,34 +685,21 @@ pub(super) async fn providers_quota(
     let list_futs = provider_plugins
         .into_iter()
         .map(|(plugin_id, plugin_name)| {
-            let s = Arc::clone(&s);
+            let s = Arc::clone(s);
             async move {
                 let t0 = Instant::now();
-                let plugin = match s.loader.plugin(&plugin_id).await {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return Err(ProviderQuotaEntry {
-                            plugin_id: plugin_id.clone(),
-                            provider_id: plugin_id,
-                            label: plugin_name,
-                            quota_pool: None,
-                            status: ProviderQuotaStatus::Error,
-                            quota: None,
-                            message: Some(redact_quota_message(&s, &format!("加载插件失败：{e}"))),
-                            latency_ms: t0.elapsed().as_millis() as u64,
-                        });
-                    }
-                };
-                let out = match plugin
-                    .call(
+                let raw = match s
+                    .loader
+                    .call_cached_metadata(
+                        &plugin_id,
                         &CallContext::host().with_budget(QUOTA_LIST_BUDGET),
                         "provider",
                         "list-providers",
-                        b"{}".to_vec(),
+                        b"{}",
                     )
                     .await
                 {
-                    Ok(o) => o,
+                    Ok(v) => v,
                     Err(e) => {
                         return Err(ProviderQuotaEntry {
                             plugin_id: plugin_id.clone(),
@@ -715,22 +716,7 @@ pub(super) async fn providers_quota(
                         });
                     }
                 };
-                let raw = match unwrap_result(out.value.unwrap_or(Value::Null)) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return Err(ProviderQuotaEntry {
-                            plugin_id: plugin_id.clone(),
-                            provider_id: plugin_id,
-                            label: plugin_name,
-                            quota_pool: None,
-                            status: ProviderQuotaStatus::Error,
-                            quota: None,
-                            message: Some(redact_quota_message(&s, &e.message)),
-                            latency_ms: t0.elapsed().as_millis() as u64,
-                        });
-                    }
-                };
-                Ok((plugin_id, plugin, parse_provider_descriptors(&raw)))
+                Ok((plugin_id, parse_provider_descriptors(&raw)))
             }
         });
 
@@ -747,7 +733,7 @@ pub(super) async fn providers_quota(
                     entries.push(err_entry);
                 }
             }
-            Ok((plugin_id, plugin, descriptors)) => {
+            Ok((plugin_id, descriptors)) => {
                 for desc in descriptors {
                     if desc.quota_supported == Some(false) {
                         if !configured_only {
@@ -786,17 +772,34 @@ pub(super) async fn providers_quota(
                             ConfiguredQuotaAction::Skip => continue,
                         }
                     }
-                    let s = Arc::clone(&s);
+                    let s = Arc::clone(s);
                     let plugin_id = plugin_id.clone();
-                    let plugin = Arc::clone(&plugin);
                     quota_tasks.push(async move {
+                        let t0 = Instant::now();
+                        let plugin = match s.loader.plugin(&plugin_id).await {
+                            Ok(p) => p,
+                            Err(e) => {
+                                return ProviderQuotaEntry {
+                                    plugin_id,
+                                    provider_id: desc.id,
+                                    label: desc.name,
+                                    quota_pool: desc.quota_pool,
+                                    status: ProviderQuotaStatus::Error,
+                                    quota: None,
+                                    message: Some(redact_quota_message(
+                                        &s,
+                                        &format!("加载插件失败：{e}"),
+                                    )),
+                                    latency_ms: t0.elapsed().as_millis() as u64,
+                                };
+                            }
+                        };
                         let pool = desc.quota_pool.clone().unwrap_or_else(|| desc.id.clone());
                         let args = serde_json::to_vec(&json!({
                             "provider-id": desc.id,
                             "cred": {"pool": pool},
                         }))
                         .unwrap_or_default();
-                        let t0 = Instant::now();
                         match plugin
                             .call(
                                 &CallContext::host().with_budget(QUOTA_CALL_BUDGET),
@@ -841,8 +844,8 @@ pub(super) async fn providers_quota(
             .then_with(|| a.provider_id.cmp(&b.provider_id))
     });
 
-    Json(ProviderQuotaResponse {
+    ProviderQuotaResponse {
         fetched_at: zenpie_x::now_unix_secs(),
         entries,
-    })
+    }
 }

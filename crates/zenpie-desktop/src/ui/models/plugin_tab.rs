@@ -29,6 +29,7 @@ use crate::ui::components::{
 };
 use crate::ui::key_sheet::{field_label, sheet_error_box, sheet_ok_box};
 use crate::ui::motion::mount_gated_shimmer;
+use crate::ui::plugins::decl_merge::parse_and_normalize_hosts_text;
 use crate::ui::state::LiveMatrix;
 
 #[derive(Clone, PartialEq)]
@@ -69,6 +70,7 @@ fn tone_to_status(tone: StatusTone) -> Status {
 /// Persistent immediate-mode state for Tab 3 (`连接设置与诊断`).
 pub(super) struct ProviderPluginTabState {
     loaded_plugin_id: Option<String>,
+    loaded_module: Option<String>,
     pending_load: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
     pending_save: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
     pub(super) settings_draft: Value,
@@ -94,6 +96,7 @@ impl Default for ProviderPluginTabState {
     fn default() -> Self {
         Self {
             loaded_plugin_id: None,
+            loaded_module: None,
             pending_load: None,
             pending_save: None,
             settings_draft: json!({}),
@@ -131,8 +134,12 @@ impl ProviderPluginTabState {
         tx: &UnboundedSender<Command>,
         snap: &PluginTabSnapshot,
     ) {
-        if self.loaded_plugin_id.as_deref() != Some(snap.plugin_id.as_str()) {
+        let target_module = Self::current_module(snap);
+        let plugin_changed = self.loaded_plugin_id.as_deref() != Some(snap.plugin_id.as_str());
+        let module_changed = self.loaded_module.as_deref() != Some(target_module.as_str());
+        if plugin_changed {
             self.loaded_plugin_id = Some(snap.plugin_id.clone());
+            self.loaded_module = None;
             self.field_texts.clear();
             self.action_inputs.clear();
             self.pending_action = None;
@@ -140,15 +147,16 @@ impl ProviderPluginTabState {
             self.error = None;
             self.settings_draft = json!({});
             self.granted_hosts_text.clear();
-
             let _ = tx.send(Command::LoadPluginUi(snap.plugin_id.clone()));
-            let module = Self::current_module(snap);
+        }
+        if plugin_changed || (module_changed && self.pending_save.is_none()) {
+            self.loaded_module = Some(target_module.clone());
             let (reply, rx) = oneshot::channel();
             let _ = tx.send(Command::PluginAction {
                 request: Box::new(PluginDrawerRequest::LoadDetail {
                     id: snap.plugin_id.clone(),
                     host: PluginHost::Gateway,
-                    module,
+                    module: target_module,
                 }),
                 reply,
             });
@@ -162,6 +170,12 @@ impl ProviderPluginTabState {
                     self.pending_load = None;
                     match res {
                         Ok(PluginDrawerResponse::Detail(detail)) => {
+                            let returned_mod = if detail.module.trim().is_empty() {
+                                "default".to_string()
+                            } else {
+                                detail.module.trim().to_string()
+                            };
+                            self.loaded_module = Some(returned_mod);
                             self.settings_draft = if detail.settings.is_object() {
                                 detail.settings
                             } else {
@@ -189,6 +203,17 @@ impl ProviderPluginTabState {
                 Ok(res) => {
                     self.pending_save = None;
                     match res {
+                        Ok(PluginDrawerResponse::Detail(detail)) => {
+                            self.settings_draft = if detail.settings.is_object() {
+                                detail.settings
+                            } else {
+                                json!({})
+                            };
+                            self.granted_hosts_text = detail.granted_hosts.join(", ");
+                            self.inputs_dirty_sync = true;
+                            self.notice = Some("连接设置与允许访问域名已保存".into());
+                            let _ = tx.send(Command::LoadPluginUi(snap.plugin_id.clone()));
+                        }
                         Ok(_) => {
                             self.notice = Some("连接设置与允许访问域名已保存".into());
                             let _ = tx.send(Command::LoadPluginUi(snap.plugin_id.clone()));
@@ -205,7 +230,7 @@ impl ProviderPluginTabState {
             }
         }
 
-        // Sync text field buffers from schema + loaded draft
+        // Sync text field buffers from schema + loaded draft (only clear dirty flag after schema exists)
         if let Some(schema) = snap
             .describe
             .as_ref()
@@ -229,18 +254,21 @@ impl ProviderPluginTabState {
                     self.field_texts.insert(field.key.clone(), formatted);
                 }
             }
+            self.inputs_dirty_sync = false;
         }
-        self.inputs_dirty_sync = false;
     }
 
     pub(super) fn save_detail(&mut self, tx: &UnboundedSender<Command>, snap: &PluginTabSnapshot) {
-        let hosts: Vec<String> = self
-            .granted_hosts_text
-            .split([',', '\n'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
+        let hosts = match parse_and_normalize_hosts_text(&self.granted_hosts_text) {
+            Ok(hosts) => {
+                self.granted_hosts_text = hosts.join(", ");
+                hosts
+            }
+            Err(err) => {
+                self.error = Some(err);
+                return;
+            }
+        };
         let module = Self::current_module(snap);
         let (reply, rx) = oneshot::channel();
         self.error = None;
@@ -275,10 +303,41 @@ impl ProviderPluginTabState {
                 self.error = Some(format!("请先填写「{}」", field.label));
                 return;
             }
-            payload.insert(field.key.clone(), json!(val));
+            match &field.kind {
+                FieldKind::Integer { .. } if !val.is_empty() => match val.parse::<i64>() {
+                    Ok(n) => {
+                        payload.insert(field.key.clone(), json!(n));
+                    }
+                    Err(_) => {
+                        self.error = Some(format!("「{}」需要填写整数", field.label));
+                        return;
+                    }
+                },
+                FieldKind::Number { .. } if !val.is_empty() => match val.parse::<f64>() {
+                    Ok(n) if n.is_finite() => {
+                        payload.insert(field.key.clone(), json!(n));
+                    }
+                    _ => {
+                        self.error = Some(format!("「{}」需要填写数字", field.label));
+                        return;
+                    }
+                },
+                FieldKind::Bool if !val.is_empty() => {
+                    payload.insert(
+                        field.key.clone(),
+                        json!(matches!(
+                            val.to_ascii_lowercase().as_str(),
+                            "true" | "1" | "yes"
+                        )),
+                    );
+                }
+                _ => {
+                    payload.insert(field.key.clone(), json!(val));
+                }
+            }
         }
         self.error = None;
-        self.notice = Some(format!("已触发「{}」…", action.label));
+        self.notice = Some(format!("正在执行「{}」…", action.label));
         let _ = tx.send(Command::InvokePluginAction {
             plugin_id: snap.plugin_id.clone(),
             action_id: action.id.clone(),

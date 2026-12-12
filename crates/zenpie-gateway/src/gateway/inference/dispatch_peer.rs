@@ -19,7 +19,7 @@ use super::dispatch::{
 use super::route_resolve::{
     OutcomeArgs, RouteCandidate, ms_since, peer_hop, report_outcome, resolve_peer_forward_headers,
 };
-use super::validate_gemini_model;
+use super::validate_path_model;
 use crate::gateway::federation::build_peer_http;
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::{
@@ -51,7 +51,7 @@ pub(super) async fn dispatch_peer_candidate(
         protocol_str,
         ref translatable_protocols,
         path,
-        gemini,
+        path_target,
         ref model,
         stream,
         ref forward,
@@ -339,6 +339,23 @@ pub(super) async fn dispatch_peer_candidate(
                 .await
             {
                 Ok(t) => t,
+                Err(TranslationError::PluginRequired(msg)) => {
+                    if is_private_peer {
+                        *attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(peer_target_protocol.clone()),
+                        translated: true,
+                        ..peer_hop(peer_id, cand_model, "failed", Some(msg.clone()))
+                    });
+                    *last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "protocol_plugin_required",
+                        msg,
+                    ));
+                    return CandidateStep::Next;
+                }
                 Err(TranslationError::Rejected(msg)) => {
                     if is_private_peer {
                         *attempted_private_zone = true;
@@ -419,9 +436,9 @@ pub(super) async fn dispatch_peer_candidate(
                 Some((lease, req_meta, req_warnings)),
             )
         } else {
-            let (u, b) = match gemini {
+            let (u, b) = match path_target {
                 Some(g) => {
-                    if let Err(reason) = validate_gemini_model(eff_model) {
+                    if let Err(reason) = validate_path_model(eff_model) {
                         if is_private_peer {
                             *attempted_private_zone = true;
                         }
@@ -446,7 +463,7 @@ pub(super) async fn dispatch_peer_candidate(
                     )
                 }
                 None => {
-                    let payload = if raw_body_model == Some(eff_model) {
+                    let payload = if raw_body_model == Some(eff_model) || !request.is_object() {
                         body.clone()
                     } else {
                         let mut peer_req = request.clone();

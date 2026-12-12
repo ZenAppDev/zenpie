@@ -535,14 +535,19 @@ impl MatrixWorkbenchState {
                     );
                 } else {
                     let (hover_blur, hover_oy, hover_col) = card_hover_shadow(&p);
-                    ui.flow().w_fill().gap(size::GRID_GAP).children(|ui| {
-                        for (idx, card) in grouped_cards.iter().enumerate() {
-                            ui.key(("skills-dir-card", idx), |ui| match card {
-                                SkillDirectoryCard::Single(entry) => {
-                                    let gh_href = format!("https://github.com/{}", entry.repository);
-                                    ui.column()
-                                        .w(card_w)
-                                        .p(16.0)
+                    ui.grid_cols(cols as u32)
+                        .w_fill()
+                        .gap(size::GRID_GAP)
+                        .items_stretch()
+                        .children(|ui| {
+                            for (idx, card) in grouped_cards.iter().enumerate() {
+                                ui.key(("skills-dir-card", idx), |ui| match card {
+                                    SkillDirectoryCard::Single(entry) => {
+                                        let gh_href =
+                                            format!("https://github.com/{}", entry.repository);
+                                        ui.column()
+                                            .w_fill()
+                                            .p(16.0)
                                         .rounded(size::CARD_RADIUS)
                                         .bg(c(p.canvas))
                                         .border(1.0, c(p.hairline))
@@ -620,7 +625,7 @@ impl MatrixWorkbenchState {
                                         skills.iter().filter(|s| s.installed).count();
                                     let gh_href = format!("https://github.com/{repository}");
                                     ui.column()
-                                        .w(card_w)
+                                        .w_fill()
                                         .p(16.0)
                                         .rounded(size::CARD_RADIUS)
                                         .bg(c(p.canvas))

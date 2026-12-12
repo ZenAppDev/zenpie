@@ -15,13 +15,13 @@ use zenpie_api::{Event, PluginState};
 use zenpie_core::config::GatewayConfig;
 use zenpie_core::crypto::MasterKey;
 use zenpie_core::{KeyId, KeySlot, PoolConfig};
-use zenpie_host::bus::{PluginError, SlotBus};
+use zenpie_host::bus::{BoxFuture, PluginError, SlotBus};
 use zenpie_host::discovery::IndexSyncCoordinator;
 use zenpie_host::loader::Loader;
 use zenpie_host::probe::CrashGuard;
 use zenpie_host::wasm::{
-    DirStorage, HostKeyPools, HostServices, HttpPolicy, KeyOutcome, PersistedKeyHealth,
-    ReqwestTransport, SettingsProvider, WasmRuntime,
+    DirStorage, HostKeyPools, HostServices, HttpPolicy, HttpTransport, InboundResponse, KeyOutcome,
+    OutboundRequest, PersistedKeyHealth, ReqwestTransport, SettingsProvider, WasmRuntime,
 };
 use zenpie_host::{Candidate, HostPolicy, Manifest, Slot, TrustLedger, Version};
 use zenpie_x::dirs::Dirs;
@@ -158,6 +158,97 @@ impl zenpie_core::Clock for OffsetClock {
     }
 }
 
+static ALLOCATOR_COLLECT_HOOK: RwLock<Option<fn()>> = RwLock::new(None);
+
+/// 注册进程级分配器空闲页回收钩子（由 `zenpie` 入口注册 `mi_collect(true)`；单测未注册时为空操作）。
+pub fn register_allocator_collect_hook(hook: fn()) {
+    *ALLOCATOR_COLLECT_HOOK
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+}
+
+/// 触发已注册的分配器空闲页回收钩子，把启动扫描 / 闲置回收 / `models.dev` 刷新释放的页归还给操作系统。
+pub(crate) fn collect_allocator_memory() {
+    let hook = *ALLOCATOR_COLLECT_HOOK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(f) = hook {
+        f();
+    }
+}
+
+struct LazyPrivateState {
+    net: zenpie_core::net::NetConfig,
+    transport: Option<Arc<ReqwestTransport>>,
+}
+
+/// 按需懒初始化的 RFC1918/ULA 插件内网传输层：无内网插件请求时零 `reqwest::Client` 分配。
+pub(crate) struct LazyPrivateTransport {
+    allow_private_ip: bool,
+    fallback: Arc<ReqwestTransport>,
+    state: Mutex<LazyPrivateState>,
+}
+
+impl LazyPrivateTransport {
+    fn new(
+        net: zenpie_core::net::NetConfig,
+        allow_private_ip: bool,
+        fallback: Arc<ReqwestTransport>,
+    ) -> Self {
+        Self {
+            allow_private_ip,
+            fallback,
+            state: Mutex::new(LazyPrivateState {
+                net,
+                transport: None,
+            }),
+        }
+    }
+
+    fn update_config(&self, net: zenpie_core::net::NetConfig) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.net = net;
+        // 丢弃旧内网客户端缓存，待下次真正发起内网请求时再按新代理/根证书懒建。
+        guard.transport = None;
+    }
+
+    fn get_or_init(&self) -> Result<Arc<ReqwestTransport>, PluginError> {
+        if self.allow_private_ip {
+            return Ok(Arc::clone(&self.fallback));
+        }
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = &guard.transport {
+            return Ok(Arc::clone(existing));
+        }
+        let client = zenpie_core::net::plugin_private_network_http_client(&guard.net)
+            .map_err(|e| PluginError::internal(format!("初始化内网 HTTP 客户端失败：{e}")))?;
+        let transport = Arc::new(ReqwestTransport::new(client));
+        guard.transport = Some(Arc::clone(&transport));
+        Ok(transport)
+    }
+
+    #[cfg(test)]
+    fn is_initialized(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .transport
+            .is_some()
+    }
+}
+
+impl HttpTransport for LazyPrivateTransport {
+    fn send(
+        &self,
+        req: OutboundRequest,
+    ) -> BoxFuture<'static, Result<InboundResponse, PluginError>> {
+        match self.get_or_init() {
+            Ok(transport) => transport.send(req),
+            Err(err) => Box::pin(async move { Err(err) }),
+        }
+    }
+}
+
 /// 网关共享状态。
 pub struct Shared {
     pub(crate) dirs: Dirs,
@@ -178,10 +269,10 @@ pub struct Shared {
     pub(crate) traces: super::trace::TraceStore,
     /// 中间件洋葱拦截链与异步只读观察者执行管线（12 规范）。
     pub(crate) pipeline: super::pipeline::PipelineManager,
-    /// 独占 `protocol` 协议转换槽位协调器（14 规范）。
+    /// 独占 `protocol` 协议转换槽位协调器与动态协议端点路由表（14 规范）。
     pub(crate) protocol: super::protocol::ProtocolManager,
-    /// Built-in pure-Rust model router state (round-robin cursors + 3-failure circuit breaker).
-    pub(crate) router_engine: Mutex<zenpie_core::router::RouterEngine>,
+    /// 供应商配额 60 秒服务端 TTL 缓存与 Single-Flight 去重器。
+    pub(crate) quota_cache: super::admin::ProviderQuotaCache,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -197,8 +288,8 @@ pub struct Shared {
     pub(crate) http: ArcSwap<reqwest::Client>,
     /// Plugin Wasm `http-send` transport handle for live proxy hot-reloading.
     pub(crate) plugin_transport: Arc<ReqwestTransport>,
-    /// Plugin Wasm `http-send` private-network transport handle (RFC1918/ULA) for live proxy hot-reloading.
-    pub(crate) plugin_private_transport: Arc<ReqwestTransport>,
+    /// Plugin Wasm `http-send` private-network transport handle (RFC1918/ULA), lazily built on demand.
+    pub(crate) plugin_private_transport: Arc<LazyPrivateTransport>,
     /// Outbound HTTP policy (retained for rebuilding clients during live proxy hot-reload).
     pub(crate) http_policy: HttpPolicy,
     /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache (Magpie Tier 4 pattern).
@@ -260,7 +351,6 @@ fn build_net_config(
 struct OutboundClients {
     discovery_http: reqwest::Client,
     plugin_http: reqwest::Client,
-    plugin_private_http: reqwest::Client,
 }
 
 fn build_outbound_clients_from_net(
@@ -277,16 +367,9 @@ fn build_outbound_clients_from_net(
         .map_err(|e| GatewayError::Config(e.to_string()))?;
     let plugin_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
-    let plugin_private_http = if allow_private_ip {
-        plugin_http.clone()
-    } else {
-        zenpie_core::net::plugin_private_network_http_client(net)
-            .map_err(|e| GatewayError::Config(e.to_string()))?
-    };
     Ok(OutboundClients {
         discovery_http,
         plugin_http,
-        plugin_private_http,
     })
 }
 
@@ -335,13 +418,15 @@ impl Shared {
         };
         let clients = build_outbound_clients_from_net(&net, http_policy.allow_private_ip)?;
         let plugin_transport = Arc::new(ReqwestTransport::new(clients.plugin_http));
-        let plugin_private_transport = Arc::new(ReqwestTransport::new(clients.plugin_private_http));
+        let plugin_private_transport = Arc::new(LazyPrivateTransport::new(
+            net,
+            http_policy.allow_private_ip,
+            Arc::clone(&plugin_transport),
+        ));
         let discovery_http = clients.discovery_http;
         let services = HostServices {
-            http: Some(Arc::clone(&plugin_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>),
-            http_private: Some(
-                Arc::clone(&plugin_private_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>
-            ),
+            http: Some(Arc::clone(&plugin_transport) as Arc<dyn HttpTransport>),
+            http_private: Some(Arc::clone(&plugin_private_transport) as Arc<dyn HttpTransport>),
             http_policy,
             host_grants: Some(Arc::new(ConfigGrants(Arc::clone(&config)))),
             settings: Some(Arc::new(ConfigSettings {
@@ -367,7 +452,9 @@ impl Shared {
             ..zenpie_host::wasm::RuntimeConfig::default()
         };
         let loader = Loader::new(WasmRuntime::new(runtime_cfg), Arc::clone(&bus), services)
-            .with_crash_guard(Arc::clone(&guard));
+            .with_crash_guard(Arc::clone(&guard))
+            .with_metadata_cache(dirs.cache.join("plugin-metadata.json"))
+            .with_allocator_collect_hook(collect_allocator_memory);
         let ledger = match std::fs::read_to_string(dirs.data.join("trust-ledger.toml")) {
             Ok(text) => TrustLedger::from_toml(&text).map_err(GatewayError::Config)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
@@ -396,7 +483,7 @@ impl Shared {
             traces: super::trace::TraceStore::default(),
             pipeline: super::pipeline::PipelineManager::default(),
             protocol: super::protocol::ProtocolManager::default(),
-            router_engine: Mutex::new(zenpie_core::router::RouterEngine::default()),
+            quota_cache: super::admin::ProviderQuotaCache::default(),
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,
@@ -588,8 +675,7 @@ impl Shared {
             .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
         self.http.store(Arc::new(clients.discovery_http));
         self.plugin_transport.swap_client(clients.plugin_http);
-        self.plugin_private_transport
-            .swap_client(clients.plugin_private_http);
+        self.plugin_private_transport.update_config(core_net);
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit(
             "network.updated",
@@ -679,6 +765,7 @@ impl Shared {
             self.keypools.restore_health(&live_health, now_ms);
         }
         self.flush_keypool_health();
+        self.quota_cache.invalidate();
         Ok(())
     }
 
@@ -787,5 +874,50 @@ impl Shared {
             text.as_bytes(),
         )
         .map_err(|e| GatewayError::Config(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lazy_private_transport_initializes_only_on_demand_and_resets_on_config_update() {
+        let net = zenpie_core::net::NetConfig {
+            native_roots: false,
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        };
+        let fallback = Arc::new(ReqwestTransport::new(
+            zenpie_core::net::http_client(&net).expect("fallback client"),
+        ));
+        let lazy = LazyPrivateTransport::new(net.clone(), false, fallback);
+        assert!(
+            !lazy.is_initialized(),
+            "must not allocate client at startup"
+        );
+
+        let t1 = lazy.get_or_init().expect("lazy init");
+        assert!(lazy.is_initialized());
+        let t2 = lazy.get_or_init().expect("reuse initialized");
+        assert!(Arc::ptr_eq(&t1, &t2));
+
+        lazy.update_config(net);
+        assert!(
+            !lazy.is_initialized(),
+            "network hot-reload clears cached private client until next demand"
+        );
+    }
+
+    #[test]
+    fn allocator_collect_hook_invokes_registered_callback() {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        fn bump() {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        register_allocator_collect_hook(bump);
+        let before = CALLS.load(Ordering::SeqCst);
+        collect_allocator_memory();
+        assert_eq!(CALLS.load(Ordering::SeqCst), before + 1);
     }
 }

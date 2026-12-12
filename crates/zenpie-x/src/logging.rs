@@ -5,7 +5,7 @@
 //!   按本机时区日期跨天自动轮转并保留最近 7 个同前缀 `.log` 文件；
 //! - 落盘文本禁用 ANSI 转义序列，通过 `ZENPIE_LOG`（默认 `info`，基于零正则 `filter::Targets`）控制过滤级别；
 //! - 内置轻量 [`RuntimeLogBridgeLayer`]，可将网关运行期 `INFO` / `WARN` / `ERROR` 事件实时转发至结构化日志汇；
-//! - 借助 `tracing-subscriber` 启用的 `tracing-log` 桥接，自动捕获 `gpui` / `keyring` 等 `log::*` 事件；
+//! - 借助 `tracing-subscriber` 启用的 `tracing-log` 桥接，自动捕获第三方依赖发出的 `log::*` 事件；
 //! - 目录不可写时静默降级，绝不因日志初始化失败阻塞主进程启动。
 
 use std::cell::Cell;

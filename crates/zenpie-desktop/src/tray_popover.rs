@@ -53,10 +53,21 @@ const BRAND_ICON_DARK_PNG: &[u8] =
 pub const AGENTS_PER_PAGE: usize = 4;
 /// Max provider quota rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const QUOTAS_PER_PAGE: usize = 3;
-/// Max recent request rows rendered per page in the fixed-height tray popover (zero scrolling).
-pub const REQUESTS_PER_PAGE: usize = 4;
-/// Max MCP server rows rendered per page in the fixed-height tray popover (zero scrolling).
-pub const MCP_PER_PAGE: usize = 3;
+/// Max recent request rows rendered in the fixed-height tray popover (full fill, no pagination).
+pub const REQUESTS_VISIBLE_COUNT: usize = 5;
+/// Max MCP capability/server rows rendered per page in the fixed-height tray popover (zero scrolling).
+pub const MCP_PER_PAGE: usize = 4;
+
+/// Compute the per-row height for the `最近请求` tab so [`REQUESTS_VISIBLE_COUNT`] rows fill the
+/// full vertical panel cleanly across text scales with zero bottom gap and zero scrollbars.
+pub fn recent_request_row_height(text_scale: f32) -> f32 {
+    let total_h = fixed_popover_height(text_scale);
+    // 2px outer border + 48px header + 46px tabs + 46px footer + 10px body bottom pad
+    // + 28px section header (22px + 6px gap) + 2px panel border = 182px.
+    let panel_inner_h = (total_h - 182.0).max(160.0);
+    let dividers = REQUESTS_VISIBLE_COUNT.saturating_sub(1) as f32;
+    ((panel_inner_h - dividers) / REQUESTS_VISIBLE_COUNT as f32).floor()
+}
 
 /// Pure slice pagination helper used by tray popover tabs to eliminate vertical scrollbars.
 ///
@@ -295,7 +306,6 @@ pub struct TrayPopoverView {
     tab: PopoverTab,
     agents_page: usize,
     quotas_page: usize,
-    requests_page: usize,
     mcp_page: usize,
     /// Agent plugin ID whose compact single-row inline context preset bar is currently open.
     context_picker_agent: Option<String>,
@@ -312,6 +322,17 @@ pub struct TrayPopoverView {
     applied_backdrop: Option<(WindowBackdrop, bool)>,
     on_event: PopoverEventCallback,
     on_dismiss: PopoverDismissCallback,
+    #[cfg(test)]
+    pub(super) test_probes: PopoverTestProbes,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(super) struct PopoverTestProbes {
+    pub(super) requests_panel_rect: Option<cpui::Rect>,
+    pub(super) request_row_rects: Vec<(String, cpui::Rect)>,
+    pub(super) mcp_header_text: Option<String>,
+    pub(super) mcp_rows: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for TrayPopoverView {
@@ -347,7 +368,6 @@ impl TrayPopoverView {
             tab,
             agents_page: 0,
             quotas_page: 0,
-            requests_page: 0,
             mcp_page: 0,
             context_picker_agent: None,
             brand_light: Bitmap::from_png(BRAND_ICON_LIGHT_PNG).ok(),
@@ -363,6 +383,8 @@ impl TrayPopoverView {
             applied_backdrop: None,
             on_event,
             on_dismiss,
+            #[cfg(test)]
+            test_probes: PopoverTestProbes::default(),
         }
     }
 
@@ -427,12 +449,11 @@ impl TrayPopoverView {
             self.tab = next;
             self.context_picker_agent = None;
             if next == PopoverTab::Usage
-                && snap.quotas.is_empty()
                 && !snap.quotas_loading
                 && !snap.demo_mode
                 && snap.summary.gateway_running
             {
-                self.emit(TrayEvent::RefreshQuotas);
+                self.emit(TrayEvent::EnsureQuotasCached);
             }
         }
     }
@@ -553,6 +574,10 @@ impl TrayPopoverView {
         let solid_bg = c_alpha(palette.sidebar, frosted_alpha);
         let border = popup_border_color(&palette, is_windows);
 
+        #[cfg(test)]
+        {
+            self.test_probes = PopoverTestProbes::default();
+        }
         let mut quit_trigger = None;
 
         ui.column()

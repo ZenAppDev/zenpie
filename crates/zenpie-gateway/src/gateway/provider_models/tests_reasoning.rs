@@ -8,87 +8,12 @@ use zenpie_core::config::GatewayConfig;
 
 use super::models_dev::parse_models_dev_catalog;
 use super::reasoning::{
-    capabilities_has_reasoning, fallback_reasoning_efforts, is_anthropic_adaptive_model,
-    is_claude_4_6_model, is_gemini_4_xhigh_model, is_glm_always_thinking_model,
-    is_glm_effort_model, is_minimax_fixed_thinking_model, is_openai_adaptive_none_model,
-    protocol_from_supported_api,
+    capabilities_has_reasoning, fallback_reasoning_efforts, protocol_from_supported_api,
 };
 use super::routes_sync::{
     normalize_provider_models, parse_model_web_search_capability, sync_routes_with_config_detailed,
 };
 use super::store::{ProviderMeta, ProviderModelsStore};
-
-#[test]
-fn claude_4_6_and_openai_adaptive_none_classifiers_match_vendor_versions() {
-    assert!(is_claude_4_6_model("claude-sonnet-4-6"));
-    assert!(is_claude_4_6_model("claude-sonnet-4-6-20260201"));
-    assert!(is_claude_4_6_model("anthropic/claude-opus-4.6"));
-    assert!(is_claude_4_6_model("claude-sonnet-4-6@20260201"));
-    assert!(!is_claude_4_6_model("claude-opus-4-7"));
-    assert!(!is_claude_4_6_model("claude-opus-4.7"));
-    assert!(!is_claude_4_6_model("claude-sonnet-4-5"));
-    assert!(!is_claude_4_6_model("claude-5-sonnet"));
-
-    for adaptive in [
-        "gpt-5.1",
-        "gpt-5.1-mini",
-        "gpt-5.1-2025-11-13",
-        "gpt-5.2",
-        "gpt-5.3-mini",
-        "gpt-6",
-        "gpt-6.2",
-        "openai/gpt-5.2",
-    ] {
-        assert!(
-            is_openai_adaptive_none_model(adaptive),
-            "`{adaptive}` should accept reasoning_effort=none"
-        );
-    }
-    for non_adaptive in [
-        "gpt-5",
-        "gpt-5-mini",
-        "gpt-5.1-codex",
-        "gpt-5.1-codex-mini",
-        "gpt-5.2-pro",
-        "gpt-5.1-chat-latest",
-        "gpt-6-codex",
-        "gpt-6-pro",
-        "gpt-6-chat",
-        "gpt-4o",
-        "gpt-4.1",
-        "o1",
-        "o3",
-        "o3-mini",
-        "o4-mini",
-        "deepseek-reasoner",
-        "deepseek-chat",
-        "glm-5",
-        "qwen3-max",
-        "MiniMax-M2.5",
-        "kimi-k2.5",
-        "mistral-large",
-        "grok-3",
-    ] {
-        assert!(
-            !is_openai_adaptive_none_model(non_adaptive),
-            "`{non_adaptive}` must NOT receive reasoning_effort=none"
-        );
-    }
-
-    // GLM 5.2+ uses enabled+effort (not adaptive); Claude 4.6+ and MiniMax M3.1+/M4 use adaptive.
-    assert!(is_anthropic_adaptive_model("claude-opus-4-7"));
-    assert!(is_anthropic_adaptive_model("MiniMax-M3.1-Flash"));
-    assert!(is_anthropic_adaptive_model("MiniMax-M4"));
-    assert!(!is_anthropic_adaptive_model("glm-5.4"));
-    assert!(!is_anthropic_adaptive_model("gemini-4-neon"));
-    assert!(is_glm_effort_model("z-ai/glm-5.2"));
-    assert!(is_glm_effort_model("glm-5.4"));
-    assert!(is_glm_always_thinking_model("glm-5.3"));
-    assert!(!is_glm_always_thinking_model("glm-5.2"));
-    assert!(is_gemini_4_xhigh_model("google/gemini-4-neon"));
-    assert!(is_gemini_4_xhigh_model("gemini-4-hydrogen"));
-    assert!(!is_gemini_4_xhigh_model("google/gemini-4-argon"));
-}
 
 #[test]
 fn models_dev_cache_enriches_all_providers_prefers_maker_and_heals_zenmux() {
@@ -432,7 +357,7 @@ fn models_dev_cache_enriches_all_providers_prefers_maker_and_heals_zenmux() {
         .find_model("provider-std", "openai", "my-private-think")
         .expect("private model");
     assert_eq!(private.reasoning_efforts, vec!["medium", "xhigh"]);
-    // Codex alignment checks: gpt-5.1-codex-max includes xhigh; gpt-5.3-codex accepts none; MiniMax M3 supports off.
+    // Codex alignment checks: gpt-5.1-codex-max includes xhigh.
     assert_eq!(
         fallback_reasoning_efforts("gpt-5.1-codex-max", &[], None, &[], &None),
         vec!["low", "medium", "high", "xhigh"]
@@ -441,10 +366,6 @@ fn models_dev_cache_enriches_all_providers_prefers_maker_and_heals_zenmux() {
         fallback_reasoning_efforts("gpt-5-codex", &[], None, &[], &None),
         vec!["low", "medium", "high"]
     );
-    assert!(is_openai_adaptive_none_model("gpt-5.3-codex"));
-    assert!(!is_minimax_fixed_thinking_model("MiniMax-M3"));
-    assert!(is_minimax_fixed_thinking_model("MiniMax-M3.1-Flash"));
-    assert!(is_minimax_fixed_thinking_model("MiniMax-M4"));
 }
 
 #[test]
@@ -479,6 +400,11 @@ fn supported_apis_derives_passthrough_protocols_strips_default_openai_and_clears
         ("decisions", "systemone"),
         ("decision", "systemone"),
         ("JEV", "systemone"),
+        ("images", "images"),
+        ("/v1/images/generations", "images"),
+        ("images/edits", "images"),
+        ("videos", "videos"),
+        ("/v1/videos/generations", "videos"),
     ] {
         assert_eq!(
             protocol_from_supported_api(raw_api),
@@ -614,7 +540,6 @@ fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_use
         ]
     });
     cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
-    cfg.sync_router_legacy_mirror();
 
     let entries = vec![ProviderModelsEntry {
         plugin_id: "provider-zenmux".into(),
@@ -686,10 +611,11 @@ fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_use
     assert_eq!(user_route.strategy, "round_robin");
     assert_eq!(user_route.candidates[0].protocols, vec!["openai"]);
 
-    // Second sync is strictly idempotent (`healed == 0`).
+    // Second sync is strictly idempotent (`healed == 0`) and never writes orphaned plugin_settings["router-core"].
     let (_, _, healed_again) =
         sync_routes_with_config_detailed(&mut cfg, &entries, &BTreeSet::new());
     assert_eq!(healed_again, 0);
+    assert!(!cfg.plugin_settings.contains_key("router-core"));
 }
 
 #[test]
