@@ -187,7 +187,7 @@ impl ZpButton {
         self
     }
 
-    /// 危险按钮第二次点击确认待命态（实心 `err-fg` 底色配 `ink-inv` 满足 WCAG AA，提示即将执行不可逆操作）。
+    /// 危险按钮第二次点击确认待命态（按 `DESIGN.md` 保持 `err-soft` 底、`err-line` 边、`err-fg` 文案）。
     pub fn confirm_pending(mut self, pending: bool) -> Self {
         self.confirm_pending = pending;
         self
@@ -275,39 +275,18 @@ impl RenderOnce for ZpButton {
                 c.pressed,
                 c.pressed,
             ),
-            ZpButtonVariant::Danger => (
-                if self.confirm_pending {
-                    c.err_fg
-                } else {
-                    c.err_soft
-                },
-                if self.confirm_pending {
-                    c.ink_inv
-                } else {
-                    c.err_fg
-                },
-                Some(if self.confirm_pending {
-                    c.err_fg
-                } else {
-                    c.err_line
-                }),
-                if self.confirm_pending {
-                    c.err_fg.opacity(0.90)
-                } else {
-                    c.err.opacity(0.16)
-                },
-                if self.confirm_pending {
-                    c.ink_inv
-                } else {
-                    c.err_fg
-                },
-                if self.confirm_pending {
-                    c.err_fg.opacity(0.80)
-                } else {
-                    c.err_line
-                },
-                c.err_line,
-            ),
+            ZpButtonVariant::Danger => {
+                let _ = self.confirm_pending;
+                (
+                    c.err_soft,
+                    c.err_fg,
+                    Some(c.err_line),
+                    c.err.opacity(0.16),
+                    c.err_fg,
+                    c.err_line,
+                    c.err_line,
+                )
+            }
         };
 
         let disabled = self.disabled;

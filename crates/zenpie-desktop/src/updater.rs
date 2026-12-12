@@ -171,6 +171,7 @@ pub struct DesktopUpdater {
     state: UpdateState,
     applied_notice: Option<String>,
     armed_background: Option<ArmedReplacer>,
+    channel_generation: u64,
 }
 
 impl DesktopUpdater {
@@ -224,7 +225,13 @@ impl DesktopUpdater {
             state: UpdateState::Idle,
             applied_notice: None,
             armed_background: None,
+            channel_generation: 0,
         })
+    }
+
+    /// 每次切换发布通道时递增的代际号，用于丢弃迟到的旧通道检查与下载回包。
+    pub fn channel_generation(&self) -> u64 {
+        self.channel_generation
     }
 
     /// 官方默认配置。
@@ -304,6 +311,12 @@ impl DesktopUpdater {
         }
         match result {
             Ok(Some(offer)) => {
+                if offer.is_prerelease && !self.config.channel.allows_prereleases() {
+                    if matches!(self.state, UpdateState::Checking) {
+                        self.state = UpdateState::Idle;
+                    }
+                    return &self.state;
+                }
                 record_shared_ota(
                     &self.config.api_base,
                     &self.config.current_version,
@@ -365,6 +378,9 @@ impl DesktopUpdater {
         let cur = zenpie_x::ota::SemVer::parse(&self.config.current_version)?;
         let target = zenpie_x::ota::SemVer::parse(&manifest.version)?;
         if target <= cur || manifest.entries.is_empty() {
+            return None;
+        }
+        if manifest.version.contains('-') && !self.config.channel.allows_prereleases() {
             return None;
         }
         if !manifest
@@ -498,15 +514,35 @@ impl DesktopUpdater {
         self.prefs = prefs;
         self.config.channel = self.prefs.channel;
         if channel_changed {
+            self.channel_generation = self.channel_generation.wrapping_add(1);
             clear_shared_ota();
-            if matches!(
+            if !self.prefs.channel.allows_prereleases()
+                && let UpdateState::Ready(prep) = &self.state
+                && prep.version.contains('-')
+            {
+                let manifest_path = prep.manifest_path.clone();
+                self.cancel_armed_background();
+                let _ = std::fs::remove_file(&manifest_path);
+                self.state = UpdateState::Idle;
+            } else if matches!(
                 self.state,
-                UpdateState::Available(_) | UpdateState::UpToDate | UpdateState::Failed(_)
+                UpdateState::Available(_)
+                    | UpdateState::UpToDate
+                    | UpdateState::Failed(_)
+                    | UpdateState::Checking
+                    | UpdateState::Downloading { .. }
             ) {
                 self.state = UpdateState::Idle;
             }
         }
         Ok(())
+    }
+
+    /// 仅切换发布通道（不覆盖尚未同步到 UI 的其他偏好字段）。
+    pub fn set_channel(&mut self, channel: zenpie_x::ota::UpdateChannel) -> Result<(), OtaError> {
+        let mut next = self.prefs.clone();
+        next.channel = channel;
+        self.set_prefs(next)
     }
 
     /// 一次性「已更新到 vX.Y.Z」通知（读取后可调用 `clear_applied_notice` 清除）。

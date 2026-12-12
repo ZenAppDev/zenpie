@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
     TestSupportExt as _, Window, div, px, svg,
 };
@@ -447,6 +447,7 @@ pub struct SettingRow {
     id: ElementId,
     label: SharedString,
     status: Option<(SharedString, StatusTone)>,
+    status_color_override: Option<Hsla>,
     mono_status: bool,
     control: Option<AnyElement>,
 }
@@ -458,6 +459,7 @@ impl SettingRow {
             id: id.into(),
             label: label.into(),
             status: None,
+            status_color_override: None,
             mono_status: false,
             control: None,
         }
@@ -472,6 +474,12 @@ impl SettingRow {
     /// 设置状态位文字（只在异常时使用 `Warn` / `Err`）。
     pub fn status(mut self, text: impl Into<SharedString>, tone: StatusTone) -> Self {
         self.status = Some((text.into(), tone));
+        self
+    }
+
+    /// 覆盖状态位前景色（用于 1.4s `live` 褪色等过渡色插值）。
+    pub fn status_color(mut self, color: Hsla) -> Self {
+        self.status_color_override = Some(color);
         self
     }
 
@@ -508,12 +516,12 @@ impl RenderOnce for SettingRow {
             .child(div().flex_1().min_w_0().flex().justify_end().when_some(
                 self.status,
                 |this, (text, tone)| {
-                    let color = match tone {
+                    let color = self.status_color_override.unwrap_or(match tone {
                         StatusTone::Neutral => c.ink_3,
                         StatusTone::Live => c.live_fg,
                         StatusTone::Warn => c.warn_fg,
                         StatusTone::Err => c.err_fg,
-                    };
+                    });
                     let role = if self.mono_status {
                         tokens.typography.mono
                     } else {

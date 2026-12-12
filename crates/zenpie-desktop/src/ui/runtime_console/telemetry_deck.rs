@@ -10,7 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled, canvas, div, fill, point, px, relative, size,
+    Pixels, Styled, canvas, div, fill, point, px, relative, size,
 };
 
 use crate::federation::TraceRow;
@@ -157,14 +157,24 @@ pub(crate) fn summarize_trace_telemetry(rows: &[TraceRow]) -> TraceTelemetrySumm
     summary
 }
 
-/// 渲染运行控制台顶部 4 栏精密仪器仪表条。
 pub(super) fn render_telemetry_deck(
     summary: &TraceTelemetrySummary,
+    available_width: Pixels,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
+    let avail_px = f32::from(available_width);
+    let two_by_two = avail_px > 0.0 && avail_px < 760.0;
+    let compact_4col = !two_by_two && avail_px > 0.0 && avail_px < 1120.0;
+    let cell_px = if two_by_two {
+        tokens.spacing.lg
+    } else if compact_4col {
+        tokens.spacing.md
+    } else {
+        tokens.spacing.xl
+    };
 
     let total_token_str = format_compact_tokens(summary.total_tokens);
     let cache_share = if summary.total_tokens > 0 {
@@ -183,29 +193,44 @@ pub(super) fn render_telemetry_deck(
         0.0
     };
 
+    let (in_label, out_label, reason_label) = if compact_4col {
+        ("入", "出", "推")
+    } else {
+        ("输入", "输出", "推理")
+    };
     let mut token_parts = vec![
-        ("输入", format_compact_tokens(summary.total_input)),
-        ("输出", format_compact_tokens(summary.total_generated)),
+        (in_label, format_compact_tokens(summary.total_input)),
+        (out_label, format_compact_tokens(summary.total_generated)),
     ];
     if summary.total_reasoning > 0 {
-        token_parts.push(("推理", format_compact_tokens(summary.total_reasoning)));
+        token_parts.push((reason_label, format_compact_tokens(summary.total_reasoning)));
     }
+    let kv_gap = if compact_4col {
+        tokens.spacing.sm
+    } else {
+        tokens.spacing.md
+    };
     let kv_group = |parts: Vec<(&'static str, String, Hsla)>| {
         h_flex()
+            .min_w_0()
+            .overflow_hidden()
             .items_baseline()
-            .gap(tokens.spacing.md)
+            .gap(kv_gap)
             .children(parts.into_iter().map(|(key, value, color)| {
                 h_flex()
+                    .flex_shrink_0()
                     .items_baseline()
                     .gap(tokens.spacing.xs)
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.label, &fonts)
                             .child(key),
                     )
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_color(color)
                             .zp_text(tokens.typography.label, &fonts)
                             .zp_tabular_nums()
@@ -223,19 +248,11 @@ pub(super) fn render_telemetry_deck(
     let cache_pct_str = summary
         .cache_hit_ratio
         .map_or_else(|| "—".to_string(), |r| format!("{:.1}%", r * 100.0));
-    let cache_sub = kv_group(vec![
-        (
-            "读取",
-            format_compact_tokens(summary.total_cache_read),
-            c.ink_2,
-        ),
-        (
-            "写入",
-            format_compact_tokens(summary.total_cache_write),
-            c.ink_2,
-        ),
-    ]);
-
+    let (fb_label, err_label) = if compact_4col {
+        ("转移", "错")
+    } else {
+        ("故障转移", "错误")
+    };
     let p50_str = summary
         .p50_ttft_ms
         .map_or_else(|| "—".to_string(), |ms| compact_latency_ms(ms as u32));
@@ -249,7 +266,7 @@ pub(super) fn render_telemetry_deck(
     let outcome_counts = kv_group(vec![
         ("完成", summary.success_count.to_string(), c.ink_2),
         (
-            "故障转移",
+            fb_label,
             summary.fallback_count.to_string(),
             if summary.fallback_count > 0 {
                 c.warn_fg
@@ -258,7 +275,7 @@ pub(super) fn render_telemetry_deck(
             },
         ),
         (
-            "错误",
+            err_label,
             summary.error_count.to_string(),
             if summary.error_count > 0 {
                 c.err_fg
@@ -324,114 +341,116 @@ pub(super) fn render_telemetry_deck(
     .h(px_to_rems(12.0))
     .flex_shrink_0();
 
-    h_flex()
-        .id("rt-telemetry-deck")
-        .w_full()
-        .h(px_to_rems(DECK_HEIGHT_PX))
-        .flex_shrink_0()
-        .bg(c.slab)
-        .border_b_1()
+    let col_tokens = v_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .h_full()
+        .px(cell_px)
+        .py(tokens.spacing.sm)
+        .border_r_1()
         .border_color(c.line)
-        // Col 1: Token 吞吐
+        .justify_between()
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .px(tokens.spacing.xl)
-                .py(tokens.spacing.sm)
-                .border_r_1()
-                .border_color(c.line)
-                .justify_between()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("Token 吞吐"),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .items_baseline()
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            div()
-                                .text_color(if summary.total_tokens > 0 {
-                                    c.ink
-                                } else {
-                                    c.ink_3
-                                })
-                                .zp_text(DECK_VALUE_ROLE, &fonts)
-                                .zp_tabular_nums()
-                                .child(total_token_str),
-                        )
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("tokens"),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap(px_to_rems(3.0))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .h(px_to_rems(3.0))
-                                .bg(c.line)
-                                .when(cache_share > 0.0, |el| {
-                                    el.child(div().h_full().w(relative(cache_share)).bg(c.ink_3))
-                                })
-                                .when(uncached_share > 0.0, |el| {
-                                    el.child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(uncached_share))
-                                            .bg(c.line_strong),
-                                    )
-                                })
-                                .when(gen_share > 0.0, |el| {
-                                    el.child(div().h_full().w(relative(gen_share)).bg(c.ink))
-                                }),
-                        )
-                        .child(token_breakdown),
-                ),
+            div()
+                .whitespace_nowrap()
+                .text_color(c.ink_3)
+                .zp_text(tokens.typography.label, &fonts)
+                .child("Token 吞吐"),
         )
-        // Col 2: Cache 命中率
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .px(tokens.spacing.xl)
-                .py(tokens.spacing.sm)
-                .border_r_1()
-                .border_color(c.line)
-                .justify_between()
+            h_flex()
+                .items_baseline()
+                .gap(tokens.spacing.xs)
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("缓存命中率"),
-                        )
-                        .child(cache_sub),
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(if summary.total_tokens > 0 {
+                            c.ink
+                        } else {
+                            c.ink_3
+                        })
+                        .zp_text(DECK_VALUE_ROLE, &fonts)
+                        .zp_tabular_nums()
+                        .child(total_token_str),
                 )
                 .child(
                     div()
+                        .whitespace_nowrap()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("tokens"),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(tokens.spacing.xs)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(tokens.spacing.xs)
+                        .bg(c.line)
+                        .when(cache_share > 0.0, |el| {
+                            el.child(div().h_full().w(relative(cache_share)).bg(c.ink_3))
+                        })
+                        .when(uncached_share > 0.0, |el| {
+                            el.child(div().h_full().w(relative(uncached_share)).bg(c.line_strong))
+                        })
+                        .when(gen_share > 0.0, |el| {
+                            el.child(div().h_full().w(relative(gen_share)).bg(c.ink))
+                        }),
+                )
+                .child(token_breakdown),
+        );
+
+    let col_cache = v_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .h_full()
+        .px(cell_px)
+        .py(tokens.spacing.sm)
+        .when(!two_by_two, |el| el.border_r_1().border_color(c.line))
+        .justify_between()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .flex_shrink_0()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("缓存命中率"),
+                )
+                .when(!compact_4col, |el| {
+                    el.child(kv_group(vec![
+                        (
+                            "读取",
+                            format_compact_tokens(summary.total_cache_read),
+                            c.ink_2,
+                        ),
+                        (
+                            "写入",
+                            format_compact_tokens(summary.total_cache_write),
+                            c.ink_2,
+                        ),
+                    ]))
+                }),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_baseline()
+                .justify_between()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .whitespace_nowrap()
                         .text_color(if summary.cache_hit_ratio.is_some() {
                             c.ink
                         } else {
@@ -441,88 +460,150 @@ pub(super) fn render_telemetry_deck(
                         .zp_tabular_nums()
                         .child(cache_pct_str),
                 )
-                .child(
-                    VernierScaleView::optional("rt-cache-hit-vernier", summary.cache_hit_ratio)
-                        .tick_count(24)
-                        .major_every(6)
-                        .tone(VernierTone::Quota),
-                ),
+                .when(compact_4col, |el| {
+                    let mut parts = vec![(
+                        "读",
+                        format_compact_tokens(summary.total_cache_read),
+                        c.ink_2,
+                    )];
+                    if summary.total_cache_write > 0 {
+                        parts.push((
+                            "写",
+                            format_compact_tokens(summary.total_cache_write),
+                            c.ink_2,
+                        ));
+                    }
+                    el.child(kv_group(parts))
+                }),
         )
-        // Col 3: 首字延迟 (TTFT)
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .px(tokens.spacing.xl)
-                .py(tokens.spacing.sm)
-                .border_r_1()
-                .border_color(c.line)
+            VernierScaleView::optional("rt-cache-hit-vernier", summary.cache_hit_ratio)
+                .tick_count(if compact_4col { 16 } else { 24 })
+                .major_every(if compact_4col { 4 } else { 6 })
+                .tone(VernierTone::Quota),
+        );
+
+    let col_ttft = v_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .h_full()
+        .px(cell_px)
+        .py(tokens.spacing.sm)
+        .border_r_1()
+        .border_color(c.line)
+        .justify_between()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
                 .justify_between()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("首字延迟 P50"),
-                        )
-                        .child(p95_sub),
-                )
+                .gap(tokens.spacing.xs)
                 .child(
                     div()
-                        .text_color(if summary.p50_ttft_ms.is_some() {
-                            c.ink
-                        } else {
-                            c.ink_3
-                        })
-                        .zp_text(DECK_VALUE_ROLE, &fonts)
-                        .zp_tabular_nums()
-                        .child(p50_str),
-                )
-                // 竖条是最近若干次请求的首字延迟，颜色是该次请求的最终状态；写明范围，免得被读成 P50 的刻度。
-                .child(
-                    h_flex()
-                        .items_end()
-                        .gap(tokens.spacing.sm)
-                        .child(impulse_canvas)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("最近 {impulse_count} 次")),
-                        ),
-                ),
-        )
-        // Col 4: 路由健康
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .px(tokens.spacing.xl)
-                .py(tokens.spacing.sm)
-                .justify_between()
-                .child(
-                    div()
+                        .whitespace_nowrap()
+                        .flex_shrink_0()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
-                        .child("路由健康"),
+                        .child("首字延迟 P50"),
                 )
+                .child(p95_sub),
+        )
+        .child(
+            div()
+                .whitespace_nowrap()
+                .text_color(if summary.p50_ttft_ms.is_some() {
+                    c.ink
+                } else {
+                    c.ink_3
+                })
+                .zp_text(DECK_VALUE_ROLE, &fonts)
+                .zp_tabular_nums()
+                .child(p50_str),
+        )
+        // 竖条是最近若干次请求的首字延迟，颜色是该次请求的最终状态；写明范围，免得被读成 P50 的刻度。
+        .child(
+            h_flex()
+                .min_w_0()
+                .overflow_hidden()
+                .items_end()
+                .gap(tokens.spacing.sm)
+                .child(impulse_canvas)
                 .child(
                     div()
-                        .text_color(health_color)
-                        .zp_text(DECK_VALUE_ROLE, &fonts)
+                        .whitespace_nowrap()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
                         .zp_tabular_nums()
-                        .child(health_pct_str),
-                )
-                .child(outcome_counts),
+                        .child(format!("最近 {impulse_count} 次")),
+                ),
+        );
+
+    let col_health = v_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .h_full()
+        .px(cell_px)
+        .py(tokens.spacing.sm)
+        .justify_between()
+        .child(
+            div()
+                .whitespace_nowrap()
+                .text_color(c.ink_3)
+                .zp_text(tokens.typography.label, &fonts)
+                .child("路由健康"),
         )
+        .child(
+            div()
+                .whitespace_nowrap()
+                .text_color(health_color)
+                .zp_text(DECK_VALUE_ROLE, &fonts)
+                .zp_tabular_nums()
+                .child(health_pct_str),
+        )
+        .child(outcome_counts);
+
+    if two_by_two {
+        v_flex()
+            .id("rt-telemetry-deck")
+            .w_full()
+            .flex_shrink_0()
+            .bg(c.slab)
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px_to_rems(84.0))
+                    .border_b_1()
+                    .border_color(c.line)
+                    .child(col_tokens)
+                    .child(col_cache),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px_to_rems(84.0))
+                    .child(col_ttft)
+                    .child(col_health),
+            )
+            .into_any_element()
+    } else {
+        h_flex()
+            .id("rt-telemetry-deck")
+            .w_full()
+            .h(px_to_rems(DECK_HEIGHT_PX))
+            .flex_shrink_0()
+            .bg(c.slab)
+            .border_b_1()
+            .border_color(c.line)
+            .child(col_tokens)
+            .child(col_cache)
+            .child(col_ttft)
+            .child(col_health)
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]

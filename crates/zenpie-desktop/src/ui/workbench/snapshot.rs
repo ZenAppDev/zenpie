@@ -11,7 +11,7 @@ use super::helpers::{
     REASONING_EFFORT_PRESETS, ToolCategoryFilter, active_pools_for_agent, agent_pool_health,
     available_model_options, filter_model_options, filter_tool_row_indices, format_context_tokens,
     format_global_default_label, infer_provider_id_for_model, is_search_row,
-    model_picker_providers, short_rules_filename, strip_remote_node_prefix,
+    model_picker_providers, strip_remote_node_prefix,
 };
 use crate::agent_sync::AgentOwnershipMode;
 use crate::demo::AssignmentSyncState;
@@ -56,7 +56,6 @@ pub(super) struct DetailHeaderData {
     pub(super) config_path: Option<String>,
     pub(super) has_snapshot: bool,
     pub(super) nav_return_label: Option<String>,
-    pub(super) preserved_summary: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -362,13 +361,6 @@ impl WorkbenchRenderSnapshot {
             .collect();
 
         let selected = model.selected_agent().map(|agent| {
-            let mut preserved_items = agent.private_state.private_mcp_names.clone();
-            if let Some(rules_path) = agent.rules_support.global_path.as_deref() {
-                preserved_items.push(short_rules_filename(rules_path).to_string());
-            }
-            let preserved_summary =
-                (!preserved_items.is_empty()).then(|| preserved_items.join("、"));
-
             let header = DetailHeaderData {
                 agent_id: agent.agent_id.clone(),
                 plugin_id: agent.plugin_id.clone(),
@@ -379,7 +371,6 @@ impl WorkbenchRenderSnapshot {
                 config_path: agent.config_path.clone(),
                 has_snapshot: agent.last_snapshot.is_some(),
                 nav_return_label: nav_return_label.clone(),
-                preserved_summary,
             };
 
             let active_model = agent.policy.default_model.as_deref().or(default_route);
@@ -459,7 +450,7 @@ impl WorkbenchRenderSnapshot {
                     total,
                     tone,
                     tooltip: SharedString::from(format!(
-                        "{pool_label} 密钥池 {avail}/{total}{status_note}，点击前往模型页"
+                        "{pool_label} 密钥池，可用 {avail}（共 {total}）{status_note}"
                     )),
                 }
             });

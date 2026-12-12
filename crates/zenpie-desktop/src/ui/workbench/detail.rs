@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -23,7 +22,7 @@ use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     OverflowTooltipText, SegmentItem, SegmentedUnderline, ZpButton, ZpButtonVariant,
-    smart_truncate_path, zp_tooltip_delay, zp_tooltip_mark_left, zp_tooltip_mark_shown,
+    smart_truncate_path,
 };
 use crate::ui::shell::NavTab;
 
@@ -58,12 +57,6 @@ impl WorkbenchView {
             ),
         ];
         let active_mode_id = takeover_segment_id(header.mode);
-        let takeover_tip = header.preserved_summary.as_ref().map(|items| {
-            SharedString::from(format!(
-                "合并接管：保留本机既有配置（{items}）；完全接管：由 ZenPie 独占覆盖并自动备份快照"
-            ))
-        });
-        let takeover_tip_delay = zp_tooltip_delay(cx);
 
         let store_for_mode = self.store.clone();
         let plugin_id_for_mode = header.plugin_id.clone();
@@ -143,7 +136,6 @@ impl WorkbenchView {
                         let compact_config_path =
                             is_narrow || window.viewport_size().width < px(1100.0);
                         if compact_config_path {
-                            let tip_text = format!("复制配置路径：{}", display_path);
                             this.child(
                                 div()
                                     .id("wb-agent-config-path-copy-slot")
@@ -153,7 +145,7 @@ impl WorkbenchView {
                                         ZpButton::new("wb-agent-config-path")
                                             .icon_only()
                                             .icon(IconName::Copy)
-                                            .tooltip(tip_text)
+                                            .tooltip("复制配置路径")
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     copy_path.clone(),
@@ -201,18 +193,6 @@ impl WorkbenchView {
                             .id("wb-takeover-mode-slot")
                             .test_support()
                             .flex_shrink_0()
-                            .when_some(takeover_tip, |this, tip| {
-                                this.on_hover(|hovered, _, cx| {
-                                    if !*hovered {
-                                        zp_tooltip_mark_left(cx);
-                                    }
-                                })
-                                .tooltip_show_delay(takeover_tip_delay)
-                                .tooltip(move |window, cx| {
-                                    zp_tooltip_mark_shown(cx);
-                                    Tooltip::new(tip.clone()).build(window, cx)
-                                })
-                            })
                             .child(
                                 SegmentedUnderline::new(
                                     SharedString::from(format!(
@@ -258,7 +238,7 @@ impl WorkbenchView {
                         this.child(
                             div()
                                 .w(px(1.0))
-                                .h(px_to_rems(14.0))
+                                .h(tokens.spacing.md)
                                 .bg(c.line)
                                 .flex_shrink_0(),
                         )
@@ -278,11 +258,6 @@ impl WorkbenchView {
                                         "确认还原"
                                     } else {
                                         "还原快照"
-                                    })
-                                    .tooltip(if rollback_armed {
-                                        "再次点击确认还原该 Agent 接入前的配置快照"
-                                    } else {
-                                        "还原该 Agent 接入前的配置快照"
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let is_armed = armed_state.read(cx).as_deref()
@@ -359,17 +334,17 @@ impl WorkbenchView {
             let (headline, detail) = if !snapshot.agents_probed {
                 (
                     "尚未检测本机 Agent",
-                    "ZenPie 首次启动不会自动扫描本机目录或读取钥匙串。点击「检测本机 Agent」执行只读检测，检出后按需切换接管方式并预览 Diff。",
+                    "首次启动不做自动扫描，点击「检测本机 Agent」执行只读检测",
                 )
             } else if snapshot.total_key_count == 0 {
                 (
                     "尚未接入本机 Agent 与模型密钥",
-                    "请先前往模型页添加至少一把模型供应商密钥，并在安装受支持 CLI / IDE Agent 后重新检测。",
+                    "先前往模型页添加供应商密钥，或安装受支持的 Agent 后重新检测",
                 )
             } else {
                 (
                     "未检测到本机 Agent",
-                    "安装受支持的本机 CLI / IDE Agent 后点击重新检测，即可按需切换接管方式并预览 Diff。",
+                    "安装受支持的 Agent 后重新检测，即可按需接管并预览 Diff",
                 )
             };
 

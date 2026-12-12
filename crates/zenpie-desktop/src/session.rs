@@ -2,10 +2,12 @@
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+mod agent_autosync;
 mod commands_agents;
 mod commands_core;
 mod commands_system;
 mod models;
+mod plugin_helpers;
 mod types;
 mod views;
 mod worker;

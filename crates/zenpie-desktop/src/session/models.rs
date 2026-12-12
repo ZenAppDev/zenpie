@@ -5,37 +5,18 @@ use crate::client::AdminClient;
 use zenpie_agent::LocalHost;
 use zenpie_api::{
     InferenceModelItem, KeySummary, ModelPolicyDto, ModelProviderOrigin, PeerInfo, PluginState,
-    ProviderModelFetchStatus, ProviderModelLimit, ProviderModelsResponse,
+    ProviderModelFetchStatus, ProviderModelLimit, ProviderModelsResponse, normalize_effort_list,
 };
 use zenpie_decl::PageLayout;
 
+use super::plugin_helpers::fetch_remote_node_skills_cached;
 use super::types::Update;
 use crate::agent_sync::AgentKeyStore;
+use crate::federation::DesktopNodeRecord;
 use crate::matrix::{Capability, Matrix};
 use crate::shell::CapabilityPlugin;
 
 pub(super) const BUILTIN_MCP_HUB_ID: &str = "mcp-hub";
-const EFFORT_ORDER: &[&str] = &[
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-];
-
-fn normalize_effort_list(efforts: &[String]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut normalized = Vec::new();
-    for raw in efforts {
-        let lower = raw.trim().to_ascii_lowercase();
-        if !lower.is_empty() && seen.insert(lower.clone()) {
-            normalized.push(lower);
-        }
-    }
-    normalized.sort_by_key(|e| {
-        EFFORT_ORDER
-            .iter()
-            .position(|&known| known == e)
-            .unwrap_or(EFFORT_ORDER.len())
-    });
-    normalized
-}
 
 fn peer_display_pairs(peers: &[PeerInfo]) -> Vec<(String, String)> {
     peers
@@ -84,6 +65,10 @@ pub(super) async fn snapshot(
     admin: &AdminClient,
     host: &LocalHost,
     matrix: &Matrix,
+    managed_nodes: &[DesktopNodeRecord],
+    remote_skills_cache: &tokio::sync::Mutex<
+        std::collections::HashMap<String, Vec<crate::matrix::MatrixRow>>,
+    >,
 ) -> Result<Update, String> {
     let status = admin.status().await.ok();
     let mcp_enabled = status.as_ref().is_some_and(|s| s.mcp_enabled);
@@ -143,6 +128,8 @@ pub(super) async fn snapshot(
     if !skills_enabled {
         rows.retain(|r| r.capability != Capability::Skills);
     }
+    let remote_skills = fetch_remote_node_skills_cached(managed_nodes, remote_skills_cache).await;
+    rows.extend(remote_skills);
     Ok(Update::Snapshot(caps, rows, agents))
 }
 
@@ -249,14 +236,12 @@ pub(super) fn synthesize_detailed_models(
 
     let cap_limit = |lim: Option<&ProviderModelLimit>| -> Option<ProviderModelLimit> {
         let lim = lim?;
-        let context = model_policy.cap_context(None, lim.context);
-        if context.is_none() && lim.output.is_none() {
+        let (context, output) =
+            crate::agent_sync::cap_model_limits(Some(model_policy), None, lim.context, lim.output);
+        if context.is_none() && output.is_none() {
             None
         } else {
-            Some(ProviderModelLimit {
-                context,
-                output: lim.output,
-            })
+            Some(ProviderModelLimit { context, output })
         }
     };
 
@@ -477,10 +462,23 @@ pub(super) async fn fetch_detailed_models(
     .flatten();
 
     if let Some(secret) = cached_secret
-        && let Ok(items) = admin
+        && let Ok(mut items) = admin
             .inference_models_detailed(inference_url, &secret)
             .await
     {
+        for item in &mut items {
+            item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
+            if let Some(lim) = &mut item.limit {
+                let (context, output) = crate::agent_sync::cap_model_limits(
+                    Some(model_policy),
+                    None,
+                    lim.context,
+                    lim.output,
+                );
+                lim.context = context;
+                lim.output = output;
+            }
+        }
         return items;
     }
 

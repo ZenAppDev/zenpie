@@ -456,7 +456,7 @@ impl DesktopStore {
                     host,
                     headers: vec![mcp_registry::HeaderField {
                         name: "Authorization".into(),
-                        description: "服务访问令牌（可选，经 KeyPool 加密保存）".into(),
+                        description: "服务访问令牌（可选）".into(),
                         required: false,
                         bearer: true,
                     }],

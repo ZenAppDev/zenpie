@@ -354,6 +354,16 @@ impl Shared {
         id: &str,
         confirmed_sha256: &str,
     ) -> Result<Value, GatewayError> {
+        self.apply_staged_with_options(id, confirmed_sha256, None)
+            .await
+    }
+
+    pub async fn apply_staged_with_options(
+        self: &Arc<Self>,
+        id: &str,
+        confirmed_sha256: &str,
+        auto_enable: Option<bool>,
+    ) -> Result<Value, GatewayError> {
         let staged = lock(&self.staged)
             .remove(id)
             .ok_or_else(|| GatewayError::Invalid(format!("没有 {id} 的暂存预览，请先查看更新")))?;
@@ -385,8 +395,8 @@ impl Shared {
             lock(&self.ledger).confirm(&candidate);
         }
         self.save_ledger()?;
-        // 首次安装多例 Provider / Tools 插件时默认加入 active_plugins，使 CLI / API / 桌面端一致即装即用
-        if !was_installed
+        if auto_enable != Some(false)
+            && !was_installed
             && staged.manifest.modules.iter().any(|m| {
                 matches!(
                     m.slot,
@@ -650,6 +660,8 @@ async fn update_preview(
 #[derive(Deserialize)]
 struct ApplyReq {
     expected_combined_sha256: String,
+    #[serde(default)]
+    auto_enable: Option<bool>,
 }
 
 async fn update_apply(
@@ -658,7 +670,8 @@ async fn update_apply(
     Json(r): Json<ApplyReq>,
 ) -> R<Value> {
     Ok(Json(
-        s.apply_staged(&id, &r.expected_combined_sha256).await?,
+        s.apply_staged_with_options(&id, &r.expected_combined_sha256, r.auto_enable)
+            .await?,
     ))
 }
 

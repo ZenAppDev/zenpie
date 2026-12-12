@@ -17,7 +17,10 @@ use crate::ui::state::{
     AssignmentToggleOutcome, DangerAction, DangerClickOutcome, DesktopModel, DesktopStore,
 };
 
-use super::helpers::{format_batch_subtitle, primary_pending_agent_id, responsive_agent_strip_cap};
+use super::helpers::{
+    capability_drawer_subtitle, format_batch_subtitle, primary_pending_agent_id,
+    responsive_agent_strip_cap,
+};
 use super::{
     CapabilitiesView, CapabilityFilter, CapabilityGroup, GROUP_HEADER_HEIGHT_PX,
     agent_write_location, bind_capabilities_keys, capability_assigned_counts, capability_group,
@@ -673,4 +676,119 @@ async fn capabilities_real_click_opens_drawer_supports_multiselect_and_blank_are
         );
     })
     .expect("run worst-case virtualization real-click test");
+}
+
+#[gpui_kit::test]
+async fn capabilities_empty_state_guides_to_plugins_and_reflected_tools_render_cleanly(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemeMode::Light, cx);
+        bind_capabilities_keys(cx);
+    });
+
+    // 1. 空状态：存在全局规则行但无能力行时，All 视图应在空白区展示安装引导，而切到 Rules 过滤时不显示该空白提示；点击「前往插件页」可跳到插件页
+    let empty_store =
+        cx.new(|cx| DesktopStore::new_demo(DemoMode::Empty, NavTab::Capabilities, cx));
+    let empty_store_win = empty_store.clone();
+    let (empty_handle, empty_view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1100.0), px(720.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| CapabilitiesView::new(empty_store_win, window, cx)),
+            )
+        })
+        .await
+        .expect("open empty capabilities window");
+
+    cx.update_window(empty_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("capabilities-empty-catalog").is_some(),
+            "空状态下 All 视图应在空白区展示前往插件页安装提示"
+        );
+        empty_view.update(cx, |v, cx| {
+            v.filter = CapabilityFilter::Rules;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("capabilities-empty-catalog").is_none(),
+            "Rules 过滤下不应在空白区误显示全量空态提示"
+        );
+        empty_view.update(cx, |v, cx| {
+            v.filter = CapabilityFilter::All;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("capabilities-open-plugins", cx);
+        assert_eq!(empty_store.read(cx).model().active_tab, NavTab::Plugins);
+    })
+    .expect("empty state navigation check");
+
+    // 2. WorstCase 中反射插件工具（启用 & 未启用）与远程节点技能的副标题与详情抽屉均正常渲染
+    let worst_store =
+        cx.new(|cx| DesktopStore::new_demo(DemoMode::WorstCase, NavTab::Capabilities, cx));
+    cx.update(|cx| {
+        let worst_model = worst_store.read(cx).model();
+        let active_tool = worst_model
+            .find_matrix_row_by_id("tool:tools-media::generate_image")
+            .expect("active reflected tool");
+        assert_eq!(
+            capability_row_subtitle(active_tool, worst_model),
+            "tools-media::generate_image"
+        );
+        let remote_skill = worst_model
+            .find_matrix_row_by_id("peer-skill:hk-gpu::remote-review")
+            .expect("remote node skill");
+        assert_eq!(
+            capability_row_subtitle(remote_skill, worst_model),
+            "hk-gpu::remote-review"
+        );
+        assert_eq!(
+            capability_drawer_subtitle(remote_skill, worst_model),
+            "hk-gpu::remote-review"
+        );
+    });
+
+    let worst_store_win = worst_store.clone();
+    let (worst_handle, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1100.0), px(720.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| CapabilitiesView::new(worst_store_win, window, cx)),
+            )
+        })
+        .await
+        .expect("open worst capabilities window for reflected/remote drawers");
+
+    cx.update_window(worst_handle, |_, window, cx| {
+        worst_store.update(cx, |s, cx| {
+            s.click_capability_row("tool:tools-legacy::old_action", cx)
+        });
+        window.render_frame(cx);
+        assert!(worst_store.read(cx).model().capabilities_drawer_open);
+
+        worst_store.update(cx, |s, cx| {
+            s.click_capability_row("peer-skill:hk-gpu::remote-review", cx)
+        });
+        window.render_frame(cx);
+        assert!(worst_store.read(cx).model().capabilities_drawer_open);
+    })
+    .expect("reflected and remote skill drawer render check");
 }

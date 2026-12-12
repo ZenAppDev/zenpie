@@ -4,7 +4,9 @@ use zenpie_api::McpServerInfo;
 use zenpie_decl::LoadMode;
 
 use crate::demo::{DemoAgent, DemoSkillMeta, EligibilityResult};
-use crate::matrix::{Capability, MatrixRow, PEER_PREFIX, is_web_search_tool_id, split_tool_id};
+use crate::matrix::{
+    Capability, MatrixRow, PEER_PREFIX, is_web_search_tool_id, split_remote_skill_id, split_tool_id,
+};
 use crate::ui::state::DesktopModel;
 use crate::ui::state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 
@@ -276,7 +278,9 @@ pub(super) fn primary_pending_agent_id(model: &DesktopModel) -> Option<String> {
 
 pub(super) fn capability_display_name(row: &MatrixRow, model: &DesktopModel) -> String {
     if !row.assignment.label.trim().is_empty() {
-        return row.assignment.label.clone();
+        let (clean, _) =
+            crate::matrix::strip_disabled_plugin_suffix(&row.assignment.id, &row.assignment.label);
+        return clean.trim().to_string();
     }
     if row.capability == Capability::Skills
         && let Some(skill) = find_skill_meta(model, &row.assignment.id)
@@ -344,8 +348,8 @@ pub fn capability_row_subtitle(row: &MatrixRow, model: &DesktopModel) -> String 
                     }
                 }
                 tool_name.unwrap_or(&row.assignment.id).to_string()
-            } else if let Some((_, name)) = split_tool_id(&row.assignment.id) {
-                name.to_string()
+            } else if let Some((plugin, name)) = split_tool_id(&row.assignment.id) {
+                format!("{plugin}::{name}")
             } else if let Some(peer) = row.assignment.id.strip_prefix(PEER_PREFIX) {
                 format!("peer:{peer}")
             } else if let Some(server) = find_mcp_server(model, &row.assignment.id) {
@@ -355,6 +359,9 @@ pub fn capability_row_subtitle(row: &MatrixRow, model: &DesktopModel) -> String 
             }
         }
         Capability::Skills => {
+            if let Some((node_id, skill_id)) = split_remote_skill_id(&row.assignment.id) {
+                return format!("{node_id}::{skill_id}");
+            }
             let full = find_skill_meta(model, &row.assignment.id)
                 .map(|s| s.source_path.as_str())
                 .unwrap_or("");
@@ -380,9 +387,14 @@ pub(super) fn capability_drawer_subtitle(row: &MatrixRow, model: &DesktopModel) 
                 format!("{}/{}", row.plugin_id, row.assignment.id)
             }
         }
-        Capability::Skills => find_skill_meta(model, &row.assignment.id)
-            .map(|s| s.source_path.clone())
-            .unwrap_or_else(|| format!("~/.zenpie/skills/{}/SKILL.md", row.assignment.id)),
+        Capability::Skills => {
+            if let Some((node_id, skill_id)) = split_remote_skill_id(&row.assignment.id) {
+                return format!("{node_id}::{skill_id}");
+            }
+            find_skill_meta(model, &row.assignment.id)
+                .map(|s| s.source_path.clone())
+                .unwrap_or_else(|| format!("~/.zenpie/skills/{}/SKILL.md", row.assignment.id))
+        }
     }
 }
 

@@ -109,6 +109,13 @@ impl DesktopModel {
                 .entry(norm.clone())
                 .or_insert_with(|| self.global_rules.content.clone());
             for row in &self.matrix_rows {
+                if row
+                    .assignment
+                    .id
+                    .starts_with(crate::matrix::REMOTE_SKILL_PREFIX)
+                {
+                    continue;
+                }
                 if !self
                     .eligibility
                     .check(&norm, row.capability, &row.assignment.id)
@@ -167,6 +174,13 @@ impl DesktopModel {
             }
             let norm = normalize_agent_id(&agent.agent_id);
             for row in &self.matrix_rows {
+                if row
+                    .assignment
+                    .id
+                    .starts_with(crate::matrix::REMOTE_SKILL_PREFIX)
+                {
+                    continue;
+                }
                 if !self
                     .eligibility
                     .check(&norm, row.capability, &row.assignment.id)
@@ -262,6 +276,7 @@ impl DesktopModel {
                     Capability::Skills => skills_on,
                 };
                 cap_on
+                    && !crate::matrix::is_disabled_plugin_tool_row(row)
                     && self
                         .eligibility
                         .check(&agent.agent_id, row.capability, &row.assignment.id)

@@ -100,6 +100,7 @@ pub(crate) fn parse_story_spec(raw: &str) -> Result<Vec<StoryStep>, String> {
                 "light" => theme = Some(ThemeMode::Light),
                 "dark" => theme = Some(ThemeMode::Dark),
                 "normal" => demo_mode = Some(DemoMode::Normal),
+                "empty" => demo_mode = Some(DemoMode::Empty),
                 "worst" | "worst-case" => demo_mode = Some(DemoMode::WorstCase),
                 "expanded" => pose = Some(CameraPose::Expanded),
                 "operational" => pose = Some(CameraPose::Operational),

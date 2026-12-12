@@ -522,16 +522,25 @@ impl Render for CapabilitiesView {
                             Scrollbar::vertical(&self.list_scroll_handle).viewport_from_layout(),
                         )),
                 )
-                // 列表下方兄弟空白区：点击关闭抽屉（绝不作为行的祖先，彻底杜绝冒泡吞并）
                 .child(register_test_target(
                     div()
                         .id("capabilities-list-blank-area")
                         .flex_1()
                         .min_h(px(0.0))
                         .w_full()
+                        .flex()
+                        .flex_col()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_drawer_direct(window, cx);
-                        })),
+                        }))
+                        .when(
+                            self.filter == CapabilityFilter::All
+                                && total_rows == 0
+                                && groups.is_empty()
+                                && include_rules
+                                && query.trim().is_empty(),
+                            |el| el.child(self.render_empty_state(false, cx)),
+                        ),
                 ))
                 .into_any_element()
         };

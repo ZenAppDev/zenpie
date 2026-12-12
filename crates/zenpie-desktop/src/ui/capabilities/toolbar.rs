@@ -5,7 +5,7 @@ use gpui_kit::component::{IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled, div,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, div,
 };
 
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
@@ -14,7 +14,6 @@ use crate::ui::components::{
     FilterInput, OverflowTooltipText, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline,
     StatusTone, ZpButton, ZpButtonVariant,
 };
-use crate::ui::shell::NavTab;
 use crate::ui::state::IntakeTab;
 
 use super::filters::CapabilityFilter;
@@ -230,20 +229,74 @@ impl CapabilitiesView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        if has_any_rows {
-            let query = self.search_input.read(cx).value();
-            let detail = if !query.trim().is_empty() {
-                format!(
-                    "在「{}」分类下未找到匹配「{}」的能力",
-                    self.filter.label(),
-                    query.trim()
+        let query = self.search_input.read(cx).value();
+        let missing_plugin = if query.trim().is_empty() {
+            let model = self.store.read(cx).model();
+            let resolved = match self.filter {
+                CapabilityFilter::Mcp => {
+                    let (st, pid) = model.capability_slot_status("mcp", "mcp-hub");
+                    Some((st, pid, "MCP Hub"))
+                }
+                CapabilityFilter::Search => {
+                    let pid = crate::matrix::WEB_SEARCH_PLUGIN_ID;
+                    Some((
+                        model.capability_plugin_status(pid),
+                        pid.to_string(),
+                        "联网搜索",
+                    ))
+                }
+                CapabilityFilter::Skills => {
+                    let (st, pid) = model.capability_slot_status("skills", "skills-hub");
+                    Some((st, pid, "Skills Hub"))
+                }
+                CapabilityFilter::All | CapabilityFilter::Rules => None,
+            };
+            resolved.and_then(|(status, pid, name)| match status {
+                crate::ui::state::CapabilityPluginStatus::Active
+                | crate::ui::state::CapabilityPluginStatus::Unknown => None,
+                other => Some((pid, name, other)),
+            })
+        } else {
+            None
+        };
+
+        if has_any_rows || missing_plugin.is_some() {
+            let (headline, detail) = if let Some((_, name, status)) = &missing_plugin {
+                match status {
+                    crate::ui::state::CapabilityPluginStatus::NotInstalled => (
+                        format!("尚未安装 {name} 插件"),
+                        format!("安装 {name} 插件后即可统一管理该分类能力"),
+                    ),
+                    crate::ui::state::CapabilityPluginStatus::NeedsAttention => (
+                        format!("{name} 插件未成功激活"),
+                        format!("前往插件页检查 {name} 插件状态或确认权限"),
+                    ),
+                    _ => (
+                        format!("{name} 插件未启用"),
+                        format!("启用 {name} 插件后即可管理并分配该分类能力"),
+                    ),
+                }
+            } else if !query.trim().is_empty() {
+                (
+                    "没有匹配的能力".to_string(),
+                    format!(
+                        "在「{}」分类下未找到匹配「{}」的能力",
+                        self.filter.label(),
+                        query.trim()
+                    ),
                 )
             } else {
-                format!("「{}」分类下暂无能力条目", self.filter.label())
+                (
+                    "没有匹配的能力".to_string(),
+                    format!("「{}」分类下暂无能力条目", self.filter.label()),
+                )
             };
 
+            let has_missing_plugin = missing_plugin.is_some();
+            let store_for_plugins = self.store.clone();
             v_flex()
                 .id("capabilities-empty-filtered")
+                .test_support()
                 .flex_1()
                 .w_full()
                 .px(tokens.spacing.xl)
@@ -258,7 +311,7 @@ impl CapabilitiesView {
                     div()
                         .text_color(c.ink_2)
                         .zp_text(tokens.typography.name, &fonts)
-                        .child("没有匹配的能力"),
+                        .child(headline),
                 )
                 .child(
                     div()
@@ -267,17 +320,49 @@ impl CapabilitiesView {
                         .child(detail),
                 )
                 .child(
-                    ZpButton::new("capabilities-clear-filter")
-                        .label("清除筛选")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.clear_filters(window, cx);
-                        })),
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .when_some(missing_plugin, |el, (pid, _, status)| {
+                            let st = store_for_plugins.clone();
+                            let btn_label = match status {
+                                crate::ui::state::CapabilityPluginStatus::NotInstalled => {
+                                    "前往插件页安装"
+                                }
+                                crate::ui::state::CapabilityPluginStatus::NeedsAttention => {
+                                    "查看插件状态"
+                                }
+                                _ => "前往插件页启用",
+                            };
+                            el.child(
+                                ZpButton::new("capabilities-open-plugins-filtered")
+                                    .primary()
+                                    .label(btn_label)
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        st.update(cx, |s, cx| {
+                                            s.open_plugin_in_plugins(Some(&pid), cx);
+                                        });
+                                    }),
+                            )
+                        })
+                        .when(has_any_rows, |el| {
+                            el.child(
+                                ZpButton::new("capabilities-clear-filter")
+                                    .when(has_missing_plugin, |b| b.ghost())
+                                    .label("清除筛选")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.clear_filters(window, cx);
+                                    })),
+                            )
+                        }),
                 )
         } else {
             let store_for_plugins = self.store.clone();
             v_flex()
                 .id("capabilities-empty-catalog")
+                .test_support()
                 .flex_1()
                 .w_full()
                 .px(tokens.spacing.xl)
@@ -298,15 +383,16 @@ impl CapabilitiesView {
                     div()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child("新增能力默认不自动分配，可在上方粘贴配置或通过插件添加"),
+                        .child("新增能力默认不自动分配，可先前往插件页安装 MCP / Skills / 联网搜索插件"),
                 )
                 .child(
                     ZpButton::new("capabilities-open-plugins")
-                        .label("前往插件页")
+                        .primary()
+                        .label("前往插件页安装")
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             store_for_plugins.update(cx, |s, cx| {
-                                s.set_active_tab(NavTab::Plugins, cx);
+                                s.open_plugin_in_plugins(None, cx);
                             });
                         }),
                 )

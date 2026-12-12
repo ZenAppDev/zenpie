@@ -48,9 +48,9 @@ async fn command_palette_includes_updated_terminology_and_navigation_commands(
         let items = shell.read(cx).filtered_commands(cx);
         let labels: Vec<&str> = items.iter().map(|i| i.title.as_ref()).collect();
         for required in [
-            "远程节点",
-            "请求记录",
-            "高级路由",
+            "管理远程节点",
+            "打开请求记录",
+            "打开高级路由",
             "配置搜索源",
             "检测本机 Agent",
         ] {

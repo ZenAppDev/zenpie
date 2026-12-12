@@ -468,7 +468,6 @@ impl ModelsView {
                                         Some(KeyInlineEditorMode::Label)
                                     ))
                                     .label("备注")
-                                    .tooltip("编辑备注")
                                     .on_click(
                                         move |_, window, cx| {
                                             view_for_label.update(cx, |this, cx| {
@@ -504,7 +503,6 @@ impl ModelsView {
                                         Some(KeyInlineEditorMode::RotateSecret)
                                     ))
                                     .label("轮换")
-                                    .tooltip("轮换密钥")
                                     .on_click(
                                         move |_, window, cx| {
                                             view_for_rotate.update(cx, |this, cx| {
@@ -651,11 +649,6 @@ impl ModelsView {
                                             "恢复正常"
                                         } else {
                                             "模拟限流"
-                                        })
-                                        .tooltip(if demo_429_active {
-                                            "结束演示 429 限流并恢复主密钥"
-                                        } else {
-                                            "模拟主密钥触发 429 限流并切换备用"
                                         })
                                         .on_click(move |_, _, cx| {
                                             store_for_demo_429.update(cx, |s, cx| {

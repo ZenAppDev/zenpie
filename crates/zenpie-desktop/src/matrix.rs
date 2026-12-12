@@ -134,6 +134,38 @@ pub fn is_web_search_tool_id(id: &str) -> bool {
     split_tool_id(id).is_some_and(|(plugin, _)| plugin == WEB_SEARCH_PLUGIN_ID)
 }
 
+/// 远程节点技能在单一工作台能力矩阵里的分配 ID 前缀（`peer-skill:<node_id>::<skill_id>`）。
+pub const REMOTE_SKILL_PREFIX: &str = "peer-skill:";
+
+/// 已保存分配但来源工具插件当前未启用或不再导出该工具时的展示后缀。
+pub const DISABLED_PLUGIN_SUFFIX: &str = "（插件未启用）";
+
+/// 若为反射插件工具且标签带 [`DISABLED_PLUGIN_SUFFIX`] 后缀，剥离后缀并标记不可用。
+pub fn strip_disabled_plugin_suffix<'a>(tool_id: &str, label: &'a str) -> (&'a str, bool) {
+    if !tool_id.starts_with(TOOL_PREFIX) {
+        return (label, false);
+    }
+    match label.strip_suffix(DISABLED_PLUGIN_SUFFIX) {
+        Some(base) => (base, true),
+        None => (label, false),
+    }
+}
+
+/// 判断矩阵行是否为当前不可用的反射插件工具（仅作用于 `tool:*` 反射行，绝不误伤普通 MCP/技能名称）。
+pub fn is_disabled_plugin_tool_row(row: &MatrixRow) -> bool {
+    strip_disabled_plugin_suffix(&row.assignment.id, &row.assignment.label).1
+}
+
+/// 构造远程节点技能在统一能力矩阵里的稳定 ID。
+pub fn remote_skill_matrix_id(node_id: &str, skill_id: &str) -> String {
+    format!("{REMOTE_SKILL_PREFIX}{node_id}::{skill_id}")
+}
+
+/// 将远程节点技能行 `peer-skill:<node_id>::<skill_id>` 拆成 `(node_id, skill_id)`。
+pub fn split_remote_skill_id(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(REMOTE_SKILL_PREFIX)?.split_once("::")
+}
+
 fn default_assignment(id: &str, label: &str) -> Assignment {
     Assignment {
         id: id.to_string(),
@@ -326,11 +358,17 @@ pub fn rows_with_peers_and_tools(
     peers: &[(String, String)],
     reflected_tools: &[ReflectedToolInfo],
 ) -> Vec<MatrixRow> {
+    struct MatrixEntry {
+        id: String,
+        label: String,
+        force_label: bool,
+    }
+
     let (list, label_key) = match capability {
         Capability::Mcp => ("servers", "label"),
         Capability::Skills => ("skills", "name"),
     };
-    let mut entries: Vec<(String, String)> = settings
+    let mut entries: Vec<MatrixEntry> = settings
         .get(list)
         .and_then(Value::as_array)
         .into_iter()
@@ -342,15 +380,19 @@ pub fn rows_with_peers_and_tools(
                 .and_then(Value::as_str)
                 .unwrap_or(&id)
                 .to_string();
-            Some((id, label))
+            Some(MatrixEntry {
+                id,
+                label,
+                force_label: false,
+            })
         })
         .collect();
     let assigned = assignments_of(settings);
     if capability == Capability::Mcp {
-        let mut tool_rows: Vec<(String, String)> = Vec::new();
+        let mut tool_rows: Vec<MatrixEntry> = Vec::new();
         for tool in reflected_tools {
             let tid = tool.tool_id.trim();
-            if tid.is_empty() || tool_rows.iter().any(|(existing, _)| existing == tid) {
+            if tid.is_empty() || tool_rows.iter().any(|existing| existing.id == tid) {
                 continue;
             }
             let display = tool
@@ -361,52 +403,68 @@ pub fn rows_with_peers_and_tools(
                 .or_else(|| Some(tool.name.trim()).filter(|s| !s.is_empty()))
                 .unwrap_or(tid)
                 .to_string();
-            tool_rows.push((tid.to_string(), display));
+            tool_rows.push(MatrixEntry {
+                id: tid.to_string(),
+                label: display,
+                force_label: true,
+            });
         }
         for a in &assigned {
             if let Some(rest) = a.id.strip_prefix(TOOL_PREFIX)
-                && !tool_rows.iter().any(|(tid, _)| tid == &a.id)
+                && !tool_rows.iter().any(|existing| existing.id == a.id)
             {
                 let base = if a.label.trim().is_empty() {
                     rest.split("::").last().unwrap_or(rest)
                 } else {
                     a.label.trim()
                 };
-                let label = if base.ends_with("（插件未启用）") {
+                let label = if base.ends_with(DISABLED_PLUGIN_SUFFIX) {
                     base.to_string()
                 } else {
-                    format!("{base}（插件未启用）")
+                    format!("{base}{DISABLED_PLUGIN_SUFFIX}")
                 };
-                tool_rows.push((a.id.clone(), label));
+                tool_rows.push(MatrixEntry {
+                    id: a.id.clone(),
+                    label,
+                    force_label: true,
+                });
             }
         }
         entries.extend(tool_rows);
 
-        let mut peer_ids: Vec<(String, String)> = peers
+        let mut peer_ids: Vec<MatrixEntry> = peers
             .iter()
-            .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), format!("远程服务器 · {name}")))
+            .map(|(id, name)| MatrixEntry {
+                id: format!("{PEER_PREFIX}{id}"),
+                label: format!("远程服务器 · {name}"),
+                force_label: false,
+            })
             .collect();
         for a in &assigned {
             if let Some(id) = a.id.strip_prefix(PEER_PREFIX)
-                && !peer_ids.iter().any(|(pid, _)| pid == &a.id)
+                && !peer_ids.iter().any(|existing| existing.id == a.id)
             {
-                peer_ids.push((a.id.clone(), format!("远程服务器 · {id}（已移除）")));
+                peer_ids.push(MatrixEntry {
+                    id: a.id.clone(),
+                    label: format!("远程服务器 · {id}（已移除）"),
+                    force_label: true,
+                });
             }
         }
         entries.extend(peer_ids);
     }
     entries
         .into_iter()
-        .map(|(id, label)| MatrixRow {
+        .map(|entry| MatrixRow {
             capability,
             plugin_id: plugin_id.to_string(),
-            assignment: match assigned.iter().find(|a| a.id == id) {
-                Some(a) if a.label.is_empty() => Assignment {
-                    label: label.clone(),
+            assignment: match assigned.iter().find(|a| a.id == entry.id) {
+                Some(a) if entry.force_label || a.label.is_empty() => Assignment {
+                    label: entry.label.clone(),
                     ..a.clone()
                 },
                 Some(a) => a.clone(),
-                None => unassigned(&id, &label),
+                None => unassigned(&entry.id, &entry.label),
             },
         })
         .collect()
@@ -855,5 +913,52 @@ mod tests {
         assert!(!is_web_search_tool_id("tool:tools-media::web_search"));
         assert!(!is_web_search_tool_id("web_search"));
         assert_eq!(split_tool_id("peer:hk-gpu"), None);
+    }
+
+    #[test]
+    fn disabled_plugin_tool_and_removed_peer_preserve_status_suffix_even_with_saved_label() {
+        let settings = json!({
+            "servers": [],
+            "assignments": [
+                {
+                    "id": "tool:tools-legacy::old_action",
+                    "label": "Old Action",
+                    "enabled": true,
+                    "targets": { "mode": "global" },
+                    "load_mode": "static"
+                },
+                {
+                    "id": "peer:removed-node",
+                    "label": "旧节点",
+                    "enabled": true,
+                    "targets": { "mode": "global" },
+                    "load_mode": "static"
+                }
+            ]
+        });
+        let rows = rows_with_peers_and_tools(Capability::Mcp, "mcp-hub", &settings, &[], &[]);
+        let tool_row = rows
+            .iter()
+            .find(|r| r.assignment.id == "tool:tools-legacy::old_action")
+            .expect("disabled tool row preserved");
+        assert_eq!(tool_row.assignment.label, "Old Action（插件未启用）");
+
+        let peer_row = rows
+            .iter()
+            .find(|r| r.assignment.id == "peer:removed-node")
+            .expect("removed peer row preserved");
+        assert_eq!(
+            peer_row.assignment.label,
+            "远程服务器 · removed-node（已移除）"
+        );
+    }
+
+    #[test]
+    fn remote_skill_matrix_id_round_trips() {
+        let mid = remote_skill_matrix_id("hk-gpu", "code-review");
+        assert_eq!(mid, "peer-skill:hk-gpu::code-review");
+        assert_eq!(split_remote_skill_id(&mid), Some(("hk-gpu", "code-review")));
+        assert_eq!(split_remote_skill_id("peer:hk-gpu"), None);
+        assert_eq!(split_remote_skill_id("peer-skill::bad"), None);
     }
 }

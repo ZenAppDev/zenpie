@@ -121,7 +121,7 @@ impl WorkbenchView {
                                     div()
                                         .text_color(c.ink_2)
                                         .zp_text(tokens.typography.name, &fonts)
-                                        .child("尚未探测本机 Agent"),
+                                        .child("尚未检测本机 Agent"),
                                 ),
                         )
                         .child(
@@ -129,7 +129,7 @@ impl WorkbenchView {
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child(
-                                    "默认不自动扫描目录或钥匙串；探测后新发现项保持「不接管」。",
+                                    "默认不自动扫描目录或钥匙串；检测后新发现项保持「不接管」。",
                                 ),
                         )
                         .child(
@@ -220,10 +220,14 @@ impl WorkbenchView {
                     SidebarDotKind::Warn => c.warn,
                     SidebarDotKind::Err => c.err,
                 };
-                let status_tip = row.status_tooltip.clone();
+                let status_tip = if matches!(row.dot_kind, SidebarDotKind::None) {
+                    None
+                } else {
+                    row.status_tooltip.clone()
+                };
                 let dot_tip_delay = zp_tooltip_delay(cx);
 
-                // 固定右侧 6×6px 状态圆点槽位（零行内变宽文字挤占；平静态透明无噪声）
+                // 固定右侧 5×5px 状态圆点槽位（零行内变宽文字挤占；平静态透明无噪声）
                 let status_dot_slot = h_flex()
                     .id(SharedString::from(format!(
                         "wb-agent-dot:{}",
@@ -249,7 +253,7 @@ impl WorkbenchView {
                     })
                     .child(
                         div()
-                            .size(px(6.0))
+                            .size(tokens.layout.status_dot_size)
                             .flex_shrink_0()
                             .rounded(tokens.radius.full)
                             .bg(dot_color),
@@ -294,6 +298,18 @@ impl WorkbenchView {
                         } else {
                             c.bench.opacity(0.0)
                         })
+                    })
+                    // DESIGN.md：选中行左侧 2px `ink` 竖条，与其他列表选中指示保持一致
+                    .when(is_selected, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(2.0))
+                                .bg(c.ink),
+                        )
                     })
                     .when(!is_selected, |this| {
                         this.active(move |s| s.bg(c.pressed_on(c.bench)))
@@ -468,11 +484,6 @@ impl WorkbenchView {
                         .small()
                         .icon(IconName::RefreshCw)
                         .label("检测本机 Agent")
-                        .tooltip(if agents_probed {
-                            "重新检测本机 Agent"
-                        } else {
-                            "检测本机 Agent"
-                        })
                         .on_click(move |_, _, cx| {
                             store_for_rescan.update(cx, |s, cx| {
                                 s.probe_local_agents(cx);

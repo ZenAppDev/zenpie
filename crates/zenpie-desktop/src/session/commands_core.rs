@@ -1,21 +1,27 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use zenpie_api::{
-    AddPeerRequest, NetworkZone, NewKeyRequest, RefreshProviderModelsRequest, UpdatePeerRequest,
-};
+use zenpie_api::{AddPeerRequest, NetworkZone, NewKeyRequest, UpdatePeerRequest};
 
+use super::agent_autosync::{AutoResyncScope, spawn_auto_resync_local_agents};
 use super::models::{save_builtin_mcp_assignments, snapshot};
-use super::types::{Command, IssuedKeyBanner, Update};
+use super::plugin_helpers::{
+    ConfirmApplyNoticeArgs, PostProviderRefreshSpec, delete_remote_node_skill,
+    execute_post_install_activation, format_confirm_apply_notice, hub_new_provider_target,
+    is_installed_provider_plugin, is_provider_unconfigured, save_remote_node_skill_assignment,
+    save_remote_node_skill_assignments_batch, spawn_provider_models_refresh_and_resync,
+};
+use super::types::{Command, Update};
 use super::views::{
     probe_and_init_local_agents, push_agents_if_probed, push_plugins_local, push_runtime_views,
     spawn_catalog_sync,
 };
 use super::worker::{CommandOutcome, SessionState};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
-use crate::matrix::{Capability, Matrix, MatrixError, MatrixRow};
+use crate::matrix::{Capability, Matrix, MatrixError, MatrixRow, split_remote_skill_id};
 use crate::plugins::{
     ApprovalDialogModel, PluginCenter, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
 };
@@ -31,6 +37,12 @@ impl SessionState {
         let is_mut = crate::hub::is_mutating(&request);
         let cred_mut = crate::hub::mutates_credentials(&request);
         let refresh_target = crate::hub::model_refresh_target(&request);
+        let new_provider_target = hub_new_provider_target(&request);
+        let resync_scope = AutoResyncScope::for_hub_request(&request);
+        let is_save_std = matches!(
+            *request,
+            crate::hub::Request::SaveProviderStdInstance { .. }
+        );
         let (hub_tx, mut hub_rx) = unbounded_channel();
         let forward_tx = tx.clone();
         let forward_tag = tag.clone();
@@ -46,22 +58,36 @@ impl SessionState {
         if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
             if let Some(message) = crate::hub::run(*request, &self.admin, &self.host, hub_tx).await
             {
-                if let Ok(update) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                if let Ok(update) = self.take_snapshot().await {
                     let _ = tx.send(update);
                 }
+                self.trigger_auto_resync(AutoResyncScope::skills(), None, tx);
                 let _ = tx.send(Update::Notice(message));
             }
         } else {
-            let (admin, host, matrix, tx) = (
+            let (admin, host, matrix, managed_nodes, remote_cache, autosync_ctx, tx) = (
                 self.admin.clone(),
                 self.host.clone(),
                 self.matrix.clone(),
+                self.managed_nodes.clone(),
+                Arc::clone(&self.remote_skills_cache),
+                self.make_auto_resync_ctx(tx),
                 tx.clone(),
             );
             tokio::spawn(async move {
+                let was_unconfigured = if let Some((ref plugin, ref pool_or_prov)) =
+                    new_provider_target
+                {
+                    is_provider_unconfigured(&admin, plugin, pool_or_prov.as_deref(), is_save_std)
+                        .await
+                } else {
+                    false
+                };
                 if let Some(message) = crate::hub::run(*request, &admin, &host, hub_tx).await {
                     if is_mut {
-                        if let Ok(update) = snapshot(&admin, &host, &matrix).await {
+                        if let Ok(update) =
+                            snapshot(&admin, &host, &matrix, &managed_nodes, &remote_cache).await
+                        {
                             let _ = tx.send(update);
                         }
                         push_runtime_views(&admin, &host, &tx).await;
@@ -69,20 +95,21 @@ impl SessionState {
                             let _ = tx.send(Update::ProviderQuotas(quotas));
                         }
                         if let Some((plugin_id, provider_id)) = refresh_target {
-                            let m_admin = admin.clone();
-                            let m_host = host.clone();
-                            let m_tx = tx.clone();
-                            tokio::spawn(async move {
-                                let req = RefreshProviderModelsRequest {
-                                    plugin_id,
-                                    provider_id,
-                                    sync_routes: true,
-                                };
-                                if let Ok(resp) = m_admin.refresh_provider_models(&req).await {
-                                    let _ = m_tx.send(Update::ProviderModels(resp));
-                                    push_runtime_views(&m_admin, &m_host, &m_tx).await;
-                                }
+                            spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+                                admin: admin.clone(),
+                                host: host.clone(),
+                                tx: tx.clone(),
+                                plugin_id,
+                                provider_id,
+                                ensure_default_enabled: was_unconfigured
+                                    .then_some(new_provider_target)
+                                    .flatten(),
+                                autosync_ctx,
                             });
+                        } else if let Some(scope) = resync_scope
+                            && let Some(ctx) = autosync_ctx
+                        {
+                            spawn_auto_resync_local_agents(ctx, scope, None);
                         }
                     }
                     let _ = tx.send(Update::Notice(message));
@@ -100,7 +127,7 @@ impl SessionState {
         }
         let _ = tx.send(Update::DesktopPrefs(self.current_prefs.clone()));
         let _ = tx.send(Update::Agents(rows));
-        if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+        if let Ok(s) = self.take_snapshot().await {
             let _ = tx.send(s);
         }
         let _ = tx.send(Update::Notice(format!(
@@ -109,6 +136,26 @@ impl SessionState {
     }
 
     pub(super) async fn cmd_save_matrix(&self, row: MatrixRow, tx: &UnboundedSender<Update>) {
+        if row.capability == Capability::Skills
+            && let Some((node_id, skill_id)) = split_remote_skill_id(&row.assignment.id)
+        {
+            match save_remote_node_skill_assignment(
+                &self.managed_nodes,
+                node_id,
+                skill_id,
+                &row.assignment,
+            )
+            .await
+            {
+                Ok(()) => {
+                    let _ = tx.send(Update::Saved(row));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("保存远程技能分配失败：{e}")));
+                }
+            }
+            return;
+        }
         match self
             .matrix
             .set(row.capability, row.assignment.clone())
@@ -116,6 +163,7 @@ impl SessionState {
         {
             Ok(_) => {
                 let _ = tx.send(Update::Saved(row));
+                self.trigger_auto_resync(AutoResyncScope::all(), None, tx);
             }
             Err(MatrixError::NoHub("mcp")) if row.capability == Capability::Mcp => {
                 match save_builtin_mcp_assignments(
@@ -127,6 +175,7 @@ impl SessionState {
                     Ok(()) => {
                         let _ = tx.send(Update::Saved(row));
                         push_runtime_views(&self.admin, &self.host, tx).await;
+                        self.trigger_auto_resync(AutoResyncScope::mcp(), None, tx);
                     }
                     Err(e) => {
                         let _ = tx.send(Update::Error(e));
@@ -139,23 +188,69 @@ impl SessionState {
         }
     }
 
+    pub(super) async fn cmd_delete_remote_node_skill(
+        &self,
+        node_id: String,
+        skill_id: String,
+        tx: &UnboundedSender<Update>,
+    ) {
+        match delete_remote_node_skill(&self.managed_nodes, &node_id, &skill_id).await {
+            Ok(()) => {
+                let _ = tx.send(Update::RemoteNodeSkillDeleted {
+                    node_id: node_id.clone(),
+                    skill_id: skill_id.clone(),
+                });
+                if let Ok(s) = self.take_snapshot().await {
+                    let _ = tx.send(s);
+                }
+                let _ = tx.send(Update::Notice(format!(
+                    "已从远程节点 {node_id} 移除技能 {skill_id}"
+                )));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("移除远程技能 {skill_id} 失败：{e}")));
+            }
+        }
+    }
+
     pub(super) async fn cmd_save_matrix_batch(
         &self,
         rows: Vec<MatrixRow>,
         tx: &UnboundedSender<Update>,
     ) {
-        if let Some(first) = rows.first() {
-            let cap = first.capability;
-            let assignments: Vec<_> = rows.iter().map(|r| r.assignment.clone()).collect();
+        let Some(first) = rows.first() else {
+            return;
+        };
+        let cap = first.capability;
+        let mut local_rows = Vec::new();
+        let mut remote_by_node: BTreeMap<String, Vec<(String, MatrixRow)>> = BTreeMap::new();
+        for row in rows {
+            if cap == Capability::Skills
+                && let Some((node_id, skill_id)) = split_remote_skill_id(&row.assignment.id)
+            {
+                remote_by_node
+                    .entry(node_id.to_string())
+                    .or_default()
+                    .push((skill_id.to_string(), row));
+            } else {
+                local_rows.push(row);
+            }
+        }
+
+        let mut saved = Vec::new();
+        if !local_rows.is_empty() {
+            let assignments: Vec<_> = local_rows.iter().map(|r| r.assignment.clone()).collect();
             match self.matrix.set_batch(cap, &assignments).await {
                 Ok(_) => {
-                    let _ = tx.send(Update::SavedBatch(rows));
+                    saved.extend(local_rows);
+                    self.trigger_auto_resync(AutoResyncScope::all(), None, tx);
                 }
                 Err(MatrixError::NoHub("mcp")) if cap == Capability::Mcp => {
                     match save_builtin_mcp_assignments(&self.admin, &assignments).await {
                         Ok(()) => {
-                            let _ = tx.send(Update::SavedBatch(rows));
+                            saved.extend(local_rows);
                             push_runtime_views(&self.admin, &self.host, tx).await;
+                            self.trigger_auto_resync(AutoResyncScope::mcp(), None, tx);
                         }
                         Err(e) => {
                             let _ = tx.send(Update::Error(e));
@@ -166,6 +261,25 @@ impl SessionState {
                     let _ = tx.send(Update::Error(e.to_string()));
                 }
             }
+        }
+        for (node_id, entries) in remote_by_node {
+            let updates: Vec<_> = entries
+                .iter()
+                .map(|(skill_id, row)| (skill_id.clone(), row.assignment.clone()))
+                .collect();
+            match save_remote_node_skill_assignments_batch(&self.managed_nodes, &node_id, &updates)
+                .await
+            {
+                Ok(()) => saved.extend(entries.into_iter().map(|(_, row)| row)),
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!(
+                        "保存远程节点 {node_id} 技能分配失败：{e}"
+                    )));
+                }
+            }
+        }
+        if !saved.is_empty() {
+            let _ = tx.send(Update::SavedBatch(saved));
         }
     }
 
@@ -195,6 +309,11 @@ impl SessionState {
         prefs: DesktopPrefs,
         tx: &UnboundedSender<Update>,
     ) {
+        self.auto_sync_enabled
+            .store(prefs.auto_sync_agents, Ordering::Release);
+        if !prefs.auto_sync_agents {
+            self.invalidate_auto_sync();
+        }
         self.current_prefs = prefs.clone();
         if let Err(e) = prefs.save(&self.config_dir) {
             let _ = tx.send(Update::Error(format!("保存桌面偏好失败：{e}")));
@@ -207,7 +326,7 @@ impl SessionState {
                 let kib = res.freed_bytes.div_ceil(1024);
                 let _ = tx.send(Update::Notice(format!("已清理缓存，释放 {kib} KiB")));
                 push_runtime_views(&self.admin, &self.host, tx).await;
-                push_plugins_local(&self.plugins, false, tx).await;
+                let _ = push_plugins_local(&self.plugins, false, tx).await;
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
@@ -215,7 +334,27 @@ impl SessionState {
         }
     }
 
-    async fn refresh_after_plugin_mutation(&self, tx: &UnboundedSender<Update>) {
+    fn spawn_single_provider_refresh(
+        &self,
+        plugin_id: String,
+        ensure_default_enabled: bool,
+        tx: &UnboundedSender<Update>,
+    ) {
+        spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+            admin: self.admin.clone(),
+            host: self.host.clone(),
+            tx: tx.clone(),
+            plugin_id: Some(plugin_id.clone()),
+            provider_id: None,
+            ensure_default_enabled: ensure_default_enabled.then_some((plugin_id, None)),
+            autosync_ctx: self.make_auto_resync_ctx(tx),
+        });
+    }
+
+    async fn refresh_after_plugin_mutation(
+        &self,
+        tx: &UnboundedSender<Update>,
+    ) -> Option<crate::plugins::LocalPluginsSnapshot> {
         push_agents_if_probed(
             self.current_prefs.agents_probed,
             &self.host,
@@ -223,11 +362,13 @@ impl SessionState {
             &self.data_dir,
             tx,
         );
-        push_plugins_local(&self.plugins, false, tx).await;
-        if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+        let local = push_plugins_local(&self.plugins, false, tx).await;
+        if let Ok(s) = self.take_snapshot().await {
             let _ = tx.send(s);
         }
         push_runtime_views(&self.admin, &self.host, tx).await;
+        self.trigger_auto_resync(AutoResyncScope::all(), None, tx);
+        local
     }
 
     pub(super) async fn cmd_preview_update(
@@ -246,54 +387,65 @@ impl SessionState {
         }
     }
 
-    pub(super) async fn cmd_preview_install(
+    pub(super) fn cmd_preview_install(
         &self,
+        request_id: u64,
         id: String,
         source: Option<String>,
         host: PluginHost,
         tx: &UnboundedSender<Update>,
     ) {
-        match self
-            .plugins
-            .preview_install(&id, source.as_deref(), host)
-            .await
-        {
-            Ok(dialog) => {
-                let _ = tx.send(Update::Approval(dialog));
+        let plugins = self.plugins.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            match plugins.preview_install(&id, source.as_deref(), host).await {
+                Ok(dialog) => {
+                    let _ = tx.send(Update::InstallPreviewReady { request_id, dialog });
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::InstallPreviewFailed {
+                        request_id,
+                        error: e.to_string(),
+                    });
+                }
             }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        }
+        });
     }
 
     pub(super) async fn cmd_confirm_apply(
         &self,
         dialog: ApprovalDialogModel,
         confirmed_sha256: String,
+        enable_after_install: bool,
         tx: &UnboundedSender<Update>,
     ) {
+        let is_first_install = dialog.from_version.is_none();
+        let auto_enable = is_first_install.then_some(enable_after_install);
         match self
             .plugins
-            .confirm_and_apply(&dialog, &confirmed_sha256)
+            .confirm_and_apply_with_enable(&dialog, &confirmed_sha256, auto_enable)
             .await
         {
             Ok(res) => {
-                let msg = if res.applied {
-                    if dialog.from_version.is_none() {
-                        format!("{} 已安装 v{}", dialog.plugin_id, dialog.to_version)
-                    } else {
-                        format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
-                    }
+                let (enabled_provider, activation_err) = if res.applied && is_first_install {
+                    execute_post_install_activation(&self.plugins, &dialog, enable_after_install)
+                        .await
                 } else {
-                    format!(
-                        "{} 更新失败已回退至 v{}",
-                        dialog.plugin_id,
-                        res.rolled_back.unwrap_or_default()
-                    )
+                    (false, None)
                 };
+                let _ = self.refresh_after_plugin_mutation(tx).await;
+                if enabled_provider && activation_err.is_none() {
+                    self.spawn_single_provider_refresh(dialog.plugin_id.clone(), true, tx);
+                }
+                let msg = format_confirm_apply_notice(ConfirmApplyNoticeArgs {
+                    dialog: &dialog,
+                    applied: res.applied,
+                    rolled_back: res.rolled_back.as_deref(),
+                    enable_after_install,
+                    enabled_provider,
+                    activation_err: activation_err.as_deref(),
+                });
                 let _ = tx.send(Update::Notice(msg));
-                self.refresh_after_plugin_mutation(tx).await;
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
@@ -328,7 +480,14 @@ impl SessionState {
                     Ok(()) => {
                         let verb = if enabled { "已启用" } else { "已停用" };
                         let _ = tx.send(Update::Notice(format!("{verb}插件 {id}")));
-                        self.refresh_after_plugin_mutation(tx).await;
+                        let local = self.refresh_after_plugin_mutation(tx).await;
+                        if enabled
+                            && local
+                                .as_ref()
+                                .is_some_and(|snap| is_installed_provider_plugin(snap, &id))
+                        {
+                            self.spawn_single_provider_refresh(id, false, tx);
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(Update::Error(e.to_string()));
@@ -560,7 +719,7 @@ impl SessionState {
             {
                 Ok(detail) => {
                     let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
-                    if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                    if let Ok(s) = self.take_snapshot().await {
                         let _ = tx.send(s);
                     }
                     push_runtime_views(&self.admin, &self.host, tx).await;
@@ -743,7 +902,7 @@ impl SessionState {
                     "已配对远程节点 {}（{}）",
                     parsed.name, parsed.id
                 )));
-                if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                if let Ok(s) = self.take_snapshot().await {
                     let _ = tx.send(s);
                 }
                 push_runtime_views(&self.admin, &self.host, tx).await;
@@ -789,115 +948,30 @@ impl SessionState {
         }
     }
 
-    pub(super) async fn cmd_remove_peer(&self, id: String, tx: &UnboundedSender<Update>) {
+    pub(super) async fn cmd_remove_peer(&mut self, id: String, tx: &UnboundedSender<Update>) {
         match self.admin.remove_peer(&id).await {
             Ok(_) => {
+                let data_dir = self.data_dir.clone();
+                let remove_id = id.clone();
+                if let Ok(Ok(updated)) = tokio::task::spawn_blocking(move || {
+                    crate::federation::DesktopNodeStore::in_data_dir(data_dir).remove(&remove_id)
+                })
+                .await
+                {
+                    self.managed_nodes = updated;
+                } else {
+                    self.managed_nodes.retain(|n| n.id != id);
+                }
+                self.remote_skills_cache.lock().await.remove(&id);
+                if let Ok(s) = self.take_snapshot().await {
+                    let _ = tx.send(s);
+                }
                 let _ = tx.send(Update::Notice(format!("已移除远程节点 {id}")));
                 push_runtime_views(&self.admin, &self.host, tx).await;
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
             }
-        }
-    }
-
-    pub(super) async fn cmd_create_api_key(
-        &self,
-        req: NewKeyRequest,
-        tx: &UnboundedSender<Update>,
-    ) {
-        let label = req.label.clone();
-        match self.admin.add_api_key(&req).await {
-            Ok(resp) => {
-                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
-                    kind: "api_key".into(),
-                    id: resp.id,
-                    label,
-                    secret: resp.secret,
-                }));
-                let _ = tx.send(Update::Notice("已创建新密钥，请及时保存明文".into()));
-                push_runtime_views(&self.admin, &self.host, tx).await;
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        }
-    }
-
-    pub(super) async fn cmd_remove_api_key(&self, id: String, tx: &UnboundedSender<Update>) {
-        match self.admin.remove_api_key(&id).await {
-            Ok(_) => {
-                let _ = tx.send(Update::Notice(format!("已吊销密钥 {id}")));
-                push_runtime_views(&self.admin, &self.host, tx).await;
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        }
-    }
-
-    pub(super) async fn cmd_create_admin_key(&self, label: String, tx: &UnboundedSender<Update>) {
-        match self.admin.add_admin_key(&label).await {
-            Ok(resp) => {
-                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
-                    kind: "admin_key".into(),
-                    id: resp.id,
-                    label,
-                    secret: resp.secret,
-                }));
-                let _ = tx.send(Update::Notice("已创建新管理密钥，请及时保存明文".into()));
-                push_runtime_views(&self.admin, &self.host, tx).await;
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        }
-    }
-
-    pub(super) async fn cmd_remove_admin_key(&self, id: String, tx: &UnboundedSender<Update>) {
-        match self.admin.remove_admin_key(&id).await {
-            Ok(_) => {
-                let _ = tx.send(Update::Notice(format!("已吊销管理密钥 {id}")));
-                push_runtime_views(&self.admin, &self.host, tx).await;
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        }
-    }
-
-    pub(super) async fn cmd_zone_profile(&self, cmd: Command, tx: &UnboundedSender<Update>) {
-        match cmd {
-            Command::AddZoneProfile(profile) => match self.admin.add_zone_profile(&profile).await {
-                Ok(saved) => {
-                    let _ = tx.send(Update::Notice(format!("已新增访问策略 {}", saved.id)));
-                    push_runtime_views(&self.admin, &self.host, tx).await;
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e.to_string()));
-                }
-            },
-            Command::UpdateZoneProfile(profile) => {
-                match self.admin.update_zone_profile(&profile).await {
-                    Ok(saved) => {
-                        let _ = tx.send(Update::Notice(format!("已更新访问策略 {}", saved.id)));
-                        push_runtime_views(&self.admin, &self.host, tx).await;
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Update::Error(e.to_string()));
-                    }
-                }
-            }
-            Command::RemoveZoneProfile { id } => match self.admin.remove_zone_profile(&id).await {
-                Ok(_) => {
-                    let _ = tx.send(Update::Notice(format!("已移除访问策略 {id}")));
-                    push_runtime_views(&self.admin, &self.host, tx).await;
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e.to_string()));
-                }
-            },
-            _ => {}
         }
     }
 
@@ -925,10 +999,10 @@ impl SessionState {
                     self.cache_dir.clone(),
                 );
                 let _ = tx.send(Update::SseConnected(false));
-                if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                if let Ok(s) = self.take_snapshot().await {
                     let _ = tx.send(s);
                 }
-                push_plugins_local(&self.plugins, false, tx).await;
+                let _ = push_plugins_local(&self.plugins, false, tx).await;
                 push_runtime_views(&self.admin, &self.host, tx).await;
                 let _ = tx.send(Update::Notice("本机网关已重启".into()));
             }

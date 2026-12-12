@@ -35,6 +35,8 @@ impl DesktopModel {
             plugins_drawer_id: None,
             plugin_sources_drawer_open: false,
             plugin_catalog_drawer_open: false,
+            install_preview_request_id: 0,
+            install_preview_loading: None,
             last_applied_sync: None,
             synced_global_rules_content: String::new(),
             synced_rules_by_agent: BTreeMap::new(),
@@ -113,6 +115,7 @@ impl DesktopModel {
             pending_orrery_routes: Vec::new(),
             next_route_seq: 1,
             local_plugins: LocalPluginsSnapshot::default(),
+            local_plugins_loaded: false,
             remote_catalog: RemoteCatalogSnapshot::default(),
             plugin_sources: Vec::new(),
             catalog_syncing: false,
@@ -265,6 +268,7 @@ impl DesktopModel {
         model.trace_rows = trace_rows;
         model.seen_trace_ids = seen_trace_ids;
         model.local_plugins = dataset.local_plugins;
+        model.local_plugins_loaded = true;
         model.remote_catalog = dataset.remote_catalog;
         model.plugin_sources = match dataset.mode {
             DemoMode::Empty => Vec::new(),

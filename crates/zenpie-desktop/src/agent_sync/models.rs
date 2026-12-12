@@ -493,6 +493,32 @@ fn format_model_display_name(
     Some(format!("{base} ({label})"))
 }
 
+/// Apply universal `min(cap, real_limit)` clamping to a model's context window and max output
+/// tokens for an optional `agent_id`.
+///
+/// Rules (all providers, all models):
+/// - `effective_context = min(native_context, policy_cap)`: never inflates a smaller model and
+///   never fabricates a context limit when `native_context` is `None`.
+/// - `effective_output = min(native_output, effective_context, policy_cap)`: never inflates a
+///   smaller real max-output limit and guarantees `max_output_tokens <= context_window` and
+///   `max_output_tokens <= policy_cap`.
+pub fn cap_model_limits(
+    model_policy: Option<&ModelPolicyDto>,
+    agent_id: Option<&str>,
+    native_ctx: Option<u64>,
+    native_out: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let policy_cap = model_policy.and_then(|p| p.effective_context_cap(agent_id));
+    let effective_ctx = native_ctx
+        .filter(|&v| v > 0)
+        .map(|n| policy_cap.map_or(n, |c| n.min(c)));
+    let output_bound = effective_ctx.or(policy_cap);
+    let effective_out = native_out
+        .filter(|&v| v > 0)
+        .map(|out| output_bound.map_or(out, |bound| out.min(bound)));
+    (effective_ctx, effective_out)
+}
+
 /// 为有序 `models` 列表组装富元数据 `gateway.model_details`（供应商展示名、裁剪后上下文上限、输出上限、思考强度）。
 ///
 /// 优先使用运行中网关 `/v1/models` 返回的富条目，缺失时回退结合 `router_settings` 与 `provider_models`，
@@ -584,11 +610,8 @@ pub fn build_agent_model_details(
         }
     }
 
-    let apply_cap = |native: Option<u64>| -> Option<u64> {
-        match model_policy {
-            Some(p) => p.cap_context(agent_id, native),
-            None => native,
-        }
+    let apply_limits = |native_ctx: Option<u64>, native_out: Option<u64>| {
+        cap_model_limits(model_policy, agent_id, native_ctx, native_out)
     };
 
     models
@@ -618,7 +641,8 @@ pub fn build_agent_model_details(
                     (None, None)
                 };
                 let native_ctx = live.limit.as_ref().and_then(|l| l.context);
-                let max_output = live.limit.as_ref().and_then(|l| l.output);
+                let native_out = live.limit.as_ref().and_then(|l| l.output);
+                let (max_tokens, max_output_tokens) = apply_limits(native_ctx, native_out);
                 let display_name =
                     format_model_display_name(id, provider.as_deref(), provider_label.as_deref());
                 return AgentModelDetail {
@@ -626,8 +650,8 @@ pub fn build_agent_model_details(
                     display_name,
                     provider,
                     provider_label,
-                    max_tokens: apply_cap(native_ctx),
-                    max_output_tokens: max_output,
+                    max_tokens,
+                    max_output_tokens,
                     reasoning_efforts: live.reasoning_efforts.clone(),
                 };
             }
@@ -641,14 +665,18 @@ pub fn build_agent_model_details(
                 } else {
                     (*lbl_raw).to_string()
                 };
+                let (max_tokens, max_output_tokens) = apply_limits(
+                    item.limit.as_ref().and_then(|l| l.context),
+                    item.limit.as_ref().and_then(|l| l.output),
+                );
                 let display_name = format_model_display_name(id, Some(prov_id), Some(&lbl));
                 return AgentModelDetail {
                     id: id.to_string(),
                     display_name,
                     provider: Some((*prov_id).to_string()),
                     provider_label: Some(lbl),
-                    max_tokens: apply_cap(item.limit.as_ref().and_then(|l| l.context)),
-                    max_output_tokens: item.limit.as_ref().and_then(|l| l.output),
+                    max_tokens,
+                    max_output_tokens,
                     reasoning_efforts: item.reasoning_efforts.clone(),
                 };
             }
@@ -684,6 +712,7 @@ pub fn build_agent_model_details(
                         }
                     }
                 }
+                let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
                 let combined_label = labels.join(" → ");
                 let display_name =
                     format_model_display_name(id, Some(&first_prov), Some(&combined_label));
@@ -692,8 +721,8 @@ pub fn build_agent_model_details(
                     display_name,
                     provider: Some(first_prov),
                     provider_label: Some(combined_label),
-                    max_tokens: apply_cap(native_ctx),
-                    max_output_tokens: max_output,
+                    max_tokens,
+                    max_output_tokens,
                     reasoning_efforts: efforts,
                 };
             }
@@ -707,14 +736,18 @@ pub fn build_agent_model_details(
                 } else {
                     (*lbl_raw).to_string()
                 };
+                let (max_tokens, max_output_tokens) = apply_limits(
+                    item.limit.as_ref().and_then(|l| l.context),
+                    item.limit.as_ref().and_then(|l| l.output),
+                );
                 let display_name = format_model_display_name(id, Some(prov_id), Some(&lbl));
                 return AgentModelDetail {
                     id: id.to_string(),
                     display_name,
                     provider: Some((*prov_id).to_string()),
                     provider_label: Some(lbl),
-                    max_tokens: apply_cap(item.limit.as_ref().and_then(|l| l.context)),
-                    max_output_tokens: item.limit.as_ref().and_then(|l| l.output),
+                    max_tokens,
+                    max_output_tokens,
                     reasoning_efforts: item.reasoning_efforts.clone(),
                 };
             }

@@ -146,6 +146,8 @@ impl PluginsView {
             body.push(diff_box.into_any_element());
         }
 
+        let is_first_install = dialog.from_version.is_none();
+        let store_install_only = self.store.clone();
         let footer = h_flex()
             .w_full()
             .items_center()
@@ -161,12 +163,29 @@ impl PluginsView {
                         });
                     }),
             )
+            .when(is_first_install, |el| {
+                el.child(
+                    ZpButton::new("plugins-approval-install-only")
+                        .label("仅安装")
+                        .on_click(move |_, _, cx| {
+                            store_install_only.update(cx, |s, cx| {
+                                s.apply_plugin_approval_with_enable_flow(false, cx);
+                            });
+                        }),
+                )
+            })
             .child(
                 ZpButton::new("plugins-approval-confirm")
                     .primary()
-                    .label(dialog.primary_action)
+                    .label(if is_first_install {
+                        "安装并启用"
+                    } else {
+                        dialog.primary_action
+                    })
                     .on_click(move |_, _, cx| {
-                        store_confirm.update(cx, |s, cx| s.apply_plugin_approval_flow(cx));
+                        store_confirm.update(cx, |s, cx| {
+                            s.apply_plugin_approval_with_enable_flow(true, cx);
+                        });
                     }),
             );
 

@@ -490,6 +490,43 @@ impl CapabilitiesView {
                 ),
             ));
 
+        let search_plugin_status =
+            model.capability_plugin_status(crate::matrix::WEB_SEARCH_PLUGIN_ID);
+        let search_plugin_banner = match search_plugin_status {
+            crate::ui::state::CapabilityPluginStatus::Active
+            | crate::ui::state::CapabilityPluginStatus::Unknown => None,
+            crate::ui::state::CapabilityPluginStatus::NotInstalled => {
+                Some(self.render_plugin_warning_banner(
+                    "cap-search-plugin-missing-banner",
+                    "cap-search-goto-plugins",
+                    "尚未安装 tools-web-search 插件，保存前请先安装并启用",
+                    "前往插件页安装",
+                    Some(crate::matrix::WEB_SEARCH_PLUGIN_ID.to_string()),
+                    cx,
+                ))
+            }
+            crate::ui::state::CapabilityPluginStatus::Disabled => {
+                Some(self.render_plugin_warning_banner(
+                    "cap-search-plugin-missing-banner",
+                    "cap-search-goto-plugins",
+                    "tools-web-search 插件未启用，启用后即可生效",
+                    "前往插件页启用",
+                    Some(crate::matrix::WEB_SEARCH_PLUGIN_ID.to_string()),
+                    cx,
+                ))
+            }
+            crate::ui::state::CapabilityPluginStatus::NeedsAttention => {
+                Some(self.render_plugin_warning_banner(
+                    "cap-search-plugin-missing-banner",
+                    "cap-search-goto-plugins",
+                    "tools-web-search 插件未成功激活，请前往插件页检查状态",
+                    "查看插件状态",
+                    Some(crate::matrix::WEB_SEARCH_PLUGIN_ID.to_string()),
+                    cx,
+                ))
+            }
+        };
+
         DetailDrawer::new("cap-detail-drawer", "联网搜索配置")
             .icon_path("icons/search.svg")
             .content_key("search-config")
@@ -500,6 +537,7 @@ impl CapabilitiesView {
             .on_close(cx.listener(|this, _, window, cx| {
                 this.close_drawer_direct(window, cx);
             }))
+            .when_some(search_plugin_banner, |d, banner| d.child(banner))
             .child(policy_section)
             .child(list)
             .footer(footer)

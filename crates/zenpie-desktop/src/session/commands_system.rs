@@ -2,16 +2,17 @@ use std::path::Path;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, PluginState, RouterConfigDto,
-    SearchConfigDto, SyncConfigDto, SyncGatewaySnapshot, SyncResolutionChoice,
+    ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NewKeyRequest, PluginState,
+    RouterConfigDto, SearchConfigDto, SyncConfigDto, SyncGatewaySnapshot, SyncResolutionChoice,
     UpdateProviderModelsSelectionRequest, WebSearchPolicyDto,
 };
 
-use super::models::{BUILTIN_MCP_HUB_ID, snapshot};
-use super::types::Update;
+use super::agent_autosync::AutoResyncScope;
+use super::models::BUILTIN_MCP_HUB_ID;
+use super::types::{Command, IssuedKeyBanner, Update};
 use super::views::{
-    build_plugin_action_call, fetch_plugin_ui, load_merged_log_files, open_directory_in_explorer,
-    push_agents_if_probed, push_global_rules, push_runtime_views,
+    build_plugin_action_call, fetch_plugin_ui, load_managed_nodes, load_merged_log_files,
+    open_directory_in_explorer, push_agents_if_probed, push_global_rules, push_runtime_views,
 };
 use super::worker::{CommandOutcome, SessionState};
 
@@ -34,7 +35,7 @@ impl SessionState {
         }
     }
 
-    pub(super) async fn cmd_sync_pull(&self, apply: bool, tx: &UnboundedSender<Update>) {
+    pub(super) async fn cmd_sync_pull(&mut self, apply: bool, tx: &UnboundedSender<Update>) {
         match self.admin.sync_pull(apply).await {
             Ok(res) => {
                 let msg = if !res.conflicts.is_empty() {
@@ -49,6 +50,13 @@ impl SessionState {
                 };
                 let _ = tx.send(Update::Notice(msg));
                 if res.applied {
+                    match load_managed_nodes(self.data_dir.clone()).await {
+                        Ok(nodes) => self.managed_nodes = nodes,
+                        Err(e) => {
+                            let _ =
+                                tx.send(Update::Error(format!("重新加载远程节点列表失败：{e}")));
+                        }
+                    }
                     push_global_rules(&self.config_dir, tx);
                     push_agents_if_probed(
                         self.current_prefs.agents_probed,
@@ -57,6 +65,9 @@ impl SessionState {
                         &self.data_dir,
                         tx,
                     );
+                    if let Ok(s) = self.take_snapshot().await {
+                        let _ = tx.send(s);
+                    }
                 }
                 push_runtime_views(&self.admin, &self.host, tx).await;
             }
@@ -145,7 +156,7 @@ impl SessionState {
     }
 
     pub(super) async fn cmd_sync_import_snapshot(
-        &self,
+        &mut self,
         json: String,
         tx: &UnboundedSender<Update>,
     ) {
@@ -159,8 +170,22 @@ impl SessionState {
                         res.applied_files.len(),
                         res.imported_secrets
                     );
+                    match load_managed_nodes(self.data_dir.clone()).await {
+                        Ok(nodes) => self.managed_nodes = nodes,
+                        Err(e) => {
+                            let _ =
+                                tx.send(Update::Error(format!("重新加载远程节点列表失败：{e}")));
+                        }
+                    }
                     push_global_rules(&self.config_dir, tx);
-                    if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                    push_agents_if_probed(
+                        self.current_prefs.agents_probed,
+                        &self.host,
+                        &self.config_dir,
+                        &self.data_dir,
+                        tx,
+                    );
+                    if let Ok(s) = self.take_snapshot().await {
                         let _ = tx.send(s);
                     }
                     push_runtime_views(&self.admin, &self.host, tx).await;
@@ -208,7 +233,7 @@ impl SessionState {
         }
         match first_err {
             None => {
-                if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                if let Ok(s) = self.take_snapshot().await {
                     let _ = tx.send(s);
                 }
                 push_runtime_views(&self.admin, &self.host, tx).await;
@@ -256,7 +281,7 @@ impl SessionState {
         match res {
             Ok(()) => {
                 let _ = self.host.refresh().await;
-                if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                if let Ok(s) = self.take_snapshot().await {
                     let _ = tx.send(s);
                 }
                 push_runtime_views(&self.admin, &self.host, tx).await;
@@ -348,6 +373,7 @@ impl SessionState {
         match self.admin.put_router_config(&cfg).await {
             Ok(_) => {
                 push_runtime_views(&self.admin, &self.host, tx).await;
+                self.trigger_auto_resync(AutoResyncScope::models(), None, tx);
                 let _ = tx.send(Update::Notice("模型路由与默认模型配置已保存".into()));
             }
             Err(e) => {
@@ -365,6 +391,7 @@ impl SessionState {
             Ok(resp) => {
                 let _ = tx.send(Update::ProviderModels(resp));
                 push_runtime_views(&self.admin, &self.host, tx).await;
+                self.trigger_auto_resync(AutoResyncScope::models(), None, tx);
                 let _ = tx.send(Update::Notice("已更新模型开关".into()));
             }
             Err(e) => {
@@ -381,10 +408,11 @@ impl SessionState {
         match self.admin.put_model_policy(&policy).await {
             Ok(saved) => {
                 let _ = tx.send(Update::ModelPolicy(saved));
-                if let Ok(s) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                if let Ok(s) = self.take_snapshot().await {
                     let _ = tx.send(s);
                 }
                 push_runtime_views(&self.admin, &self.host, tx).await;
+                self.trigger_auto_resync(AutoResyncScope::models(), None, tx);
                 let _ = tx.send(Update::Notice("已保存模型与上下文策略".into()));
             }
             Err(e) => {
@@ -589,13 +617,22 @@ impl SessionState {
             };
             match invoke_res {
                 Ok(res) => {
+                    let failed = res.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
                     let msg = res
                         .get("message")
                         .and_then(serde_json::Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("已执行插件 {plugin_id} 操作 {action_id}"));
+                        .unwrap_or_else(|| {
+                            if failed {
+                                format!(
+                                    "执行插件 {plugin_id} 操作 {action_id} 失败（插件未返回原因）"
+                                )
+                            } else {
+                                format!("已执行插件 {plugin_id} 操作 {action_id}")
+                            }
+                        });
                     let (describe, status_view, error) =
                         fetch_plugin_ui(&p_admin, &p_host, &plugin_id).await;
                     let _ = p_tx.send(Update::PluginUiLoaded {
@@ -605,7 +642,11 @@ impl SessionState {
                         error,
                     });
                     push_runtime_views(&p_admin, &p_host, &p_tx).await;
-                    let _ = p_tx.send(Update::Notice(msg));
+                    if failed {
+                        let _ = p_tx.send(Update::Error(msg));
+                    } else {
+                        let _ = p_tx.send(Update::Notice(msg));
+                    }
                 }
                 Err(e) => {
                     let _ = p_tx.send(Update::Error(format!(
@@ -636,6 +677,106 @@ impl SessionState {
             Err(e) => {
                 let _ = tx.send(Update::Error(format!("重新创建快捷方式失败：{e}")));
             }
+        }
+    }
+
+    pub(super) async fn cmd_create_api_key(
+        &self,
+        req: NewKeyRequest,
+        tx: &UnboundedSender<Update>,
+    ) {
+        let label = req.label.clone();
+        match self.admin.add_api_key(&req).await {
+            Ok(resp) => {
+                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                    kind: "api_key".into(),
+                    id: resp.id,
+                    label,
+                    secret: resp.secret,
+                }));
+                let _ = tx.send(Update::Notice("已创建新密钥，请及时保存明文".into()));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_remove_api_key(&self, id: String, tx: &UnboundedSender<Update>) {
+        match self.admin.remove_api_key(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已吊销密钥 {id}")));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_create_admin_key(&self, label: String, tx: &UnboundedSender<Update>) {
+        match self.admin.add_admin_key(&label).await {
+            Ok(resp) => {
+                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                    kind: "admin_key".into(),
+                    id: resp.id,
+                    label,
+                    secret: resp.secret,
+                }));
+                let _ = tx.send(Update::Notice("已创建新管理密钥，请及时保存明文".into()));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_remove_admin_key(&self, id: String, tx: &UnboundedSender<Update>) {
+        match self.admin.remove_admin_key(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已吊销管理密钥 {id}")));
+                push_runtime_views(&self.admin, &self.host, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        }
+    }
+
+    pub(super) async fn cmd_zone_profile(&self, cmd: Command, tx: &UnboundedSender<Update>) {
+        match cmd {
+            Command::AddZoneProfile(profile) => match self.admin.add_zone_profile(&profile).await {
+                Ok(saved) => {
+                    let _ = tx.send(Update::Notice(format!("已新增访问策略 {}", saved.id)));
+                    push_runtime_views(&self.admin, &self.host, tx).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            },
+            Command::UpdateZoneProfile(profile) => {
+                match self.admin.update_zone_profile(&profile).await {
+                    Ok(saved) => {
+                        let _ = tx.send(Update::Notice(format!("已更新访问策略 {}", saved.id)));
+                        push_runtime_views(&self.admin, &self.host, tx).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+            Command::RemoveZoneProfile { id } => match self.admin.remove_zone_profile(&id).await {
+                Ok(_) => {
+                    let _ = tx.send(Update::Notice(format!("已移除访问策略 {id}")));
+                    push_runtime_views(&self.admin, &self.host, tx).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            },
+            _ => {}
         }
     }
 

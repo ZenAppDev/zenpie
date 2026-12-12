@@ -136,9 +136,10 @@ fn parses_default_and_custom_story_specs() {
     assert_eq!(default_steps[4].theme, Some(ThemeMode::Dark));
     assert_eq!(default_steps[5].demo_mode, Some(DemoMode::WorstCase));
 
-    let custom = parse_story_spec("dark:operational:system:updates,cmdk,diff,console")
-        .expect("custom story");
-    assert_eq!(custom.len(), 4);
+    let custom =
+        parse_story_spec("dark:operational:system:updates,cmdk,diff,console,empty:capabilities")
+            .expect("custom story");
+    assert_eq!(custom.len(), 5);
     assert_eq!(custom[0].theme, Some(ThemeMode::Dark));
     assert_eq!(custom[0].pose, Some(CameraPose::Operational));
     assert_eq!(
@@ -150,6 +151,11 @@ fn parses_default_and_custom_story_specs() {
     assert_eq!(
         custom[3].target,
         StoryTarget::RuntimeConsole { drawer: false }
+    );
+    assert_eq!(custom[4].demo_mode, Some(DemoMode::Empty));
+    assert_eq!(
+        custom[4].target,
+        StoryTarget::Capabilities { drawer: false }
     );
 
     assert!(parse_story_spec(" , ").is_err());

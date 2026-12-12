@@ -2,13 +2,16 @@
 
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Context, IntoElement, ParentElement as _, Pixels, SharedString, Styled, div};
+use gpui_kit::{
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    Styled, div,
+};
 use zenpie_api::McpServerInfo;
 use zenpie_decl::LoadMode;
 
 use crate::demo::{DemoAgent, DemoSkillMeta};
 use crate::icons::tool_icon_path;
-use crate::matrix::{Capability, MatrixRow};
+use crate::matrix::{Capability, MatrixRow, split_remote_skill_id, split_tool_id};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
@@ -23,6 +26,27 @@ use super::helpers::{
     capability_display_name, capability_drawer_subtitle, capability_group, find_mcp_server,
     find_skill_meta, is_search_capability, latest_mcp_trace_latency_ms,
 };
+
+struct DangerFooterParams {
+    note_id: String,
+    btn_id: String,
+    danger_action: DangerAction,
+    idle_label: &'static str,
+    armed_note: &'static str,
+    width_px: f32,
+    closing: bool,
+    rem_size: Pixels,
+}
+
+struct SingleDrawerMetaParams<'a> {
+    row: &'a MatrixRow,
+    is_search: bool,
+    reflected_plugin_id: Option<&'a str>,
+    plugin_disabled: bool,
+    peer_id: Option<&'a str>,
+    mcp_server: Option<&'a McpServerInfo>,
+    skill_meta: Option<&'a DemoSkillMeta>,
+}
 
 impl CapabilitiesView {
     // ---------------------------------------------------------------- 4. Single DetailDrawer (468px)
@@ -42,10 +66,16 @@ impl CapabilitiesView {
         let tool_id = row.assignment.id.clone();
         let capability = row.capability;
         let is_search = is_search_capability(row);
+        let reflected_plugin_id = (capability == Capability::Mcp && !is_search)
+            .then(|| split_tool_id(&tool_id).map(|(p, _)| p.to_string()))
+            .flatten();
+        let plugin_disabled = crate::matrix::is_disabled_plugin_tool_row(row);
+        let reflected_plugin_status = reflected_plugin_id
+            .as_deref()
+            .map(|pid| model.capability_plugin_status(pid));
         let peer_attr = remote_peer_attribution(row, model);
         let display_name = capability_display_name(row, model);
         let mcp_server = find_mcp_server(model, &tool_id).cloned();
-        // 自定义 MCP 的地址已在下方「地址」输入框里，副标题改显示服务 ID，避免同一行信息出现两次。
         let source_detail = match &mcp_server {
             Some(server) => server.id.clone(),
             None => capability_drawer_subtitle(row, model),
@@ -63,11 +93,15 @@ impl CapabilitiesView {
         let managed_agents: Vec<DemoAgent> = model.managed_agents().into_iter().cloned().collect();
 
         let meta_section = self.render_single_drawer_meta(
-            row,
-            is_search,
-            peer_attr.as_ref().map(|a| a.peer_id.as_str()),
-            mcp_server.as_ref(),
-            skill_meta.as_ref(),
+            SingleDrawerMetaParams {
+                row,
+                is_search,
+                reflected_plugin_id: reflected_plugin_id.as_deref(),
+                plugin_disabled,
+                peer_id: peer_attr.as_ref().map(|a| a.peer_id.as_str()),
+                mcp_server: mcp_server.as_ref(),
+                skill_meta: skill_meta.as_ref(),
+            },
             cx,
         );
         let assignment_section = self.render_single_drawer_assignments(row, &managed_agents, cx);
@@ -76,7 +110,6 @@ impl CapabilitiesView {
             .as_ref()
             .map(|server| self.render_single_drawer_mcp_edit(server, cx));
 
-        // ---- D. 内凹 bench 底栏（幽灵「移除服务」→ 武装后切 err_soft，固定宽度不挤动） ----
         let mut drawer = DetailDrawer::new("cap-detail-drawer", display_name)
             .icon_path(icon_path)
             .subtitle(source_detail)
@@ -90,13 +123,32 @@ impl CapabilitiesView {
             }))
             .child(meta_section);
 
+        if plugin_disabled {
+            let (banner_msg, btn_label) = match reflected_plugin_status {
+                Some(crate::ui::state::CapabilityPluginStatus::Active) => {
+                    ("所属插件当前未导出该工具，可能已在新版本中移除", "查看插件")
+                }
+                Some(crate::ui::state::CapabilityPluginStatus::NeedsAttention) => {
+                    ("所属插件未成功激活，请前往插件页检查状态", "查看插件状态")
+                }
+                _ => ("所属插件未启用或已卸载，启用后即可恢复调用", "前往插件页"),
+            };
+            drawer = drawer.child(self.render_plugin_warning_banner(
+                "cap-single-disabled-plugin-banner",
+                "cap-single-enable-plugin",
+                banner_msg,
+                btn_label,
+                reflected_plugin_id.clone(),
+                cx,
+            ));
+        }
+
         if let Some(edit_sec) = mcp_edit_section {
             drawer = drawer.child(edit_sec);
         }
 
         drawer = drawer.child(assignment_section).child(write_section);
 
-        // 测活失败详情置于主体末尾，避免点击「测试连通」后向下推移交互区复选框
         if let Some(err_msg) = mcp_probe_error {
             let fonts = zp_fonts(cx);
             drawer = drawer.child(
@@ -113,71 +165,156 @@ impl CapabilitiesView {
         }
 
         if let Some(ref server) = mcp_server {
-            let model = self.store.read(cx).model();
-            let danger_action = DangerAction::DeleteMcpServer {
-                id: server.id.clone(),
-            };
-            let armed = model.is_danger_armed(&danger_action);
-            let delete_label = if armed {
-                "确认移除"
-            } else {
-                "移除服务"
-            };
-            // 底栏只在确认移除时说明后果，平时不放说明文字（The Silent Footer Rule）。
-            let footer_note = if armed {
-                "将从网关配置中移除该服务，Agent 不再能调用它"
-            } else {
-                ""
-            };
-            let note_color = if armed { c.err_fg } else { c.ink_3 };
-            let store_delete = self.store.clone();
-            let server_id = server.id.clone();
-
-            let footer = h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(tokens.spacing.sm)
-                .child(
-                    OverflowTooltipText::new(
-                        SharedString::from(format!("cap-footer-note-{server_id}")),
-                        footer_note,
-                    )
-                    .role(tokens.typography.label)
-                    .color(note_color)
-                    .flex_1(),
-                )
-                .child(
-                    ZpButton::new(SharedString::from(format!("cap-delete-mcp-{server_id}")))
-                        .with_variant(if armed {
-                            ZpButtonVariant::Danger
-                        } else {
-                            ZpButtonVariant::Ghost
-                        })
-                        .fixed_width(px_to_rems(84.0).to_pixels(rem_size))
-                        .label(delete_label)
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            store_delete.update(cx, |s, cx| {
-                                s.trigger_danger_action(danger_action.clone(), cx);
-                            });
-                        }),
-                );
-            drawer = drawer.footer(footer);
+            drawer = drawer.footer(self.render_danger_delete_footer(
+                DangerFooterParams {
+                    note_id: format!("cap-footer-note-{}", server.id),
+                    btn_id: format!("cap-delete-mcp-{}", server.id),
+                    danger_action: DangerAction::DeleteMcpServer {
+                        id: server.id.clone(),
+                    },
+                    idle_label: "移除服务",
+                    armed_note: "将从网关配置中移除该服务，Agent 不再能调用它",
+                    width_px: 84.0,
+                    closing,
+                    rem_size,
+                },
+                cx,
+            ));
+        } else if capability == Capability::Skills
+            && let Some((node_id, skill_id)) = split_remote_skill_id(&tool_id)
+        {
+            drawer = drawer.footer(self.render_danger_delete_footer(
+                DangerFooterParams {
+                    note_id: format!("cap-footer-note-rskill-{node_id}-{skill_id}"),
+                    btn_id: format!("cap-delete-remote-skill-{node_id}-{skill_id}"),
+                    danger_action: DangerAction::DeleteRemoteNodeSkill {
+                        node_id: node_id.to_string(),
+                        skill_id: skill_id.to_string(),
+                    },
+                    idle_label: "移除远程技能",
+                    armed_note: "将从该远程节点删除此技能，关联的 Agent 不再可用",
+                    width_px: 96.0,
+                    closing,
+                    rem_size,
+                },
+                cx,
+            ));
         }
 
         drawer
     }
 
-    fn render_single_drawer_meta(
+    fn render_danger_delete_footer(
         &self,
-        row: &MatrixRow,
-        is_search: bool,
-        peer_id: Option<&str>,
-        mcp_server: Option<&McpServerInfo>,
-        skill_meta: Option<&DemoSkillMeta>,
+        params: DangerFooterParams,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let DangerFooterParams {
+            note_id,
+            btn_id,
+            danger_action,
+            idle_label,
+            armed_note,
+            width_px,
+            closing,
+            rem_size,
+        } = params;
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let armed = self.store.read(cx).model().is_danger_armed(&danger_action);
+        let delete_label = if armed { "确认移除" } else { idle_label };
+        let footer_note = if armed { armed_note } else { "" };
+        let note_color = if armed { c.err_fg } else { c.ink_3 };
+        let store_delete = self.store.clone();
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .child(
+                OverflowTooltipText::new(SharedString::from(note_id), footer_note)
+                    .role(tokens.typography.label)
+                    .color(note_color)
+                    .flex_1(),
+            )
+            .child(
+                ZpButton::new(SharedString::from(btn_id))
+                    .with_variant(if armed {
+                        ZpButtonVariant::Danger
+                    } else {
+                        ZpButtonVariant::Ghost
+                    })
+                    .disabled(closing)
+                    .fixed_width(px_to_rems(width_px).to_pixels(rem_size))
+                    .label(delete_label)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        store_delete.update(cx, |s, cx| {
+                            s.trigger_danger_action(danger_action.clone(), cx);
+                        });
+                    }),
+            )
+    }
+
+    pub(super) fn render_plugin_warning_banner(
+        &self,
+        banner_id: &'static str,
+        btn_id: &'static str,
+        message: &'static str,
+        btn_label: &'static str,
+        target_plugin_id: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let store_for_plugin = self.store.clone();
+        h_flex()
+            .id(banner_id)
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.sm)
+            .bg(c.warn_soft)
+            .border_b_1()
+            .border_color(c.warn_line)
+            .items_center()
+            .justify_between()
+            .gap(tokens.spacing.sm)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(c.warn_fg)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(message),
+            )
+            .child(
+                ZpButton::new(btn_id)
+                    .small()
+                    .label(btn_label)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        store_for_plugin.update(cx, |s, cx| {
+                            s.open_plugin_in_plugins(target_plugin_id.as_deref(), cx);
+                        });
+                    }),
+            )
+    }
+
+    fn render_single_drawer_meta(
+        &self,
+        params: SingleDrawerMetaParams<'_>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let SingleDrawerMetaParams {
+            row,
+            is_search,
+            reflected_plugin_id,
+            plugin_disabled,
+            peer_id,
+            mcp_server,
+            skill_meta,
+        } = params;
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
@@ -200,9 +337,14 @@ impl CapabilitiesView {
         let lit_alpha = event_lit_alpha(lit_intensity, &tokens.motion, reduced_motion);
         let load_mode = self.effective_load_mode(row);
 
-        // ---- A. 横向 cp-meta 条（统一 24px 值行对齐：类型 | 延迟 + 测活/来源 | 加载方式: 常驻/按需） ----
         let type_label = if peer_id.is_some() {
-            "远程节点"
+            if capability == Capability::Skills {
+                "远程技能"
+            } else {
+                "远程节点"
+            }
+        } else if reflected_plugin_id.is_some() {
+            "插件工具"
         } else {
             capability_group(row).label()
         };
@@ -281,6 +423,50 @@ impl CapabilitiesView {
                                     cx.stop_propagation();
                                     this.open_search_drawer(cx);
                                 })),
+                        ),
+                )
+        } else if let Some(plugin_id) = reflected_plugin_id {
+            let store_for_plugin = self.store.clone();
+            let pid_click = plugin_id.to_string();
+            v_flex()
+                .min_w_0()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("来源插件"),
+                )
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .h(tokens.height.control)
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .child(
+                            OverflowTooltipText::new(
+                                SharedString::from(format!("cap-single-plugin-id-{plugin_id}")),
+                                plugin_id.to_string(),
+                            )
+                            .role(tokens.typography.mono)
+                            .color(if plugin_disabled { c.warn_fg } else { c.ink_2 })
+                            .max_w(px_to_rems(136.0)),
+                        )
+                        .child(
+                            ZpButton::new("cap-single-goto-plugin")
+                                .ghost()
+                                .small()
+                                .label(if plugin_disabled {
+                                    "前往启用"
+                                } else {
+                                    "查看插件"
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    store_for_plugin.update(cx, |s, cx| {
+                                        s.open_plugin_in_plugins(Some(&pid_click), cx);
+                                    });
+                                }),
                         ),
                 )
         } else if capability == Capability::Mcp {

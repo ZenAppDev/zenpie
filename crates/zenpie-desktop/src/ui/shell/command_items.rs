@@ -290,7 +290,7 @@ impl AppShell {
                     },
                     ShellCommandDef {
                         id: "open-traces",
-                        label: "请求记录".into(),
+                        label: "打开请求记录".into(),
                         category: "天体仪与视图",
                         keywords: kw(&[
                             "open-traces",
@@ -306,7 +306,7 @@ impl AppShell {
                     },
                     ShellCommandDef {
                         id: "open-advanced-routing",
-                        label: "高级路由".into(),
+                        label: "打开高级路由".into(),
                         category: "天体仪与视图",
                         keywords: kw(&[
                             "open-advanced-routing",
@@ -379,7 +379,7 @@ impl AppShell {
                 items: vec![
                     ShellCommandDef {
                         id: "system-network",
-                        label: "网络代理".into(),
+                        label: "设置网络代理".into(),
                         category: "系统与诊断",
                         keywords: kw(&[
                             "system-network",
@@ -395,7 +395,7 @@ impl AppShell {
                     },
                     ShellCommandDef {
                         id: "system-logs",
-                        label: "运行日志".into(),
+                        label: "查看运行日志".into(),
                         category: "系统与诊断",
                         keywords: kw(&["system-logs", "logs", "日志", "系统", "诊断"]),
                         icon: LucideIcon::Terminal,
@@ -404,7 +404,7 @@ impl AppShell {
                     },
                     ShellCommandDef {
                         id: "system-sync",
-                        label: "跨设备同步".into(),
+                        label: "管理跨设备同步".into(),
                         category: "系统与诊断",
                         keywords: kw(&["system-sync", "sync", "git", "同步", "系统"]),
                         icon: LucideIcon::RefreshCw,
@@ -413,7 +413,7 @@ impl AppShell {
                     },
                     ShellCommandDef {
                         id: "system-federation",
-                        label: "远程节点".into(),
+                        label: "管理远程节点".into(),
                         category: "系统与诊断",
                         keywords: kw(&[
                             "system-federation",
@@ -615,9 +615,6 @@ impl AppShell {
             }
             "refresh-quotas" => {
                 self.store.update(cx, |s, cx| s.refresh_provider_quotas(cx));
-            }
-            "system-plugins" => {
-                self.set_active_tab(NavTab::Plugins, cx);
             }
             "system-network" => {
                 self.store.update(cx, |s, cx| {

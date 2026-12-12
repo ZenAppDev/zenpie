@@ -16,6 +16,21 @@ use crate::plugins::PluginHost;
 use crate::ui::components::StatusTone;
 use crate::ui::shell::NavTab;
 
+/// 能力插件（`mcp-hub` / `skills-hub` / `tools-web-search` 等）在当前本机的安装与启用状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityPluginStatus {
+    /// 已安装且处于活跃运行态。
+    Active,
+    /// 已安装但主动处于停用态。
+    Disabled,
+    /// 已安装且已启用，但当前未成功激活（如加载失败或待确认信任）。
+    NeedsAttention,
+    /// 尚未安装。
+    NotInstalled,
+    /// 插件清单尚未加载完成，避免误判未安装。
+    Unknown,
+}
+
 /// 桌面端状态仓库的数据源模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreMode {
@@ -181,6 +196,8 @@ pub enum DangerAction {
     },
     /// 移除远程 MCP 服务及其关联密钥。
     DeleteMcpServer { id: String },
+    /// 从远程节点删除指定技能。
+    DeleteRemoteNodeSkill { node_id: String, skill_id: String },
     /// 卸载已安装插件。
     RemovePlugin { id: String, host: PluginHost },
     /// 移除已关联的远程节点。
@@ -203,6 +220,7 @@ impl DangerAction {
         match self {
             Self::RemovePoolKey { .. } => "确认移除",
             Self::DeleteMcpServer { .. } => "确认移除",
+            Self::DeleteRemoteNodeSkill { .. } => "确认移除",
             Self::RemovePlugin { .. } => "确认卸载",
             Self::RemovePeer { .. } => "确认移除",
             Self::RemoveApiKey { .. } => "确认吊销",

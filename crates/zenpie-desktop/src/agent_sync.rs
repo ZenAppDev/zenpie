@@ -17,7 +17,7 @@ mod protocols;
 
 pub use credentials::{
     AgentKeyStore, AgentKeyring, GlobalRulesSnapshot, ZedCredentialSync,
-    default_agent_secret_backend, ensure_agent_api_key, global_rules_path,
+    default_agent_secret_backend, ensure_agent_api_key, existing_agent_api_key, global_rules_path,
     load_global_rules_snapshot, read_global_rules, save_global_rules,
     zed_credential_sync_for_preview,
 };
@@ -25,7 +25,7 @@ pub use credentials::{
 pub(crate) use models::merge_live_or_fallback_models;
 pub use models::{
     MANAGED_AGENT_ROUTE_PREFIX, annotate_managed_route_detail, apply_agent_default_model,
-    available_agent_models, build_agent_model_details, extract_static_skills,
+    available_agent_models, build_agent_model_details, cap_model_limits, extract_static_skills,
     managed_agent_route_name, merge_gateway_models, resolve_agent_sync_models,
 };
 pub use planner::{

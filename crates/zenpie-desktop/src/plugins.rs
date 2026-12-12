@@ -345,13 +345,24 @@ impl PluginCenter {
         dialog: &ApprovalDialogModel,
         confirmed_sha256: &str,
     ) -> Result<ApplyUpdateResult, PluginCenterError> {
+        self.confirm_and_apply_with_enable(dialog, confirmed_sha256, None)
+            .await
+    }
+
+    /// 校验摘要并在对应宿主应用暂存包；`auto_enable = Some(false)` 时首次安装不激活也不热加载插件。
+    pub async fn confirm_and_apply_with_enable(
+        &self,
+        dialog: &ApprovalDialogModel,
+        confirmed_sha256: &str,
+        auto_enable: Option<bool>,
+    ) -> Result<ApplyUpdateResult, PluginCenterError> {
         if confirmed_sha256 != dialog.new_combined_sha256 {
             return Err(PluginCenterError::ConfirmMismatch);
         }
         match dialog.host {
             PluginHost::Gateway => self
                 .admin
-                .update_apply(&dialog.plugin_id, confirmed_sha256)
+                .update_apply_with_options(&dialog.plugin_id, confirmed_sha256, auto_enable)
                 .await
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {

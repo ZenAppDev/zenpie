@@ -64,11 +64,11 @@ pub use helpers::agent_short_label;
 pub(crate) use helpers::{apply_agent_visibility, sync_mcp_config_assignment};
 pub(in crate::ui) use types::DemoRollbackSnapshot;
 pub use types::{
-    AssignmentToggleOutcome, BatchAgentRowSummary, BatchApplyReport, CustomProviderDraft,
-    DangerAction, DangerClickOutcome, DirtyAgentSummary, IntakeDraftState, IntakeTab,
-    LastAppliedSyncNotice, NavReturnContext, OAuthFlowStage, OAuthFlowState, PluginUiEntry,
-    RuntimeConsoleTab, StoreEvent, StoreMode, SyncDiffSession, SystemSection, ToastMessage,
-    TraceFilter,
+    AssignmentToggleOutcome, BatchAgentRowSummary, BatchApplyReport, CapabilityPluginStatus,
+    CustomProviderDraft, DangerAction, DangerClickOutcome, DirtyAgentSummary, IntakeDraftState,
+    IntakeTab, LastAppliedSyncNotice, NavReturnContext, OAuthFlowStage, OAuthFlowState,
+    PluginUiEntry, RuntimeConsoleTab, StoreEvent, StoreMode, SyncDiffSession, SystemSection,
+    ToastMessage, TraceFilter,
 };
 
 /// 真实事件触发后数字或控件以 `live` 色亮起并褪回中性色的标准时长（`DESIGN.md`：1.4 秒）。
@@ -110,6 +110,10 @@ pub struct DesktopModel {
     pub(in crate::ui) plugin_sources_drawer_open: bool,
     /// 顶层插件页「官方目录」右侧抽屉是否打开。
     pub(in crate::ui) plugin_catalog_drawer_open: bool,
+    /// 插件安装前权限预览的异步请求序号（用于丢弃过期响应）。
+    pub(in crate::ui) install_preview_request_id: u64,
+    /// 正在后台加载安装前权限预览的插件 ID。
+    pub(in crate::ui) install_preview_loading: Option<String>,
     /// 最近一次落盘完成态快照（驱动全局悬浮暂存台完成态 `Applied` 与快捷回滚）。
     pub(in crate::ui) last_applied_sync: Option<LastAppliedSyncNotice>,
     /// 全局规则上次落盘基线内容（用于一键撤销暂存还原 `AGENTS.md`）。
@@ -217,6 +221,7 @@ pub struct DesktopModel {
 
     // ---- 次级系统抽屉数据 ----
     pub(in crate::ui) local_plugins: LocalPluginsSnapshot,
+    pub(in crate::ui) local_plugins_loaded: bool,
     pub(in crate::ui) remote_catalog: RemoteCatalogSnapshot,
     pub(in crate::ui) plugin_sources: Vec<SourceInfo>,
     pub(in crate::ui) catalog_syncing: bool,

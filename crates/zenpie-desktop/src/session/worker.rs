@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::client::AdminClient;
@@ -10,6 +11,7 @@ use zenpie_x::autostart;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::UpdateState;
 
+use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::models::snapshot;
 use super::types::{Command, OtaBgEvent, SseAction, Update, classify_sse_event};
 use super::views::{
@@ -19,7 +21,7 @@ use super::views::{
 };
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::DesktopNodeRecord;
-use crate::matrix::Matrix;
+use crate::matrix::{Matrix, MatrixRow};
 use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
 use crate::updater::DesktopUpdater;
@@ -46,6 +48,7 @@ pub(super) struct SessionState {
     pub(super) matrix: Matrix,
     pub(super) plugins: PluginCenter,
     pub(super) managed_nodes: Vec<DesktopNodeRecord>,
+    pub(super) remote_skills_cache: Arc<tokio::sync::Mutex<HashMap<String, Vec<MatrixRow>>>>,
     pub(super) updater: Option<DesktopUpdater>,
     pub(super) ota_bg_tx: UnboundedSender<OtaBgEvent>,
     pub(super) restarting_for_update: bool,
@@ -53,16 +56,74 @@ pub(super) struct SessionState {
     pub(super) manual_check_in_flight: bool,
     pub(super) pending_manual_download: bool,
     pub(super) quota_in_flight: Arc<AtomicBool>,
+    pub(super) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) auto_sync_enabled: Arc<AtomicBool>,
+    pub(super) auto_sync_epoch: Arc<AtomicU64>,
 }
 
 impl SessionState {
+    pub(super) async fn take_snapshot(&self) -> Result<Update, String> {
+        snapshot(
+            &self.admin,
+            &self.host,
+            &self.matrix,
+            &self.managed_nodes,
+            &self.remote_skills_cache,
+        )
+        .await
+    }
+
+    pub(super) fn invalidate_auto_sync(&self) {
+        self.auto_sync_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn make_auto_resync_ctx(
+        &self,
+        tx: &UnboundedSender<Update>,
+    ) -> Option<AutoResyncContext> {
+        (self.current_prefs.auto_sync_agents && self.current_prefs.agents_probed).then(|| {
+            AutoResyncContext {
+                admin: self.admin.clone(),
+                host: Arc::clone(&self.host),
+                config_dir: self.config_dir.clone(),
+                data_dir: self.data_dir.clone(),
+                inference_url: self.inference_url.clone(),
+                lock: Arc::clone(&self.agent_autosync_lock),
+                enabled: Arc::clone(&self.auto_sync_enabled),
+                epoch: Arc::clone(&self.auto_sync_epoch),
+                tx: tx.clone(),
+            }
+        })
+    }
+
+    pub(super) fn trigger_auto_resync(
+        &self,
+        scope: AutoResyncScope,
+        only_plugin_id: Option<String>,
+        tx: &UnboundedSender<Update>,
+    ) {
+        if let Some(ctx) = self.make_auto_resync_ctx(tx) {
+            spawn_auto_resync_local_agents(ctx, scope, only_plugin_id);
+        }
+    }
+
     fn handle_ota_bg(&mut self, bg: OtaBgEvent, tx: &UnboundedSender<Update>) {
         let Some(u) = &mut self.updater else {
             return;
         };
+        let current_gen = u.channel_generation();
         match bg {
-            OtaBgEvent::Checked { manual, result } => {
-                // 若用户已手动发起强制检查，忽略迟到的启动后台缓存检查结果，防止提前覆盖 Checking 状态。
+            OtaBgEvent::Checked {
+                manual,
+                generation,
+                result,
+            } => {
+                if generation != current_gen {
+                    if manual {
+                        self.manual_check_in_flight = false;
+                    }
+                    return;
+                }
                 if !manual && self.manual_check_in_flight {
                     return;
                 }
@@ -73,6 +134,7 @@ impl SessionState {
                 let _ = tx.send(Update::Ota(ota_snapshot(u)));
                 let auto_download_offer = if u.prefs().auto_download
                     && let UpdateState::Available(offer) = u.state().clone()
+                    && (!offer.is_prerelease || u.prefs().channel.allows_prereleases())
                 {
                     Some(offer)
                 } else {
@@ -86,6 +148,7 @@ impl SessionState {
                 }
                 if let Some(offer) = auto_download_offer {
                     let version = offer.version.clone();
+                    let dl_gen = u.channel_generation();
                     match u.begin_background_download(version.clone()) {
                         Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
                             let _ = tx.send(Update::Ota(ota_snapshot(u)));
@@ -97,6 +160,7 @@ impl SessionState {
                                 .await;
                                 let _ = bg_ota_tx.send(OtaBgEvent::Staged {
                                     manual,
+                                    generation: dl_gen,
                                     version,
                                     result,
                                 });
@@ -113,9 +177,17 @@ impl SessionState {
             }
             OtaBgEvent::Staged {
                 manual,
+                generation,
                 version,
                 result: Ok(prepared),
             } => {
+                if generation != current_gen
+                    || (prepared.version.contains('-') && !u.prefs().channel.allows_prereleases())
+                {
+                    let _ = std::fs::remove_file(&prepared.manifest_path);
+                    self.pending_manual_download = false;
+                    return;
+                }
                 let is_manual = manual || std::mem::take(&mut self.pending_manual_download);
                 match u.arm_staged(prepared) {
                     Ok(prep) => {
@@ -138,9 +210,14 @@ impl SessionState {
             }
             OtaBgEvent::Staged {
                 manual,
+                generation,
                 version,
                 result: Err(e),
             } => {
+                if generation != current_gen {
+                    self.pending_manual_download = false;
+                    return;
+                }
                 let is_manual = manual || std::mem::take(&mut self.pending_manual_download);
                 u.apply_stage_error(&e);
                 let _ = tx.send(Update::Ota(ota_snapshot(u)));
@@ -186,14 +263,25 @@ impl SessionState {
             Command::PreviewUpdate { id, host } => {
                 self.cmd_preview_update(id, host, tx).await;
             }
-            Command::PreviewInstall { id, source, host } => {
-                self.cmd_preview_install(id, source, host, tx).await;
+            Command::PreviewInstall {
+                request_id,
+                id,
+                source,
+                host,
+            } => {
+                self.cmd_preview_install(request_id, id, source, host, tx);
             }
             Command::ConfirmApply {
                 dialog,
                 confirmed_sha256,
+                enable_after_install,
             } => {
-                self.cmd_confirm_apply(dialog, confirmed_sha256, tx).await;
+                self.cmd_confirm_apply(dialog, confirmed_sha256, enable_after_install, tx)
+                    .await;
+            }
+            Command::DeleteRemoteNodeSkill { node_id, skill_id } => {
+                self.cmd_delete_remote_node_skill(node_id, skill_id, tx)
+                    .await;
             }
             cmd @ (Command::Rollback { .. }
             | Command::RemovePlugin { .. }
@@ -305,7 +393,7 @@ impl SessionState {
                 self.cmd_save_global_rules(content, tx).await;
             }
             Command::SaveAgentSyncPolicy { plugin_id, policy } => {
-                self.cmd_save_agent_sync_policy(plugin_id, policy, tx);
+                self.cmd_save_agent_sync_policy(plugin_id, policy, tx).await;
             }
             Command::PlanAgentSync { plugin_id, policy } => {
                 self.cmd_plan_agent_sync(plugin_id, policy, tx).await;
@@ -335,13 +423,16 @@ impl SessionState {
                 plugin_id,
                 snapshot: snap_id,
             } => {
-                self.cmd_rollback_agent_sync(plugin_id, snap_id, tx);
+                self.cmd_rollback_agent_sync(plugin_id, snap_id, tx).await;
             }
             Command::SetAutostart(enabled) => {
                 self.cmd_set_autostart(enabled, tx);
             }
             Command::SetUpdatePrefs(prefs) => {
                 self.cmd_set_update_prefs(prefs, tx);
+            }
+            Command::SetUpdateChannel(channel) => {
+                self.cmd_set_update_channel(channel, tx);
             }
             Command::OtaCheck => {
                 self.cmd_ota_check(tx);
@@ -452,10 +543,7 @@ impl SessionState {
                 }
             }
             SseAction::Full { refresh_traces } => {
-                // SSE 回调严禁发起外网索引拉取，彻底根除回流请求风暴（11 规范 §4.3 第 3 条）
-                let update = snapshot(&self.admin, &self.host, &self.matrix)
-                    .await
-                    .unwrap_or_else(Update::Error);
+                let update = self.take_snapshot().await.unwrap_or_else(Update::Error);
                 if tx.send(update).is_err() {
                     return CommandOutcome::Break;
                 }
@@ -469,10 +557,15 @@ impl SessionState {
                 );
                 push_runtime_views(&self.admin, &self.host, tx).await;
                 if refresh_traces {
-                    self.managed_nodes = load_managed_nodes(self.data_dir.clone()).await;
+                    if let Ok(nodes) = load_managed_nodes(self.data_dir.clone()).await {
+                        self.managed_nodes = nodes;
+                    }
                     push_traces(&self.admin, &self.managed_nodes, tx).await;
                 }
-                push_plugins_local(&self.plugins, false, tx).await;
+                let _ = push_plugins_local(&self.plugins, false, tx).await;
+                if let Some(scope) = AutoResyncScope::for_sse_event(event) {
+                    self.trigger_auto_resync(scope, None, tx);
+                }
             }
             SseAction::Ignore => {}
         }
@@ -549,16 +642,18 @@ pub(super) async fn run(
         &data_dir,
         tx,
     );
-    if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+    let managed_nodes = load_managed_nodes(data_dir.clone())
+        .await
+        .unwrap_or_default();
+    let remote_skills_cache = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    if let Ok(s) = snapshot(&admin, &host, &matrix, &managed_nodes, &remote_skills_cache).await {
         let _ = tx.send(s);
     }
-    push_plugins_local(&plugins, false, tx).await;
+    let _ = push_plugins_local(&plugins, false, tx).await;
     push_runtime_views(&admin, &host, tx).await;
     let _ = tx.send(Update::LogFiles(
         load_merged_log_files(&admin, &dirs.logs).await,
     ));
-
-    let managed_nodes = load_managed_nodes(data_dir.clone()).await;
 
     let updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
     if let Some(u) = &updater {
@@ -583,6 +678,7 @@ pub(super) async fn run(
         // 只把网络请求放到后台任务，状态迁移与后台替换器句柄一律归唯一权威 `updater` 持有，
         // 避免丢弃临时 `DesktopUpdater` 提前关闭 Windows helper 管道或导致「立即重启更新」失步。
         let (_, bg_cfg, bg_cache) = u.background_check_params();
+        let bg_gen = u.channel_generation();
         let bg_dirs = dirs.clone();
         let bg_ota_tx = ota_bg_tx.clone();
         tokio::spawn(async move {
@@ -596,11 +692,13 @@ pub(super) async fn run(
             };
             let _ = bg_ota_tx.send(OtaBgEvent::Checked {
                 manual: false,
+                generation: bg_gen,
                 result,
             });
         });
     }
 
+    let auto_sync_enabled = Arc::new(AtomicBool::new(current_prefs.auto_sync_agents));
     let mut state = SessionState {
         autostart_cfg,
         daemon_path,
@@ -616,6 +714,7 @@ pub(super) async fn run(
         matrix,
         plugins,
         managed_nodes,
+        remote_skills_cache,
         updater,
         ota_bg_tx,
         restarting_for_update: false,
@@ -623,6 +722,9 @@ pub(super) async fn run(
         manual_check_in_flight: false,
         pending_manual_download: false,
         quota_in_flight: Arc::new(AtomicBool::new(false)),
+        agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
+        auto_sync_enabled,
+        auto_sync_epoch: Arc::new(AtomicU64::new(0)),
     };
 
     let mut stream = None;

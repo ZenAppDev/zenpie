@@ -104,6 +104,7 @@ pub(crate) enum Command {
         host: PluginHost,
     },
     PreviewInstall {
+        request_id: u64,
         id: String,
         source: Option<String>,
         host: PluginHost,
@@ -111,6 +112,12 @@ pub(crate) enum Command {
     ConfirmApply {
         dialog: ApprovalDialogModel,
         confirmed_sha256: String,
+        enable_after_install: bool,
+    },
+    /// 删除指定远程节点上的技能。
+    DeleteRemoteNodeSkill {
+        node_id: String,
+        skill_id: String,
     },
     Rollback {
         id: String,
@@ -256,6 +263,7 @@ pub(crate) enum Command {
     },
     SetAutostart(bool),
     SetUpdatePrefs(UpdatePreferences),
+    SetUpdateChannel(zenpie_x::ota::UpdateChannel),
     OtaCheck,
     OtaDownload(ReleaseOffer),
     OtaRestartAndApply,
@@ -399,6 +407,14 @@ pub(crate) enum Update {
     GeneratedSyncKey(String),
     DesktopPrefs(DesktopPrefs),
     Approval(ApprovalDialogModel),
+    InstallPreviewReady {
+        request_id: u64,
+        dialog: ApprovalDialogModel,
+    },
+    InstallPreviewFailed {
+        request_id: u64,
+        error: String,
+    },
     Agents(Vec<LiveAgentRow>),
     GlobalRules(GlobalRulesSnapshot),
     AgentPreview {
@@ -427,6 +443,16 @@ pub(crate) enum Update {
     SyncSnapshotImported(Result<String, String>),
     /// 同步或清理 Zed 系统钥匙串里的 `ZenPie` API Key（供 Zed Agent 面板认证并显示模型）。
     ZedCredentials(ZedCredentialUpdate),
+    /// 后台自动同步单个已接入 Agent 成功落盘后的基线回执（不关闭手动 Diff 弹窗）。
+    AgentAutoSynced {
+        agent_id: String,
+        last_snapshot: Option<String>,
+    },
+    /// 远程节点技能删除成功后的权威回执。
+    RemoteNodeSkillDeleted {
+        node_id: String,
+        skill_id: String,
+    },
     /// 后端 SSE 实时事件流连接状态变化（`true` = 已建立实时推送，`false` = 断开/自动重连中）。
     SseConnected(bool),
     Notice(String),
@@ -436,10 +462,12 @@ pub(crate) enum Update {
 pub(super) enum OtaBgEvent {
     Checked {
         manual: bool,
+        generation: u64,
         result: Result<Option<ReleaseOffer>, OtaError>,
     },
     Staged {
         manual: bool,
+        generation: u64,
         version: String,
         result: Result<PreparedUpdate, OtaError>,
     },
@@ -476,6 +504,9 @@ pub(super) fn classify_sse_event(event: &str) -> SseAction {
         | "router.changed"
         | "mcp.changed"
         | "skills.changed"
+        | "skills.updated"
+        | "agent_rules.updated"
+        | "agent_policies.updated"
         | "plugin.settings_changed"
         | "plugin.state_changed"
         | "plugin.reloaded"

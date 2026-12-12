@@ -28,6 +28,7 @@ use crate::ui::components::{
     zp_tooltip_mark_shown,
 };
 use crate::ui::shell::NavTab;
+use crate::ui::state::CapabilityPluginStatus;
 
 /// 渲染工作台虚拟化工具区所需的单帧参数包。
 pub(super) struct ToolsSectionParams<'a> {
@@ -362,8 +363,9 @@ impl WorkbenchView {
                         div()
                             .id("wb-tool-filter-slot")
                             .test_support()
-                            .w(px_to_rems(if is_narrow { 116.0 } else { 172.0 }))
-                            .flex_shrink_0()
+                            .flex_1()
+                            .min_w(px_to_rems(88.0))
+                            .max_w(px_to_rems(if is_narrow { 120.0 } else { 172.0 }))
                             .child(
                                 FilterInput::filter("workbench-tool-filter", &self.filter_input)
                                     .prefix_icon(None),
@@ -399,10 +401,40 @@ impl WorkbenchView {
 
         let has_active_filter =
             !filter_query.trim().is_empty() || self.tool_category != ToolCategoryFilter::All;
-        let store_for_caps = self.store.clone();
         let ordered_items = selected.ordered_items.clone();
 
         let grid_area = if ordered_items.is_empty() {
+            let store_for_caps = self.store.clone();
+            let store_for_plugins = self.store.clone();
+            let category_missing_plugin = if filter_query.trim().is_empty() {
+                let model = self.store.read(cx).model();
+                let resolved = match self.tool_category {
+                    ToolCategoryFilter::Mcp => {
+                        let (st, pid) = model.capability_slot_status("mcp", "mcp-hub");
+                        Some((st, pid, "MCP Hub"))
+                    }
+                    ToolCategoryFilter::Search => {
+                        let pid = crate::matrix::WEB_SEARCH_PLUGIN_ID;
+                        Some((
+                            model.capability_plugin_status(pid),
+                            pid.to_string(),
+                            "联网搜索",
+                        ))
+                    }
+                    ToolCategoryFilter::Skills => {
+                        let (st, pid) = model.capability_slot_status("skills", "skills-hub");
+                        Some((st, pid, "Skills Hub"))
+                    }
+                    ToolCategoryFilter::All | ToolCategoryFilter::Rules => None,
+                };
+                resolved.and_then(|(status, pid, name)| match status {
+                    CapabilityPluginStatus::Active | CapabilityPluginStatus::Unknown => None,
+                    other => Some((pid, name, other)),
+                })
+            } else {
+                None
+            };
+
             v_flex()
                 .id("workbench-tools-empty")
                 .test_support()
@@ -416,13 +448,55 @@ impl WorkbenchView {
                     div()
                         .text_color(c.ink_2)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child(if has_active_filter {
-                            "当前筛选条件下没有匹配的能力。"
+                        .child(if let Some((_, name, status)) = &category_missing_plugin {
+                            match status {
+                                CapabilityPluginStatus::NotInstalled => {
+                                    format!("尚未安装 {name} 插件，安装后即可为 Agent 分配对应能力")
+                                }
+                                CapabilityPluginStatus::NeedsAttention => {
+                                    format!("{name} 插件未成功激活，请前往插件页检查状态")
+                                }
+                                _ => format!("{name} 插件未启用，启用后即可管理对应能力"),
+                            }
+                        } else if has_active_filter {
+                            "当前筛选条件下没有匹配的能力".to_string()
                         } else {
-                            "尚未接入任何能力，新增能力默认对已有 Agent 不可见。"
+                            "尚未接入任何能力，新增能力默认对已有 Agent 不可见".to_string()
                         }),
                 )
-                .child(if has_active_filter {
+                .child(if let Some((pid, _, status)) = category_missing_plugin {
+                    let btn_label = match status {
+                        CapabilityPluginStatus::NotInstalled => "前往插件页安装",
+                        CapabilityPluginStatus::NeedsAttention => "查看插件状态",
+                        _ => "前往插件页启用",
+                    };
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            div().id("wb-goto-plugins-slot").test_support().child(
+                                ZpButton::new("wb-goto-plugins")
+                                    .primary()
+                                    .label(btn_label)
+                                    .on_click(move |_, _, cx| {
+                                        store_for_plugins.update(cx, |s, cx| {
+                                            s.open_plugin_in_plugins(Some(&pid), cx);
+                                        });
+                                    }),
+                            ),
+                        )
+                        .child(
+                            div().id("wb-clear-filter-slot").test_support().child(
+                                ZpButton::new("wb-clear-filter")
+                                    .ghost()
+                                    .label("清除筛选")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_filter(window, cx);
+                                    })),
+                            ),
+                        )
+                        .into_any_element()
+                } else if has_active_filter {
                     div()
                         .id("wb-clear-filter-slot")
                         .test_support()

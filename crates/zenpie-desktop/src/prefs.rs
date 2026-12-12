@@ -198,6 +198,9 @@ pub struct DesktopPrefs {
     /// 全局界面字号缩放百分比（90% – 125%，步进 5%，默认 100%）。
     #[serde(default = "default_ui_scale_percent")]
     pub ui_scale_percent: u16,
+    /// 配置变更时自动重同步已接入的本机 Agent（按 `PRODUCT.md` 最小侵入原则默认为 `false`，开启后仍绝不覆盖手动漂移）。
+    #[serde(default)]
+    pub auto_sync_agents: bool,
     /// 向前/向后兼容的扩展字段。
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -226,6 +229,7 @@ impl Default for DesktopPrefs {
             agent_order: Vec::new(),
             workbench_tools_view: WorkbenchToolsViewMode::Grid,
             ui_scale_percent: UI_SCALE_DEFAULT_PERCENT,
+            auto_sync_agents: false,
             extra: BTreeMap::new(),
         }
     }

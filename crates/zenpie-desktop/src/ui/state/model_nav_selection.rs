@@ -15,6 +15,11 @@ impl DesktopModel {
 
     /// 单抽屉互斥底座：关闭所有右侧抽屉（含系统抽屉与三页全部详情/配置/接入抽屉），
     /// 保证任意时刻全应用最多只展开一个右侧抽屉，杜绝双抽屉叠加遮挡。
+    pub(in crate::ui) fn invalidate_install_preview(&mut self) {
+        self.install_preview_request_id = self.install_preview_request_id.wrapping_add(1);
+        self.install_preview_loading = None;
+    }
+
     pub(in crate::ui) fn close_all_right_drawers(&mut self) {
         self.system_drawer = None;
         self.models_drawer_pool = None;
@@ -28,6 +33,7 @@ impl DesktopModel {
         self.plugins_drawer_id = None;
         self.plugin_sources_drawer_open = false;
         self.plugin_catalog_drawer_open = false;
+        self.invalidate_install_preview();
         self.pending_danger_confirm = None;
     }
 
@@ -310,6 +316,7 @@ impl DesktopModel {
             self.capabilities_selected_ids.len() == 1 && self.capabilities_selected_ids[0] == id;
         if same_sole && self.capabilities_drawer_open {
             self.capabilities_drawer_open = false;
+            self.pending_danger_confirm = None;
         } else {
             self.close_all_right_drawers();
             self.select_single(id);

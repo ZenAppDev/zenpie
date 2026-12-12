@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::icons::{agent_icon_path, tool_icon_path};
-use crate::matrix::{Capability, MatrixRow};
+use crate::matrix::{Capability, MatrixRow, split_tool_id};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
@@ -231,6 +231,9 @@ impl CapabilitiesView {
         let tool_id = row.assignment.id.clone();
         let capability = row.capability;
         let is_search = is_search_capability(row);
+        let is_reflected_tool =
+            capability == Capability::Mcp && !is_search && split_tool_id(&tool_id).is_some();
+        let is_plugin_disabled = crate::matrix::is_disabled_plugin_tool_row(row);
         let peer_attr = remote_peer_attribution(row, model);
         let display_name = capability_display_name(row, model);
         let subtitle = capability_row_subtitle(row, model);
@@ -348,12 +351,6 @@ impl CapabilitiesView {
             })
             .into_any_element();
 
-        // 行尾：MCP 展示加载方式（常驻 / 按需）+ 紧凑延迟读数；Skills 天然按需，统一标 `Skill` 与工作台网格对齐
-        let load_mode_text = if capability == Capability::Skills {
-            "Skill"
-        } else {
-            load_mode_short_label(self.effective_load_mode(row))
-        };
         let test_result = if capability == Capability::Mcp {
             model.mcp_test_result(&tool_id)
         } else {
@@ -471,21 +468,51 @@ impl CapabilitiesView {
             }
         };
 
-        let trailing = h_flex()
-            .items_baseline()
-            .gap(tokens.spacing.lg)
-            .child(
-                div()
-                    .w(px_to_rems(32.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .whitespace_nowrap()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.label, &fonts)
-                    .child(load_mode_text),
-            )
-            .child(latency_slot);
+        let trailing = if is_plugin_disabled {
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .size(tokens.layout.status_dot_size)
+                        .rounded(tokens.radius.full)
+                        .bg(c.warn)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(c.warn_fg)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("插件未启用"),
+                )
+                .into_any_element()
+        } else {
+            let load_mode_text = if capability == Capability::Skills {
+                "Skill"
+            } else if is_reflected_tool {
+                "插件工具"
+            } else {
+                load_mode_short_label(self.effective_load_mode(row))
+            };
+            h_flex()
+                .items_baseline()
+                .gap(tokens.spacing.lg)
+                .child(
+                    div()
+                        .min_w(px_to_rems(32.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .whitespace_nowrap()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child(load_mode_text),
+                )
+                .child(latency_slot)
+                .into_any_element()
+        };
 
         let row_test_id = SharedString::from(format!("cap-row-{}-{}", capability.slot(), tool_id));
         let list_row_id =
@@ -501,7 +528,7 @@ impl CapabilitiesView {
             .subtitle(subtitle)
             .leading_icon_path(icon_path)
             .selected(is_selected)
-            .unused(!is_assigned)
+            .unused(!is_assigned || is_plugin_disabled)
             .middle(middle_slot)
             .trailing(trailing)
             .on_click(move |ev, window, cx| {

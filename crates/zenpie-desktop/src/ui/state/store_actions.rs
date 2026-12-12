@@ -281,6 +281,27 @@ impl DesktopStore {
                     self.send_command(Command::DeleteMcpServer { id: id.clone() });
                 }
             }
+            DangerAction::DeleteRemoteNodeSkill { node_id, skill_id } => {
+                if !self.model.is_demo() {
+                    self.send_command(Command::DeleteRemoteNodeSkill {
+                        node_id: node_id.clone(),
+                        skill_id: skill_id.clone(),
+                    });
+                } else {
+                    let full_id = crate::matrix::remote_skill_matrix_id(node_id, skill_id);
+                    self.model
+                        .matrix_rows
+                        .retain(|r| r.assignment.id != full_id);
+                    self.model
+                        .capabilities_selected_ids
+                        .retain(|s| s != &full_id);
+                    self.model.capabilities_drawer_open = false;
+                    self.model.show_toast(
+                        format!("已从远程节点 {node_id} 移除技能 {skill_id}"),
+                        StatusTone::Neutral,
+                    );
+                }
+            }
             DangerAction::RemovePlugin { id, host } => {
                 self.model
                     .local_plugins
@@ -425,6 +446,24 @@ impl DesktopStore {
         cx.notify();
     }
 
+    pub(in crate::ui) fn dispatch_preview_install(
+        &mut self,
+        id: String,
+        source: Option<String>,
+        host: PluginHost,
+    ) {
+        self.model.install_preview_request_id =
+            self.model.install_preview_request_id.wrapping_add(1);
+        let request_id = self.model.install_preview_request_id;
+        self.model.install_preview_loading = Some(id.clone());
+        self.send_command(Command::PreviewInstall {
+            request_id,
+            id,
+            source,
+            host,
+        });
+    }
+
     /// 预览安装索引目录插件。
     pub fn preview_plugin_install(
         &mut self,
@@ -434,7 +473,7 @@ impl DesktopStore {
         cx: &mut Context<Self>,
     ) {
         if !self.model.is_demo() {
-            self.send_command(Command::PreviewInstall { id, source, host });
+            self.dispatch_preview_install(id, source, host);
         }
         cx.notify();
     }
@@ -447,6 +486,7 @@ impl DesktopStore {
                 self.send_command(Command::ConfirmApply {
                     dialog,
                     confirmed_sha256,
+                    enable_after_install: true,
                 });
             }
             cx.notify();
@@ -649,6 +689,19 @@ impl DesktopStore {
         self.model.autostart = enabled;
         if !self.model.is_demo() {
             self.send_command(Command::SetAutostart(enabled));
+        }
+        cx.notify();
+    }
+
+    /// 切换「变更时自动同步已接入的本机 Agent」开关（按 `PRODUCT.md` 默认关闭，开启后持久化写入 `desktop.json`）。
+    pub fn set_auto_sync_agents(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.model.prefs.auto_sync_agents == enabled {
+            return;
+        }
+        self.model.prefs.auto_sync_agents = enabled;
+        let prefs = self.model.prefs.clone();
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveDesktopPrefs(prefs));
         }
         cx.notify();
     }

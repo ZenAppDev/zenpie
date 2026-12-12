@@ -1,10 +1,13 @@
 //! `SyncDiffModal` 的顶栏、多脏 Agent 切换栏与底栏操作区无状态子视图。
 
+use std::time::Duration;
+
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, svg,
+    App, AsyncApp, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, svg,
 };
 
 use super::helpers::{maybe_test_target, sync_confirm_button_label};
@@ -90,7 +93,7 @@ impl RenderOnce for SheetHeader {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(c.ink)
-                                    .zp_text(tokens.typography.headline, &fonts)
+                                    .zp_text(tokens.typography.title, &fonts)
                                     .child(self.title_text),
                             ),
                     )
@@ -160,7 +163,7 @@ impl RenderOnce for DirtyAgentsBar {
             .border_b_1()
             .border_color(c.line)
             .items_center()
-            .overflow_hidden()
+            .overflow_x_scroll()
             .children(self.dirty_agents.into_iter().map(move |dirty| {
                 let is_current = dirty.agent_id == current_agent_id;
                 let target_id = dirty.agent_id.clone();
@@ -235,24 +238,53 @@ pub(super) struct SheetFooter {
     pub(super) on_dismiss: Option<DismissCallback>,
 }
 
+#[derive(Default)]
+struct RollbackArmState {
+    armed: bool,
+    generation: u64,
+    target_snapshot: Option<String>,
+}
+
+impl RollbackArmState {
+    fn arm(&mut self, target_snapshot: Option<String>) -> u64 {
+        self.armed = true;
+        self.target_snapshot = target_snapshot;
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+        self.target_snapshot = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
 impl RenderOnce for SheetFooter {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
-        let fonts = zp_fonts(cx);
         let render_modal_id = self.render_modal_id;
         let view_id = window.current_view();
+        let current_snapshot = self
+            .store
+            .read(cx)
+            .model()
+            .find_agent(&self.plugin_id)
+            .and_then(|a| a.last_snapshot.clone());
         let rollback_armed_state = window.use_keyed_state(
             SharedString::from(format!("sync-sheet-rollback-armed:{}", self.plugin_id)),
             cx,
-            |_, _| false,
+            |_, _| RollbackArmState::default(),
         );
-        if self.closing && *rollback_armed_state.read(cx) {
-            rollback_armed_state.update(cx, |armed, _| {
-                *armed = false;
-            });
+        {
+            let st = rollback_armed_state.read(cx);
+            let snapshot_changed = st.armed && st.target_snapshot != current_snapshot;
+            if (self.closing && st.armed) || snapshot_changed {
+                rollback_armed_state.update(cx, |state, _| state.disarm());
+            }
         }
-        let rollback_armed = *rollback_armed_state.read(cx);
+        let rollback_armed = rollback_armed_state.read(cx).armed;
         let cancel_armed = rollback_armed_state.clone();
         let apply_armed = rollback_armed_state.clone();
         let cancel_store = self.store.clone();
@@ -274,7 +306,7 @@ impl RenderOnce for SheetFooter {
                         .label("取消")
                         .disabled(self.applying || self.closing)
                         .on_click(move |_: &ClickEvent, window, cx| {
-                            cancel_armed.update(cx, |armed, _| *armed = false);
+                            cancel_armed.update(cx, |state, _| state.disarm());
                             SyncDiffModal::dismiss(&cancel_store, &cancel_dismiss, window, cx);
                         }),
                 ),
@@ -292,7 +324,7 @@ impl RenderOnce for SheetFooter {
                         .label(confirm_label)
                         .disabled(!self.can_apply || self.closing)
                         .on_click(move |_: &ClickEvent, _, cx| {
-                            apply_armed.update(cx, |armed, _| *armed = false);
+                            apply_armed.update(cx, |state, _| state.disarm());
                             apply_store.update(cx, |s, cx| {
                                 if s.apply_sync_diff(cx) && s.model().is_demo() {
                                     s.reset_sync_drift_decisions(cx);
@@ -319,20 +351,50 @@ impl RenderOnce for SheetFooter {
                 })
                 .disabled(self.applying || self.closing)
                 .on_click(move |_: &ClickEvent, window, cx| {
-                    if !*rollback_armed_state.read(cx) {
-                        rollback_armed_state.update(cx, |armed, cx| {
-                            *armed = true;
+                    let live_snap = rollback_store
+                        .read(cx)
+                        .model()
+                        .find_agent(&rollback_plugin_id)
+                        .and_then(|a| a.last_snapshot.clone());
+                    let armed_match = {
+                        let st = rollback_armed_state.read(cx);
+                        st.armed && st.target_snapshot == live_snap
+                    };
+                    if !armed_match {
+                        let next_gen = rollback_armed_state.update(cx, |state, cx| {
+                            let generation = state.arm(live_snap);
                             cx.notify();
+                            generation
                         });
+                        let armed_weak = rollback_armed_state.downgrade();
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(4_000))
+                                .await;
+                            let mut disarmed = false;
+                            let _ = armed_weak.update(cx, |state, cx| {
+                                if state.armed && state.generation == next_gen {
+                                    state.disarm();
+                                    disarmed = true;
+                                    cx.notify();
+                                }
+                            });
+                            if disarmed {
+                                cx.update(|cx| cx.notify(view_id));
+                            }
+                        })
+                        .detach();
                         cx.notify(view_id);
                         return;
                     }
-                    rollback_armed_state.update(cx, |armed, cx| {
-                        *armed = false;
+                    let target_snap = rollback_armed_state.update(cx, |state, cx| {
+                        let snap = state.target_snapshot.clone();
+                        state.disarm();
                         cx.notify();
+                        snap
                     });
                     let rolled_back = rollback_store.update(cx, |s, cx| {
-                        s.rollback_agent_sync(&rollback_plugin_id, None, cx)
+                        s.rollback_agent_sync(&rollback_plugin_id, target_snap, cx)
                     });
                     if rolled_back {
                         SyncDiffModal::dismiss(&rollback_store, &rollback_dismiss, window, cx);
@@ -347,14 +409,7 @@ impl RenderOnce for SheetFooter {
                 !self.closing,
             )
         } else {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(c.ink_3)
-                .zp_text(tokens.typography.label, &fonts)
-                .child("写入前自动备份快照")
-                .into_any_element()
+            div().flex_1().into_any_element()
         };
 
         h_flex()

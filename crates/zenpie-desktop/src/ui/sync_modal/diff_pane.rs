@@ -522,7 +522,6 @@ fn render_file_tabs(
                     SharedString::from(format!("{slot_name}-btn")),
                 ))
                 .icon_only()
-                .small()
                 .icon(icon)
                 .disabled(!enabled)
                 .tooltip(tooltip)

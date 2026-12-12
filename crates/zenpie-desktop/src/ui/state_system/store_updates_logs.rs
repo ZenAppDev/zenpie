@@ -32,6 +32,37 @@ impl DesktopStore {
         cx.notify();
     }
 
+    /// 仅切换发布通道（Live 发送 `Command::SetUpdateChannel`，避免在首帧 `Update::Ota` 到达前覆盖既有偏好）。
+    pub fn set_update_channel_flow(
+        &mut self,
+        channel: zenpie_x::ota::UpdateChannel,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ota) = self.model.ota.as_mut() {
+            let changed = ota.prefs.channel != channel;
+            ota.prefs.channel = channel;
+            if changed {
+                ota.state = UpdateState::Idle;
+                ota.topbar_hint = None;
+            }
+        } else {
+            let mut prefs = self.model.effective_update_prefs();
+            prefs.channel = channel;
+            self.model.ota = Some(OtaSnapshot {
+                prefs,
+                state: UpdateState::Idle,
+                topbar_hint: None,
+                auto_disabled: false,
+            });
+        }
+        if self.model.is_demo() {
+            self.emit_toast("已切换发布通道", StatusTone::Neutral, cx);
+        } else {
+            self.send_command(Command::SetUpdateChannel(channel));
+        }
+        cx.notify();
+    }
+
     /// 检查更新（Demo 支持切换到 `UpToDate`，Live 发送 `Command::OtaCheck`）。
     pub fn ota_check_flow(&mut self, cx: &mut Context<Self>) {
         if self.model.is_demo() {

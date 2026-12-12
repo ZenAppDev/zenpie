@@ -101,12 +101,12 @@ impl CapabilitiesView {
             .gap(tokens.spacing.sm)
             .child(
                 div()
-                    .text_color(if has_unsaved { c.warn_fg } else { c.ink_3 })
+                    .text_color(c.warn_fg)
                     .zp_text(tokens.typography.label, &fonts)
                     .child(if has_unsaved {
-                        "有未保存修改；保存后可在底部暂存条预览 Diff"
+                        "有未保存修改"
                     } else {
-                        "已与本机 AGENTS.md 一致"
+                        ""
                     }),
             )
             .child(register_test_target(

@@ -555,6 +555,7 @@ impl DesktopModel {
         self.plugins_drawer_id = None;
         self.plugin_sources_drawer_open = false;
         self.plugin_catalog_drawer_open = false;
+        self.invalidate_install_preview();
         self.pending_danger_confirm = None;
     }
 

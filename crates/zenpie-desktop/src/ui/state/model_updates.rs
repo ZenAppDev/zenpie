@@ -217,6 +217,7 @@ impl DesktopModel {
             }
             Update::LocalPlugins(snapshot) => {
                 self.local_plugins = snapshot;
+                self.local_plugins_loaded = true;
             }
             Update::RemoteCatalog(catalog) => {
                 self.remote_catalog = catalog;
@@ -242,7 +243,43 @@ impl DesktopModel {
                 self.apply_prefs_agent_order();
             }
             Update::Approval(model) => {
+                self.invalidate_install_preview();
                 self.pending_approval = Some(model);
+            }
+            Update::InstallPreviewReady { request_id, dialog } => {
+                if self.install_preview_loading.is_some()
+                    && request_id == self.install_preview_request_id
+                {
+                    self.install_preview_loading = None;
+                    self.pending_approval = Some(dialog);
+                }
+            }
+            Update::InstallPreviewFailed { request_id, error } => {
+                if self.install_preview_loading.is_some()
+                    && request_id == self.install_preview_request_id
+                {
+                    self.install_preview_loading = None;
+                    self.last_error = Some(error.clone());
+                    let toast = self.show_toast(error.clone(), StatusTone::Err);
+                    events.push(StoreEvent::ErrorOccurred(error));
+                    events.push(StoreEvent::ToastShown(toast));
+                }
+            }
+            Update::AgentAutoSynced {
+                agent_id,
+                last_snapshot,
+            } => {
+                self.mark_agent_synced_baseline(&agent_id, last_snapshot);
+                self.recompute_pending_assignments();
+            }
+            Update::RemoteNodeSkillDeleted { node_id, skill_id } => {
+                let full_id = crate::matrix::remote_skill_matrix_id(&node_id, &skill_id);
+                self.matrix_rows.retain(|r| r.assignment.id != full_id);
+                self.capabilities_selected_ids.retain(|s| s != &full_id);
+                if self.capabilities_selected_ids.is_empty() {
+                    self.capabilities_drawer_open = false;
+                }
+                self.pending_danger_confirm = None;
             }
             Update::Agents(rows) => {
                 self.ingest_live_agents(rows);

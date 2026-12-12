@@ -294,30 +294,47 @@ pub struct ApprovalDialogModel {
     pub no_new_permissions: bool,
     /// 逐条新增权限清单。
     pub permission_diffs: Vec<PermissionDiffLine>,
-    /// 底部唯一主按钮文案（`确认并更新` / `确认并安装`）。
+    /// 底部主按钮文案（`确认并更新` / `确认并安装`）。
     pub primary_action: &'static str,
 }
 
+fn join_unique_items(items: &[String]) -> Option<String> {
+    let mut seen = Vec::with_capacity(items.len());
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || seen.contains(&trimmed) {
+            continue;
+        }
+        seen.push(trimmed);
+    }
+    if seen.is_empty() {
+        None
+    } else {
+        Some(seen.join(", "))
+    }
+}
+
 impl ApprovalDialogModel {
-    /// 从 Stage 0 `PluginUpdateDiff` 构建原生确认框模型。
+    /// 从 Stage 0 `PluginUpdateDiff` 构建原生确认框模型（同类型权限自动合并收敛展示）。
     pub fn from_diff(diff: PluginUpdateDiff, host: PluginHost) -> Self {
         let mut permission_diffs = Vec::new();
-        for h in &diff.added.http_allow_hosts {
+        if let Some(hosts) = join_unique_items(&diff.added.http_allow_hosts) {
             permission_diffs.push(PermissionDiffLine {
-                category: "HTTP(S) 域名",
-                value: h.clone(),
+                category: "允许访问的域名",
+                value: hosts,
             });
         }
         if diff.added.allow_private_network {
             permission_diffs.push(PermissionDiffLine {
                 category: "内网访问",
-                value: "允许访问局域网地址（仍禁止访问本机回环地址）".into(),
+                value: "允许访问局域网地址（如 192.168.x.x / 10.x.x.x）；仍禁止访问本机 127.0.0.1"
+                    .into(),
             });
         }
-        for s in &diff.added.use_slots {
+        if let Some(slots) = join_unique_items(&diff.added.use_slots) {
             permission_diffs.push(PermissionDiffLine {
-                category: "接入能力",
-                value: s.clone(),
+                category: "调用的系统能力",
+                value: slots,
             });
         }
         if diff.added.storage {
@@ -326,16 +343,16 @@ impl ApprovalDialogModel {
                 value: "启用插件独立数据目录".into(),
             });
         }
-        for p in &diff.added.agent_paths {
+        if let Some(paths) = join_unique_items(&diff.added.agent_paths) {
             permission_diffs.push(PermissionDiffLine {
                 category: "本地只读路径",
-                value: p.clone(),
+                value: paths,
             });
         }
-        for b in &diff.added.probe_binaries {
+        if let Some(bins) = join_unique_items(&diff.added.probe_binaries) {
             permission_diffs.push(PermissionDiffLine {
-                category: "探测二进制",
-                value: b.clone(),
+                category: "检测本机命令",
+                value: bins,
             });
         }
         let no_new_permissions = permission_diffs.is_empty() && !diff.kind_escalated;
@@ -365,14 +382,20 @@ impl ApprovalDialogModel {
         }
     }
 
-    /// 素净摘要文案（无新增权限时的固定提示，05 规范 §6.3）。
+    /// 平实中文权限变更摘要提示（区分首次安装与更新场景，05 规范 §6.3）。
     pub fn permission_summary(&self) -> &'static str {
         if self.kind_escalated {
-            "高风险：此版本将改用原生动态库运行（脱离沙箱），请逐项核对权限"
+            "高风险提示：此更新将切换为无沙箱隔离的本地原生插件（rust-dylib），请仔细核对来源与权限"
         } else if self.high_risk_amber {
-            "本次更新请求新增权限，需逐项独立确认"
+            if self.from_version.is_some() {
+                "本次更新包含新增权限，请逐项核对后确认"
+            } else {
+                "安装前请核对该插件申请的权限"
+            }
+        } else if self.from_version.is_some() {
+            "本次更新无需新增权限"
         } else {
-            "本次更新未请求新增权限"
+            "该插件未申请额外的网络或本地文件权限"
         }
     }
 }
@@ -384,4 +407,81 @@ pub struct BatchUpdateOutcome {
     pub applied: Vec<ApplyUpdateResult>,
     /// 含权限扩张或 `rust-dylib` 升格、必须逐个弹窗确认的更新。
     pub needs_individual_review: Vec<ApprovalDialogModel>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_api::CapabilityDiff;
+
+    fn sample_diff(from_version: Option<&str>, added: CapabilityDiff) -> PluginUpdateDiff {
+        PluginUpdateDiff {
+            id: "tools-media".into(),
+            repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
+            from_version: from_version.map(ToString::to_string),
+            to_version: "1.2.0".into(),
+            old_combined_sha256: None,
+            new_combined_sha256: "abc123".into(),
+            package_sha256: "pkg123".into(),
+            capabilities: Value::Null,
+            kind: "wasm".into(),
+            kind_escalated: false,
+            requires_individual_confirmation: !added.http_allow_hosts.is_empty(),
+            added,
+        }
+    }
+
+    #[test]
+    fn approval_model_merges_duplicate_permissions_and_distinguishes_install_vs_update() {
+        let install_diff = sample_diff(
+            None,
+            CapabilityDiff {
+                http_allow_hosts: vec![
+                    "api.example.com".into(),
+                    "api.example.com".into(),
+                    "cdn.example.com".into(),
+                ],
+                use_slots: vec!["tools".into(), "tools".into()],
+                storage: true,
+                ..CapabilityDiff::default()
+            },
+        );
+        let install_model = ApprovalDialogModel::from_diff(install_diff, PluginHost::Gateway);
+        assert_eq!(install_model.primary_action, "确认并安装");
+        assert!(install_model.high_risk_amber);
+        assert!(!install_model.no_new_permissions);
+        assert_eq!(
+            install_model.permission_summary(),
+            "安装前请核对该插件申请的权限"
+        );
+        let host_line = install_model
+            .permission_diffs
+            .iter()
+            .find(|l| l.category == "允许访问的域名")
+            .expect("host permission line");
+        assert_eq!(host_line.value, "api.example.com, cdn.example.com");
+
+        let clean_install = ApprovalDialogModel::from_diff(
+            sample_diff(None, CapabilityDiff::default()),
+            PluginHost::Gateway,
+        );
+        assert!(clean_install.no_new_permissions);
+        assert_eq!(
+            clean_install.permission_summary(),
+            "该插件未申请额外的网络或本地文件权限"
+        );
+
+        let clean_update = ApprovalDialogModel::from_diff(
+            sample_diff(Some("1.1.0"), CapabilityDiff::default()),
+            PluginHost::Gateway,
+        );
+        assert_eq!(clean_update.primary_action, "确认并更新");
+        assert_eq!(clean_update.permission_summary(), "本次更新无需新增权限");
+
+        let mut escalated = sample_diff(Some("1.1.0"), CapabilityDiff::default());
+        escalated.kind_escalated = true;
+        let escalated_model = ApprovalDialogModel::from_diff(escalated, PluginHost::Local);
+        assert!(escalated_model.high_risk_amber);
+        assert!(escalated_model.permission_summary().contains("rust-dylib"));
+    }
 }

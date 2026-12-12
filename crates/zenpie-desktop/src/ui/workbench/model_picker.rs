@@ -770,7 +770,7 @@ pub(super) fn render_model_picker_popover_content(
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .child(if text.is_empty() {
-                                        SharedString::from("搜索模型或供应商…")
+                                        SharedString::from("搜索模型、供应商或远程节点")
                                     } else {
                                         text
                                     })
@@ -820,6 +820,7 @@ pub(super) fn render_model_picker_popover_content(
                             ZpButton::new(add_key_btn_id)
                                 .ghost()
                                 .small()
+                                .radius(tokens.radius.sm)
                                 .icon(IconName::Plus)
                                 .label("接入新密钥")
                                 .disabled(closing)

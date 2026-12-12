@@ -99,13 +99,15 @@ actions!(
     ]
 );
 
+const WORKBENCH_NAV_KEY_CONTEXT: &str = "ZenPieWorkbench && !Input";
+
 /// 注册工作台键盘导航快捷键（`↑` / `↓` 切换 Agent 或移动模型选择器高亮，`⌥↑` / `⌥↓` 调整 Agent 排序，`Esc` 收起悬浮浮层）。
 pub fn bind_workbench_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("up", SelectPrevAgent, Some(WORKBENCH_KEY_CONTEXT)),
-        KeyBinding::new("down", SelectNextAgent, Some(WORKBENCH_KEY_CONTEXT)),
-        KeyBinding::new("alt-up", MoveAgentUp, Some(WORKBENCH_KEY_CONTEXT)),
-        KeyBinding::new("alt-down", MoveAgentDown, Some(WORKBENCH_KEY_CONTEXT)),
+        KeyBinding::new("up", SelectPrevAgent, Some(WORKBENCH_NAV_KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNextAgent, Some(WORKBENCH_NAV_KEY_CONTEXT)),
+        KeyBinding::new("alt-up", MoveAgentUp, Some(WORKBENCH_NAV_KEY_CONTEXT)),
+        KeyBinding::new("alt-down", MoveAgentDown, Some(WORKBENCH_NAV_KEY_CONTEXT)),
         KeyBinding::new(
             "escape",
             DismissWorkbenchOverlay,

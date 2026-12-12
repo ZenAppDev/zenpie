@@ -13,6 +13,7 @@ use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     SectionLabel, SegmentItem, SegmentedUnderline, SettingRow, StatusTone, ZpButton, ZpInput,
+    blend_event_lit_color,
 };
 
 impl SystemDrawerView {
@@ -204,18 +205,31 @@ impl SystemDrawerView {
                     .into_any_element(),
             );
         }
-        let (status_text, status_tone) = match &test_result {
-            _ if testing => ("测试中…".to_string(), StatusTone::Neutral),
+        let lit_intensity = self.network_lit_intensity(self.store.read(cx).model());
+        let reduced_motion = cx.reduce_motion();
+        let (status_text, status_tone, lit_ok_color) = match &test_result {
+            _ if testing => ("测试中…".to_string(), StatusTone::Neutral, None),
             Some(Ok(res)) => (
                 format!("HTTP {}，{}ms", res.status, res.latency_ms),
                 StatusTone::Neutral,
+                Some(blend_event_lit_color(
+                    c.ink_3,
+                    c.live_fg,
+                    lit_intensity,
+                    &tokens.motion,
+                    reduced_motion,
+                )),
             ),
-            Some(Err(_)) => ("连接失败".to_string(), StatusTone::Err),
-            None => ("未测试".to_string(), StatusTone::Neutral),
+            Some(Err(_)) => ("连接失败".to_string(), StatusTone::Err, None),
+            None => ("未测试".to_string(), StatusTone::Neutral, None),
         };
+        let mut test_row =
+            SettingRow::new("system-network-test-row", "连通性").status(status_text, status_tone);
+        if let Some(color) = lit_ok_color {
+            test_row = test_row.status_color(color);
+        }
         rows.push(
-            SettingRow::new("system-network-test-row", "连通性")
-                .status(status_text, status_tone)
+            test_row
                 .control(
                     ZpButton::new("system-network-test")
                         .small()

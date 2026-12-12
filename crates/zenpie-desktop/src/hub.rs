@@ -160,6 +160,14 @@ pub(crate) fn model_refresh_target(request: &Request) -> Option<(Option<String>,
         Request::ProviderFinish {
             plugin, provider, ..
         } => Some((Some(plugin.clone()), Some(provider.clone()))),
+        Request::SaveProviderStdInstance { id, .. } => {
+            let pid = id.trim();
+            if pid.is_empty() {
+                None
+            } else {
+                Some((Some("provider-std".to_string()), Some(pid.to_string())))
+            }
+        }
         _ => None,
     }
 }
@@ -558,7 +566,7 @@ pub(crate) async fn run(
         } => admin
             .provider_finish(&plugin, &provider, &req)
             .await
-            .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并加密保存密钥")))
+            .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
             .map_err(|e| e.to_string()),
         Request::SaveSearchSources {
             plugin_id,

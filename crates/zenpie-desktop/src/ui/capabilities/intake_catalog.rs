@@ -869,7 +869,7 @@ impl CapabilitiesView {
                                 ZpButton::new("intake-confirm-adopt-external-skills-btn")
                                     .primary()
                                     .disabled(draft.loading)
-                                    .label(format!("一键收编所选 ({selected_valid_count})"))
+                                    .label(format!("一键收编所选（{selected_valid_count}）"))
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         store_adopt.update(cx, |s, cx| {

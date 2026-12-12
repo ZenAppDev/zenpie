@@ -344,16 +344,77 @@ fn switching_channel_updates_config_clears_stale_offer_and_formats_prerelease_hi
         Some("预发布可用 v0.0.2-rc.1")
     );
 
-    // 切回 Stable 通道：立即清空旧的预发布 Available 状态
-    let mut stable_prefs = updater.prefs().clone();
-    stable_prefs.channel = UpdateChannel::Stable;
-    updater.set_prefs(stable_prefs).expect("restore stable");
+    // 切回 Stable 通道：立即清空旧的预发布 Available 状态，递增 channel_generation，并拒绝迟到的预发布检查结果
+    let gen_before = updater.channel_generation();
+    updater
+        .set_channel(UpdateChannel::Stable)
+        .expect("restore stable");
+    assert!(updater.channel_generation() > gen_before);
     assert_eq!(
         updater.background_check_params().1.channel,
         UpdateChannel::Stable
     );
     assert_eq!(updater.state(), &UpdateState::Idle);
     assert_eq!(updater.topbar_hint(), None);
+
+    updater.apply_check_result(Ok(Some(ReleaseOffer {
+        version: "0.0.2-rc.2".into(),
+        tag: "v0.0.2-rc.2".into(),
+        asset_name: "zenpie-v0.0.2-rc.2-x86_64-pc-windows-msvc.zip".into(),
+        download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.2-rc.2/zenpie-v0.0.2-rc.2-x86_64-pc-windows-msvc.zip".into(),
+        checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.2-rc.2/zenpie-v0.0.2-rc.2-x86_64-pc-windows-msvc.zip.sha256".into(),
+        notes_url: None,
+        is_zip: true,
+        is_prerelease: true,
+    })));
+    assert_eq!(updater.state(), &UpdateState::Idle);
+}
+
+#[test]
+fn switching_back_to_stable_clears_staged_prerelease_ready_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(dir.path());
+    dirs.ensure().expect("dirs");
+    let exe = dir.path().join("bin/zenpie.exe");
+    let update_dir = dirs.data.join("update");
+    std::fs::create_dir_all(&update_dir).expect("mkdir update");
+    let manifest_path = update_dir.join("manifest.json");
+    let manifest = zenpie_x::ota::PendingManifest {
+        version: "0.0.2-rc.1".into(),
+        family: AssetFamily::Zenpie,
+        entries: vec![zenpie_x::ota::PendingBinary {
+            name: "zenpie.exe".into(),
+            pending_file: "zenpie.exe.pending".into(),
+            target_path: exe.clone(),
+            sha256: "0".repeat(64),
+        }],
+        relaunch_target: Some(exe.clone()),
+        relaunch_args: vec!["--gui".into()],
+    };
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
+
+    let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
+    cfg.api_base = "https://prerelease-discard-test.invalid/repos/zenpie".into();
+    let mut updater = DesktopUpdater::new_with_dirs(cfg, dirs, exe).expect("updater");
+    updater
+        .set_channel(UpdateChannel::Prerelease)
+        .expect("switch to prerelease");
+    updater.state = UpdateState::Ready(PreparedUpdate {
+        version: "0.0.2-rc.1".into(),
+        manifest_path: manifest_path.clone(),
+        manifest,
+    });
+    assert!(updater.is_ready());
+
+    updater
+        .set_channel(UpdateChannel::Stable)
+        .expect("switch back to stable");
+    assert_eq!(updater.state(), &UpdateState::Idle);
+    assert!(!manifest_path.exists());
 }
 
 #[test]

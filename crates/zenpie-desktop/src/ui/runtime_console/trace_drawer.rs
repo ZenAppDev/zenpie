@@ -210,7 +210,7 @@ impl RenderOnce for TraceDetailDrawer {
             );
         }
 
-        let agent_display = {
+        let matched_agent = {
             let norm = normalize_agent_id(&row.agent);
             self.store
                 .read(cx)
@@ -218,8 +218,9 @@ impl RenderOnce for TraceDetailDrawer {
                 .agents()
                 .iter()
                 .find(|a| normalize_agent_id(&a.agent_id) == norm)
-                .map_or_else(|| row.agent.clone(), |a| a.name.clone())
+                .map(|a| a.name.clone())
         };
+        let agent_display = matched_agent.clone().unwrap_or_else(|| row.agent.clone());
         let first_provider = row.hops.iter().find_map(|h| h.provider.clone());
         let failed_peer = row
             .hops
@@ -230,11 +231,15 @@ impl RenderOnce for TraceDetailDrawer {
         let req_id = row.request_id.clone();
         let agent_for_jump = row.agent.clone();
 
-        let store_agent = self.store.clone();
-        let mut next_rows: Vec<AnyElement> = vec![
-            SettingRow::new("rt-trace-next-agent", "调用方")
-                .status(agent_display, StatusTone::Neutral)
-                .control(
+        let mut next_rows: Vec<AnyElement> = Vec::new();
+        let agent_trimmed = row.agent.trim();
+        let has_caller = !agent_trimmed.is_empty() && agent_trimmed != "—";
+        if has_caller {
+            let mut caller_row = SettingRow::new("rt-trace-next-agent", "调用方")
+                .status(agent_display, StatusTone::Neutral);
+            if matched_agent.is_some() {
+                let store_agent = self.store.clone();
+                caller_row = caller_row.control(
                     ZpButton::new("rt-trace-jump-agent")
                         .small()
                         .label("在工作台查看")
@@ -243,9 +248,10 @@ impl RenderOnce for TraceDetailDrawer {
                                 s.open_agent_in_workbench(&agent_for_jump, cx);
                             });
                         }),
-                )
-                .into_any_element(),
-        ];
+                );
+            }
+            next_rows.push(caller_row.into_any_element());
+        }
         if let Some(pool_id) = first_provider {
             let store_pool = self.store.clone();
             next_rows.push(

@@ -230,6 +230,33 @@ impl SystemDrawerView {
         rows.push(prefs_row);
         rows.push(agents_row);
         rows.push(secrets_row);
+        {
+            let auto_sync_enabled = self.store.read(cx).model().prefs().auto_sync_agents;
+            let store_auto_sync = self.store.clone();
+            rows.push(SectionLabel::new("本机 Agent 配置").into_any_element());
+            rows.push(
+                SettingRow::new("system-agent-autosync-row", "变更时自动同步已接入 Agent")
+                    .status(
+                        if auto_sync_enabled {
+                            "自动落盘并保留手改"
+                        } else {
+                            "默认关闭，预览 Diff 后写入"
+                        },
+                        StatusTone::Neutral,
+                    )
+                    .control(
+                        Switch::new("system-agent-autosync-toggle")
+                            .small()
+                            .checked(auto_sync_enabled)
+                            .accessibility_label("变更时自动同步已接入 Agent")
+                            .on_change(move |&next, _, cx| {
+                                store_auto_sync
+                                    .update(cx, |s, cx| s.set_auto_sync_agents(next, cx));
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
 
         // SSH 同步公钥展示与复制
         let ssh_key_section = ssh_pubkey.map(|key| {

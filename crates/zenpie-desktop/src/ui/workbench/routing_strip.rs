@@ -43,10 +43,13 @@ impl WorkbenchView {
         let routing = &selected.routing;
         let viewport = window.viewport_size();
 
+        let reduced_motion = cx.reduce_motion();
         // 1. 悬浮模型选择器 Popover（锚定在固定 224×32px 触发按钮，自动上下翻转 + 视口钳制，160ms ease-out 进 / 110ms ease-out 出）
         let picker_presence = Presence::new("wb-model-picker-presence", self.model_picker_open)
             .transition(
-                Transition::new(if self.model_picker_open {
+                Transition::new(if reduced_motion {
+                    std::time::Duration::ZERO
+                } else if self.model_picker_open {
                     m.popover_enter
                 } else {
                     m.popover_exit
@@ -62,7 +65,7 @@ impl WorkbenchView {
                 enter_dur: m.popover_enter,
                 exit_dur: m.popover_exit,
                 easing: m.gpui_ease_out(),
-                reduced_motion: false,
+                reduced_motion,
             },
             window,
             cx,
@@ -135,7 +138,7 @@ impl WorkbenchView {
             .min_w(px_to_rems(356.0))
             .max_w(px_to_rems(520.0))
             .anchor(picker_anchor)
-            .offset(px(6.0))
+            .offset(px(8.0))
             .boundary(safe_bounds)
             .open(picker_is_open)
             .track_focus(&picker_search_focus)
@@ -199,7 +202,7 @@ impl WorkbenchView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .px(px_to_rems(10.0))
+                            .px(tokens.spacing.md)
                             .gap(tokens.spacing.xs)
                             .items_center()
                             .bg(if primary_active { c.hover } else { c.slab })
@@ -529,7 +532,9 @@ impl WorkbenchView {
         // 3. 悬浮「策略」Popover（锚定在右侧策略按钮，160ms ease-out 进 / 110ms ease-out 出，零工具网格纵向推挤）
         let policy_presence = Presence::new("wb-policy-popover-presence", self.policy_panel_open)
             .transition(
-                Transition::new(if self.policy_panel_open {
+                Transition::new(if reduced_motion {
+                    std::time::Duration::ZERO
+                } else if self.policy_panel_open {
                     m.popover_enter
                 } else {
                     m.popover_exit
@@ -545,7 +550,7 @@ impl WorkbenchView {
                 enter_dur: m.popover_enter,
                 exit_dur: m.popover_exit,
                 easing: m.gpui_ease_out(),
-                reduced_motion: false,
+                reduced_motion,
             },
             window,
             cx,

@@ -320,14 +320,21 @@ pub(super) fn manual_ota_check_feedback(
             "当前已是最新版本 v{}",
             env!("CARGO_PKG_VERSION")
         ))),
-        UpdateState::Available(offer) => Some(Update::Notice(if auto_downloading {
-            format!("发现新版本 v{}，正在后台自动下载…", offer.version)
-        } else {
-            format!(
-                "发现新版本 v{}，可在系统抽屉的「更新」中下载",
-                offer.version
-            )
-        })),
+        UpdateState::Available(offer) => {
+            let label = if offer.is_prerelease {
+                "预发布版本"
+            } else {
+                "新版本"
+            };
+            Some(Update::Notice(if auto_downloading {
+                format!("发现{label} v{}，正在后台自动下载…", offer.version)
+            } else {
+                format!(
+                    "发现{label} v{}，可在系统抽屉的「更新」中下载",
+                    offer.version
+                )
+            }))
+        }
         UpdateState::Failed(err) => Some(Update::Error(format!("检查更新失败：{err}"))),
         UpdateState::Ready(prep) => Some(Update::Notice(format!(
             "更新包 v{} 已校验就绪，点击「重启并应用更新」",
@@ -346,14 +353,16 @@ const TRACE_ROWS: usize = 60;
 const TRACE_LINK_LOOKUPS: usize = 20;
 
 /// 读取桌面端受管节点清单（管理 Key 可能在系统安全存储里，属阻塞调用，放到阻塞线程池）。
-pub(super) async fn load_managed_nodes(data_dir: std::path::PathBuf) -> Vec<DesktopNodeRecord> {
+pub(super) async fn load_managed_nodes(
+    data_dir: std::path::PathBuf,
+) -> Result<Vec<DesktopNodeRecord>, String> {
     tokio::task::spawn_blocking(move || {
         DesktopNodeStore::in_data_dir(data_dir)
             .load()
-            .unwrap_or_default()
+            .map_err(|e| e.to_string())
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| e.to_string())?
 }
 
 /// 本机入口记录 + 受管对端节点上同 `X-Zenpie-Request-Id` 的记录 → 跨节点调用链（08 规范 §6.2）。
@@ -573,13 +582,15 @@ pub(super) async fn push_plugins_local(
     plugins: &PluginCenter,
     mark_seen: bool,
     tx: &UnboundedSender<Update>,
-) {
-    if let Ok(local) = plugins.local_snapshot().await {
-        let _ = tx.send(Update::LocalPlugins(local));
+) -> Option<crate::plugins::LocalPluginsSnapshot> {
+    let local = plugins.local_snapshot().await.ok();
+    if let Some(snap) = &local {
+        let _ = tx.send(Update::LocalPlugins(snap.clone()));
     }
     if let Ok(remote) = plugins.cached_catalog(mark_seen).await {
         let _ = tx.send(Update::RemoteCatalog(remote));
     }
+    local
 }
 
 /// 后台异步执行 SWR/强制索引同步，不阻塞主事件循环与本地视图。

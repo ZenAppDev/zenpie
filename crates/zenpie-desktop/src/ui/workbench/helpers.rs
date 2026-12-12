@@ -637,13 +637,6 @@ pub(super) fn build_updated_policy(
     next
 }
 
-pub(super) fn short_rules_filename(path: &str) -> &str {
-    path.rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(path)
-}
-
 /// 剥离远程节点前缀 `<peer_id>/` 仅保留简洁模型名（节点名由紧邻的单色服务器图标 + mono 节点名呈现）。
 pub(super) fn strip_remote_node_prefix(slug: &str, remote_node: Option<&str>) -> String {
     if let Some(peer_id) = remote_node

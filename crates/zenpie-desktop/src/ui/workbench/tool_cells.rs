@@ -1,6 +1,7 @@
 //! 工作台虚拟化工具单元（双列网格格 / 单列详情列表行 / 紧凑平铺格）的数据准备与无状态构建。
 
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -13,10 +14,13 @@ use super::WorkbenchView;
 use super::helpers::{is_search_row, tool_load_mode_label, tool_trailing_meta};
 use crate::demo::AssignmentSyncState;
 use crate::icons::tool_icon_path;
-use crate::matrix::{Capability, MatrixRow};
+use crate::matrix::{Capability, MatrixRow, split_tool_id};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{AgentChipState, CheckboxGridCell, ZpCheckbox, smart_truncate_path};
+use crate::ui::components::{
+    AgentChipState, CheckboxGridCell, ZpCheckbox, smart_truncate_path, zp_tooltip_delay,
+    zp_tooltip_mark_left, zp_tooltip_mark_shown,
+};
 use crate::ui::state::{DesktopModel, DesktopStore};
 use crate::ui::state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 
@@ -42,7 +46,7 @@ pub(super) fn build_tool_cell_data(
     agent_id: &str,
     row: &MatrixRow,
 ) -> ToolCellViewData {
-    let (sync_state, unsupported_reason) = model.assignment_state(agent_id, row);
+    let (sync_state, mut unsupported_reason) = model.assignment_state(agent_id, row);
     let checked = matches!(
         sync_state,
         AssignmentSyncState::Synced | AssignmentSyncState::PendingWrite
@@ -51,11 +55,17 @@ pub(super) fn build_tool_cell_data(
         sync_state,
         AssignmentSyncState::PendingWrite | AssignmentSyncState::PendingRemove
     );
-    let label = if row.assignment.label.trim().is_empty() {
-        row.assignment.id.clone()
+    let raw_label = if row.assignment.label.trim().is_empty() {
+        row.assignment.id.as_str()
     } else {
-        row.assignment.label.clone()
+        row.assignment.label.trim()
     };
+    let (clean_label, plugin_disabled) =
+        crate::matrix::strip_disabled_plugin_suffix(&row.assignment.id, raw_label);
+    let label = clean_label.trim().to_string();
+    if plugin_disabled && unsupported_reason.is_none() {
+        unsupported_reason = Some("所属插件未启用，请前往插件页启用".to_string());
+    }
     let slot_id = SharedString::from(format!(
         "wb-tool-cell:{}:{}:{}",
         agent_id,
@@ -73,18 +83,26 @@ pub(super) fn build_tool_cell_data(
     let is_search = is_search_row(row);
     let icon_path = tool_icon_path(&row.assignment.id, is_skill, is_search);
     let detail_summary = if row.capability == Capability::Mcp {
-        model
-            .mcp_servers()
-            .iter()
-            .find(|srv| srv.id == row.assignment.id)
-            .map(|srv| {
-                if !srv.url.trim().is_empty() {
-                    srv.url.clone()
-                } else {
-                    row.assignment.id.clone()
-                }
-            })
-            .unwrap_or_else(|| row.assignment.id.clone())
+        if let Some((plugin_id, tool_name)) = split_tool_id(&row.assignment.id) {
+            if plugin_disabled {
+                format!("插件 {plugin_id} 未启用")
+            } else {
+                format!("插件 {plugin_id}（{tool_name}）")
+            }
+        } else {
+            model
+                .mcp_servers()
+                .iter()
+                .find(|srv| srv.id == row.assignment.id)
+                .map(|srv| {
+                    if !srv.url.trim().is_empty() {
+                        srv.url.clone()
+                    } else {
+                        row.assignment.id.clone()
+                    }
+                })
+                .unwrap_or_else(|| row.assignment.id.clone())
+        }
     } else {
         model
             .skills()
@@ -243,7 +261,8 @@ pub(super) fn build_tool_list_row(
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let disabled = data.unsupported_reason.is_some();
+    let disabled_reason = data.unsupported_reason;
+    let disabled = disabled_reason.is_some();
     let store_toggle = store.clone();
     let weak_toggle = weak_view.clone();
     let store_inspect = store.clone();
@@ -253,6 +272,8 @@ pub(super) fn build_tool_list_row(
     let tool_id_inspect = data.tool_id.clone();
     let inspect_id = data.inspect_id.clone();
     let row_group = SharedString::from(format!("wb-list-row-grp:{}", data.tool_id));
+    let row_bg = if data.checked { c.slab } else { c.bench };
+    let tip_delay = zp_tooltip_delay(cx);
 
     h_flex()
         .id(data.slot_id)
@@ -263,13 +284,25 @@ pub(super) fn build_tool_list_row(
         .flex_shrink_0()
         .px(tokens.spacing.xl)
         .gap(tokens.spacing.md)
-        .bg(c.slab)
+        .bg(row_bg)
         .border_b_1()
         .border_color(c.line)
         .items_center()
         .when(disabled, |this| this.opacity(0.5))
+        .when_some(disabled_reason, |this, reason| {
+            this.on_hover(|hovered, _, cx| {
+                if !*hovered {
+                    zp_tooltip_mark_left(cx);
+                }
+            })
+            .tooltip_show_delay(tip_delay)
+            .tooltip(move |window, cx| {
+                zp_tooltip_mark_shown(cx);
+                Tooltip::new(reason.clone()).build(window, cx)
+            })
+        })
         .when(!disabled, |this| {
-            this.hover(move |s| s.bg(c.hover_on(c.slab)))
+            this.hover(move |s| s.bg(c.hover_on(row_bg)))
                 .on_click(move |_, _, cx| {
                     dispatch_tool_toggle(
                         &store_toggle,
@@ -312,15 +345,13 @@ pub(super) fn build_tool_list_row(
                                 .zp_text(tokens.typography.name, &fonts)
                                 .child(data.label),
                         )
-                        .when(data.pending_sync, |this| {
-                            this.child(
-                                div()
-                                    .size(px(5.0))
-                                    .rounded(tokens.radius.full)
-                                    .bg(c.warn)
-                                    .flex_shrink_0(),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .size(px(4.0))
+                                .bg(c.warn)
+                                .opacity(if data.pending_sync { 1.0 } else { 0.0 })
+                                .flex_shrink_0(),
+                        ),
                 )
                 .child(
                     div()
@@ -357,13 +388,23 @@ pub(super) fn build_tool_list_row(
                     div()
                         .id(inspect_id)
                         .test_support()
-                        .size(px_to_rems(26.0))
+                        .size(tokens.height.control)
                         .rounded(tokens.radius.sm)
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_color(c.ink_3)
                         .hover(move |s| s.bg(c.hover).text_color(c.ink))
+                        .on_hover(|hovered, _, cx| {
+                            if !*hovered {
+                                zp_tooltip_mark_left(cx);
+                            }
+                        })
+                        .tooltip_show_delay(tip_delay)
+                        .tooltip(move |window, cx| {
+                            zp_tooltip_mark_shown(cx);
+                            Tooltip::new("查看能力详情").build(window, cx)
+                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
@@ -389,12 +430,15 @@ pub(super) fn build_tool_tile_slot(
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let disabled = data.unsupported_reason.is_some();
+    let disabled_reason = data.unsupported_reason;
+    let disabled = disabled_reason.is_some();
     let store_toggle = store.clone();
     let weak_toggle = weak_view.clone();
     let agent_id = data.agent_id;
     let capability = data.capability;
     let tool_id = data.tool_id;
+    let tile_bg = if data.checked { c.slab } else { c.bench };
+    let tip_delay = zp_tooltip_delay(cx);
 
     h_flex()
         .id(data.slot_id)
@@ -404,7 +448,7 @@ pub(super) fn build_tool_tile_slot(
         .h(px_to_rems(40.0))
         .px(tokens.spacing.md)
         .gap(tokens.spacing.sm)
-        .bg(c.slab)
+        .bg(tile_bg)
         .border_b_1()
         .border_color(c.line)
         .when_some(right_border, |this, color| {
@@ -412,8 +456,20 @@ pub(super) fn build_tool_tile_slot(
         })
         .items_center()
         .when(disabled, |this| this.opacity(0.5))
+        .when_some(disabled_reason, |this, reason| {
+            this.on_hover(|hovered, _, cx| {
+                if !*hovered {
+                    zp_tooltip_mark_left(cx);
+                }
+            })
+            .tooltip_show_delay(tip_delay)
+            .tooltip(move |window, cx| {
+                zp_tooltip_mark_shown(cx);
+                Tooltip::new(reason.clone()).build(window, cx)
+            })
+        })
         .when(!disabled, |this| {
-            this.hover(move |s| s.bg(c.hover_on(c.slab)))
+            this.hover(move |s| s.bg(c.hover_on(tile_bg)))
                 .on_click(move |_, _, cx| {
                     dispatch_tool_toggle(
                         &store_toggle,
@@ -447,13 +503,11 @@ pub(super) fn build_tool_tile_slot(
                 .zp_text(tokens.typography.control, &fonts)
                 .child(data.label),
         )
-        .when(data.pending_sync, |this| {
-            this.child(
-                div()
-                    .size(px(5.0))
-                    .rounded(tokens.radius.full)
-                    .bg(c.warn)
-                    .flex_shrink_0(),
-            )
-        })
+        .child(
+            div()
+                .size(px(4.0))
+                .bg(c.warn)
+                .opacity(if data.pending_sync { 1.0 } else { 0.0 })
+                .flex_shrink_0(),
+        )
 }

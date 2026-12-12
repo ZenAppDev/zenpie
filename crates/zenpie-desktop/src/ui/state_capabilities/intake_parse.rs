@@ -14,7 +14,7 @@ use crate::hub::{
     SEARCH_KIND_SPECS, SearchSourceDraft, canonical_mcp_slug, default_search_base_url,
     default_search_pool_for, host_from_url, parse_mcp_servers_json, search_kind_spec,
 };
-use crate::matrix::{Capability, MatrixRow, PEER_PREFIX};
+use crate::matrix::{Capability, MatrixRow, PEER_PREFIX, split_remote_skill_id};
 use crate::ui::state::DesktopModel;
 
 /// 内置联网搜索配置表单的单行编辑草稿（固定覆盖 `SEARCH_KIND_SPECS` 全部 5 家内置引擎）。
@@ -368,15 +368,17 @@ pub(crate) fn validate_search_engine_drafts(
     Ok((validated, keys))
 }
 
-/// 提取 `peer:<id>` 远程节点工具的单色归属元数据（非远程节点工具返回 `None`）。
+/// 提取 `peer:<id>` 远程节点 MCP 工具或 `peer-skill:<node_id>::<skill_id>` 远程节点技能的单色归属元数据。
 pub fn remote_peer_attribution(
     row: &MatrixRow,
     model: &DesktopModel,
 ) -> Option<RemotePeerAttribution> {
-    if row.capability != Capability::Mcp {
-        return None;
-    }
-    let peer_id = row.assignment.id.strip_prefix(PEER_PREFIX)?;
+    let peer_id = match row.capability {
+        Capability::Mcp => row.assignment.id.strip_prefix(PEER_PREFIX)?,
+        Capability::Skills => {
+            split_remote_skill_id(&row.assignment.id).map(|(node_id, _)| node_id)?
+        }
+    };
     let display_name = model
         .peers()
         .iter()

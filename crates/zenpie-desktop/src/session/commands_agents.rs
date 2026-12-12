@@ -6,8 +6,10 @@ use zenpie_api::{PipelineConfig, ProtocolConfig, RefreshProviderModelsRequest};
 use zenpie_x::autostart;
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
-use super::models::snapshot;
-use super::types::{OtaBgEvent, Update, ZedCredentialUpdate};
+use super::agent_autosync::{
+    AutoResyncScope, spawn_auto_resync_local_agents, sync_zed_credentials_for_preview,
+};
+use super::types::{OtaBgEvent, Update};
 use super::views::{
     live_agent_rows, manual_ota_check_feedback, ota_snapshot, push_agents_if_probed,
     push_runtime_views,
@@ -57,6 +59,7 @@ impl SessionState {
                 if let Ok(quotas) = self.admin.provider_quotas_configured().await {
                     let _ = tx.send(Update::ProviderQuotas(quotas));
                 }
+                self.trigger_auto_resync(AutoResyncScope::models(), None, tx);
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
@@ -74,6 +77,7 @@ impl SessionState {
         let _ = tx.send(Update::ProviderModelsRefreshing(true));
         let m_admin = self.admin.clone();
         let m_host = self.host.clone();
+        let m_autosync = self.make_auto_resync_ctx(tx);
         let m_tx = tx.clone();
         tokio::spawn(async move {
             let req = RefreshProviderModelsRequest {
@@ -93,6 +97,11 @@ impl SessionState {
                     let _ = m_tx.send(Update::ProviderModels(resp));
                     push_runtime_views(&m_admin, &m_host, &m_tx).await;
                     let _ = m_tx.send(Update::Notice(msg));
+                    let _ = m_tx.send(Update::ProviderModelsRefreshing(false));
+                    if let Some(ctx) = m_autosync {
+                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
+                    }
+                    return;
                 }
                 Err(e) => {
                     let _ = m_tx.send(Update::Error(format!("刷新上游模型目录失败：{e}")));
@@ -135,10 +144,11 @@ impl SessionState {
     pub(super) async fn cmd_delete_mcp_server(&self, id: String, tx: &UnboundedSender<Update>) {
         match self.admin.delete_mcp_server(&id).await {
             Ok(_) => {
-                if let Ok(update) = snapshot(&self.admin, &self.host, &self.matrix).await {
+                if let Ok(update) = self.take_snapshot().await {
                     let _ = tx.send(update);
                 }
                 push_runtime_views(&self.admin, &self.host, tx).await;
+                self.trigger_auto_resync(AutoResyncScope::mcp(), None, tx);
                 let _ = tx.send(Update::Notice(format!(
                     "已移除 MCP 服务「{id}」并清理关联密钥"
                 )));
@@ -221,6 +231,7 @@ impl SessionState {
                 if let Ok(st) = self.admin.sync_status().await {
                     let _ = tx.send(Update::Sync(st));
                 }
+                self.trigger_auto_resync(AutoResyncScope::rules(), None, tx);
                 let _ = tx.send(Update::Notice("已保存全局规则（AGENTS.md）".into()));
             }
             Err(e) => {
@@ -229,12 +240,15 @@ impl SessionState {
         }
     }
 
-    pub(super) fn cmd_save_agent_sync_policy(
+    pub(super) async fn cmd_save_agent_sync_policy(
         &self,
         plugin_id: String,
         policy: AgentSyncPolicy,
         tx: &UnboundedSender<Update>,
     ) {
+        self.invalidate_auto_sync();
+        let _guard = self.agent_autosync_lock.lock().await;
+        self.invalidate_auto_sync();
         match crate::agent_sync::save_agent_sync_policy(&self.config_dir, &plugin_id, policy) {
             Ok(_) => {
                 push_agents_if_probed(
@@ -244,6 +258,7 @@ impl SessionState {
                     &self.data_dir,
                     tx,
                 );
+                self.trigger_auto_resync(AutoResyncScope::all(), Some(plugin_id.clone()), tx);
                 let _ = tx.send(Update::Notice(format!(
                     "已保存 {plugin_id} 接管模式与同步维度"
                 )));
@@ -354,46 +369,28 @@ impl SessionState {
         match self.host.apply(&preview, &digest) {
             Ok(snap_id) => {
                 let mut notice = format!("已写入 {plugin_id} 配置");
-                if let Some(action) = crate::agent_sync::zed_credential_sync_for_preview(
+                if let Some(res) = sync_zed_credentials_for_preview(
+                    &self.admin,
+                    &self.data_dir,
                     &plugin_id,
                     &preview,
                     &self.inference_url,
-                ) {
-                    match action {
-                        crate::agent_sync::ZedCredentialSync::Write { api_url } => {
-                            let store =
-                                crate::agent_sync::AgentKeyStore::in_data_dir(&self.data_dir);
-                            match crate::agent_sync::ensure_agent_api_key(
-                                &self.admin,
-                                &store,
-                                "zed",
-                            )
-                            .await
-                            {
-                                Ok(key) => {
-                                    let _ = tx.send(Update::ZedCredentials(ZedCredentialUpdate {
-                                        api_url,
-                                        api_key: Some(key),
-                                    }));
-                                    notice = format!(
-                                        "已写入 {plugin_id} 配置，并已同步 Zed 系统钥匙串密钥（重启 Zed 即可看到全部 ZenPie 模型）"
-                                    );
-                                }
-                                Err(err) => {
-                                    notice = format!(
-                                        "已写入 {plugin_id} 配置，但同步 Zed 钥匙串密钥失败：{err}"
-                                    );
-                                }
-                            }
+                    true,
+                    tx,
+                )
+                .await
+                {
+                    notice = match res {
+                        Ok(crate::agent_sync::ZedCredentialSync::Write { .. }) => format!(
+                            "已写入 {plugin_id} 配置，并已同步 Zed 系统钥匙串密钥（重启 Zed 即可看到全部 ZenPie 模型）"
+                        ),
+                        Ok(crate::agent_sync::ZedCredentialSync::Delete { .. }) => {
+                            format!("{plugin_id} 已解除接管并清理 Zed 系统钥匙串密钥")
                         }
-                        crate::agent_sync::ZedCredentialSync::Delete { api_url } => {
-                            let _ = tx.send(Update::ZedCredentials(ZedCredentialUpdate {
-                                api_url,
-                                api_key: None,
-                            }));
-                            notice = format!("{plugin_id} 已解除接管并清理 Zed 系统钥匙串密钥");
+                        Err(err) => {
+                            format!("已写入 {plugin_id} 配置，但同步 Zed 钥匙串密钥失败：{err}")
                         }
-                    }
+                    };
                 }
                 let _ = tx.send(Update::AgentSynced {
                     plugin_id: plugin_id.clone(),
@@ -420,12 +417,15 @@ impl SessionState {
         }
     }
 
-    pub(super) fn cmd_rollback_agent_sync(
+    pub(super) async fn cmd_rollback_agent_sync(
         &self,
         plugin_id: String,
         snap_id: String,
         tx: &UnboundedSender<Update>,
     ) {
+        self.invalidate_auto_sync();
+        let _guard = self.agent_autosync_lock.lock().await;
+        self.invalidate_auto_sync();
         match self.host.rollback(&snap_id) {
             Ok(()) => {
                 let _ = tx.send(Update::Agents(live_agent_rows(
@@ -482,11 +482,33 @@ impl SessionState {
         }
     }
 
+    pub(super) fn cmd_set_update_channel(
+        &mut self,
+        channel: zenpie_x::ota::UpdateChannel,
+        tx: &UnboundedSender<Update>,
+    ) {
+        if let Some(u) = &mut self.updater {
+            match u.set_channel(channel) {
+                Ok(()) => {
+                    self.manual_check_in_flight = false;
+                    self.pending_manual_download = false;
+                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                    let _ = tx.send(Update::Notice("已切换发布通道".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            }
+        }
+    }
+
     pub(super) fn cmd_ota_check(&mut self, tx: &UnboundedSender<Update>) {
         if let Some(u) = &mut self.updater {
             match u.begin_background_check() {
                 Ok(Some((bg_client, bg_cfg, bg_cache))) => {
                     self.manual_check_in_flight = true;
+                    let check_gen = u.channel_generation();
                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
                     let bg_ota_tx = self.ota_bg_tx.clone();
                     tokio::spawn(async move {
@@ -496,6 +518,7 @@ impl SessionState {
                         .await;
                         let _ = bg_ota_tx.send(OtaBgEvent::Checked {
                             manual: true,
+                            generation: check_gen,
                             result,
                         });
                     });
@@ -529,8 +552,14 @@ impl SessionState {
                 let _ = tx.send(Update::Notice(format!(
                     "更新包 v{ready_ver} 已校验就绪，点击「重启并应用更新」"
                 )));
+            } else if offer.is_prerelease && !u.prefs().channel.allows_prereleases() {
+                let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                let _ = tx.send(Update::Error(
+                    "当前为稳定版通道，已阻止下载预发布版本".into(),
+                ));
             } else {
                 let version = offer.version.clone();
+                let dl_gen = u.channel_generation();
                 match u.begin_background_download(version.clone()) {
                     Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
                         let _ = tx.send(Update::Ota(ota_snapshot(u)));
@@ -542,6 +571,7 @@ impl SessionState {
                             .await;
                             let _ = bg_ota_tx.send(OtaBgEvent::Staged {
                                 manual: true,
+                                generation: dl_gen,
                                 version,
                                 result,
                             });

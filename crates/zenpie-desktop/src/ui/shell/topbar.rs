@@ -203,11 +203,11 @@ impl AppShell {
             ThemeMode::Dark => (IconName::Sun, "切换到浅色主题"),
         };
 
-        let demo_toggle_meta = match store_mode {
-            StoreMode::Demo(DemoMode::Normal) => Some(("常规数据", "切换为极端测试数据")),
-            StoreMode::Demo(DemoMode::WorstCase) => Some(("极端数据", "切换为空态测试数据")),
-            StoreMode::Demo(DemoMode::Empty) => Some(("空态数据", "切换为单项测试数据")),
-            StoreMode::Demo(DemoMode::Single) => Some(("单项数据", "切换为常规演示数据")),
+        let demo_toggle_label = match store_mode {
+            StoreMode::Demo(DemoMode::Normal) => Some("常规数据"),
+            StoreMode::Demo(DemoMode::WorstCase) => Some("极端数据"),
+            StoreMode::Demo(DemoMode::Empty) => Some("空态数据"),
+            StoreMode::Demo(DemoMode::Single) => Some("单项数据"),
             StoreMode::Live => None,
         };
 
@@ -216,17 +216,12 @@ impl AppShell {
             .map(|gw| gw.inference_addr.as_str())
             .unwrap_or("未连接");
         let keys_part = key_counts
-            .map(|(avail, total)| format!("密钥 {avail}/{total}"))
-            .unwrap_or_else(|| "密钥 —".to_string());
+            .map(|(avail, total)| format!("可用密钥 {avail}（共 {total}）"))
+            .unwrap_or_else(|| "密钥未就绪".to_string());
         let uptime_part = gw_status
             .as_ref()
             .map(|gw| format!("，已运行 {}", format_uptime(gw.uptime_secs)))
             .unwrap_or_default();
-        let console_hint = if runtime_console_open {
-            "点击返回原页面"
-        } else {
-            "点击打开运行控制台"
-        };
 
         let (gw_dot_color, gw_text_color, gw_hover_color, gw_label, gw_tip) = match gateway_health {
             GatewayHealth::Running => (
@@ -234,9 +229,7 @@ impl AppShell {
                 c.ink_2,
                 c.ink,
                 "运行中",
-                SharedString::from(format!(
-                    "网关运行中，{endpoint_part}，{keys_part}{uptime_part}。{console_hint}"
-                )),
+                SharedString::from(format!("{endpoint_part}，{keys_part}{uptime_part}")),
             ),
             GatewayHealth::Failover => (
                 c.warn,
@@ -244,7 +237,7 @@ impl AppShell {
                 c.warn_fg,
                 "故障转移",
                 SharedString::from(format!(
-                    "{rate_limited_keys} 把密钥触发 429 限流，{endpoint_part}，{keys_part}。{console_hint}"
+                    "{rate_limited_keys} 把密钥触发 429 限流，{endpoint_part}，{keys_part}"
                 )),
             ),
             GatewayHealth::Disconnected => (
@@ -252,7 +245,7 @@ impl AppShell {
                 c.err_fg,
                 c.err_fg,
                 "未连接",
-                SharedString::from(format!("本机网关未连接。{console_hint}")),
+                SharedString::from("本机网关未连接"),
             ),
         };
 
@@ -571,8 +564,8 @@ impl AppShell {
                                             )))
                                             .test_support()
                                             .absolute()
-                                            .top(px_to_rems(14.0))
-                                            .right(px_to_rems(6.0))
+                                            .top(tokens.spacing.md)
+                                            .right(tokens.spacing.sm)
                                             .size(tokens.layout.status_dot_size)
                                             .rounded(tokens.radius.full)
                                             .bg(badge_color.unwrap_or(c.ink_4))
@@ -601,7 +594,7 @@ impl AppShell {
                     .items_center()
                     .gap(tokens.spacing.xs)
                     // 演示模式专属数据集切换（无边框幽灵样式，实时模式绝不渲染）
-                    .when_some(demo_toggle_meta, |this, (label, tip)| {
+                    .when_some(demo_toggle_label, |this, label| {
                         this.child(
                             div()
                                 .id("topbar-demo-mode-slot")
@@ -616,21 +609,28 @@ impl AppShell {
                                         .small()
                                         .smooth_hover(true)
                                         .label(label)
-                                        .tooltip(tip)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_demo_mode(window, cx);
                                         })),
                                 ),
                         )
                     })
-                    // ⌘K 命令面板入口
+                    // 命令面板入口
                     .child(
                         ZpButton::new("topbar-cmd-k")
                             .ghost()
                             .small()
                             .smooth_hover(true)
-                            .label("⌘K")
-                            .tooltip("打开命令面板（⌘K）")
+                            .label(if cfg!(target_os = "macos") {
+                                "⌘K"
+                            } else {
+                                "Ctrl+K"
+                            })
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "打开命令面板（⌘K）"
+                            } else {
+                                "打开命令面板（Ctrl+K）"
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_palette(window, cx);
                             })),
@@ -640,7 +640,7 @@ impl AppShell {
                         div()
                             .mx(tokens.spacing.xxs)
                             .w(px(1.0))
-                            .h(px_to_rems(14.0))
+                            .h(tokens.spacing.md)
                             .bg(c.line)
                             .flex_shrink_0(),
                     )

@@ -16,11 +16,12 @@ impl PluginsView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let needle = self.catalog_query.trim().to_ascii_lowercase();
-        let (catalog_raw, sources_count) = {
+        let (catalog_raw, sources_count, preview_loading_id) = {
             let model = self.store.read(cx).model();
             (
                 model.remote_catalog().catalog.clone(),
                 model.plugin_sources().len(),
+                model.install_preview_loading().map(str::to_string),
             )
         };
         let total = catalog_raw.len();
@@ -178,15 +179,19 @@ impl PluginsView {
                                 }),
                             ),
                     )
-                    .child(
+                    .child({
+                        let is_previewing =
+                            preview_loading_id.as_deref() == Some(entry_id.as_str());
                         ZpButton::new(SharedString::from(format!(
                             "plugins-catalog-install-{entry_id}"
                         )))
                         .small()
                         .fixed_width(px_to_rems(72.0).to_pixels(window.rem_size()))
-                        .disabled(installed_flag || incompatible.is_some())
+                        .disabled(installed_flag || incompatible.is_some() || is_previewing)
                         .label(if installed_flag {
                             "已安装"
+                        } else if is_previewing {
+                            "读取中…"
                         } else {
                             "安装"
                         })
@@ -199,8 +204,8 @@ impl PluginsView {
                                     cx,
                                 );
                             });
-                        }),
-                    ),
+                        })
+                    }),
             );
         }
         drawer

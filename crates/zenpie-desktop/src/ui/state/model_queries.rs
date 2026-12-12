@@ -12,8 +12,8 @@ use zenpie_api::{
 
 use super::helpers::current_unix_ms;
 use super::{
-    CustomProviderDraft, DesktopModel, IntakeDraftState, OAuthFlowState, PluginUiEntry,
-    RuntimeConsoleTab, StoreMode, TraceFilter,
+    CapabilityPluginStatus, CustomProviderDraft, DesktopModel, IntakeDraftState, OAuthFlowState,
+    PluginUiEntry, RuntimeConsoleTab, StoreMode, TraceFilter,
 };
 use crate::agent_sync::{AgentSyncPolicy, GlobalRulesSnapshot};
 use crate::demo::{
@@ -365,14 +365,71 @@ impl DesktopModel {
         self.mcp_test_results.get(server_id)
     }
 
-    /// 内置 MCP Hub 是否启用。
+    /// 指定能力插件的本机安装与启用状态（用于空态与反射工具引导）。
+    pub fn capability_plugin_status(&self, plugin_id: &str) -> CapabilityPluginStatus {
+        if !self.local_plugins_loaded {
+            return CapabilityPluginStatus::Unknown;
+        }
+        match self
+            .local_plugins
+            .installed
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(plugin_id))
+        {
+            Some(row) if row.active => CapabilityPluginStatus::Active,
+            Some(row) if !row.enabled => CapabilityPluginStatus::Disabled,
+            Some(_) => CapabilityPluginStatus::NeedsAttention,
+            None => CapabilityPluginStatus::NotInstalled,
+        }
+    }
+
+    /// 按槽位优先检查实际承载插件的状态（尊重第三方独占槽位插件），无匹配时回退至默认官方插件 ID。
+    pub fn capability_slot_status(
+        &self,
+        slot: &str,
+        fallback_plugin_id: &str,
+    ) -> (CapabilityPluginStatus, String) {
+        if !self.local_plugins_loaded {
+            return (
+                CapabilityPluginStatus::Unknown,
+                fallback_plugin_id.to_string(),
+            );
+        }
+        let slot_plugins: Vec<_> = self
+            .local_plugins
+            .installed
+            .iter()
+            .filter(|p| p.slots.iter().any(|s| s.eq_ignore_ascii_case(slot)))
+            .collect();
+        if let Some(active) = slot_plugins.iter().find(|p| p.active) {
+            return (CapabilityPluginStatus::Active, active.id.clone());
+        }
+        if let Some(installed) = slot_plugins
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(fallback_plugin_id))
+            .or_else(|| slot_plugins.first())
+        {
+            let status = if !installed.enabled {
+                CapabilityPluginStatus::Disabled
+            } else {
+                CapabilityPluginStatus::NeedsAttention
+            };
+            return (status, installed.id.clone());
+        }
+        (
+            self.capability_plugin_status(fallback_plugin_id),
+            fallback_plugin_id.to_string(),
+        )
+    }
+
+    /// MCP Hub 是否已安装并启用。
     pub fn is_mcp_enabled(&self) -> bool {
         self.gateway_status
             .as_ref()
             .map_or(self.mcp_config.enabled, |s| s.mcp_enabled)
     }
 
-    /// 内置 Skills Hub 是否启用。
+    /// Skills Hub 是否已安装并启用。
     pub fn is_skills_enabled(&self) -> bool {
         self.gateway_status
             .as_ref()
@@ -472,6 +529,11 @@ impl DesktopModel {
     /// 顶层插件页「订阅源管理」右侧抽屉是否处于打开态。
     pub const fn is_plugin_sources_drawer_open(&self) -> bool {
         self.plugin_sources_drawer_open
+    }
+
+    /// 正在加载安装前权限预览的插件 ID（若有）。
+    pub fn install_preview_loading(&self) -> Option<&str> {
+        self.install_preview_loading.as_deref()
     }
 
     /// 插件页「官方目录」抽屉是否打开。

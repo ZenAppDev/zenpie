@@ -506,6 +506,24 @@ pub(super) fn build_worst_case_dataset() -> DemoDataset {
         targets: Targets::Specific { agents: Vec::new() },
         load_mode: LoadMode::Static,
     });
+    mcp_assignments.push(Assignment {
+        id: "tool:tools-media::generate_image".into(),
+        label: "Generate Image".into(),
+        enabled: true,
+        targets: Targets::Specific {
+            agents: vec!["opencode".into()],
+        },
+        load_mode: LoadMode::Dynamic,
+    });
+    mcp_assignments.push(Assignment {
+        id: "tool:tools-legacy::old_action".into(),
+        label: "Legacy Action（插件未启用）".into(),
+        enabled: true,
+        targets: Targets::Specific {
+            agents: vec!["claude".into()],
+        },
+        load_mode: LoadMode::Static,
+    });
 
     let mut skills = Vec::with_capacity(90);
     let mut skill_assignments = Vec::with_capacity(90);
@@ -554,6 +572,16 @@ pub(super) fn build_worst_case_dataset() -> DemoDataset {
             },
         });
     }
+
+    skill_assignments.push(Assignment {
+        id: "peer-skill:hk-gpu::remote-review".into(),
+        label: "Remote Code Review".into(),
+        enabled: true,
+        targets: Targets::Specific {
+            agents: vec!["opencode".into(), "claude".into()],
+        },
+        load_mode: LoadMode::Dynamic,
+    });
 
     let mut matrix_rows = Vec::with_capacity(mcp_assignments.len() + skill_assignments.len());
     for a in &mcp_assignments {

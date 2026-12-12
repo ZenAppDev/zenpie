@@ -156,24 +156,33 @@ impl AgentKeyStore {
     }
 }
 
-/// 确保指定 Agent 有一把有效且复用的推理面 API Key（存在则直接复用，不存在或已被吊销才签发新 Key）。
-pub async fn ensure_agent_api_key(
+/// 仅检查指定 Agent 是否已有在网关侧仍有效的复用 API Key（绝不签发新 Key，供后台自动同步防吊销回流）。
+pub async fn existing_agent_api_key(
     admin: &AdminClient,
     store: &AgentKeyStore,
     agent_id: &str,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let existing = admin.api_keys().await.map_err(|e| e.to_string())?;
     let store_read = store.clone();
     let agent_read = agent_id.to_string();
     let cached = tokio::task::spawn_blocking(move || store_read.get(&agent_read))
         .await
         .map_err(|e| format!("读取本地 Agent Key 缓存任务失败：{e}"))??;
-
-    if let Some((key_id, secret)) = cached
-        && existing
+    Ok(cached.and_then(|(key_id, secret)| {
+        existing
             .iter()
             .any(|k| k.id == key_id && k.agent.as_deref() == Some(agent_id))
-    {
+            .then_some(secret)
+    }))
+}
+
+/// 确保指定 Agent 有一把有效且复用的推理面 API Key（存在则直接复用，不存在或已被吊销才签发新 Key）。
+pub async fn ensure_agent_api_key(
+    admin: &AdminClient,
+    store: &AgentKeyStore,
+    agent_id: &str,
+) -> Result<String, String> {
+    if let Some(secret) = existing_agent_api_key(admin, store, agent_id).await? {
         return Ok(secret);
     }
 

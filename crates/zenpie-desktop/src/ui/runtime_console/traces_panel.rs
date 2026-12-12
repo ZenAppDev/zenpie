@@ -453,7 +453,6 @@ impl RuntimeConsoleView {
             )
         };
         let deck_summary = summarize_trace_telemetry(&agent_scoped_rows);
-        let deck = render_telemetry_deck(&deck_summary, cx);
 
         if let Some(ref target_id) = pending_focus
             && let Some(ix) = all_rows.iter().position(|r| r.request_id == *target_id)
@@ -487,6 +486,8 @@ impl RuntimeConsoleView {
         } else {
             px(0.0)
         };
+        let deck_available_w = (window.viewport_size().width - deck_inset).max(px(0.0));
+        let deck = render_telemetry_deck(&deck_summary, deck_available_w, cx);
         let drawer_el = if let Some(snap) = active_trace {
             Some(
                 TraceDetailDrawer::new(snap, false, drawer_progress, self.store.clone())

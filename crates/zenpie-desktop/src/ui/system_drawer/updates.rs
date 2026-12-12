@@ -6,16 +6,19 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled,
-    TestSupportExt as _, Window, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled, TestSupportExt as _, Window, div,
 };
-use zenpie_x::ota::UpdateState;
+use zenpie_x::ota::{UpdateChannel, UpdateState};
 
 use super::SystemDrawerView;
 use super::helpers::rem_px;
 use crate::prefs::{UI_SCALE_DEFAULT_PERCENT, UI_SCALE_MAX_PERCENT, UI_SCALE_MIN_PERCENT};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
-use crate::ui::components::{SectionLabel, SettingRow, StatusTone, ZpButton, format_storage_bytes};
+use crate::ui::components::{
+    SectionLabel, SegmentItem, SegmentedUnderline, SettingRow, StatusTone, ZpButton,
+    format_storage_bytes,
+};
 use crate::ui::state::DangerAction;
 use crate::updater::UpdatePreferences;
 
@@ -87,8 +90,13 @@ impl SystemDrawerView {
             ),
             UpdateState::Available(offer) => {
                 let ver = offer.version.clone();
+                let status_label = if offer.is_prerelease {
+                    format!("可更新到 v{ver}（预发布）")
+                } else {
+                    format!("可更新到 v{ver}")
+                };
                 (
-                    format!("可更新到 v{ver}"),
+                    status_label,
                     StatusTone::Warn,
                     ZpButton::new("system-ota-download")
                         .primary()
@@ -180,11 +188,40 @@ impl SystemDrawerView {
                     .into_any_element(),
             );
         }
-        rows.push(
-            SettingRow::new("system-ota-channel", "发布通道")
-                .status("稳定版", StatusTone::Neutral)
-                .into_any_element(),
-        );
+        {
+            let store_channel = self.store.clone();
+            let prefs_channel = update_prefs.clone();
+            let active_channel_id = if update_prefs.channel.allows_prereleases() {
+                "prerelease"
+            } else {
+                "stable"
+            };
+            let channel_seg = SegmentedUnderline::new(
+                "system-ota-channel-seg",
+                vec![
+                    SegmentItem::new("stable", "稳定版"),
+                    SegmentItem::new("prerelease", "预发布"),
+                ],
+                active_channel_id,
+            )
+            .on_select(move |seg_id: &SharedString, _, cx| {
+                let next_channel = if seg_id.as_ref() == "prerelease" {
+                    UpdateChannel::Prerelease
+                } else {
+                    UpdateChannel::Stable
+                };
+                if next_channel == prefs_channel.channel {
+                    return;
+                }
+                store_channel.update(cx, |s, cx| s.set_update_channel_flow(next_channel, cx));
+            });
+            let mut channel_row =
+                SettingRow::new("system-ota-channel", "发布通道").control(channel_seg);
+            if update_prefs.channel.allows_prereleases() {
+                channel_row = channel_row.status("含 -rc 测试版", StatusTone::Neutral);
+            }
+            rows.push(channel_row.into_any_element());
+        }
         if let Some(hint) = ota_topbar_hint {
             rows.push(
                 SettingRow::new("system-ota-hint", "更新提示")

@@ -206,7 +206,7 @@ impl AppShell {
         let (bg, dot_color) = match &snapshot {
             StagingBarSnapshot::Dirty {
                 has_drift: true, ..
-            } => (c.warn_soft, c.warn),
+            } => (c.slab.blend(c.warn_soft), c.warn),
             StagingBarSnapshot::Dirty {
                 has_drift: false, ..
             } => (c.slab, c.warn),
@@ -292,7 +292,7 @@ impl AppShell {
                     .child(
                         div()
                             .w(px(1.0))
-                            .h(px_to_rems(14.0))
+                            .h(tokens.spacing.md)
                             .bg(c.line)
                             .flex_shrink_0(),
                     )
@@ -300,6 +300,7 @@ impl AppShell {
                         ZpButton::new("shell-staging-discard")
                             .ghost()
                             .small()
+                            .radius(tokens.radius.sm)
                             .label("撤销暂存")
                             .disabled(!interactive)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -311,7 +312,13 @@ impl AppShell {
                         ZpButton::new("shell-staging-preview")
                             .primary()
                             .small()
+                            .radius(tokens.radius.sm)
                             .label(preview_label)
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "预览 Diff（⌘⇧D）"
+                            } else {
+                                "预览 Diff（Ctrl+Shift+D）"
+                            })
                             .disabled(!interactive)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_staging_diff(cx);
@@ -347,7 +354,7 @@ impl AppShell {
                     .child(
                         div()
                             .w(px(1.0))
-                            .h(px_to_rems(14.0))
+                            .h(tokens.spacing.md)
                             .bg(c.line)
                             .flex_shrink_0(),
                     )
@@ -355,6 +362,7 @@ impl AppShell {
                         ZpButton::new("shell-staging-rollback")
                             .ghost()
                             .small()
+                            .radius(tokens.radius.sm)
                             .label("还原快照")
                             .disabled(!interactive)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -369,6 +377,7 @@ impl AppShell {
                     .child(
                         ZpButton::new("shell-staging-dismiss")
                             .icon_only()
+                            .radius(tokens.radius.sm)
                             .icon(IconName::Close)
                             .disabled(!interactive)
                             .tooltip("关闭提示")

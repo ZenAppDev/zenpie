@@ -859,3 +859,98 @@ async fn system_drawer_sync_save_error_stays_in_status_row_without_toast(
     })
     .expect("sync save error stays in status row");
 }
+
+#[gpui_kit::test]
+async fn system_drawer_switches_ota_channel_and_opt_in_agent_auto_sync(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
+    use zenpie_x::ota::UpdateChannel;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemeMode::Light, cx);
+    });
+
+    let (cmd_tx, mut cmd_rx) = unbounded_channel::<Command>();
+    let (_upd_tx, upd_rx) = unbounded_channel::<Update>();
+    let store = cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
+
+    // 默认按 PRODUCT.md 保持自动同步关闭，且默认使用 Stable 通道
+    cx.update(|cx| {
+        assert!(!store.read(cx).model().prefs().auto_sync_agents);
+        assert_eq!(
+            store
+                .read(cx)
+                .model()
+                .ota()
+                .map(|o| o.prefs.channel)
+                .unwrap_or(UpdateChannel::Stable),
+            UpdateChannel::Stable
+        );
+    });
+
+    let store_win = store.clone();
+    let (handle, _view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(520.0), px(900.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |_, cx| cx.new(|cx| SystemDrawerView::new(store_win, cx)),
+            )
+        })
+        .await
+        .expect("open SystemDrawerView window");
+
+    cx.update_window(handle, |_, window, cx| {
+        // 1. Sync 分区：打开 opt-in 自动同步开关 -> 发送 SaveDesktopPrefs
+        store.update(cx, |s, cx| s.open_system_drawer(SystemSection::Sync, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("system-agent-autosync-row").is_some());
+        store.update(cx, |s, cx| s.set_auto_sync_agents(true, cx));
+        assert!(store.read(cx).model().prefs().auto_sync_agents);
+
+        // 2. Updates 分区：渲染发布通道分段控件，并切换至 Prerelease -> 发送 SetUpdateChannel
+        store.update(cx, |s, cx| s.open_system_drawer(SystemSection::Updates, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("system-ota-channel").is_some());
+        store.update(cx, |s, cx| {
+            s.set_update_channel_flow(UpdateChannel::Prerelease, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            store
+                .read(cx)
+                .model()
+                .ota()
+                .map(|o| o.prefs.channel)
+                .unwrap_or(UpdateChannel::Stable),
+            UpdateChannel::Prerelease
+        );
+    })
+    .expect("ota channel & auto sync checks");
+
+    let mut saw_autosync = false;
+    let mut saw_prerelease = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        match cmd {
+            Command::SaveDesktopPrefs(p) if p.auto_sync_agents => saw_autosync = true,
+            Command::SetUpdateChannel(UpdateChannel::Prerelease) => {
+                saw_prerelease = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_autosync,
+        "应发出 SaveDesktopPrefs(auto_sync_agents=true)"
+    );
+    assert!(saw_prerelease, "应发出 SetUpdateChannel(Prerelease)");
+}

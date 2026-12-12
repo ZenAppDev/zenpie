@@ -180,102 +180,122 @@ impl RenderOnce for DrawerMetaStrip {
 
         let meta_value_row_h = tokens.height.small_control;
 
+        // 两行分栏元信息条：第一行「协议 | 首字延迟 + 测试连通」，第二行「剩余配额 / 配额用量 + 刷新」，
+        // 在 468px 及更窄抽屉内均有充裕呼吸空间，避免按钮紧贴配额刻度。
         register_test_target(
-            h_flex()
+            v_flex()
                 .id("models-drawer-meta-strip")
                 .w_full()
-                .flex_nowrap()
                 .px(tokens.spacing.xl)
                 .py(tokens.spacing.md)
+                .gap(tokens.spacing.md)
                 .border_b_1()
                 .border_color(c.line)
-                .items_start()
-                .justify_between()
-                .gap(tokens.spacing.md)
-                // 1. 协议（固定 3 列首列，多协议极端文本通过溢出感知提示单行截断，绝不换行推低抽屉正文）
+                // Row 1: 协议（左自适应截断） + 首字延迟 + 测试连通（右固定不抖动）
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(tokens.spacing.xxs)
+                    h_flex()
+                        .w_full()
+                        .flex_nowrap()
+                        .items_start()
+                        .justify_between()
+                        .gap(tokens.spacing.xl)
                         .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("协议"),
-                        )
-                        .child(
-                            h_flex().h(meta_value_row_h).min_w_0().items_center().child(
-                                OverflowTooltipText::new(
-                                    SharedString::from(format!("models-drawer-protocol-{pool_id}")),
-                                    self.protocol_text,
-                                )
-                                .role(tokens.typography.name)
-                                .color(c.ink)
-                                .w_full(),
-                            ),
-                        ),
-                )
-                // 2. 首字延迟 + 测试连通
-                .child(
-                    v_flex()
-                        .flex_shrink_0()
-                        .gap(tokens.spacing.xxs)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("首字延迟"),
-                        )
-                        .child(
-                            h_flex()
-                                .h(meta_value_row_h)
-                                .items_center()
-                                .gap(tokens.spacing.xs)
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(tokens.spacing.xxs)
                                 .child(
                                     div()
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .text_color(latency_color)
-                                        .zp_text(tokens.typography.mono, &fonts)
-                                        .zp_tabular_nums()
-                                        .child(self.latency_text),
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("协议"),
                                 )
-                                .child(register_test_target(
-                                    div().id("models-drawer-probe-wrap").child(
-                                        ZpButton::new("models-drawer-probe")
-                                            .small()
-                                            .label(if probing {
-                                                "测试中…"
-                                            } else {
-                                                "测试连通"
-                                            })
-                                            .disabled(probing)
-                                            .on_click(move |_, _, cx| {
-                                                view_for_probe.update(cx, |this, cx| {
-                                                    this.probe_pool_latency(&probe_pool_id, cx);
-                                                });
-                                            }),
+                                .child(
+                                    h_flex().h(meta_value_row_h).min_w_0().items_center().child(
+                                        OverflowTooltipText::new(
+                                            SharedString::from(format!(
+                                                "models-drawer-protocol-{pool_id}"
+                                            )),
+                                            self.protocol_text,
+                                        )
+                                        .role(tokens.typography.name)
+                                        .color(c.ink)
+                                        .w_full(),
                                     ),
-                                )),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_shrink_0()
+                                .items_end()
+                                .gap(tokens.spacing.xxs)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("首字延迟"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .h(meta_value_row_h)
+                                        .items_center()
+                                        .gap(tokens.spacing.sm)
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(latency_color)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(self.latency_text),
+                                        )
+                                        .child(register_test_target(
+                                            div().id("models-drawer-probe-wrap").child(
+                                                ZpButton::new("models-drawer-probe")
+                                                    .small()
+                                                    .fixed_width(
+                                                        px_to_rems(68.0).to_pixels(rem_size),
+                                                    )
+                                                    .label(if probing {
+                                                        "测试中…"
+                                                    } else {
+                                                        "测试连通"
+                                                    })
+                                                    .disabled(probing)
+                                                    .on_click(move |_, _, cx| {
+                                                        view_for_probe.update(cx, |this, cx| {
+                                                            this.probe_pool_latency(
+                                                                &probe_pool_id,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
+                                            ),
+                                        )),
+                                ),
                         ),
                 )
-                // 3. 剩余配额 / 配额用量 + 刷新（无配额接口时隐藏刷新按钮，释放左侧协议列空间）
+                // Row 2: 剩余配额 / 配额用量 + Vernier + 刷新（整行水平排布，不受协议名或测试按钮挤压）
                 .child(
-                    v_flex()
-                        .flex_shrink_0()
-                        .gap(tokens.spacing.xxs)
+                    h_flex()
+                        .w_full()
+                        .h(meta_value_row_h)
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.md)
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child(quota_header_label),
                         )
                         .child(
                             h_flex()
-                                .h(meta_value_row_h)
+                                .flex_shrink_0()
                                 .items_center()
-                                .gap(tokens.spacing.xs)
+                                .gap(tokens.spacing.sm)
                                 .child(quota_value_el)
                                 .when(!is_quota_unsupported, |this| {
                                     this.child(register_test_target(
@@ -283,10 +303,10 @@ impl RenderOnce for DrawerMetaStrip {
                                             ZpButton::new("models-drawer-refresh-quotas")
                                                 .small()
                                                 .ghost()
-                                                .fixed_width(px_to_rems(56.0).to_pixels(rem_size))
+                                                .fixed_width(px_to_rems(60.0).to_pixels(rem_size))
                                                 .disabled(self.quotas_loading)
                                                 .label(if self.quotas_loading {
-                                                    "刷新中"
+                                                    "刷新中…"
                                                 } else {
                                                     "刷新"
                                                 })

@@ -264,7 +264,7 @@ impl DesktopStore {
             };
             self.model.pending_approval = Some(dialog);
         } else {
-            self.send_command(Command::PreviewInstall { id, source, host });
+            self.dispatch_preview_install(id, source, host);
         }
         cx.notify();
     }
@@ -313,8 +313,17 @@ impl DesktopStore {
         cx.notify();
     }
 
-    /// 确认应用 Stage 0 权限 Diff 审批面板（Demo 立即落盘到已装清单，Live 发送 `Command::ConfirmApply`）。
+    /// 确认应用 Stage 0 权限 Diff 审批面板（默认首次安装后启用；Demo 立即落盘，Live 发送 `Command::ConfirmApply`）。
     pub fn apply_plugin_approval_flow(&mut self, cx: &mut Context<Self>) {
+        self.apply_plugin_approval_with_enable_flow(true, cx);
+    }
+
+    /// 确认应用 Stage 0 权限 Diff 审批面板，显式指定首次安装后是否启用（`enable_after_install`）。
+    pub fn apply_plugin_approval_with_enable_flow(
+        &mut self,
+        enable_after_install: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(dialog) = self.model.pending_approval.take() else {
             return;
         };
@@ -356,9 +365,13 @@ impl DesktopStore {
                     slots,
                     host: dialog.host,
                     source: "official".into(),
-                    enabled: true,
-                    active: true,
-                    state_label: "运行中".into(),
+                    enabled: enable_after_install,
+                    active: enable_after_install,
+                    state_label: if enable_after_install {
+                        "运行中".into()
+                    } else {
+                        "未启用".into()
+                    },
                     sha256: Some(confirmed_sha256),
                     update: None,
                     can_rollback: false,
@@ -387,15 +400,17 @@ impl DesktopStore {
                 .iter()
                 .filter(|p| matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. })))
                 .count();
-            self.emit_toast(
-                format!("已完成插件 {plugin_id} v{}", dialog.to_version),
-                StatusTone::Live,
-                cx,
-            );
+            let toast_msg = if dialog.from_version.is_none() && !enable_after_install {
+                format!("已安装插件 {plugin_id} v{}（未启用）", dialog.to_version)
+            } else {
+                format!("已完成插件 {plugin_id} v{}", dialog.to_version)
+            };
+            self.emit_toast(toast_msg, StatusTone::Live, cx);
         } else {
             self.send_command(Command::ConfirmApply {
                 dialog,
                 confirmed_sha256,
+                enable_after_install,
             });
             self.emit_toast(
                 format!("正在应用插件 {plugin_id}…"),
@@ -648,7 +663,36 @@ impl DesktopStore {
     /// 打开插件页「官方目录」右侧抽屉。
     pub fn open_plugin_catalog_drawer(&mut self, cx: &mut Context<Self>) {
         self.model.open_plugin_catalog_drawer();
+        if !self.model.is_demo() && self.model.remote_catalog.catalog.is_empty() {
+            self.send_command(Command::SyncPlugins {
+                force: false,
+                mark_seen: true,
+            });
+        }
         cx.notify();
+    }
+
+    /// 跳转到插件页并打开目标插件详情（若未安装则打开官方目录抽屉便于直接安装）。
+    pub fn open_plugin_in_plugins(&mut self, plugin_id: Option<&str>, cx: &mut Context<Self>) {
+        self.set_active_tab(crate::ui::shell::NavTab::Plugins, cx);
+        if let Some(pid) = plugin_id
+            && self
+                .model
+                .local_plugins
+                .installed
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(pid))
+        {
+            if self.model.plugins_drawer_id() != Some(pid) {
+                self.model.click_plugin_row(pid);
+            }
+            if !self.model.is_demo() {
+                self.send_command(Command::LoadPluginUi(pid.to_string()));
+            }
+            cx.notify();
+        } else {
+            self.open_plugin_catalog_drawer(cx);
+        }
     }
 
     /// 添加自定义插件索引订阅源并触发目录同步。

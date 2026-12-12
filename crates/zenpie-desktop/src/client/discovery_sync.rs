@@ -255,11 +255,22 @@ impl AdminClient {
         id: &str,
         expected_combined_sha256: &str,
     ) -> Result<ApplyUpdateResult, ClientError> {
-        self.post(
-            &paths::plugin(id, "update/apply"),
-            &json!({"expected_combined_sha256": expected_combined_sha256}),
-        )
-        .await
+        self.update_apply_with_options(id, expected_combined_sha256, None)
+            .await
+    }
+
+    /// 确认应用暂存更新，可通过 `auto_enable = Some(false)` 要求网关首次安装仅落盘而不加载激活。
+    pub async fn update_apply_with_options(
+        &self,
+        id: &str,
+        expected_combined_sha256: &str,
+        auto_enable: Option<bool>,
+    ) -> Result<ApplyUpdateResult, ClientError> {
+        let mut body = json!({"expected_combined_sha256": expected_combined_sha256});
+        if let Some(enable) = auto_enable {
+            body["auto_enable"] = json!(enable);
+        }
+        self.post(&paths::plugin(id, "update/apply"), &body).await
     }
 
     /// 回退插件到上一版本快照。

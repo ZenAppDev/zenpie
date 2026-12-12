@@ -457,6 +457,26 @@ pub(super) fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraF
 
     if worst_case {
         local_plugins.installed.push(InstalledPluginRow {
+            id: "tools-media".into(),
+            name: "Media Tools".into(),
+            version: "1.0.3".into(),
+            kind: "wasm".into(),
+            slots: vec!["tools".into()],
+            host: PluginHost::Gateway,
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: "运行中".into(),
+            sha256: Some("44556677889900aabbccddeeff112233".into()),
+            update: None,
+            can_rollback: false,
+            pinned: false,
+            pending_reasons: Vec::new(),
+            capabilities: serde_json::json!({
+                "use_slots": ["tools"]
+            }),
+        });
+        local_plugins.installed.push(InstalledPluginRow {
             id: "middleware-enterprise-audit-compliance-extremely-long-plugin-identifier-2026".into(),
             name: "Enterprise Audit & Compliance Telemetry Guardrail 插件 · مراقب الامتثال السحابي 🔐".into(),
             version: "2.14.9-rc.4+build.20261209".into(),
@@ -486,7 +506,7 @@ pub(super) fn build_demo_fixtures(now_secs: u64, worst_case: bool) -> DemoExtraF
             entry: RegistryEntryInfo {
                 id: "observer-clickhouse-hyper-scale-distributed-tracing-exporter".into(),
                 name: "ClickHouse 超大规模分布式追踪与多语种日志导出器 — مراقب القياسات السحابية 🚀".into(),
-                description: "将每条推理请求、工具调用、重试回退与跨区域联邦延迟以零拷贝批次推送至自托管 ClickHouse / OpenTelemetry 集群，并支持自定义字段脱敏与按租户限流告警。".into(),
+                description: "将每条推理请求、工具调用、重试回退与跨区域远程节点延迟以零拷贝批次推送至自托管 ClickHouse / OpenTelemetry 集群，并支持自定义字段脱敏与按租户限流告警。".into(),
                 license: Some("Apache-2.0 OR MIT".into()),
                 path: "plugins/observer-clickhouse-hyper-scale-distributed-tracing-exporter".into(),
                 version: "3.18.0-beta.2".into(),
