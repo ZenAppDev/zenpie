@@ -171,7 +171,7 @@ impl GalleryView {
                         ZpButton::new("gallery-theme-toggle")
                             .icon_only()
                             .icon(theme_icon)
-                            .tooltip("切换浅色 / 深色主题")
+                            .tooltip("切换主题")
                             .on_click(cx.listener(|_, _, _, cx| {
                                 apply_theme(zp_mode(cx).toggled(), cx);
                             })),

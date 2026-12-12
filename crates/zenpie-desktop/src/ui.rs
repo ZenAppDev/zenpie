@@ -34,7 +34,7 @@ pub use gallery::GalleryView;
 pub use models::{ModelsView, bind_models_keys};
 pub use orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
 pub use plugins_view::{PluginsFilter, PluginsView, bind_plugins_keys};
-pub use runtime_console::RuntimeConsoleView;
+pub use runtime_console::{RuntimeConsoleView, bind_runtime_console_keys};
 pub use shell::{AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys, parse_orrery_pose};
 pub use state::{
     CustomProviderDraft, DesktopModel, DesktopStore, DirtyAgentSummary, IntakeDraftState,

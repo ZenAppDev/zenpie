@@ -62,15 +62,19 @@ impl SystemDrawerView {
         next.sync_desktop_prefs = self.sync_prefs_draft.unwrap_or(base_cfg.sync_desktop_prefs);
         next.sync_agents_md = self.sync_agents_md_draft.unwrap_or(base_cfg.sync_agents_md);
         next.sync_secrets = self.sync_secrets_draft.unwrap_or(base_cfg.sync_secrets);
-        let saved = self
+        match self
             .store
             .update(cx, |s, cx| s.save_sync_config_flow(next, cx))
-            .is_ok();
-        if saved {
-            self.sync_synced_key = self.current_sync_form_key(cx);
-            self.sync_dirty = false;
-        } else {
-            self.refresh_sync_dirty(cx);
+        {
+            Ok(_) => {
+                self.sync_synced_key = self.current_sync_form_key(cx);
+                self.sync_dirty = false;
+                self.sync_save_error = None;
+            }
+            Err(err) => {
+                self.sync_save_error = Some(err);
+                self.refresh_sync_dirty(cx);
+            }
         }
         cx.notify();
     }
@@ -112,7 +116,11 @@ impl SystemDrawerView {
         let store_now = self.store.clone();
         let store_export = self.store.clone();
 
-        let (status_text, status_tone) = if !sync.conflicts.is_empty() {
+        let (status_text, status_tone) = if let Some(err) = &self.sync_save_error {
+            (err.clone(), StatusTone::Err)
+        } else if self.sync_dirty {
+            ("有改动未生效，按回车保存".to_string(), StatusTone::Warn)
+        } else if !sync.conflicts.is_empty() {
             (
                 format!("冲突 {}，见上方", sync.conflicts.len()),
                 StatusTone::Err,
@@ -124,10 +132,10 @@ impl SystemDrawerView {
                     sync.local_ahead.len(),
                     sync.remote_ahead.len()
                 ),
-                StatusTone::Neutral,
+                StatusTone::Warn,
             )
         } else if sync.last_synced_commit.is_some() {
-            ("已同步".to_string(), StatusTone::Live)
+            ("已同步".to_string(), StatusTone::Neutral)
         } else {
             ("尚未同步".to_string(), StatusTone::Neutral)
         };
@@ -150,7 +158,7 @@ impl SystemDrawerView {
 
         let mut rows: Vec<AnyElement> = vec![switch_row(
             "system-sync-enabled-toggle",
-            "跨设备同步",
+            "启用同步",
             sync_enabled,
             |this, v| this.sync_enabled_draft = Some(v),
         )];
@@ -217,13 +225,6 @@ impl SystemDrawerView {
                         .into_any_element(),
                 );
             }
-        }
-        if self.sync_dirty {
-            rows.push(
-                SettingRow::new("system-sync-dirty", "改动")
-                    .status("有改动未生效，按回车保存", StatusTone::Warn)
-                    .into_any_element(),
-            );
         }
         rows.push(SectionLabel::new("同步内容").into_any_element());
         rows.push(prefs_row);

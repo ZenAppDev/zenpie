@@ -1,6 +1,8 @@
 //! `DesktopStore` 密钥池、模型策略、MCP/Skills Hub、二次确认危险动作与系统抽屉命令桥接。
 
-use gpui_kit::Context;
+use std::time::Duration;
+
+use gpui_kit::{AsyncApp, Context};
 use zenpie_api::{
     AddPeerRequest, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, NewKeyRequest,
     PipelineConfig, ProtocolConfig, RouterConfigDto, SearchConfigDto, SyncConfigDto,
@@ -14,6 +16,11 @@ use crate::prefs::DesktopPrefs;
 use crate::session::Command;
 use crate::ui::components::StatusTone;
 use crate::updater::UpdatePreferences;
+
+/// 危险按钮第一次点击后保持待确认的时长，与模型页「移除供应商」一致。
+const DANGER_ARM_TIMEOUT_MS: u64 = 4_000;
+/// 连通性测试等结果的上限，超时后按钮恢复可点。
+const PROBE_TIMEOUT_MS: u64 = 10_000;
 
 impl DesktopStore {
     // ---------------------------------------------------------------- 密钥池、模型与策略操作
@@ -163,6 +170,7 @@ impl DesktopStore {
             self.model.test_mcp_server_demo(id);
         } else {
             self.send_command(Command::TestMcpServer { id: id.to_string() });
+            self.begin_probe(format!("mcp:{id}"), cx);
         }
         cx.notify();
     }
@@ -201,6 +209,22 @@ impl DesktopStore {
         cx.notify();
     }
 
+    /// 记下一次已发出的连通性测试，按钮显示“测试中…”；结果一直不回来时 10 秒后放开。
+    pub(in crate::ui) fn begin_probe(&mut self, key: String, cx: &mut Context<Self>) {
+        self.model.probing.insert(key.clone());
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            cx.background_executor()
+                .timer(Duration::from_millis(PROBE_TIMEOUT_MS))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if s.model.probing.remove(&key) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     // ---------------------------------------------------------------- 二次确认不可逆危险动作
 
     /// 处理不可逆危险按钮点击：首次武装二次确认，再次点击同一动作立即执行。
@@ -210,8 +234,26 @@ impl DesktopStore {
         cx: &mut Context<Self>,
     ) -> DangerClickOutcome {
         let outcome = self.model.trigger_danger_action(action);
-        if let DangerClickOutcome::Confirmed(ref confirmed) = outcome {
-            self.execute_confirmed_danger(confirmed);
+        match outcome {
+            DangerClickOutcome::Confirmed(ref confirmed) => {
+                self.execute_confirmed_danger(confirmed)
+            }
+            // 第一次点击只武装 4 秒，过后自动解除，避免很久之后的误点直接执行。
+            DangerClickOutcome::Armed(ref armed) => {
+                let armed = armed.clone();
+                cx.spawn(async move |this, cx: &mut AsyncApp| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(DANGER_ARM_TIMEOUT_MS))
+                        .await;
+                    let _ = this.update(cx, |s, cx| {
+                        if s.model.is_danger_armed(&armed) {
+                            s.model.clear_danger_confirm();
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
         }
         cx.notify();
         outcome
@@ -283,7 +325,7 @@ impl DesktopStore {
                     self.send_command(Command::RemoveZoneProfile { id: id.clone() });
                 }
                 self.model
-                    .show_toast(format!("已移除安全域策略 {id}"), StatusTone::Neutral);
+                    .show_toast(format!("已移除访问策略 {id}"), StatusTone::Neutral);
             }
             DangerAction::ShutdownDaemon => {
                 if !self.model.is_demo() {
@@ -291,6 +333,13 @@ impl DesktopStore {
                 }
                 self.model
                     .show_toast("已发送网关停止指令", StatusTone::Warn);
+            }
+            DangerAction::RestartDaemon => {
+                if !self.model.is_demo() {
+                    self.send_command(Command::RestartDaemon);
+                }
+                self.model
+                    .show_toast("正在重启本机网关", StatusTone::Neutral);
             }
         }
     }
@@ -694,16 +743,6 @@ impl DesktopStore {
             self.send_command(Command::ClearCache);
         }
         self.model.show_toast("已清理本地缓存", StatusTone::Neutral);
-        cx.notify();
-    }
-
-    /// 重启本机网关进程。
-    pub fn restart_daemon(&mut self, cx: &mut Context<Self>) {
-        if !self.model.is_demo() {
-            self.send_command(Command::RestartDaemon);
-        }
-        self.model
-            .show_toast("正在重启本机网关", StatusTone::Neutral);
         cx.notify();
     }
 

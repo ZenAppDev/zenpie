@@ -64,6 +64,7 @@ impl DesktopModel {
             }
             Update::McpServerTested(result) => {
                 let id = result.id.clone();
+                self.probing.remove(&format!("mcp:{id}"));
                 let toast_msg = if result.ok {
                     format!("{} 连接正常（{}ms）", id, result.latency_ms)
                 } else {
@@ -147,6 +148,7 @@ impl DesktopModel {
                 self.install_info = Some(info);
             }
             Update::Peers(peers) => {
+                self.probing.retain(|key| !key.starts_with("peer:"));
                 self.peers = peers;
             }
             Update::ApiKeys(keys) => {

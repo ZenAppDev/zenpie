@@ -311,7 +311,6 @@ impl WorkbenchView {
                 .small()
                 .icon(IconName::Plus)
                 .label("添加能力")
-                .tooltip("前往能力页为当前 Agent 接入新能力")
                 .on_click(move |_, _, cx| {
                     store_for_add_cap.update(cx, |s, cx| {
                         s.jump_to_intake_for_agent(&agent_id_for_add_cap, NavTab::Capabilities, cx);

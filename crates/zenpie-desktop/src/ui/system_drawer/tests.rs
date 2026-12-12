@@ -778,3 +778,84 @@ async fn system_drawer_peer_row_click_toggles_prefilled_edit_form(
     })
     .expect("peer row toggles edit form");
 }
+
+#[gpui_kit::test]
+async fn system_drawer_sync_save_error_stays_in_status_row_without_toast(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemeMode::Light, cx);
+    });
+    let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+    let store_win = store.clone();
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(520.0), px(1200.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |_, cx| cx.new(|cx| SystemDrawerView::new(store_win, cx)),
+            )
+        })
+        .await
+        .expect("open SystemDrawerView window");
+
+    cx.update_window(handle, |_, window, cx| {
+        store.update(cx, |s, cx| {
+            s.open_system_drawer(SystemSection::Sync, cx);
+        });
+        window.render_frame(cx);
+        assert!(store.read(cx).model().sync_status().config.enabled);
+        assert!(store.read(cx).model().toast.is_none());
+
+        // 启用同步时清空仓库地址再保存：原因写进同步状态行，不弹提示条，配置保持原样。
+        let remote = view
+            .read(cx)
+            .inputs
+            .as_ref()
+            .expect("inputs initialized")
+            .sync_remote_url
+            .clone();
+        remote.update(cx, |i, cx| i.set_value("", window, cx));
+        view.update(cx, |v, cx| v.commit_sync_config(cx));
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).sync_save_error.as_deref(),
+            Some("启用跨设备同步前请填写私有 Git 仓库地址")
+        );
+        assert!(
+            store.read(cx).model().toast.is_none(),
+            "校验失败不应弹提示条"
+        );
+        assert!(
+            !store
+                .read(cx)
+                .model()
+                .sync_status()
+                .config
+                .remote_url
+                .is_empty()
+        );
+
+        // 填回地址再保存：错误清除，配置生效。
+        remote.update(cx, |i, cx| {
+            i.set_value("git@github.com:demo/other.git", window, cx);
+        });
+        view.update(cx, |v, cx| v.commit_sync_config(cx));
+        assert!(view.read(cx).sync_save_error.is_none());
+        assert_eq!(
+            store.read(cx).model().sync_status().config.remote_url,
+            "git@github.com:demo/other.git"
+        );
+    })
+    .expect("sync save error stays in status row");
+}

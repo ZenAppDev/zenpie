@@ -120,6 +120,7 @@ impl DesktopModel {
             plugin_ui_cache: BTreeMap::new(),
             network_config: NetworkConfigDto::default(),
             network_testing: false,
+            probing: BTreeSet::new(),
             network_test_result: None,
             log_files: Vec::new(),
             log_tail_loading: false,

@@ -228,7 +228,7 @@ impl DesktopStore {
             }
         } else {
             self.send_command(Command::ProbePeer { id: id.clone() });
-            self.emit_toast(format!("正在探测远程节点 {id}…"), StatusTone::Neutral, cx);
+            self.begin_probe(format!("peer:{id}"), cx);
         }
         cx.notify();
     }
@@ -350,7 +350,7 @@ impl DesktopStore {
     ) -> Result<(), String> {
         profile.label = profile.label.trim().to_string();
         if profile.label.is_empty() && profile.id.trim().is_empty() {
-            let err = "请输入安全域策略名称".to_string();
+            let err = "请输入访问策略名称".to_string();
             self.emit_toast(err.clone(), StatusTone::Err, cx);
             cx.notify();
             return Err(err);
@@ -379,20 +379,20 @@ impl DesktopStore {
                     self.model.zone_profiles.push(profile.clone());
                 }
                 self.emit_toast(
-                    format!("已更新安全域策略 {}", profile.label),
+                    format!("已更新访问策略 {}", profile.label),
                     StatusTone::Neutral,
                     cx,
                 );
             } else {
                 if self.model.zone_profiles.iter().any(|z| z.id == profile.id) {
-                    let err = format!("安全域策略 {} 已存在", profile.id);
+                    let err = format!("访问策略 {} 已存在", profile.id);
                     self.emit_toast(err.clone(), StatusTone::Err, cx);
                     cx.notify();
                     return Err(err);
                 }
                 self.model.zone_profiles.push(profile.clone());
                 self.emit_toast(
-                    format!("已新增安全域策略 {}", profile.label),
+                    format!("已新增访问策略 {}", profile.label),
                     StatusTone::Live,
                     cx,
                 );
@@ -401,7 +401,7 @@ impl DesktopStore {
             let label = profile.label.clone();
             self.send_command(Command::UpdateZoneProfile(profile));
             self.emit_toast(
-                format!("正在更新安全域策略 {label}…"),
+                format!("正在更新访问策略 {label}…"),
                 StatusTone::Neutral,
                 cx,
             );
@@ -409,7 +409,7 @@ impl DesktopStore {
             let label = profile.label.clone();
             self.send_command(Command::AddZoneProfile(profile));
             self.emit_toast(
-                format!("正在新增安全域策略 {label}…"),
+                format!("正在新增访问策略 {label}…"),
                 StatusTone::Neutral,
                 cx,
             );
@@ -452,10 +452,8 @@ impl DesktopStore {
             && config.https_proxy.is_none()
             && config.http_proxy.is_none()
         {
-            let err = "自定义代理模式下请填写代理地址".to_string();
-            self.emit_toast(err.clone(), StatusTone::Err, cx);
-            cx.notify();
-            return Err(err);
+            // 原因由系统抽屉写在出错设置行的状态位，不再另弹提示条。
+            return Err("自定义代理模式下请填写代理地址".to_string());
         }
 
         if self.model.is_demo() {
@@ -565,10 +563,8 @@ impl DesktopStore {
         cfg.device_name = cfg.device_name.trim().to_string();
 
         if cfg.enabled && cfg.remote_url.is_empty() {
-            let err = "启用跨设备同步前请填写私有 Git 仓库地址".to_string();
-            self.emit_toast(err.clone(), StatusTone::Err, cx);
-            cx.notify();
-            return Err(err);
+            // 原因由系统抽屉写在出错设置行的状态位，不再另弹提示条。
+            return Err("启用跨设备同步前请填写私有 Git 仓库地址".to_string());
         }
 
         self.model.sync_status.enabled = cfg.enabled;

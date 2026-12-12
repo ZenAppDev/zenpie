@@ -451,7 +451,6 @@ impl WorkbenchView {
                             .small()
                             .icon(IconName::RotateCw)
                             .label("恢复默认排序")
-                            .tooltip("恢复初始发现顺序并同步天体仪")
                             .on_click(move |_, _, cx| {
                                 store_for_reset_order.update(cx, |s, cx| {
                                     let _ = s.reset_agent_order(cx);

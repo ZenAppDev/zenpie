@@ -12,7 +12,7 @@ use super::helpers::{network_mode_label, rem_px};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    SegmentItem, SegmentedUnderline, SettingRow, StatusTone, ZpButton, ZpInput,
+    SectionLabel, SegmentItem, SegmentedUnderline, SettingRow, StatusTone, ZpButton, ZpInput,
 };
 
 impl SystemDrawerView {
@@ -77,15 +77,19 @@ impl SystemDrawerView {
         let Some(next_cfg) = draft else {
             return;
         };
-        let saved = self
+        match self
             .store
             .update(cx, |s, cx| s.save_network_config_flow(next_cfg, cx))
-            .is_ok();
-        if saved {
-            self.network_synced_key = self.current_network_form_key(cx);
-            self.network_dirty = false;
-        } else {
-            self.refresh_network_dirty(cx);
+        {
+            Ok(_) => {
+                self.network_synced_key = self.current_network_form_key(cx);
+                self.network_dirty = false;
+                self.network_save_error = None;
+            }
+            Err(err) => {
+                self.network_save_error = Some(err);
+                self.refresh_network_dirty(cx);
+            }
         }
         cx.notify();
     }
@@ -147,7 +151,8 @@ impl SystemDrawerView {
             .unwrap_or_else(|| "直连".to_string());
 
         let mut rows: Vec<AnyElement> = vec![
-            SettingRow::new("system-network-mode-row", "代理")
+            SectionLabel::new("代理").into_any_element(),
+            SettingRow::new("system-network-mode-row", "代理方式")
                 .control(mode_selector)
                 .into_any_element(),
         ];
@@ -171,7 +176,11 @@ impl SystemDrawerView {
                     .into_any_element(),
             );
         }
-        rows.push(if self.network_dirty {
+        rows.push(if let Some(err) = &self.network_save_error {
+            SettingRow::new("system-network-dirty", "当前生效")
+                .status(err.clone(), StatusTone::Err)
+                .into_any_element()
+        } else if self.network_dirty {
             SettingRow::new("system-network-dirty", "当前生效")
                 .status("有改动未生效，按回车保存", StatusTone::Warn)
                 .into_any_element()
@@ -185,6 +194,7 @@ impl SystemDrawerView {
         });
 
         if let Some(inputs) = self.inputs.as_ref() {
+            rows.push(SectionLabel::new("连通性测试").into_any_element());
             rows.push(
                 SettingRow::new("system-network-test-url-row", "测试地址")
                     .control(div().w(px_to_rems(240.0)).child(ZpInput::new(
@@ -198,7 +208,7 @@ impl SystemDrawerView {
             _ if testing => ("测试中…".to_string(), StatusTone::Neutral),
             Some(Ok(res)) => (
                 format!("HTTP {}，{}ms", res.status, res.latency_ms),
-                StatusTone::Live,
+                StatusTone::Neutral,
             ),
             Some(Err(_)) => ("连接失败".to_string(), StatusTone::Err),
             None => ("未测试".to_string(), StatusTone::Neutral),
@@ -210,7 +220,7 @@ impl SystemDrawerView {
                     ZpButton::new("system-network-test")
                         .small()
                         .fixed_width(rem_px(window, 72.0))
-                        .label("测试")
+                        .label("测试连通")
                         .disabled(testing)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.trigger_network_test(cx);
@@ -235,7 +245,7 @@ impl SystemDrawerView {
         v_flex()
             .id("system-section-network")
             .w_full()
-            .py(tokens.spacing.sm)
+            .pb(tokens.spacing.sm)
             .children(rows)
     }
 }

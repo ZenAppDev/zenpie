@@ -103,7 +103,7 @@ impl WorkbenchView {
                                         .small()
                                         .icon(IconName::ArrowLeft)
                                         .label(format!("返回{src}"))
-                                        .tooltip("返回来源页面（⌘[）")
+                                        .tooltip("返回上一页（⌘[）")
                                         .on_click(move |_, _, cx| {
                                             st_back.update(cx, |s, cx| {
                                                 let _ = s.navigate_back(cx);

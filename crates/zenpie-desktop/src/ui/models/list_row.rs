@@ -764,7 +764,7 @@ impl ModelsView {
                 let quota_tip = if is_over_limit {
                     SharedString::from(format!("已用 {:.0}%（超限）", used_pct))
                 } else if let Some(bal) = balance_display {
-                    SharedString::from(format!("剩余 {:.0}%  余额 {bal}", remaining_pct))
+                    SharedString::from(format!("剩余 {:.0}%，余额 {bal}", remaining_pct))
                 } else {
                     SharedString::from(format!("剩余配额 {:.0}%", remaining_pct))
                 };

@@ -193,20 +193,23 @@ pub enum DangerAction {
     RemoveZoneProfile { id: String },
     /// 停止本机网关进程。
     ShutdownDaemon,
+    /// 重启本机网关进程，正在处理的请求会中断。
+    RestartDaemon,
 }
 
 impl DangerAction {
-    /// 首次点击后的二次确认按钮文案（动词 + 对象，不出现口语或感叹号）。
+    /// 首次点击后的二次确认按钮文案，与模型页“确认移除”一致：写结果，不写“再次点击”这类手势。
     pub fn confirm_label(&self) -> &'static str {
         match self {
-            Self::RemovePoolKey { .. } => "再次点击移除密钥",
-            Self::DeleteMcpServer { .. } => "再次点击移除服务",
-            Self::RemovePlugin { .. } => "再次点击卸载插件",
-            Self::RemovePeer { .. } => "再次点击移除节点",
-            Self::RemoveApiKey { .. } => "再次点击吊销密钥",
-            Self::RemoveAdminKey { .. } => "再次点击吊销管理密钥",
-            Self::RemoveZoneProfile { .. } => "再次点击移除策略",
-            Self::ShutdownDaemon => "再次点击停止网关",
+            Self::RemovePoolKey { .. } => "确认移除",
+            Self::DeleteMcpServer { .. } => "确认移除",
+            Self::RemovePlugin { .. } => "确认卸载",
+            Self::RemovePeer { .. } => "确认移除",
+            Self::RemoveApiKey { .. } => "确认吊销",
+            Self::RemoveAdminKey { .. } => "确认吊销",
+            Self::RemoveZoneProfile { .. } => "确认移除",
+            Self::ShutdownDaemon => "确认停止",
+            Self::RestartDaemon => "确认重启",
         }
     }
 }

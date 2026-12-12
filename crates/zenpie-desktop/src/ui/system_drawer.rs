@@ -83,6 +83,8 @@ pub struct SystemDrawerView {
     network_synced_key: Option<(String, String, String)>,
     network_mode_draft: Option<String>,
     network_dirty: bool,
+    /// 最近一次保存网络设置失败的原因，写在“当前生效”行；再次编辑或保存成功后清除。
+    network_save_error: Option<String>,
     suppress_network_dirty: bool,
 
     // 跨设备同步草稿与 SSE 响应式同步状态
@@ -92,6 +94,8 @@ pub struct SystemDrawerView {
     sync_agents_md_draft: Option<bool>,
     sync_secrets_draft: Option<bool>,
     sync_dirty: bool,
+    /// 最近一次保存同步设置失败的原因，写在“状态”行；再次编辑或保存成功后清除。
+    sync_save_error: Option<String>,
     suppress_sync_dirty: bool,
     sync_export_include_secrets: bool,
     /// 同步分区的「高级」（Git 信息、SSH 公钥、配置快照）是否展开，默认收起。
@@ -140,6 +144,7 @@ impl SystemDrawerView {
             network_synced_key: None,
             network_mode_draft: None,
             network_dirty: false,
+            network_save_error: None,
             suppress_network_dirty: false,
             sync_synced_key: None,
             sync_enabled_draft: None,
@@ -147,6 +152,7 @@ impl SystemDrawerView {
             sync_agents_md_draft: None,
             sync_secrets_draft: None,
             sync_dirty: false,
+            sync_save_error: None,
             suppress_sync_dirty: false,
             sync_export_include_secrets: false,
             sync_advanced_open: false,
@@ -205,7 +211,9 @@ impl SystemDrawerView {
         let peer_admin_url = cx
             .new(|cx| InputState::new(window, cx).placeholder("可选管理地址（https://node:3626）"));
         let peer_api_key = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("对端推理密钥（留空则编辑时保持原密钥）")
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("对端推理密钥（留空则编辑时保持原密钥）")
         });
         let api_key_label =
             cx.new(|cx| InputState::new(window, cx).placeholder("例如：工作站推理密钥"));
@@ -238,6 +246,7 @@ impl SystemDrawerView {
             |this, _, ev: &InputEvent, _window, cx| {
                 match ev {
                     InputEvent::Change if !this.suppress_network_dirty => {
+                        this.network_save_error = None;
                         this.refresh_network_dirty(cx);
                         cx.notify();
                     }
@@ -255,6 +264,7 @@ impl SystemDrawerView {
             |this, _, ev: &InputEvent, _window, cx| {
                 match ev {
                     InputEvent::Change if !this.suppress_network_dirty => {
+                        this.network_save_error = None;
                         this.refresh_network_dirty(cx);
                         cx.notify();
                     }
@@ -272,6 +282,7 @@ impl SystemDrawerView {
             |this, _, ev: &InputEvent, _window, cx| {
                 match ev {
                     InputEvent::Change if !this.suppress_sync_dirty => {
+                        this.sync_save_error = None;
                         this.refresh_sync_dirty(cx);
                         cx.notify();
                     }
@@ -289,6 +300,7 @@ impl SystemDrawerView {
             |this, _, ev: &InputEvent, _window, cx| {
                 match ev {
                     InputEvent::Change if !this.suppress_sync_dirty => {
+                        this.sync_save_error = None;
                         this.refresh_sync_dirty(cx);
                         cx.notify();
                     }
@@ -306,6 +318,7 @@ impl SystemDrawerView {
             |this, _, ev: &InputEvent, _window, cx| {
                 match ev {
                     InputEvent::Change if !this.suppress_sync_dirty => {
+                        this.sync_save_error = None;
                         this.refresh_sync_dirty(cx);
                         cx.notify();
                     }

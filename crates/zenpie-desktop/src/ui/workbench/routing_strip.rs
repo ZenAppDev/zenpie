@@ -607,8 +607,7 @@ impl WorkbenchView {
                             .selected(is_open)
                             .small()
                             .icon(IconName::Settings2)
-                            .label("策略")
-                            .when(!is_open, |btn| btn.tooltip("同步维度、上下文与思考强度")),
+                            .label("策略"),
                     )
                     .into_any_element()
             })

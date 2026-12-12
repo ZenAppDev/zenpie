@@ -52,7 +52,7 @@ impl RenderOnce for ModelsPageHead {
                         .small()
                         .icon(IconName::ArrowLeft)
                         .label(format!("返回{src}"))
-                        .tooltip("返回跳转前页面（⌘[）")
+                        .tooltip("返回上一页（⌘[）")
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             store_back.update(cx, |s, cx| {
@@ -133,7 +133,6 @@ impl RenderOnce for ModelsPageHead {
                         .icon(IconName::Settings2)
                         .selected(self.adv_open)
                         .label("高级路由")
-                        .tooltip("配置虚拟路由别名、全局默认路由与上下文上限")
                         .on_click(move |_, window, cx| {
                             view_for_adv.update(cx, |this, cx| {
                                 if this
@@ -157,7 +156,6 @@ impl RenderOnce for ModelsPageHead {
                         .icon(IconName::Plus)
                         .selected(self.custom_open)
                         .label("添加自定义供应商")
-                        .tooltip("添加 OpenAI / Anthropic / Gemini 兼容上游")
                         .on_click(move |_, window, cx| {
                             view_for_custom.update(cx, |this, cx| {
                                 if this

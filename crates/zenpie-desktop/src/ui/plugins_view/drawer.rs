@@ -21,8 +21,8 @@ use crate::plugins::{ApprovalDialogModel, ExclusiveSlotRow, InstalledPluginRow, 
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    DetailDrawer, OverflowTooltipText, SegmentItem, SegmentedUnderline, SettingRow, StatusTone,
-    ZpButton, ZpInput, smart_truncate_path, truncate_sha_safe,
+    DetailDrawer, DrawerSummary, OverflowTooltipText, SegmentItem, SegmentedUnderline, SettingRow,
+    StatusTone, ZpButton, ZpInput, smart_truncate_path, truncate_sha_safe,
 };
 use crate::ui::state::{DangerAction, DangerClickOutcome};
 
@@ -205,8 +205,15 @@ impl PluginsView {
         let store_close = self.store.clone();
         let store_remove = self.store.clone();
 
-        // 抽屉分区顺序：待处理（固定在顶部）→ 运行 → 配置 → 高级（DESIGN.md 对象抽屉）。
-        let mut sections: Vec<AnyElement> = Vec::new();
+        // 抽屉自上而下：概要 → 待处理 → 运行 → 配置 → 权限 → 高级（DESIGN.md 对象抽屉）。
+        let mut sections: Vec<AnyElement> = vec![
+            DrawerSummary::new()
+                .mono_item("版本", format!("v{}", plugin.version))
+                .item("来源", plugin_source_label(&plugin.source).to_string())
+                .item("作用", format_slots_label(&plugin.slots))
+                .item("运行位置", host.label().to_string())
+                .into_any_element(),
+        ];
         if let Some(pending) = self.render_pending_section(plugin, cx) {
             sections.push(pending);
         }
@@ -215,6 +222,11 @@ impl PluginsView {
         if let Some(config) = self.render_config_section(plugin, window, cx) {
             sections.push(config);
         }
+        sections.push(drawer_section(
+            Some("权限"),
+            permission_rows(&plugin_id, &plugin.capabilities),
+            cx,
+        ));
         sections.push(self.render_advanced_section(&plugin_id, Some(plugin), host, cx));
 
         // 页脚只放不可逆的危险操作，不放说明句（The Silent Footer Rule）。
@@ -338,7 +350,7 @@ impl PluginsView {
         {
             let id = pid.clone();
             (
-                format!("可从 v{} 更新到 v{latest}", plugin.version),
+                format!("可更新到 v{latest}"),
                 summary.clone(),
                 c.warn_fg,
                 ZpButton::new(SharedString::from(format!("plugins-drawer-update-{pid}")))
@@ -571,7 +583,7 @@ impl PluginsView {
                 } else {
                     act.label.clone()
                 };
-                let confirm_lbl = format!("再次点击{lbl}");
+                let confirm_lbl = format!("确认{lbl}");
                 let mut btn = ZpButton::new(SharedString::from(format!(
                     "plugins-pui-act-{plugin_id}-{aid}"
                 )))
@@ -745,28 +757,28 @@ impl PluginsView {
             .border_color(c.line)
             .child(toggle);
         if open {
+            // 版本、来源、作用、运行位置已在概要行，这里只放低频的技术细节。
             let mut kv = v_flex()
                 .w_full()
                 .px(tokens.spacing.xl)
                 .pb(tokens.spacing.md)
                 .gap(tokens.spacing.xs)
-                .child(detail_kv("运行位置", host.label().to_string(), false, cx));
+                .when(plugin.is_none(), |el| {
+                    el.child(detail_kv("运行位置", host.label().to_string(), false, cx))
+                });
             match plugin {
                 Some(p) => {
                     kv = kv
-                        .child(detail_kv("作用", format_slots_label(&p.slots), false, cx))
                         .child(detail_kv(
                             "执行形态",
                             plugin_kind_label(&p.kind).to_string(),
                             false,
                             cx,
                         ))
-                        .child(detail_kv(
-                            "来源",
-                            plugin_source_label(&p.source).to_string(),
+                        .when(
                             !matches!(p.source.as_str(), "official" | "local" | "builtin"),
-                            cx,
-                        ))
+                            |el| el.child(detail_kv("来源地址", p.source.clone(), true, cx)),
+                        )
                         .when_some(p.sha256.clone(), |el, sha| {
                             el.child(detail_kv(
                                 "校验值（SHA-256）",
@@ -864,19 +876,90 @@ fn detail_kv(label: &str, value: String, is_mono: bool, cx: &App) -> impl IntoEl
                 .child(label.to_string()),
         )
         .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(c.ink_2)
-                .zp_text(
-                    if is_mono {
+            // 仓库地址、SHA 这类值可能很长，截断后悬停可看全文，审批时能核对完整来源。
+            div().flex_1().min_w_0().flex().justify_end().child(
+                OverflowTooltipText::new(SharedString::from(format!("plugin-kv-{label}")), value)
+                    .role(if is_mono {
                         tokens.typography.mono
                     } else {
                         tokens.typography.control
-                    },
-                    &fonts,
-                )
-                .zp_tabular_nums()
-                .child(value),
+                    })
+                    .color(c.ink_2)
+                    .tabular_nums(true),
+            ),
         )
+}
+
+/// 把清单里声明的权限翻译成设置行：每类一行，地址和路径用等宽字体，过长时悬停看全文。
+fn permission_rows(plugin_id: &str, caps: &Value) -> Vec<AnyElement> {
+    let list = |key: &str| -> Vec<String> {
+        caps.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let flag = |key: &str| caps.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let slot_names: Vec<String> = list("use_slots")
+        .iter()
+        .map(|s| slot_display_label(s).to_string())
+        .collect();
+    let entries: [(&str, &str, String, bool); 6] = [
+        ("net", "网络访问", list("http_allow_hosts").join("、"), true),
+        (
+            "lan",
+            "局域网访问",
+            if flag("allow_private_network") {
+                "允许".into()
+            } else {
+                String::new()
+            },
+            false,
+        ),
+        ("slots", "调用能力", slot_names.join("、"), false),
+        (
+            "storage",
+            "独立存储",
+            if flag("storage") {
+                "已开启".into()
+            } else {
+                String::new()
+            },
+            false,
+        ),
+        (
+            "paths",
+            "本地只读路径",
+            list("agent_paths").join("、"),
+            true,
+        ),
+        ("bins", "探测程序", list("probe_binaries").join("、"), true),
+    ];
+    let mut rows: Vec<AnyElement> = entries
+        .into_iter()
+        .filter(|(_, _, value, _)| !value.is_empty())
+        .map(|(key, label, value, mono)| {
+            let row = SettingRow::new(
+                SharedString::from(format!("plugins-perm-{plugin_id}-{key}")),
+                label,
+            )
+            .status(value, StatusTone::Neutral);
+            if mono { row.mono() } else { row }.into_any_element()
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(
+            SettingRow::new(
+                SharedString::from(format!("plugins-perm-{plugin_id}-none")),
+                "权限",
+            )
+            .status("不需要额外权限", StatusTone::Neutral)
+            .into_any_element(),
+        );
+    }
+    rows
 }

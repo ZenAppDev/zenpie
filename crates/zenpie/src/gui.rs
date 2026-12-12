@@ -38,7 +38,8 @@ use zenpie_desktop::orrery::CameraPose;
 use zenpie_desktop::tokens::{ThemeMode, size};
 use zenpie_desktop::ui::{
     AppShell, AppShellOptions, DesktopStore, GalleryView, NavTab, bind_capabilities_keys,
-    bind_models_keys, bind_plugins_keys, bind_shell_keys, bind_workbench_keys, parse_orrery_pose,
+    bind_models_keys, bind_plugins_keys, bind_runtime_console_keys, bind_shell_keys,
+    bind_workbench_keys, parse_orrery_pose,
 };
 use zenpie_desktop::win_install::{self, SelfInstallOutcome, WindowCommand, WindowHooks};
 
@@ -868,6 +869,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         bind_models_keys(cx);
         bind_capabilities_keys(cx);
         bind_plugins_keys(cx);
+        bind_runtime_console_keys(cx);
         install_native_menus(cx);
 
         let tray = if LifecyclePolicy::should_init_tray(args.gallery, is_ephemeral_run) {

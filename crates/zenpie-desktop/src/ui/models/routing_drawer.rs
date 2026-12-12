@@ -407,7 +407,7 @@ impl RenderOnce for AdvancedRoutingDrawerView {
                                                     )),
                                                     allow_cross_zone,
                                                 )
-                                                .accessibility_label("跨安全域备用")
+                                                .accessibility_label("跨网络范围备用")
                                                 .on_toggle(move |_, _, cx| {
                                                     view_for_cz_cb.update(cx, |this, cx| {
                                                         if let Some(r) =
@@ -426,7 +426,7 @@ impl RenderOnce for AdvancedRoutingDrawerView {
                                             .whitespace_nowrap()
                                             .text_color(c.ink_2)
                                             .zp_text(tokens.typography.label, &fonts)
-                                            .child("跨安全域备用"),
+                                            .child("跨网络范围备用"),
                                     ),
                             ))
                             .child(register_test_target(
@@ -501,7 +501,7 @@ impl RenderOnce for AdvancedRoutingDrawerView {
                         div()
                             .text_color(c.ink)
                             .zp_text(tokens.typography.headline, &fonts)
-                            .child("路由安全域与协议转换"),
+                            .child("路由网络范围与协议转换"),
                     )
                     .child(
                         div()

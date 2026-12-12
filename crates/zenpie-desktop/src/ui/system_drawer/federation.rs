@@ -2,7 +2,8 @@
 //!
 //! 本机信息是设置行；节点是 56px 对象行，点击行在下方展开编辑表单，移除放在表单里。
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::tokens::px_to_rems;
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -189,17 +190,20 @@ impl SystemDrawerView {
 
         let local_group = v_flex()
             .w_full()
+            .child(SectionLabel::new("本机"))
             .child(
                 SettingRow::new("system-local-node-id", "节点标识")
-                    .status(local_id, StatusTone::Neutral),
+                    .status(local_id, StatusTone::Neutral)
+                    .mono(),
             )
             .child(
-                SettingRow::new("system-local-node-zone", "安全域")
+                SettingRow::new("system-local-node-zone", "网络范围")
                     .status(local_zone, StatusTone::Neutral),
             )
             .child(
                 SettingRow::new("system-local-node-addr", "网关地址")
-                    .status(inference_addr, StatusTone::Neutral),
+                    .status(inference_addr, StatusTone::Neutral)
+                    .mono(),
             );
 
         // 一次性签发密钥横幅：明文只显示一次，必须能复制。
@@ -388,7 +392,7 @@ impl SystemDrawerView {
                             &inputs.peer_api_key,
                         ))
                         .child(
-                            SettingRow::new("system-peer-zone-row", "安全域").control(
+                            SettingRow::new("system-peer-zone-row", "网络范围").control(
                                 SegmentedUnderline::new(
                                     "system-peer-zone-select",
                                     zone_items,
@@ -462,6 +466,11 @@ impl SystemDrawerView {
             };
             let store_probe = self.store.clone();
             let id_probe = peer_id.clone();
+            let peer_probing = self
+                .store
+                .read(cx)
+                .model()
+                .is_probing(&format!("peer:{peer_id}"));
             let peer_for_edit = peer.clone();
 
             peers_group = peers_group.child(
@@ -530,13 +539,28 @@ impl SystemDrawerView {
                     .child(
                         ZpButton::new(SharedString::from(format!("system-peer-probe-{peer_id}")))
                             .small()
-                            .label("测试连通")
+                            .label(if peer_probing {
+                                "测试中…"
+                            } else {
+                                "测试连通"
+                            })
+                            .disabled(peer_probing)
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 store_probe.update(cx, |s, cx| {
                                     s.probe_peer_flow(id_probe.clone(), cx);
                                 });
                             }),
+                    )
+                    // 行尾箭头表明这一行可以展开编辑，展开后朝下。
+                    .child(
+                        Icon::new(if editing_this {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px_to_rems(13.0))
+                        .text_color(c.ink_3),
                     ),
             );
             if editing_this && let Some(form) = peer_form(Some(peer_id.as_str()), cx) {

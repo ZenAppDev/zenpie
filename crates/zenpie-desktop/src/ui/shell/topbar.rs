@@ -663,6 +663,7 @@ impl AppShell {
                             .icon_only()
                             .smooth_hover(true)
                             .icon(IconName::Settings)
+                            .accessibility_label("系统设置")
                             .when(self.store.read(cx).model().system_drawer.is_none(), |btn| {
                                 btn.tooltip("系统设置")
                             })

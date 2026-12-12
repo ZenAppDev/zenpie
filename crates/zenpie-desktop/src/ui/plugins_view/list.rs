@@ -133,6 +133,66 @@ impl PluginsView {
             .into_any_element()
     }
 
+    /// 当前分类与搜索下可见的行，顺序与列表渲染一致，供键盘 ↑↓ 使用。
+    pub(super) fn visible_item_ids(&self, cx: &App) -> Vec<String> {
+        let mut groups = self.installed_groups(cx);
+        let needle = self.search_query.trim().to_ascii_lowercase();
+        let only = self
+            .filter
+            .role()
+            .filter(|role| groups.get(role).is_some_and(|items| !items.is_empty()));
+        PluginRole::ALL
+            .into_iter()
+            .filter(|role| only.is_none_or(|r| r == *role))
+            .flat_map(|role| groups.remove(&role).unwrap_or_default())
+            .filter(|item| item.matches(&needle))
+            .map(|item| item.id())
+            .collect()
+    }
+
+    /// ↑↓ 移动选中行；抽屉开着时原地切换到新行。
+    pub(super) fn move_plugin_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let ids = self.visible_item_ids(cx);
+        if ids.is_empty() {
+            return;
+        }
+        let drawer_id = self
+            .store
+            .read(cx)
+            .model()
+            .plugins_drawer_id()
+            .map(ToString::to_string);
+        let current = drawer_id.clone().or_else(|| self.keyboard_selected.clone());
+        let next_ix = match current.and_then(|id| ids.iter().position(|x| *x == id)) {
+            Some(ix) => (ix as isize + delta).clamp(0, ids.len() as isize - 1) as usize,
+            None if delta >= 0 => 0,
+            None => ids.len() - 1,
+        };
+        let next = ids[next_ix].clone();
+        self.keyboard_selected = Some(next.clone());
+        if drawer_id.is_some_and(|id| id != next) {
+            self.store.update(cx, |s, cx| s.click_plugin_row(&next, cx));
+        }
+        cx.notify();
+    }
+
+    /// 回车打开选中行的抽屉；没有选中时打开第一行。
+    pub(super) fn open_selected_plugin(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).model().plugins_drawer_id().is_some() {
+            return;
+        }
+        let ids = self.visible_item_ids(cx);
+        let target = self
+            .keyboard_selected
+            .clone()
+            .filter(|id| ids.contains(id))
+            .or_else(|| ids.first().cloned());
+        if let Some(id) = target {
+            self.keyboard_selected = Some(id.clone());
+            self.store.update(cx, |s, cx| s.click_plugin_row(&id, cx));
+        }
+    }
+
     /// 把已安装插件与内置核心组件按作用分组。
     pub(super) fn installed_groups(&self, cx: &App) -> BTreeMap<PluginRole, Vec<ListItem>> {
         let (installed, exclusive, pipeline) = {

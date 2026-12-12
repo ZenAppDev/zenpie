@@ -160,7 +160,6 @@ pub(crate) fn summarize_trace_telemetry(rows: &[TraceRow]) -> TraceTelemetrySumm
 /// 渲染运行控制台顶部 4 栏精密仪器仪表条。
 pub(super) fn render_telemetry_deck(
     summary: &TraceTelemetrySummary,
-    scope_label: &str,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let tokens = zp_tokens(cx);
@@ -272,17 +271,15 @@ pub(super) fn render_telemetry_deck(
     let health_pct_str = summary
         .success_ratio
         .map_or_else(|| "—".to_string(), |r| format!("{:.1}%", r * 100.0));
-    let health_color = if summary.error_count > 0 {
-        c.err_fg
-    } else if summary.fallback_count > 0 {
-        c.warn_fg
-    } else if summary.request_count > 0 {
+    // 聚合读数保持中性色，异常只染在旁边的“故障转移 N”“错误 N”上。
+    let health_color = if summary.request_count > 0 {
         c.ink
     } else {
         c.ink_3
     };
 
     let impulses = summary.recent_impulses.clone();
+    let impulse_count = impulses.len().min(MAX_IMPULSES);
     let impulse_canvas = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -356,14 +353,7 @@ pub(super) fn render_telemetry_deck(
                             div()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
-                                .child("TOKEN 吞吐"),
-                        )
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .truncate()
-                                .child(scope_label.to_string()),
+                                .child("Token 吞吐"),
                         ),
                 )
                 .child(
@@ -436,7 +426,7 @@ pub(super) fn render_telemetry_deck(
                             div()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
-                                .child("CACHE 命中率"),
+                                .child("缓存命中率"),
                         )
                         .child(cache_sub),
                 )
@@ -455,7 +445,7 @@ pub(super) fn render_telemetry_deck(
                     VernierScaleView::optional("rt-cache-hit-vernier", summary.cache_hit_ratio)
                         .tick_count(24)
                         .major_every(6)
-                        .tone(VernierTone::Live),
+                        .tone(VernierTone::Quota),
                 ),
         )
         // Col 3: 首字延迟 (TTFT)
@@ -494,7 +484,20 @@ pub(super) fn render_telemetry_deck(
                         .zp_tabular_nums()
                         .child(p50_str),
                 )
-                .child(impulse_canvas),
+                // 竖条是最近若干次请求的首字延迟，颜色是该次请求的最终状态；写明范围，免得被读成 P50 的刻度。
+                .child(
+                    h_flex()
+                        .items_end()
+                        .gap(tokens.spacing.sm)
+                        .child(impulse_canvas)
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(format!("最近 {impulse_count} 次")),
+                        ),
+                ),
         )
         // Col 4: 路由健康
         .child(
@@ -506,24 +509,10 @@ pub(super) fn render_telemetry_deck(
                 .py(tokens.spacing.sm)
                 .justify_between()
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child("路由健康"),
-                        )
-                        .child(
-                            div()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .zp_tabular_nums()
-                                .child(format!("{} 次请求", summary.request_count)),
-                        ),
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("路由健康"),
                 )
                 .child(
                     div()

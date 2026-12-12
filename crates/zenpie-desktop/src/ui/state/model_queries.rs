@@ -504,6 +504,11 @@ impl DesktopModel {
         self.network_testing
     }
 
+    /// 指定目标（`mcp:{id}`、`peer:{id}`）的连通性测试是否还在等结果。
+    pub fn is_probing(&self, key: &str) -> bool {
+        self.probing.contains(key)
+    }
+
     /// 最近一次网络连通性探测结果。
     pub fn network_test_result(&self) -> Option<&Result<NetworkTestResultDto, String>> {
         self.network_test_result.as_ref()

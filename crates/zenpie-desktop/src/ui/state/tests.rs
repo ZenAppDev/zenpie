@@ -63,7 +63,7 @@ fn demo_normal_and_worst_case_boot_cleanly_with_valid_defaults() {
     assert_eq!(SystemSection::Updates.label(), "应用更新");
     assert_eq!(
         DangerAction::DeleteMcpServer { id: "demo".into() }.confirm_label(),
-        "再次点击移除服务"
+        "确认移除"
     );
 
     // refresh_quotas_demo 确定性 6 步微调循环：每次刷新都驱动游标刻度尺且在 Normal 模式下保持充裕配额

@@ -44,13 +44,17 @@ impl CapabilitiesView {
         let is_search = is_search_capability(row);
         let peer_attr = remote_peer_attribution(row, model);
         let display_name = capability_display_name(row, model);
-        let source_detail = capability_drawer_subtitle(row, model);
+        let mcp_server = find_mcp_server(model, &tool_id).cloned();
+        // 自定义 MCP 的地址已在下方「地址」输入框里，副标题改显示服务 ID，避免同一行信息出现两次。
+        let source_detail = match &mcp_server {
+            Some(server) => server.id.clone(),
+            None => capability_drawer_subtitle(row, model),
+        };
         let icon_path = if let Some(ref attr) = peer_attr {
             attr.icon_path
         } else {
             tool_icon_path(&tool_id, capability == Capability::Skills, is_search)
         };
-        let mcp_server = find_mcp_server(model, &tool_id).cloned();
         let skill_meta = find_skill_meta(model, &tool_id).cloned();
         let mcp_probe_error = model
             .mcp_test_result(&tool_id)
@@ -121,7 +125,7 @@ impl CapabilitiesView {
             };
             // 底栏只在确认移除时说明后果，平时不放说明文字（The Silent Footer Rule）。
             let footer_note = if armed {
-                "再次点击将从网关配置中移除该服务"
+                "将从网关配置中移除该服务，Agent 不再能调用它"
             } else {
                 ""
             };
@@ -310,9 +314,15 @@ impl CapabilitiesView {
             };
             let test_btn = mcp_server.map(|server| {
                 let server_id = server.id.clone();
+                let probing = model.is_probing(&format!("mcp:{server_id}"));
                 ZpButton::new(SharedString::from(format!("cap-meta-probe-{server_id}")))
                     .small()
-                    .label("测试连通")
+                    .label(if probing {
+                        "测试中…"
+                    } else {
+                        "测试连通"
+                    })
+                    .disabled(probing)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.trigger_mcp_test(&server_id, cx);

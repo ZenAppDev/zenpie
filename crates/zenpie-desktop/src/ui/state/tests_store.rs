@@ -457,3 +457,74 @@ fn ui_scale_zoom_shortcuts_clamp_and_reset(cx: &mut gpui_kit::TestAppContext) {
         assert_eq!(store.read(cx).model().ui_scale_percent(), 100);
     });
 }
+
+#[gpui_kit::test]
+fn danger_arm_expires_after_four_seconds_and_live_probes_track_pending_state(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (cmd_tx, mut cmd_rx) = unbounded_channel::<Command>();
+    let (upd_tx, upd_rx) = unbounded_channel::<Update>();
+    let store = cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
+    cx.run_until_parked();
+    while cmd_rx.try_recv().is_ok() {}
+
+    // 第一次点击只武装，4 秒内不再点击就自动解除，之后的点击重新从武装开始。
+    store.update(cx, |s, cx| {
+        let outcome = s.trigger_danger_action(DangerAction::RestartDaemon, cx);
+        assert_eq!(
+            outcome,
+            DangerClickOutcome::Armed(DangerAction::RestartDaemon)
+        );
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(3_900));
+    cx.run_until_parked();
+    store.read_with(cx, |s, _| {
+        assert!(s.model().is_danger_armed(&DangerAction::RestartDaemon));
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    store.read_with(cx, |s, _| {
+        assert!(!s.model().is_danger_armed(&DangerAction::RestartDaemon));
+    });
+    assert!(cmd_rx.try_recv().is_err(), "只武装不应发送重启指令");
+
+    // 武装后再次点击才发送重启指令。
+    store.update(cx, |s, cx| {
+        s.trigger_danger_action(DangerAction::RestartDaemon, cx);
+        let outcome = s.trigger_danger_action(DangerAction::RestartDaemon, cx);
+        assert_eq!(
+            outcome,
+            DangerClickOutcome::Confirmed(DangerAction::RestartDaemon)
+        );
+    });
+    assert!(matches!(cmd_rx.try_recv(), Ok(Command::RestartDaemon)));
+
+    // MCP 测活：发出后处于测试中，收到结果即结束。
+    store.update(cx, |s, cx| {
+        s.test_mcp_server("context7", cx);
+        assert!(s.model().is_probing("mcp:context7"));
+    });
+    upd_tx
+        .send(Update::McpServerTested(zenpie_api::McpServerTestResult {
+            id: "context7".into(),
+            ok: true,
+            tool_count: Some(2),
+            latency_ms: 40,
+            message: None,
+        }))
+        .expect("send mcp result");
+    cx.run_until_parked();
+    store.read_with(cx, |s, _| assert!(!s.model().is_probing("mcp:context7")));
+
+    // 远程节点测活：没有收到结果时，10 秒后自动结束测试中状态。
+    store.update(cx, |s, cx| {
+        s.probe_peer_flow("hk-gpu".into(), cx);
+        assert!(s.model().is_probing("peer:hk-gpu"));
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(10_100));
+    cx.run_until_parked();
+    store.read_with(cx, |s, _| assert!(!s.model().is_probing("peer:hk-gpu")));
+}

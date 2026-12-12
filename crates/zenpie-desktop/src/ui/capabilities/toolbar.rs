@@ -39,7 +39,7 @@ impl CapabilitiesView {
                         .small()
                         .icon(IconName::ArrowLeft)
                         .label(format!("返回{src}"))
-                        .tooltip("返回跳转前页面（⌘[）")
+                        .tooltip("返回上一页（⌘[）")
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             store_back.update(cx, |s, cx| {

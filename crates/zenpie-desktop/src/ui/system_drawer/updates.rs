@@ -16,6 +16,7 @@ use super::helpers::rem_px;
 use crate::prefs::{UI_SCALE_DEFAULT_PERCENT, UI_SCALE_MAX_PERCENT, UI_SCALE_MIN_PERCENT};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::ui::components::{SectionLabel, SettingRow, StatusTone, ZpButton, format_storage_bytes};
+use crate::ui::state::DangerAction;
 use crate::updater::UpdatePreferences;
 
 impl SystemDrawerView {
@@ -224,7 +225,8 @@ impl SystemDrawerView {
                 .child(SectionLabel::new("存储"))
                 .child(
                     SettingRow::new("system-storage-home", "数据目录")
-                        .status(stats.home_dir, StatusTone::Neutral),
+                        .status(stats.home_dir, StatusTone::Neutral)
+                        .mono(),
                 )
                 .child(size_row(
                     "system-storage-source",
@@ -255,30 +257,36 @@ impl SystemDrawerView {
                 ))
         });
 
+        let restart_armed = model.is_danger_armed(&DangerAction::RestartDaemon);
         let store_autostart = self.store.clone();
         let store_daemon = self.store.clone();
         let store_scale_dec = self.store.clone();
         let store_scale_inc = self.store.clone();
         let store_scale_reset = self.store.clone();
+        let reset_w = rem_px(window, 48.0);
         let scale_stepper = h_flex()
             .items_center()
             .gap(tokens.spacing.xs)
-            .when(ui_scale_pct != UI_SCALE_DEFAULT_PERCENT, |this| {
-                this.child(
-                    ZpButton::new("system-ui-scale-reset")
-                        .ghost()
-                        .small()
-                        .label("重置")
-                        .tooltip("恢复默认 100%（⌘0）")
-                        .on_click(move |_, _, cx| {
-                            store_scale_reset.update(cx, |s, cx| s.reset_ui_scale(cx));
-                        }),
-                )
+            // “重置”占固定槽位：字号为 100% 时留空，步进器不随之左右移动。
+            .child(if ui_scale_pct == UI_SCALE_DEFAULT_PERCENT {
+                div().w(reset_w).into_any_element()
+            } else {
+                ZpButton::new("system-ui-scale-reset")
+                    .ghost()
+                    .small()
+                    .fixed_width(reset_w)
+                    .label("重置")
+                    .tooltip("恢复默认 100%（⌘0）")
+                    .on_click(move |_, _, cx| {
+                        store_scale_reset.update(cx, |s, cx| s.reset_ui_scale(cx));
+                    })
+                    .into_any_element()
             })
             .child(
                 ZpButton::new("system-ui-scale-dec")
                     .small()
                     .label("−")
+                    .accessibility_label("缩小界面字号")
                     .disabled(ui_scale_pct <= UI_SCALE_MIN_PERCENT)
                     .tooltip("缩小字号（⌘-）")
                     .on_click(move |_, _, cx| {
@@ -299,6 +307,7 @@ impl SystemDrawerView {
                 ZpButton::new("system-ui-scale-inc")
                     .small()
                     .label("+")
+                    .accessibility_label("放大界面字号")
                     .disabled(ui_scale_pct >= UI_SCALE_MAX_PERCENT)
                     .tooltip("放大字号（⌘+）")
                     .on_click(move |_, _, cx| {
@@ -321,16 +330,31 @@ impl SystemDrawerView {
                 ),
             )
             .child(SettingRow::new("system-ui-scale-row", "界面字号").control(scale_stepper))
-            .child(
-                SettingRow::new("system-restart-daemon-row", "网关进程").control(
+            .child({
+                // 重启会中断正在处理的请求，和卸载、移除一样点两次确认。
+                let row = SettingRow::new("system-restart-daemon-row", "网关进程");
+                let row = if restart_armed {
+                    row.status("正在处理的请求会中断", StatusTone::Err)
+                } else {
+                    row
+                };
+                row.control(
                     ZpButton::new("system-restart-daemon")
                         .small()
-                        .label("重启网关")
+                        .fixed_width(rem_px(window, 80.0))
+                        .when(restart_armed, |b| b.danger().confirm_pending(true))
+                        .label(if restart_armed {
+                            DangerAction::RestartDaemon.confirm_label()
+                        } else {
+                            "重启网关"
+                        })
                         .on_click(move |_, _, cx| {
-                            store_daemon.update(cx, |s, cx| s.restart_daemon(cx));
+                            store_daemon.update(cx, |s, cx| {
+                                s.trigger_danger_action(DangerAction::RestartDaemon, cx);
+                            });
                         }),
-                ),
-            );
+                )
+            });
 
         let windows_group = if cfg!(windows) {
             install_info.map(|info| {
@@ -351,7 +375,8 @@ impl SystemDrawerView {
                     .child(SectionLabel::new("Windows 安装"))
                     .child(
                         SettingRow::new("system-windows-bin-dir", "安装目录")
-                            .status(info.bin_dir.display().to_string(), StatusTone::Neutral),
+                            .status(info.bin_dir.display().to_string(), StatusTone::Neutral)
+                            .mono(),
                     )
                     .child(
                         SettingRow::new("system-windows-shortcuts", "快捷方式")

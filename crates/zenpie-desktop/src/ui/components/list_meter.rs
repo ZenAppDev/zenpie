@@ -447,6 +447,7 @@ pub struct SettingRow {
     id: ElementId,
     label: SharedString,
     status: Option<(SharedString, StatusTone)>,
+    mono_status: bool,
     control: Option<AnyElement>,
 }
 
@@ -457,8 +458,15 @@ impl SettingRow {
             id: id.into(),
             label: label.into(),
             status: None,
+            mono_status: false,
             control: None,
         }
+    }
+
+    /// 状态位是地址、路径、节点 ID 这类技术值时用等宽字体。
+    pub fn mono(mut self) -> Self {
+        self.mono_status = true;
+        self
     }
 
     /// 设置状态位文字（只在异常时使用 `Warn` / `Err`）。
@@ -480,7 +488,7 @@ impl RenderOnce for SettingRow {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         h_flex()
-            .id(self.id)
+            .id(self.id.clone())
             .test_support()
             .w_full()
             .h(tokens.height.dense_row)
@@ -490,30 +498,35 @@ impl RenderOnce for SettingRow {
             .gap(tokens.spacing.md)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_color(c.ink)
                     .zp_text(tokens.typography.body, &fonts)
                     .child(self.label),
             )
-            .when_some(self.status, |this, (text, tone)| {
-                let color = match tone {
-                    StatusTone::Neutral => c.ink_3,
-                    StatusTone::Live => c.live_fg,
-                    StatusTone::Warn => c.warn_fg,
-                    StatusTone::Err => c.err_fg,
-                };
-                this.child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_color(color)
-                        .zp_text(tokens.typography.label, &fonts)
-                        .zp_tabular_nums()
-                        .child(text),
-                )
-            })
+            // 状态位占据标签与控件之间的剩余宽度，放不下时截断，悬停显示全文。
+            .child(div().flex_1().min_w_0().flex().justify_end().when_some(
+                self.status,
+                |this, (text, tone)| {
+                    let color = match tone {
+                        StatusTone::Neutral => c.ink_3,
+                        StatusTone::Live => c.live_fg,
+                        StatusTone::Warn => c.warn_fg,
+                        StatusTone::Err => c.err_fg,
+                    };
+                    let role = if self.mono_status {
+                        tokens.typography.mono
+                    } else {
+                        tokens.typography.label
+                    };
+                    this.child(
+                        OverflowTooltipText::new((self.id.clone(), "status"), text)
+                            .role(role)
+                            .color(color)
+                            .tabular_nums(true),
+                    )
+                },
+            ))
             .when_some(self.control, |this, el| {
                 this.child(h_flex().flex_shrink_0().items_center().child(el))
             })
@@ -592,6 +605,90 @@ impl fmt::Debug for SectionLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SectionLabel")
             .field("text", &self.text)
+            .finish()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. DrawerSummary
+// ---------------------------------------------------------------------------
+
+/// 对象抽屉标题下的概要键值（`DESIGN.md` 对象抽屉：最多 4 组，Label 键名在上，值在下）。
+///
+/// 每组只放一个事实；技术值（版本、地址、ID）用 Mono。
+#[derive(IntoElement, Default)]
+pub struct DrawerSummary {
+    items: Vec<(SharedString, SharedString, bool)>,
+}
+
+impl DrawerSummary {
+    /// 创建空概要。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 追加一组普通文字键值。
+    pub fn item(mut self, key: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+        self.items.push((key.into(), value.into(), false));
+        self
+    }
+
+    /// 追加一组技术值（Mono、等宽数字）。
+    pub fn mono_item(
+        mut self,
+        key: impl Into<SharedString>,
+        value: impl Into<SharedString>,
+    ) -> Self {
+        self.items.push((key.into(), value.into(), true));
+        self
+    }
+}
+
+impl RenderOnce for DrawerSummary {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        h_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .pt(tokens.spacing.md)
+            .pb(tokens.spacing.lg)
+            .gap(tokens.spacing.xxl)
+            .children(self.items.into_iter().take(4).map(|(key, value, mono)| {
+                v_flex()
+                    .min_w_0()
+                    .gap(tokens.spacing.xxs)
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child(key),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(c.ink)
+                            .zp_text(
+                                if mono {
+                                    tokens.typography.mono
+                                } else {
+                                    tokens.typography.name
+                                },
+                                &fonts,
+                            )
+                            .zp_tabular_nums()
+                            .child(value),
+                    )
+            }))
+    }
+}
+
+impl fmt::Debug for DrawerSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DrawerSummary")
+            .field("items", &self.items.len())
             .finish()
     }
 }

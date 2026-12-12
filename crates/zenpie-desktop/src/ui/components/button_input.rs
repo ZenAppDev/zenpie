@@ -622,7 +622,10 @@ impl RenderOnce for ZpInput {
         let fonts = zp_fonts(cx);
 
         let is_focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let border_color = if is_focused { c.line_strong } else { c.line };
+        // 聚焦时描边换成 `ink`，再补 0.5px 内描边，合计 1.5px，与按钮的键盘焦点同粗。
+        let border_color = if is_focused { c.ink } else { c.line };
+        let focus_ring = is_focused
+            .then(|| inset_focus_shadow(c.ink, tokens.layout.focus_stroke_width - px(1.0)));
 
         let inner = Input::new(&self.state)
             .xsmall()
@@ -647,14 +650,16 @@ impl RenderOnce for ZpInput {
                     .bg(c.slab)
                     .rounded(corner_radius)
                     .border_1()
-                    .border_color(border_color),
+                    .border_color(border_color)
+                    .when_some(focus_ring.clone(), |el, ring| el.shadow(ring)),
                 ZpInputVariant::Filter => this
                     .h(tokens.height.small_control)
                     .px(tokens.spacing.sm)
                     .bg(c.slab)
                     .rounded(corner_radius)
                     .border_1()
-                    .border_color(border_color),
+                    .border_color(border_color)
+                    .when_some(focus_ring.clone(), |el, ring| el.shadow(ring)),
                 ZpInputVariant::Inline => this
                     .h(tokens.height.topbar)
                     .px(tokens.spacing.lg)

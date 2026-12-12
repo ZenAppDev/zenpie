@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     RenderOnce, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, Window, div, svg, uniform_list,
+    TestSupportExt as _, Window, div, px, svg, uniform_list,
 };
 use zenpie_api::TraceHop;
 
@@ -24,8 +24,8 @@ use crate::icons::agent_icon_path;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
-    FilterInput, OverflowTooltipText, SegmentItem, SegmentedUnderline, StatusTone,
-    compact_latency_ms, smart_truncate_path,
+    FilterInput, OverflowTooltipText, SegmentItem, SegmentedUnderline, StatusTone, ZpButton,
+    compact_latency_ms, responsive_drawer_width, smart_truncate_path,
 };
 use crate::ui::state::{DesktopModel, DesktopStore, TraceFilter};
 
@@ -83,7 +83,7 @@ fn hop_failure_phrase(hop: &TraceHop) -> String {
     let name = hop_display_name(hop);
     match (hop.status, hop.outcome.as_str()) {
         (Some(code), _) => format!("{name} 返回 {code}"),
-        (None, "blocked") => format!("{name} 被安全域策略拦截"),
+        (None, "blocked") => format!("{name} 被访问策略拦截"),
         (None, "skipped") => format!("{name} 不可用，已跳过"),
         _ => format!("{name} 请求失败"),
     }
@@ -102,7 +102,18 @@ pub(super) fn trace_cause(row: &TraceRow) -> (String, StatusTone) {
                 .error_summary
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .map_or_else(|| format!("返回 HTTP {}", row.status), ToString::to_string),
+                .map_or_else(
+                    || format!("返回 HTTP {}", row.status),
+                    // 状态码只写在原因句里，行尾状态位统一写“失败”。
+                    |summary| {
+                        let code = row.status.to_string();
+                        if summary.contains(&code) {
+                            summary.to_string()
+                        } else {
+                            format!("{summary}，HTTP {code}")
+                        }
+                    },
+                ),
         },
         StatusTone::Warn => {
             let last_hop = row.hops.last();
@@ -114,7 +125,7 @@ pub(super) fn trace_cause(row: &TraceRow) -> (String, StatusTone) {
                 (Some(hop), Some(last)) => {
                     format!("{}，{}", hop_failure_phrase(hop), cn_then("已改用", &last))
                 }
-                (None, Some(last)) if row.cross_zone_fallback => cn_then("已跨安全域改用", &last),
+                (None, Some(last)) if row.cross_zone_fallback => cn_then("已跨网络范围改用", &last),
                 (None, Some(last)) => format!("经 {} 跳由 {last} 完成", row.hops.len()),
                 (_, None) => "已改用备用路线".to_string(),
             }
@@ -143,10 +154,10 @@ pub(super) fn trace_outcome_headline(row: &TraceRow) -> String {
     }
 }
 
-/// 行尾固定状态位的文字：失败给 HTTP 码，故障转移和正常请求给结论词。
-pub(super) fn trace_status_label(row: &TraceRow, tone: StatusTone) -> String {
+/// 行尾固定状态位的结论词：失败、故障转移、完成。状态码只在原因句里出现一次。
+pub(super) fn trace_status_label(tone: StatusTone) -> String {
     match tone {
-        StatusTone::Err => format!("HTTP {}", row.status),
+        StatusTone::Err => "失败".to_string(),
         StatusTone::Warn => "故障转移".to_string(),
         StatusTone::Live | StatusTone::Neutral => "完成".to_string(),
     }
@@ -170,7 +181,7 @@ impl RenderOnce for TraceRowView {
         let agent_display = self.agent_display;
         let is_selected = self.is_selected;
         let (cause, tone) = trace_cause(&row);
-        let status_text = trace_status_label(&row, tone);
+        let status_text = trace_status_label(tone);
         let (cause_color, status_color) = match tone {
             StatusTone::Err => (c.err_fg, c.err_fg),
             StatusTone::Warn => (c.warn_fg, c.warn_fg),
@@ -187,6 +198,7 @@ impl RenderOnce for TraceRowView {
                 row.request_id
             )))
             .test_support()
+            .relative()
             .w_full()
             .h(tokens.height.list_row)
             .px(tokens.spacing.xl)
@@ -196,7 +208,22 @@ impl RenderOnce for TraceRowView {
             .items_center()
             .justify_between()
             .gap(tokens.spacing.lg)
-            .when(!is_selected, |el| el.hover(move |s| s.bg(c.hover_on(bg))))
+            // 选中行与其他对象列表一致：实面底色加左侧 2px `ink` 竖条。
+            .when(is_selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.0))
+                        .bg(c.ink),
+                )
+            })
+            .when(!is_selected, |el| {
+                el.hover(move |s| s.bg(c.hover_on(bg)))
+                    .active(move |s| s.bg(c.pressed_on(bg)))
+            })
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 store_click.update(cx, |s, cx| {
@@ -303,6 +330,58 @@ impl RenderOnce for TraceRowView {
 }
 
 impl RuntimeConsoleView {
+    /// ↑↓ 移动选中请求；详情抽屉开着时原地切换到新请求。
+    pub(super) fn move_trace_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let ids = &self.visible_trace_ids;
+        if ids.is_empty() {
+            return;
+        }
+        let expanded = self
+            .store
+            .read(cx)
+            .model()
+            .expanded_trace_id()
+            .map(ToString::to_string);
+        let current = expanded
+            .clone()
+            .or_else(|| self.keyboard_selected_trace.clone());
+        let next_ix = match current.and_then(|id| ids.iter().position(|x| *x == id)) {
+            Some(ix) => (ix as isize + delta).clamp(0, ids.len() as isize - 1) as usize,
+            None if delta >= 0 => 0,
+            None => ids.len() - 1,
+        };
+        let next = ids[next_ix].clone();
+        self.keyboard_selected_trace = Some(next.clone());
+        self.trace_scroll_handle
+            .scroll_to_item(next_ix, ScrollStrategy::Nearest);
+        if expanded.is_some_and(|id| id != next) {
+            self.store
+                .update(cx, |s, cx| s.toggle_expanded_trace(&next, cx));
+        }
+        cx.notify();
+    }
+
+    /// 回车打开选中请求的详情；已打开时收起。
+    pub(super) fn toggle_selected_trace(&mut self, cx: &mut Context<Self>) {
+        let expanded = self
+            .store
+            .read(cx)
+            .model()
+            .expanded_trace_id()
+            .map(ToString::to_string);
+        let target = expanded.or_else(|| {
+            self.keyboard_selected_trace
+                .clone()
+                .filter(|id| self.visible_trace_ids.contains(id))
+                .or_else(|| self.visible_trace_ids.first().cloned())
+        });
+        if let Some(id) = target {
+            self.keyboard_selected_trace = Some(id.clone());
+            self.store
+                .update(cx, |s, cx| s.toggle_expanded_trace(&id, cx));
+        }
+    }
+
     pub(super) fn render_traces_tab(
         &mut self,
         window: &mut Window,
@@ -373,18 +452,8 @@ impl RuntimeConsoleView {
                 filtered,
             )
         };
-        let deck_scope_label = self
-            .trace_agent_filter
-            .as_deref()
-            .and_then(|sel_id| {
-                agents_list
-                    .iter()
-                    .find(|(aid, _)| aid == sel_id)
-                    .map(|(_, name)| name.clone())
-            })
-            .unwrap_or_else(|| "全部 Agent".to_string());
         let deck_summary = summarize_trace_telemetry(&agent_scoped_rows);
-        let deck = render_telemetry_deck(&deck_summary, &deck_scope_label, cx);
+        let deck = render_telemetry_deck(&deck_summary, cx);
 
         if let Some(ref target_id) = pending_focus
             && let Some(ix) = all_rows.iter().position(|r| r.request_id == *target_id)
@@ -413,6 +482,11 @@ impl RuntimeConsoleView {
             self.last_trace_snapshot = None;
         }
         let drawer_progress = drawer_presence.progress.clamp(0.0, 1.0);
+        let deck_inset = if drawer_presence.should_render() {
+            responsive_drawer_width(window, cx) * drawer_progress
+        } else {
+            px(0.0)
+        };
         let drawer_el = if let Some(snap) = active_trace {
             Some(
                 TraceDetailDrawer::new(snap, false, drawer_progress, self.store.clone())
@@ -427,8 +501,22 @@ impl RuntimeConsoleView {
             None
         };
 
+        // 只列出有请求记录的 Agent，全部列出不截断；没有请求的 Agent 作为筛选项没有意义。
+        let agents_with_traces: Vec<(String, String)> = {
+            let model = self.store.read(cx).model();
+            agents_list
+                .iter()
+                .filter(|(agent_id, name)| {
+                    model
+                        .trace_rows()
+                        .iter()
+                        .any(|row| trace_matches_agent_filter(&row.agent, agent_id, Some(name)))
+                })
+                .cloned()
+                .collect()
+        };
         let mut agent_segments = vec![SegmentItem::new(ALL_AGENTS_SEGMENT_ID, "全部 Agent")];
-        for (agent_id, agent_name) in agents_list.into_iter().take(5) {
+        for (agent_id, agent_name) in agents_with_traces {
             agent_segments.push(SegmentItem::new(
                 agent_id,
                 smart_truncate_path(&agent_name, 14),
@@ -445,6 +533,7 @@ impl RuntimeConsoleView {
             TraceFilter::Fallback => "fallback",
             TraceFilter::Errors => "errors",
         };
+        let total_count = self.store.read(cx).model().trace_rows().len();
         let store_filter = self.store.clone();
         let toolbar = h_flex()
             .id("rt-traces-toolbar")
@@ -522,14 +611,20 @@ impl RuntimeConsoleView {
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.mono, &fonts)
                     .zp_tabular_nums()
-                    .child(format!("{} 条", all_rows.len())),
+                    // 总条数在页头；这里只在筛选生效时给出筛选后的条数。
+                    .child(if all_rows.len() == total_count {
+                        String::new()
+                    } else {
+                        format!("筛选后 {} 条", all_rows.len())
+                    }),
             );
 
+        self.visible_trace_ids = all_rows.iter().map(|r| r.request_id.clone()).collect();
         let rows_rc = Rc::new(all_rows);
         let agent_display_rc = Rc::new(agent_display_map);
         let row_count = rows_rc.len();
         let store_for_rows = self.store.clone();
-        let expanded_for_rows = expanded_id;
+        let expanded_for_rows = expanded_id.or_else(|| self.keyboard_selected_trace.clone());
 
         let content = if row_count == 0 {
             v_flex()
@@ -538,13 +633,34 @@ impl RuntimeConsoleView {
                 .w_full()
                 .px(tokens.spacing.xl)
                 .py(tokens.spacing.xxl)
-                .gap(tokens.spacing.sm)
+                .gap(tokens.spacing.md)
+                .items_start()
                 .child(
                     div()
                         .text_color(c.ink_2)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child("当前筛选条件下暂无请求记录。"),
+                        .child(if total_count == 0 {
+                            "网关还没有收到请求。"
+                        } else {
+                            "没有符合筛选条件的请求。"
+                        }),
                 )
+                .when(total_count > 0, |this| {
+                    this.child(
+                        ZpButton::new("rt-traces-clear-filters")
+                            .small()
+                            .label("清除筛选")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.trace_agent_filter = None;
+                                this.trace_search_input
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.trace_search_query.clear();
+                                this.store
+                                    .update(cx, |s, cx| s.set_trace_filter(TraceFilter::All, cx));
+                                cx.notify();
+                            })),
+                    )
+                })
                 .into_any_element()
         } else {
             let list = uniform_list(
@@ -602,7 +718,8 @@ impl RuntimeConsoleView {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .child(deck)
+            // 抽屉打开时遥测让出抽屉的宽度，四个指标挤进左侧可见区域，排查单条请求时仍能看到整体健康度。
+            .child(div().w_full().pr(deck_inset).child(deck))
             .child(toolbar)
             .child(content)
             .when_some(drawer_el, |this, drawer| {
@@ -647,7 +764,7 @@ mod tests {
         let (text, tone) = trace_cause(&row);
         assert_eq!(text, "zenmux 返回 502，未重试");
         assert_eq!(tone, StatusTone::Err);
-        assert_eq!(trace_status_label(&row, tone), "HTTP 502");
+        assert_eq!(trace_status_label(tone), "失败");
         assert_eq!(trace_outcome_headline(&row), "请求失败，未重试");
     }
 
@@ -670,7 +787,7 @@ mod tests {
         let (text, tone) = trace_cause(&row);
         assert_eq!(text, "anthropic 返回 429，已改用远程节点 corp-gpu");
         assert_eq!(tone, StatusTone::Warn);
-        assert_eq!(trace_status_label(&row, tone), "故障转移");
+        assert_eq!(trace_status_label(tone), "故障转移");
         assert_eq!(trace_outcome_headline(&row), "已改用远程节点 corp-gpu 完成");
 
         let to_provider = TraceRow {
@@ -700,7 +817,7 @@ mod tests {
             }],
             ..TraceRow::default()
         };
-        assert_eq!(trace_cause(&row).0, "远程节点 lab 被安全域策略拦截，未重试");
+        assert_eq!(trace_cause(&row).0, "远程节点 lab 被访问策略拦截，未重试");
     }
 
     #[test]
@@ -713,7 +830,7 @@ mod tests {
         };
         let (text, tone) = trace_cause(&row);
         assert_eq!(text, "openai");
-        assert_eq!(trace_status_label(&row, tone), "完成");
+        assert_eq!(trace_status_label(tone), "完成");
         assert_eq!(trace_outcome_headline(&row), "请求成功");
     }
 }

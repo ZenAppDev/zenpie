@@ -237,7 +237,7 @@ impl RenderOnce for TraceDetailDrawer {
                 .control(
                     ZpButton::new("rt-trace-jump-agent")
                         .small()
-                        .label("查看")
+                        .label("在工作台查看")
                         .on_click(move |_, _, cx| {
                             store_agent.update(cx, |s, cx| {
                                 s.open_agent_in_workbench(&agent_for_jump, cx);
@@ -254,7 +254,7 @@ impl RenderOnce for TraceDetailDrawer {
                     .control(
                         ZpButton::new("rt-trace-jump-pool")
                             .small()
-                            .label("查看")
+                            .label("在模型页查看")
                             .on_click(move |_, _, cx| {
                                 store_pool.update(cx, |s, cx| {
                                     s.open_pool_in_models(&pool_id, cx);

@@ -72,7 +72,7 @@ impl RenderOnce for LogFileBar {
             .children(self.files.iter().take(4).map(|f| {
                 let active = self.current_tail_name.as_deref() == Some(f.name.as_str());
                 let fname = f.name.clone();
-                let full_tip = format!("{} ({})", f.name, format_storage_bytes(f.size_bytes));
+                let full_tip = format!("{}（{}）", f.name, format_storage_bytes(f.size_bytes));
                 let short_name = f
                     .name
                     .strip_suffix(".log")

@@ -69,6 +69,8 @@ impl RenderOnce for DrawerMetaStrip {
         let fonts = zp_fonts(cx);
         let rem_size = window.rem_size();
         let reduced_motion = cx.reduce_motion();
+        // Live 模式下测连通就是刷新这个供应商的模型清单，刷新期间按钮显示“测试中…”。
+        let probing = self.store.read(cx).model().is_provider_models_refreshing();
 
         let latency_color = blend_event_lit_color(
             c.ink,
@@ -243,7 +245,12 @@ impl RenderOnce for DrawerMetaStrip {
                                     div().id("models-drawer-probe-wrap").child(
                                         ZpButton::new("models-drawer-probe")
                                             .small()
-                                            .label("测试连通")
+                                            .label(if probing {
+                                                "测试中…"
+                                            } else {
+                                                "测试连通"
+                                            })
+                                            .disabled(probing)
                                             .on_click(move |_, _, cx| {
                                                 view_for_probe.update(cx, |this, cx| {
                                                     this.probe_pool_latency(&probe_pool_id, cx);

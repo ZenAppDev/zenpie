@@ -27,7 +27,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Window, actions, div, px, svg,
+    TestSupportExt as _, Window, actions, div, svg,
 };
 use serde_json::Value;
 use zenpie_api::PluginUpdateStatus;
@@ -48,11 +48,23 @@ const PLUGINS_KEY_CONTEXT: &str = "ZenPiePlugins";
 /// 独占槽位：同一时刻只有一个实现生效，归入「核心组件」组。
 const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];
 
-actions!(zenpie_plugins, [ClosePluginsDrawer, FocusPluginsSearch]);
+actions!(
+    zenpie_plugins,
+    [
+        ClosePluginsDrawer,
+        FocusPluginsSearch,
+        SelectPrevPlugin,
+        SelectNextPlugin,
+        OpenSelectedPlugin,
+    ]
+);
 
-/// 注册顶层插件页快捷键（`Esc` 关闭详情抽屉，`/` 聚焦插件搜索框）。
+/// 注册顶层插件页快捷键（`↑` / `↓` 选择，`Enter` 打开，`Esc` 关闭最上层，`/` 聚焦搜索框）。
 pub fn bind_plugins_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("up", SelectPrevPlugin, Some("ZenPiePlugins && !Input")),
+        KeyBinding::new("down", SelectNextPlugin, Some("ZenPiePlugins && !Input")),
+        KeyBinding::new("enter", OpenSelectedPlugin, Some("ZenPiePlugins && !Input")),
         KeyBinding::new("escape", ClosePluginsDrawer, Some(PLUGINS_KEY_CONTEXT)),
         KeyBinding::new("/", FocusPluginsSearch, Some("ZenPiePlugins && !Input")),
     ]);
@@ -328,6 +340,8 @@ pub struct PluginsView {
     filter: PluginsFilter,
     search_input: Entity<InputState>,
     search_query: String,
+    /// 键盘 ↑↓ 选中的行；抽屉打开时以抽屉对象为准。
+    keyboard_selected: Option<String>,
     catalog_search_input: Entity<InputState>,
     catalog_query: String,
     repo_install_input: Entity<InputState>,
@@ -411,6 +425,7 @@ impl PluginsView {
             filter: PluginsFilter::All,
             search_input,
             search_query: String::new(),
+            keyboard_selected: None,
             catalog_search_input,
             catalog_query: String::new(),
             repo_install_input,
@@ -660,7 +675,7 @@ impl Render for PluginsView {
                     .render_builtin_drawer(&slot, closing, drawer_progress, cx)
                     .into_any_element(),
                 PluginDrawerSnapshot::Catalog => self
-                    .render_catalog_drawer(closing, drawer_progress, cx)
+                    .render_catalog_drawer(closing, drawer_progress, window, cx)
                     .into_any_element(),
                 PluginDrawerSnapshot::Sources => self
                     .render_sources_drawer(closing, drawer_progress, window, cx)
@@ -763,7 +778,6 @@ impl Render for PluginsView {
                     ZpButton::new("plugins-batch-safe-update")
                         .small()
                         .label(format!("安全更新 {update_count}"))
-                        .tooltip("更新所有未新增权限的插件；新增权限的插件需在各自抽屉里确认")
                         .on_click(move |_, _, cx| {
                             store_safe_upd.update(cx, |s, cx| s.batch_safe_update_plugins_flow(cx));
                         }),
@@ -800,7 +814,9 @@ impl Render for PluginsView {
             groups,
             filter.role(),
             &needle,
-            selected_plugin_id.as_deref(),
+            selected_plugin_id
+                .as_deref()
+                .or(self.keyboard_selected.as_deref()),
             cx,
         );
         let list_body = v_flex()
@@ -827,7 +843,16 @@ impl Render for PluginsView {
             .overflow_hidden()
             .bg(c.bench)
             .on_action(cx.listener(|this, _: &ClosePluginsDrawer, _, cx| {
-                this.store.update(cx, |s, cx| s.close_plugin_drawer(cx));
+                this.store.update(cx, |s, cx| s.handle_escape(cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevPlugin, _, cx| {
+                this.move_plugin_selection(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNextPlugin, _, cx| {
+                this.move_plugin_selection(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSelectedPlugin, _, cx| {
+                this.open_selected_plugin(cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPluginsSearch, window, cx| {
                 this.search_input.update(cx, |st, cx| st.focus(window, cx));

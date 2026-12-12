@@ -1,6 +1,7 @@
 //! 插件页「官方目录」抽屉。
 
 use super::*;
+use crate::ui::components::OverflowTooltipText;
 
 impl PluginsView {
     /// 「官方目录」抽屉：远端 `registry.json` 中可安装的插件，与能力页的“浏览官方目录”同一种入口。
@@ -8,6 +9,7 @@ impl PluginsView {
         &self,
         closing: bool,
         presence_progress: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -134,11 +136,16 @@ impl PluginsView {
                                     .items_baseline()
                                     .gap(tokens.spacing.sm)
                                     .child(
-                                        div()
-                                            .truncate()
-                                            .text_color(c.ink)
-                                            .zp_text(tokens.typography.name, &fonts)
-                                            .child(row.entry.name),
+                                        div().min_w_0().child(
+                                            OverflowTooltipText::new(
+                                                SharedString::from(format!(
+                                                    "plugins-catalog-name-{entry_id}"
+                                                )),
+                                                row.entry.name,
+                                            )
+                                            .role(tokens.typography.name)
+                                            .color(c.ink),
+                                        ),
                                     )
                                     .child(
                                         div()
@@ -159,15 +166,16 @@ impl PluginsView {
                                     }),
                             )
                             .child(
-                                div()
-                                    .truncate()
-                                    .text_color(if incompatible.is_some() {
-                                        c.warn_fg
-                                    } else {
-                                        c.ink_3
-                                    })
-                                    .zp_text(tokens.typography.label, &fonts)
-                                    .child(desc),
+                                OverflowTooltipText::new(
+                                    SharedString::from(format!("plugins-catalog-desc-{entry_id}")),
+                                    desc,
+                                )
+                                .role(tokens.typography.label)
+                                .color(if incompatible.is_some() {
+                                    c.warn_fg
+                                } else {
+                                    c.ink_3
+                                }),
                             ),
                     )
                     .child(
@@ -175,7 +183,7 @@ impl PluginsView {
                             "plugins-catalog-install-{entry_id}"
                         )))
                         .small()
-                        .fixed_width(px(72.0))
+                        .fixed_width(px_to_rems(72.0).to_pixels(window.rem_size()))
                         .disabled(installed_flag || incompatible.is_some())
                         .label(if installed_flag {
                             "已安装"

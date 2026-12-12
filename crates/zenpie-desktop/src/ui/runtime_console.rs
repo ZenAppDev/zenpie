@@ -21,14 +21,42 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{IconName, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled, Subscription,
-    TestSupportExt as _, UniformListScrollHandle, Window,
+    IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, UniformListScrollHandle, Window, actions,
 };
 
 use crate::federation::TraceRow;
 use crate::theme::zp_tokens;
 use crate::ui::components::{PageHead, PageHeadKv, SegmentItem, SegmentedUnderline, ZpButton};
 use crate::ui::state::{DesktopStore, RuntimeConsoleTab};
+
+const RUNTIME_CONSOLE_KEY_CONTEXT: &str = "ZenPieRuntimeConsole";
+
+actions!(
+    zenpie_runtime_console,
+    [SelectPrevTrace, SelectNextTrace, OpenSelectedTrace]
+);
+
+/// 注册运行控制台请求列表的键盘导航（`↑` / `↓` 选择，`Enter` 打开或收起详情）。
+pub fn bind_runtime_console_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(
+            "up",
+            SelectPrevTrace,
+            Some("ZenPieRuntimeConsole && !Input"),
+        ),
+        KeyBinding::new(
+            "down",
+            SelectNextTrace,
+            Some("ZenPieRuntimeConsole && !Input"),
+        ),
+        KeyBinding::new(
+            "enter",
+            OpenSelectedTrace,
+            Some("ZenPieRuntimeConsole && !Input"),
+        ),
+    ]);
+}
 
 fn format_uptime(secs: u64) -> String {
     let days = secs / 86_400;
@@ -53,6 +81,10 @@ pub struct RuntimeConsoleView {
     trace_search_query: String,
     trace_agent_filter: Option<String>,
     trace_scroll_handle: UniformListScrollHandle,
+    /// 上一帧请求列表里可见行的顺序，供键盘 ↑↓ 使用。
+    visible_trace_ids: Vec<String>,
+    /// 键盘选中的请求；详情抽屉打开时以抽屉对象为准。
+    keyboard_selected_trace: Option<String>,
     last_trace_snapshot: Option<TraceRow>,
     log_search_input: Entity<InputState>,
     log_scroll_handle: UniformListScrollHandle,
@@ -103,6 +135,8 @@ impl RuntimeConsoleView {
             trace_search_query: String::new(),
             trace_agent_filter: None,
             trace_scroll_handle: UniformListScrollHandle::new(),
+            visible_trace_ids: Vec::new(),
+            keyboard_selected_trace: None,
             last_trace_snapshot: None,
             log_search_input,
             log_scroll_handle: UniformListScrollHandle::new(),
@@ -154,7 +188,7 @@ impl Render for RuntimeConsoleView {
                     .small()
                     .icon(IconName::ArrowLeft)
                     .label(format!("返回{return_label}"))
-                    .tooltip("返回离开前的页面（⌘[）")
+                    .tooltip("返回上一页（⌘[）")
                     .on_click(move |_, _, cx| {
                         store_back.update(cx, |s, cx| {
                             let _ = s.navigate_back(cx);
@@ -180,6 +214,16 @@ impl Render for RuntimeConsoleView {
             .id("zenpie-runtime-console")
             .test_support()
             .track_focus(&self.focus_handle)
+            .key_context(RUNTIME_CONSOLE_KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &SelectPrevTrace, _, cx| {
+                this.move_trace_selection(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNextTrace, _, cx| {
+                this.move_trace_selection(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSelectedTrace, _, cx| {
+                this.toggle_selected_trace(cx);
+            }))
             .size_full()
             .overflow_hidden()
             .bg(c.bench)

@@ -224,6 +224,8 @@ pub struct DesktopModel {
     pub(in crate::ui) plugin_ui_cache: BTreeMap<String, PluginUiEntry>,
     pub(in crate::ui) network_config: NetworkConfigDto,
     pub(in crate::ui) network_testing: bool,
+    /// Live 模式下已发出、尚未收到结果的连通性测试（`mcp:{id}`、`peer:{id}`）。
+    pub(in crate::ui) probing: BTreeSet<String>,
     pub(in crate::ui) network_test_result: Option<Result<NetworkTestResultDto, String>>,
     pub(in crate::ui) log_files: Vec<LogFileInfo>,
     pub(in crate::ui) log_tail_loading: bool,

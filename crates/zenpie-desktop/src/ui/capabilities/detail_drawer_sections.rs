@@ -64,7 +64,7 @@ impl CapabilitiesView {
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.label, &fonts)
                     .zp_tabular_nums()
-                    .child(format!("{assigned_agents_count} / {eligible_count}")),
+                    .child(format!("已分配 {assigned_agents_count} / {eligible_count}")),
             ),
         );
 
@@ -122,7 +122,8 @@ impl CapabilitiesView {
                 } else {
                     let (status_label, status_color, has_warn_dot, hover_action) = match sync_state
                     {
-                        AssignmentSyncState::Synced => ("已写入", c.ink_3, false, "移除"),
+                        // 已写入是常态，不逐行重复；只标出未分配、待写入这类需要注意的行。
+                        AssignmentSyncState::Synced => ("", c.ink_3, false, "移除"),
                         AssignmentSyncState::Unassigned => ("未分配", c.ink_3, false, "分配"),
                         AssignmentSyncState::PendingWrite => ("待写入", c.warn_fg, true, "移除"),
                         AssignmentSyncState::PendingRemove => ("待移除", c.warn_fg, true, "恢复"),
@@ -327,7 +328,7 @@ impl CapabilitiesView {
                             .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.label, &fonts)
-                            .child("已写入")
+                            // 已写入是常态，留空槽位；只有待写入时给出“预览变更”。
                             .into_any_element()
                     });
 
@@ -441,7 +442,7 @@ impl CapabilitiesView {
             .child({
                 let row = SettingRow::new("cap-mcp-edit-headers-row", "鉴权请求头");
                 match headers_status {
-                    Some(text) => row.status(text, StatusTone::Neutral),
+                    Some(text) => row.status(text, StatusTone::Neutral).mono(),
                     None => row.status("未设置", StatusTone::Neutral),
                 }
             })

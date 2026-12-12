@@ -35,7 +35,7 @@ pub use format::{
 };
 pub use header_tabs::{PageHead, PageHeadKv, SegmentItem, SegmentedUnderline};
 pub use list_meter::{
-    KeySegmentState, ListRow, MeterSegments, MeterSize, SectionLabel, SettingRow,
+    DrawerSummary, KeySegmentState, ListRow, MeterSegments, MeterSize, SectionLabel, SettingRow,
 };
 pub use motion::StatusTone;
 pub(crate) use motion::{

@@ -870,7 +870,7 @@ impl SessionState {
         match cmd {
             Command::AddZoneProfile(profile) => match self.admin.add_zone_profile(&profile).await {
                 Ok(saved) => {
-                    let _ = tx.send(Update::Notice(format!("已新增安全域策略 {}", saved.id)));
+                    let _ = tx.send(Update::Notice(format!("已新增访问策略 {}", saved.id)));
                     push_runtime_views(&self.admin, &self.host, tx).await;
                 }
                 Err(e) => {
@@ -880,7 +880,7 @@ impl SessionState {
             Command::UpdateZoneProfile(profile) => {
                 match self.admin.update_zone_profile(&profile).await {
                     Ok(saved) => {
-                        let _ = tx.send(Update::Notice(format!("已更新安全域策略 {}", saved.id)));
+                        let _ = tx.send(Update::Notice(format!("已更新访问策略 {}", saved.id)));
                         push_runtime_views(&self.admin, &self.host, tx).await;
                     }
                     Err(e) => {
@@ -890,7 +890,7 @@ impl SessionState {
             }
             Command::RemoveZoneProfile { id } => match self.admin.remove_zone_profile(&id).await {
                 Ok(_) => {
-                    let _ = tx.send(Update::Notice(format!("已移除安全域策略 {id}")));
+                    let _ = tx.send(Update::Notice(format!("已移除访问策略 {id}")));
                     push_runtime_views(&self.admin, &self.host, tx).await;
                 }
                 Err(e) => {

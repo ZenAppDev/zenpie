@@ -139,7 +139,7 @@ impl ModelsView {
                             .limit
                             .as_ref()
                             .and_then(|l| l.context)
-                            .map(format_token_limit);
+                            .map(|n| format!("上下文 {}", format_token_limit(n)));
 
                         let cb_plugin = plugin_id.clone();
                         let cb_provider = provider_id.clone();

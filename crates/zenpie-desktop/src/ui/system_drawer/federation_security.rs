@@ -12,7 +12,7 @@ use super::SystemDrawerView;
 use super::helpers::{field_label, rem_px};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{OverflowTooltipText, ZpButton, ZpInput};
+use crate::ui::components::{OverflowTooltipText, ZpButton, ZpCheckbox, ZpInput};
 use crate::ui::state::DangerAction;
 
 impl SystemDrawerView {
@@ -427,7 +427,7 @@ impl SystemDrawerView {
                             div()
                                 .text_color(c.ink)
                                 .zp_text(tokens.typography.body, &fonts)
-                                .child("安全域策略"),
+                                .child("访问策略"),
                         ),
                 )
                 .child(
@@ -455,7 +455,7 @@ impl SystemDrawerView {
                             .label(if self.zone_form_open && self.zone_editing_id.is_none() {
                                 "收起表单"
                             } else {
-                                "新增安全域策略"
+                                "新增访问策略"
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.zone_form_open && this.zone_editing_id.is_none() {
@@ -505,38 +505,51 @@ impl SystemDrawerView {
                                 .items_center()
                                 .gap(tokens.spacing.sm)
                                 .child(field_label("允许访问", cx))
-                                .child(
-                                    ZpButton::new("system-zone-toggle-local")
-                                        .small()
-                                        .ghost()
-                                        .selected(self.zone_allow_local)
-                                        .label("本机")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.zone_allow_local = !this.zone_allow_local;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    ZpButton::new("system-zone-toggle-intranet")
-                                        .small()
-                                        .ghost()
-                                        .selected(self.zone_allow_intranet)
-                                        .label("内网")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.zone_allow_intranet = !this.zone_allow_intranet;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    ZpButton::new("system-zone-toggle-external")
-                                        .small()
-                                        .ghost()
-                                        .selected(self.zone_allow_external)
-                                        .label("远端")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.zone_allow_external = !this.zone_allow_external;
-                                            cx.notify();
-                                        })),
+                                // 三档互相独立，用勾选框表达多选，而不是看起来像单选的按钮组。
+                                .children(
+                                    [
+                                        ("local", "本机", self.zone_allow_local),
+                                        ("intranet", "内网", self.zone_allow_intranet),
+                                        ("external", "远端", self.zone_allow_external),
+                                    ]
+                                    .into_iter()
+                                    .map(
+                                        |(key, label, checked)| {
+                                            h_flex()
+                                                .items_center()
+                                                .gap(tokens.spacing.xs)
+                                                .child(
+                                                    ZpCheckbox::new(
+                                                        SharedString::from(format!(
+                                                            "system-zone-toggle-{key}"
+                                                        )),
+                                                        checked,
+                                                    )
+                                                    .accessibility_label(format!("允许{label}"))
+                                                    .on_toggle(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            let slot = match key {
+                                                                "local" => {
+                                                                    &mut this.zone_allow_local
+                                                                }
+                                                                "intranet" => {
+                                                                    &mut this.zone_allow_intranet
+                                                                }
+                                                                _ => &mut this.zone_allow_external,
+                                                            };
+                                                            *slot = !*slot;
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_color(c.ink)
+                                                        .zp_text(tokens.typography.control, &fonts)
+                                                        .child(label),
+                                                )
+                                        },
+                                    ),
                                 ),
                         )
                         .child(
@@ -569,7 +582,7 @@ impl SystemDrawerView {
                                         .label(if self.zone_editing_id.is_some() {
                                             "保存策略修改"
                                         } else {
-                                            "保存安全域策略"
+                                            "保存访问策略"
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.submit_zone_form(cx);
@@ -586,7 +599,7 @@ impl SystemDrawerView {
                         .pb(tokens.spacing.lg)
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child("使用默认安全域规则（本机 / 内网 / 远端）"),
+                        .child("使用默认规则（本机、内网、远端）"),
                 );
             } else {
                 let mut list = v_flex().w_full();
@@ -604,7 +617,7 @@ impl SystemDrawerView {
                     };
                     let store_del = self.store.clone();
                     let zones_desc = if zone.allowed_zones.is_empty() {
-                        "不限安全域".to_string()
+                        "不限网络范围".to_string()
                     } else {
                         zone.allowed_zones
                             .iter()

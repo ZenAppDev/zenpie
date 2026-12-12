@@ -679,3 +679,133 @@ async fn plugins_tab_orrery_call_drilldown_and_global_staging_bar_state_machine(
     })
     .expect("plugins tab, orrery drilldown, and staging bar state machine");
 }
+
+#[gpui_kit::test]
+async fn plugins_and_traces_keyboard_navigation_and_escape_close_topmost_layer_first(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_fonts(cx);
+        apply_theme(ThemeMode::Light, cx);
+        bind_shell_keys(cx);
+        crate::ui::plugins_view::bind_plugins_keys(cx);
+        crate::ui::bind_runtime_console_keys(cx);
+    });
+
+    let opts = AppShellOptions::new()
+        .with_initial_tab(NavTab::Plugins)
+        .demo_mode(true);
+    let (handle, shell) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1400.0), px(880.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| AppShell::new(opts, window, cx)),
+            )
+        })
+        .await
+        .expect("open AppShell");
+    let key = |name: &'static str| gpui_kit::Keystroke::parse(name).expect("keystroke");
+
+    cx.update_window(handle, |_, window, cx| {
+        shell.update(cx, |s, cx| s.set_reduced_motion(Some(true), cx));
+        let store = shell.read(cx).store().clone();
+        let drawer_id = |cx: &gpui_kit::App| {
+            store
+                .read(cx)
+                .model()
+                .plugins_drawer_id()
+                .map(ToString::to_string)
+        };
+        window.render_frame(cx);
+        let plugins_focus = shell.read(cx).plugins().read(cx).focus_handle(cx);
+        window.focus(&plugins_focus, cx);
+
+        // 插件页：↓ 只移动选中，回车打开抽屉，抽屉开着时 ↓/↑ 原地切换。
+        window.dispatch_keystroke(key("down"), cx);
+        window.render_frame(cx);
+        assert_eq!(drawer_id(cx), None, "↓ 不应直接打开抽屉");
+        window.dispatch_keystroke(key("enter"), cx);
+        window.render_frame(cx);
+        let first = drawer_id(cx).expect("回车应打开选中行的抽屉");
+        window.dispatch_keystroke(key("down"), cx);
+        window.render_frame(cx);
+        let second = drawer_id(cx).expect("抽屉开着时 ↓ 应切到下一行");
+        assert_ne!(first, second);
+        window.dispatch_keystroke(key("up"), cx);
+        window.render_frame(cx);
+        assert_eq!(drawer_id(cx).as_deref(), Some(first.as_str()));
+
+        // 权限分区只列出插件声明过的权限。
+        store.update(cx, |s, cx| s.click_plugin_row("provider-zenmux", cx));
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("plugins-perm-provider-zenmux-net")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("plugins-perm-provider-zenmux-lan")
+                .is_none()
+        );
+
+        // Esc 先关审批面板，抽屉保留；再按一次才关抽屉。
+        store.update(cx, |s, cx| {
+            s.preview_plugin_update_flow(
+                "provider-zenmux".into(),
+                crate::plugins::PluginHost::Gateway,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(store.read(cx).model().pending_approval.is_some());
+        window.focus(&plugins_focus, cx);
+        window.dispatch_keystroke(key("escape"), cx);
+        window.render_frame(cx);
+        assert!(store.read(cx).model().pending_approval.is_none());
+        assert_eq!(drawer_id(cx).as_deref(), Some("provider-zenmux"));
+        window.dispatch_keystroke(key("escape"), cx);
+        window.render_frame(cx);
+        assert_eq!(drawer_id(cx), None);
+
+        // 运行控制台请求记录：同样的 ↓/回车/↑ 约定，回车在抽屉开着时收起。
+        store.update(cx, |s, cx| {
+            s.open_runtime_console(RuntimeConsoleTab::Traces, None, cx);
+        });
+        window.render_frame(cx);
+        let trace_id = |cx: &gpui_kit::App| {
+            store
+                .read(cx)
+                .model()
+                .expanded_trace_id()
+                .map(ToString::to_string)
+        };
+        let console_focus = shell.read(cx).runtime_console().read(cx).focus_handle(cx);
+        window.focus(&console_focus, cx);
+        window.dispatch_keystroke(key("down"), cx);
+        window.render_frame(cx);
+        assert_eq!(trace_id(cx), None);
+        window.dispatch_keystroke(key("enter"), cx);
+        window.render_frame(cx);
+        let first_trace = trace_id(cx).expect("回车应展开选中的请求");
+        window.dispatch_keystroke(key("down"), cx);
+        window.render_frame(cx);
+        let second_trace = trace_id(cx).expect("抽屉开着时 ↓ 应切到下一条");
+        assert_ne!(first_trace, second_trace);
+        window.dispatch_keystroke(key("up"), cx);
+        window.render_frame(cx);
+        assert_eq!(trace_id(cx).as_deref(), Some(first_trace.as_str()));
+        window.dispatch_keystroke(key("enter"), cx);
+        window.render_frame(cx);
+        assert_eq!(trace_id(cx), None);
+    })
+    .expect("plugins and traces keyboard navigation");
+}
