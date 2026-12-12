@@ -18,7 +18,7 @@ pub(in crate::ui) use helpers::{
 };
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
@@ -27,8 +27,8 @@ use zenpie_api::{
     InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult,
     ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo, PipelineStatus,
     PluginUiDescribe, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto, StatusView,
-    StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
+    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
+    RouterStatus, StatusView, StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::UpdateState;
 
@@ -44,7 +44,7 @@ use crate::plugins::{
 use crate::prefs::DesktopPrefs;
 use crate::session::{
     self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, RemoteProbeReport,
-    Update, WorkspaceServerSummary, WorkspaceTarget, ZedCredentialUpdate,
+    Update, WorkspaceServerSummary, WorkspaceTarget,
 };
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::size;
@@ -105,6 +105,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) pending_delete_mcp: Option<String>,
     pub(in crate::ui) router_settings: serde_json::Value,
     pub(in crate::ui) router_config: RouterConfigDto,
+    pub(in crate::ui) router_status: Option<RouterStatus>,
     pub(in crate::ui) provider_std_settings: serde_json::Value,
     pub(in crate::ui) peers: Vec<PeerInfo>,
     pub(in crate::ui) api_keys: Vec<KeySummary>,
@@ -123,6 +124,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) network_test_result: Option<Result<NetworkTestResultDto, String>>,
     pub(in crate::ui) network_testing: bool,
     pub(in crate::ui) provider_quotas: Option<ProviderQuotaResponse>,
+    pub(in crate::ui) provider_quotas_fetched_at: Option<u64>,
     pub(in crate::ui) provider_quotas_loading: bool,
     pub(in crate::ui) sse_connected: bool,
     pub(in crate::ui) usage_last_refreshed: Option<u64>,
@@ -143,7 +145,6 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) marketplace_plugin_category: PluginCategory,
     pub(in crate::ui) snapshot_loaded: bool,
     pub(in crate::ui) pending_focus_agent: Option<String>,
-    pub(in crate::ui) pending_open_agents_md: bool,
     pub(in crate::ui) mcp_enabled: bool,
     pub(in crate::ui) skills_enabled: bool,
     pub(in crate::ui) plugin_ui_cache: BTreeMap<String, PluginUiDescribe>,
@@ -151,6 +152,8 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) plugin_ui_loading: BTreeSet<String>,
     pub(in crate::ui) plugin_ui_errors: BTreeMap<String, String>,
     pub(in crate::ui) plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
+    pub(in crate::ui) plugin_action_latest: BTreeMap<String, (String, serde_json::Value)>,
+    pub(in crate::ui) plugin_action_running: BTreeMap<String, String>,
     pub(in crate::ui) install_info: InstallInfo,
     pub(in crate::ui) approval: Option<ApprovalModalState>,
     pub(in crate::ui) approval_request_seq: u64,
@@ -233,35 +236,6 @@ pub(super) fn apply_ota_update(
     *live_ota = Some(ota);
 }
 
-fn spawn_zed_credential_sync(
-    cred: ZedCredentialUpdate,
-    err_tx: mpsc::Sender<String>,
-    wake_slot: session::SessionWakeSlot,
-) {
-    std::thread::spawn(move || {
-        let res = match keyring::Entry::new(&cred.api_url, "Bearer") {
-            Ok(entry) => match cred.api_key {
-                Some(secret) => entry.set_password(&secret).map_err(|e| e.to_string()),
-                None => match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                    Err(e) => Err(e.to_string()),
-                },
-            },
-            Err(e) => Err(e.to_string()),
-        };
-        if let Err(err) = res {
-            let _ = err_tx.send(format!(
-                "同步 Zed 系统钥匙串失败（可在 Zed 设置中手动填入 AI 调用密钥）：{err}"
-            ));
-            if let Ok(guard) = wake_slot.read()
-                && let Some(waker) = guard.as_ref()
-            {
-                waker.wake();
-            }
-        }
-    });
-}
-
 impl ShellView {
     /// Attach CPUI's [`cpui::Waker`] so every background session update wakes `App::update` with zero polling.
     pub fn attach_waker(&mut self, waker: cpui::Waker) {
@@ -326,6 +300,7 @@ impl ShellView {
             pending_delete_mcp: None,
             router_settings: serde_json::Value::Null,
             router_config: RouterConfigDto::default(),
+            router_status: None,
             provider_std_settings: serde_json::Value::Null,
             peers: vec![],
             api_keys: vec![],
@@ -344,6 +319,7 @@ impl ShellView {
             network_test_result: None,
             network_testing: false,
             provider_quotas: None,
+            provider_quotas_fetched_at: None,
             provider_quotas_loading: false,
             sse_connected: false,
             usage_last_refreshed: None,
@@ -364,7 +340,6 @@ impl ShellView {
             marketplace_plugin_category: PluginCategory::All,
             snapshot_loaded: false,
             pending_focus_agent: None,
-            pending_open_agents_md: false,
             mcp_enabled: false,
             skills_enabled: false,
             plugin_ui_cache: BTreeMap::new(),
@@ -372,6 +347,8 @@ impl ShellView {
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
             plugin_action_results: BTreeMap::new(),
+            plugin_action_latest: BTreeMap::new(),
+            plugin_action_running: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
             approval_request_seq: 0,
@@ -386,7 +363,7 @@ impl ShellView {
         self.on_page_entered();
     }
 
-    /// Drain all pending background updates (session channel, font downloads, keyring errors, timers).
+    /// Drain all pending background updates (session channel, font downloads, timers).
     pub fn poll_updates(&mut self) -> bool {
         let mut changed = false;
 
@@ -402,19 +379,6 @@ impl ShellView {
         }
 
         if self.poll_font_download() {
-            changed = true;
-        }
-
-        let zed_errs: Vec<String> = self
-            .zed_cred_err_rx
-            .as_ref()
-            .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
-            .unwrap_or_default();
-        for msg in zed_errs {
-            if let Some(live) = &mut self.live {
-                live.message = Some(msg.clone());
-            }
-            self.push_toast(msg, true);
             changed = true;
         }
 
@@ -498,7 +462,12 @@ impl ShellView {
                     live.log_tail_content.clear();
                     live.selected_trace_id = None;
                     live.reflected_tools.clear();
+                    live.router_status = None;
+                    live.provider_quotas = None;
+                    live.provider_quotas_fetched_at = None;
                     live.plugin_action_results.clear();
+                    live.plugin_action_latest.clear();
+                    live.plugin_action_running.clear();
                     live.approval = None;
                     self.clear_plugin_inspector();
                 }
@@ -550,6 +519,7 @@ impl ShellView {
             }
             Update::RouterSettings(settings) => live.router_settings = settings,
             Update::RouterConfig(cfg) => live.router_config = cfg,
+            Update::RouterStatus(status) => live.router_status = Some(status),
             Update::ProviderStdSettings(settings) => live.provider_std_settings = settings,
             Update::ModelPolicy(policy) => live.model_policy = policy,
             Update::WebSearchPolicy(policy) => live.web_search_policy = policy,
@@ -606,11 +576,25 @@ impl ShellView {
                     }
                 }
             }
+            Update::PluginActionRunning {
+                plugin_id,
+                action_id,
+            } => match action_id {
+                Some(aid) => {
+                    live.plugin_action_running.insert(plugin_id, aid);
+                }
+                None => {
+                    live.plugin_action_running.remove(&plugin_id);
+                }
+            },
             Update::PluginActionResult {
                 plugin_id,
                 action_id,
                 result,
             } => {
+                live.plugin_action_running.remove(&plugin_id);
+                live.plugin_action_latest
+                    .insert(plugin_id.clone(), (action_id.clone(), result.clone()));
                 live.plugin_action_results
                     .insert((plugin_id, action_id), result);
             }
@@ -628,7 +612,10 @@ impl ShellView {
                 live.traces = traces;
                 live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
             }
-            Update::ProviderQuotas(quotas) => live.provider_quotas = Some(quotas),
+            Update::ProviderQuotas(quotas) => {
+                live.provider_quotas = Some(quotas);
+                live.provider_quotas_fetched_at = Some(zenpie_x::now_unix_secs());
+            }
             Update::ProviderQuotasLoading(loading) => live.provider_quotas_loading = loading,
             Update::Pipeline(pipeline) => live.pipeline = pipeline,
             Update::Protocol(protocol) => live.protocol = protocol,
@@ -752,11 +739,6 @@ impl ShellView {
                 {
                     r.last_snapshot = Some(snapshot);
                 }
-            }
-            Update::ZedCredentials(cred) => {
-                let (tx, rx) = mpsc::channel();
-                self.zed_cred_err_rx = Some(rx);
-                spawn_zed_credential_sync(cred, tx, Arc::clone(&self.wake_slot));
             }
             Update::ExternalSkills(skills) => {
                 self.external_skills = skills;

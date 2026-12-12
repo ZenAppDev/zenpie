@@ -17,7 +17,7 @@ use zenpie_api::{
 
 use super::telemetry::StreamTelemetryTracker;
 use super::tests_decision::make_shared;
-use super::{InferenceProtocol, router, web_search};
+use super::{InboundProtocol, router, web_search};
 
 fn post_json_body(req: reqwest::RequestBuilder, payload: &Value) -> reqwest::RequestBuilder {
     req.header("content-type", "application/json")
@@ -104,10 +104,134 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                     }
                 ]
             }));
-            cfg.sync_router_legacy_mirror();
             Ok(())
         })
         .expect("mutate_config");
+
+    // Activate compact mock Slot::Router (evaluating cfg.router) and Slot::Protocol (4x4 caps).
+    struct MockConfigRouter(Arc<crate::gateway::Shared>);
+    impl zenpie_host::bus::SlotHandler for MockConfigRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a zenpie_host::bus::CallContext,
+            _method: &'a str,
+            payload: &'a [u8],
+        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
+            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let ctx = v.get("route-ctx").unwrap_or(&Value::Null);
+            let op = ctx.get("op").and_then(Value::as_str).unwrap_or("route");
+            let cfg = self.0.config();
+            let out = if op == "list-models" {
+                Value::Array(
+                    cfg.router
+                        .routes
+                        .iter()
+                        .map(|r| {
+                            let ps: Vec<String> = r
+                                .candidates
+                                .iter()
+                                .flat_map(|c| {
+                                    if c.protocols.is_empty() {
+                                        c.protocol.clone().into_iter().collect()
+                                    } else {
+                                        c.protocols.clone()
+                                    }
+                                })
+                                .collect();
+                            json!({"id": r.name, "protocols": ps})
+                        })
+                        .collect(),
+                )
+            } else {
+                let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
+                let proto = ctx
+                    .get("canonical_protocol")
+                    .or_else(|| ctx.get("protocol"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("openai_chat");
+                let is_pass = zenpie_core::router::is_passthrough_only_protocol(proto);
+                let default_only = ctx
+                    .get("default_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if default_only {
+                    if is_pass {
+                        json!([])
+                    } else if let Some(def) = cfg.router.default_route.as_deref()
+                        && let Some(r) = cfg.router.resolve_route_exact(def)
+                    {
+                        serde_json::to_value(&r.candidates).unwrap_or_else(|_| json!([]))
+                    } else {
+                        json!([])
+                    }
+                } else if let Some(r) = cfg.router.resolve_route_exact(model) {
+                    let matched: Vec<_> = r
+                        .candidates
+                        .iter()
+                        .filter(|c| {
+                            let ps: Vec<String> = if c.protocols.is_empty() {
+                                c.protocol.clone().into_iter().collect()
+                            } else {
+                                c.protocols.clone()
+                            };
+                            ps.is_empty()
+                                || if is_pass {
+                                    ps.iter()
+                                        .any(|p| crate::gateway::protocol::same_protocol(p, proto))
+                                } else {
+                                    ps.iter().any(|p| {
+                                        !zenpie_core::router::is_passthrough_only_protocol(p)
+                                    })
+                                }
+                        })
+                        .cloned()
+                        .collect();
+                    serde_json::to_value(&matched).unwrap_or_else(|_| json!([]))
+                } else if let Some(target) = cfg.router.aliases.get(model)
+                    && let Some((peer_id, remote)) = target.split_once('/')
+                {
+                    json!([{"target":"peer","peer_id":peer_id,"model":remote,"allow_protocol_translation":!is_pass}])
+                } else {
+                    json!([])
+                }
+            };
+            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            Box::pin(async move { Ok(bytes) })
+        }
+    }
+    struct MockCapsProtocol;
+    impl zenpie_host::bus::SlotHandler for MockCapsProtocol {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a zenpie_host::bus::CallContext,
+            method: &'a str,
+            _payload: &'a [u8],
+        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
+            let out = if method == "capabilities" {
+                json!({"schema_version":1,"protocols":["openai_chat","openai_responses","anthropic","gemini"],"pairs":[{"from":"openai_chat","to":"anthropic","streaming":true},{"from":"anthropic","to":"openai_chat","streaming":true},{"from":"gemini","to":"anthropic","streaming":true},{"from":"gemini","to":"openai_chat","streaming":true}],"supports_strict":true})
+            } else {
+                json!({"err":{"code":"unsupported","message":"unsupported"}})
+            };
+            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            Box::pin(async move { Ok(bytes) })
+        }
+    }
+    shared
+        .bus
+        .activate(
+            zenpie_host::Slot::Router,
+            "router-core",
+            Arc::new(MockConfigRouter(Arc::clone(&shared))),
+        )
+        .expect("activate router");
+    shared
+        .bus
+        .activate(
+            zenpie_host::Slot::Protocol,
+            "protocol-bridge",
+            Arc::new(MockCapsProtocol),
+        )
+        .expect("activate protocol");
 
     let captured_embed_bodies: Arc<std::sync::Mutex<Vec<(HeaderMap, Bytes)>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -537,6 +661,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "anthropic",
+            true,
             false,
             Some(&cap_anth),
             &with_fn,
@@ -550,6 +675,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
             WebSearchMode::Auto,
             "gemini",
             false,
+            false,
             Some(&cap_gm),
             &with_fn,
             true,
@@ -562,6 +688,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
             WebSearchMode::Auto,
             "gemini",
             false,
+            false,
             Some(&cap_gm),
             &no_fn,
             true,
@@ -573,6 +700,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "gemini",
+            false,
             true,
             Some(&cap_gm),
             &no_fn,
@@ -585,6 +713,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
             "anthropic",
+            true,
             false,
             None,
             &with_fn,
@@ -597,6 +726,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::NativeOnly,
             "anthropic",
+            true,
             false,
             None,
             &with_fn,
@@ -609,6 +739,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Off,
             "anthropic",
+            true,
             false,
             Some(&cap_anth),
             &no_fn,
@@ -621,6 +752,7 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         web_search::resolve_web_search_action(
             WebSearchMode::Emulate,
             "anthropic",
+            true,
             false,
             Some(&cap_anth),
             &no_fn,
@@ -631,90 +763,33 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
 }
 
 #[tokio::test]
-async fn web_search_history_sanitization_standin_collision_and_telemetry() {
-    // 1. Pre-scan & same-protocol history sanitization
-    let mut anth = json!({
+async fn web_search_prescan_and_telemetry_track_server_tool_use() {
+    let anth = json!({
         "model": "claude-sonnet-4-6",
         "max_tokens": 128,
         "messages": [
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": [
-                {"type": "server_tool_use", "id": "srvtoolu_zp_1234", "name": "web_search", "input": {"query": "q"}},
-                {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_zp_1234", "content": []},
-                {"type": "text", "text": "ans", "citations": [
-                    {"type": "web_search_result_location", "url": "https://x.test", "encrypted_index": "", "cited_text": "x"}
-                ]}
+                {"type": "server_tool_use", "id": "srvtoolu_zp_1234", "name": "web_search", "input": {"query": "q"}}
             ]}
         ],
         "tools": [
-            {"type": "web_search_20250305", "name": "web_search"},
-            {"name": "web_search", "input_schema": {"type": "object", "properties": {}}}
+            {"type": "web_search_20250305", "name": "web_search"}
         ]
     });
     let raw = serde_json::to_vec(&anth).expect("json");
     assert!(web_search::body_mentions_web_search(&raw));
     assert!(web_search::body_mentions_synthetic_search(&raw));
-    assert!(web_search::sanitize_synthetic_search_history(
-        InferenceProtocol::Anthropic,
-        &mut anth
+    assert!(!web_search::body_mentions_web_search(
+        br#"{"model":"claude","messages":[]}"#
     ));
-    let blocks = anth["messages"][1]["content"].as_array().expect("blocks");
-    assert_eq!(blocks.len(), 1);
-    assert!(blocks[0].get("citations").is_none());
+    assert!(!web_search::body_mentions_synthetic_search(
+        br#"{"model":"claude","messages":[]}"#
+    ));
 
-    // 2. Stand-in collision fallback (`zenpie_web_search`)
-    let inb = web_search::extract_inbound_web_search(InferenceProtocol::Anthropic, &anth)
-        .expect("inbound ws");
-    let standin = web_search::inject_target_standin_tool("anthropic", &mut anth, &inb);
-    assert_eq!(standin, "zenpie_web_search");
-    assert!(
-        anth["tools"]
-            .as_array()
-            .expect("tools")
-            .iter()
-            .any(|t| t["name"] == "zenpie_web_search")
-    );
-
-    // 3. Emulated SSE emitter emits Anthropic server_tool_use + web_search_tool_result + citations + "\n\n"
-    let mut emitter = web_search::EmulatedClientEmitter::new(
-        InferenceProtocol::Anthropic,
-        "claude-sonnet-4-6".into(),
-        "req_ws",
-    );
-    let mut frames = Vec::new();
-    emitter.push_text("Looking it up.", &mut frames);
-    emitter.push_web_search(
-        "srvtoolu_zp_0001".into(),
-        "zenpie".into(),
-        vec![web_search::SearchHit {
-            title: "ZenPie".into(),
-            url: "https://zenpie.dev/docs".into(),
-            snippet: "docs".into(),
-            page_age: None,
-        }],
-        None,
-        &mut frames,
-    );
-    emitter.push_text("See https://zenpie.dev/docs for details.\n", &mut frames);
-    let sse_text: String = frames
-        .iter()
-        .map(|f| String::from_utf8_lossy(f).into_owned())
-        .collect();
-    assert!(sse_text.contains("\"server_tool_use\""), "{sse_text}");
-    assert!(
-        sse_text.contains("\"web_search_tool_result\""),
-        "{sse_text}"
-    );
-    assert!(sse_text.contains("\"citations_delta\""), "{sse_text}");
-    assert!(sse_text.contains("\"text\":\"\\n\\n\""), "{sse_text}");
-    assert!(
-        sse_text.contains("See https://zenpie.dev/docs for details."),
-        "{sse_text}"
-    );
-
-    // 4. StreamTelemetryTracker counts web_search_requests + TTFT on server_tool_use
+    // StreamTelemetryTracker counts web_search_requests + TTFT on server_tool_use
     let mut tracker =
-        StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+        StreamTelemetryTracker::new(InboundProtocol::from_id("anthropic"), true, Instant::now());
     let first = tracker.feed_at(
         b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{}}}\n",
         12,
@@ -787,15 +862,7 @@ async fn web_search_text_hit_extraction_and_can_emulate_gates() {
     let (_tmp, shared) = make_shared();
     assert!(!can_emulate_web_search(&shared, false).await);
 
-    shared
-        .bus
-        .activate(Slot::Mcp, "mcp-hub", Arc::new(CatalogHandler(json!([]))))
-        .expect("activate empty mcp-hub");
-    assert!(
-        !can_emulate_web_search(&shared, false).await,
-        "Slot::Mcp without web_search in catalog must not claim can_emulate"
-    );
-
+    // Without Slot::Protocol active, even having web_search tool cannot emulate protocol frames.
     shared
         .bus
         .activate_multi(
@@ -806,6 +873,19 @@ async fn web_search_text_hit_extraction_and_can_emulate_gates() {
             )),
         )
         .expect("activate tools-web-search");
+    assert!(
+        !can_emulate_web_search(&shared, false).await,
+        "emulation requires Slot::Protocol active"
+    );
+
+    shared
+        .bus
+        .activate(
+            Slot::Protocol,
+            "protocol-bridge",
+            Arc::new(CatalogHandler(json!({}))),
+        )
+        .expect("activate protocol-bridge");
     assert!(can_emulate_web_search(&shared, false).await);
     assert!(!can_emulate_web_search(&shared, true).await);
 
@@ -814,6 +894,15 @@ async fn web_search_text_hit_extraction_and_can_emulate_gates() {
         .deactivate_multi(Slot::Tools, "tools-web-search")
         .expect("deactivate tools-web-search");
     assert!(!can_emulate_web_search(&shared, false).await);
+
+    shared
+        .bus
+        .activate(Slot::Mcp, "mcp-hub", Arc::new(CatalogHandler(json!([]))))
+        .expect("activate empty mcp-hub");
+    assert!(
+        !can_emulate_web_search(&shared, false).await,
+        "Slot::Mcp without web_search in catalog must not claim can_emulate"
+    );
 
     shared
         .bus
@@ -839,7 +928,7 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
     use zenpie_host::Slot;
     use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
 
-    // Mode 1: Model-native passthrough & quirks (100% plugin-declared web_search metadata)
+    // Mode 1: Model-native capability decision carries plugin-declared quirks to Slot::Protocol
     let (_tmp, shared) = make_shared();
     shared.provider_models.record_result(
         crate::gateway::provider_models::ProviderMeta {
@@ -867,62 +956,25 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
         .provider_models
         .find_model("provider-deepseek", "deepseek", "deepseek-v4.1-flash")
         .expect("deepseek stored");
-    let mut anth_req = json!({
-        "model": "deepseek-v4.1-flash",
-        "messages": [{"role": "user", "content": "latest news"}],
-        "tools": [{"type": "web_search_20250305", "name": "web_search"}],
-        "output_config": {"effort": "high"}
-    });
-    let inb_anth = web_search::extract_inbound_web_search(InferenceProtocol::Anthropic, &anth_req)
-        .expect("inbound anth");
+    let inb_anth = web_search::InboundWebSearchInfo {
+        max_uses: Some(3),
+        allowed_domains: Vec::new(),
+        blocked_domains: Vec::new(),
+        has_function_tools: false,
+    };
     let action = web_search::resolve_web_search_action(
         WebSearchMode::Auto,
         "anthropic",
+        true,
         ds_meta.is_media_only_model(),
         ds_meta.web_search.as_ref(),
         &inb_anth,
         true,
     );
-    let web_search::ResolvedWebSearchAction::Native(quirks) = action else {
-        panic!("expected Native for deepseek-v4.1-flash, got {action:?}");
-    };
-    web_search::apply_same_protocol_native_quirks(
-        "anthropic",
-        "deepseek-v4.1-flash",
-        &quirks,
-        &mut anth_req,
+    assert_eq!(
+        action,
+        web_search::ResolvedWebSearchAction::Native(vec!["deepseek_native_web_tools".into()])
     );
-    assert_eq!(anth_req["tools"][0]["type"], "deepseek_web_search");
-    assert_eq!(anth_req["tools"][1]["type"], "deepseek_read_url");
-    assert!(anth_req.get("output_config").is_none());
-
-    let mut xai_req = json!({
-        "model": "grok-4",
-        "input": "hello",
-        "include": ["web_search_call.action.sources"],
-        "tools": [{"type": "web_search"}]
-    });
-    web_search::apply_same_protocol_native_quirks(
-        "openai_responses",
-        "grok-4",
-        &["omit_include_sources".into()],
-        &mut xai_req,
-    );
-    assert!(xai_req.get("include").is_none());
-
-    let mut or_req = json!({
-        "model": "openai/gpt-5",
-        "messages": [{"role": "user", "content": "hi"}],
-        "web_search_options": {"search_context_size": "medium"}
-    });
-    web_search::apply_same_protocol_native_quirks(
-        "openai_chat",
-        "openai/gpt-5",
-        &["openrouter_web_plugin".into()],
-        &mut or_req,
-    );
-    assert!(or_req.get("web_search_options").is_none());
-    assert_eq!(or_req["plugins"], json!([{"id": "web"}]));
 
     // Mode 2: mcp-hub built-in 3rd-party API with `now_unix_secs` cache hit & `from_inference`
     struct MockMcpHub {

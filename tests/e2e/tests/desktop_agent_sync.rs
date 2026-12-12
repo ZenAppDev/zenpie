@@ -11,7 +11,6 @@
 #![forbid(unsafe_code)]
 
 use std::path::Path;
-use std::sync::Arc;
 
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
@@ -21,7 +20,6 @@ use zenpie_desktop::agent_sync::{
     plan_agent_sync_with_store_policy,
 };
 use zenpie_desktop::client::AdminClient;
-use zenpie_desktop::federation::MemorySecrets;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 use zenpie_e2e::official::install_official;
 use zenpie_host::wasm::FsLocalProbe;
@@ -153,7 +151,7 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     )
     .expect("skills settings");
 
-    let store = AgentKeyStore::with_backend(&data_dir, Arc::new(MemorySecrets::default()));
+    let store = AgentKeyStore::in_data_dir(&data_dir);
 
     // 1. 首次预览 agent-opencode：完整生成 opencode.json / AGENTS.md / 静态技能
     let preview_1 = plan_agent_sync_with_store(
@@ -607,15 +605,8 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         json!({"provider": "ZenPie", "model": "MiniMax-M4"}),
         "agent-zed 必须设置 agent.default_model 指向 ZenPie 默认模型"
     );
-    assert_eq!(
-        zenpie_desktop::agent_sync::zed_credential_sync_for_preview(
-            "agent-zed",
-            &zed_preview,
-            &inference_url,
-        ),
-        Some(zenpie_desktop::agent_sync::ZedCredentialSync::Write {
-            api_url: format!("{inference_url}/v1"),
-        }),
-        "agent-zed 同步落盘后必须触发系统钥匙串凭据写入"
+    assert!(
+        store.get("zed").expect("read zed key").is_some(),
+        "agent-zed 的 API Key 应直接落盘在 .zenpie/data/desktop-agent-keys.json"
     );
 }

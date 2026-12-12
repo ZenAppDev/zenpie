@@ -1,0 +1,278 @@
+//! Model capability & output-modality classification (`全部 | 已启用 | 深度思考 | 视觉理解 | 图像生成 | 视频生成 | 联网搜索`).
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+use zenpie_api::ProviderModelItem;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ModelCapabilityFilter {
+    #[default]
+    All,
+    Enabled,
+    Reasoning,
+    Vision,
+    ImageGen,
+    VideoGen,
+    WebSearch,
+}
+
+impl ModelCapabilityFilter {
+    pub(super) const ALL: [Self; 7] = [
+        Self::All,
+        Self::Enabled,
+        Self::Reasoning,
+        Self::Vision,
+        Self::ImageGen,
+        Self::VideoGen,
+        Self::WebSearch,
+    ];
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Enabled => "已启用",
+            Self::Reasoning => "深度思考",
+            Self::Vision => "视觉理解",
+            Self::ImageGen => "图像生成",
+            Self::VideoGen => "视频生成",
+            Self::WebSearch => "联网搜索",
+        }
+    }
+}
+
+fn cap_bool(caps: Option<&Value>, keys: &[&str]) -> Option<bool> {
+    let obj = caps?.as_object()?;
+    for &k in keys {
+        if let Some(v) = obj.get(k).and_then(Value::as_bool) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn cap_array_contains(caps: Option<&Value>, array_keys: &[&str], needle: &str) -> bool {
+    let Some(obj) = caps.and_then(Value::as_object) else {
+        return false;
+    };
+    for &ak in array_keys {
+        if let Some(arr) = obj.get(ak).and_then(Value::as_array)
+            && arr.iter().any(|v| {
+                v.as_str()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains(needle))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn cap_input_supports_image(caps: Option<&Value>) -> bool {
+    if cap_array_contains(caps, &["input_modalities"], "image") {
+        return true;
+    }
+    let Some(input) = caps.and_then(|c| c.get("input")) else {
+        return false;
+    };
+    match input {
+        Value::Array(arr) => arr.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| s.to_ascii_lowercase().contains("image"))
+        }),
+        Value::Object(map) => map.get("image").and_then(Value::as_bool) == Some(true),
+        _ => false,
+    }
+}
+
+pub(super) fn model_has_reasoning(m: &ProviderModelItem) -> bool {
+    if !m.reasoning_efforts.is_empty() {
+        return true;
+    }
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["reasoning", "thinking"]) {
+        return v;
+    }
+    let id = m.id.to_ascii_lowercase();
+    id.contains("reasoner")
+        || id.contains("thinking")
+        || id.contains("-r1")
+        || id.starts_with("o1")
+        || id.starts_with("o3")
+        || id.starts_with("o4")
+        || id.contains("/o1")
+        || id.contains("/o3")
+        || id.contains("/o4")
+        || id.contains("qwq")
+}
+
+pub(super) fn model_has_image_gen(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["image_generation", "image_gen"]) {
+        return v;
+    }
+    m.supports_output_modality("image") || m.media_kinds().contains(&"image")
+}
+
+pub(super) fn model_has_video_gen(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["video_generation", "video_gen"]) {
+        return v;
+    }
+    m.supports_output_modality("video") || m.media_kinds().contains(&"video")
+}
+
+pub(super) fn model_has_vision(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["vision"]) {
+        return v;
+    }
+    if cap_input_supports_image(m.capabilities.as_ref()) {
+        return true;
+    }
+    if m.is_media_only_model() {
+        return false;
+    }
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["images", "image", "multimodal"]) {
+        return v;
+    }
+    if cap_array_contains(m.capabilities.as_ref(), &["modalities"], "image") {
+        return true;
+    }
+    let id = m.id.to_ascii_lowercase();
+    id.contains("vision")
+        || id.contains("-vl")
+        || id.contains("4v")
+        || id.contains("gpt-4o")
+        || id.contains("gpt-4.1")
+        || id.contains("gpt-5")
+        || id.contains("claude-3")
+        || id.contains("claude-sonnet-4")
+        || id.contains("claude-opus-4")
+        || id.contains("gemini-")
+        || id.contains("pixtral")
+        || id.contains("qvq")
+}
+
+pub(super) fn model_has_web_search(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(
+        m.capabilities.as_ref(),
+        &["web_search", "search", "grounding"],
+    ) {
+        return v;
+    }
+    let id = m.id.to_ascii_lowercase();
+    id.contains("search") || id.contains("sonar") || id.contains("perplexity")
+}
+
+/// Pick recommended flagship / non-snapshot models when user clicks `仅推荐`.
+pub(super) fn recommended_model_ids(models: &[ProviderModelItem]) -> BTreeSet<String> {
+    let is_non_chat = |m: &ProviderModelItem| {
+        let id = m.id.to_ascii_lowercase();
+        id.contains("embed")
+            || id.contains("rerank")
+            || id.contains("whisper")
+            || id.contains("tts")
+            || id.contains("moderation")
+            || (!m.protocols.is_empty()
+                && m.protocols.iter().all(|p| {
+                    matches!(
+                        p.as_str(),
+                        "embeddings" | "rerank" | "systemone" | "openai_embeddings"
+                    )
+                }))
+    };
+    let is_dated_snapshot = |id: &str| {
+        let lower = id.to_ascii_lowercase();
+        lower.contains("-2023")
+            || lower.contains("-2024")
+            || lower.contains("-0314")
+            || lower.contains("-0613")
+            || lower.contains("-1106")
+            || lower.contains("-0125")
+    };
+
+    let chat_candidates: Vec<&ProviderModelItem> =
+        models.iter().filter(|m| !is_non_chat(m)).collect();
+    let clean: Vec<String> = chat_candidates
+        .iter()
+        .filter(|m| !is_dated_snapshot(&m.id))
+        .take(24)
+        .map(|m| m.id.clone())
+        .collect();
+    if !clean.is_empty() {
+        clean.into_iter().collect()
+    } else {
+        chat_candidates
+            .into_iter()
+            .take(16)
+            .map(|m| m.id.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use zenpie_api::ProviderModelItem;
+
+    use super::{
+        ModelCapabilityFilter, model_has_image_gen, model_has_video_gen, model_has_vision,
+    };
+
+    #[core::prelude::v1::test]
+    fn model_modality_classifiers_distinguish_multimodal_image_video_and_vision() {
+        let nano_banana = ProviderModelItem {
+            id: "google/gemini-nano-banana-3".into(),
+            name: "Gemini Nano Banana 3".into(),
+            capabilities: Some(json!({
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text", "image"]
+            })),
+            ..ProviderModelItem::default()
+        };
+        assert!(model_has_image_gen(&nano_banana));
+        assert!(model_has_vision(&nano_banana));
+        assert!(!model_has_video_gen(&nano_banana));
+
+        let imagen = ProviderModelItem {
+            id: "google/imagen-3".into(),
+            name: "Imagen 3".into(),
+            capabilities: Some(json!({
+                "output_modalities": ["image"]
+            })),
+            ..ProviderModelItem::default()
+        };
+        assert!(model_has_image_gen(&imagen));
+        assert!(!model_has_video_gen(&imagen));
+        assert!(
+            !model_has_vision(&imagen),
+            "pure image-generation model without image input must not be mislabeled as vision"
+        );
+
+        let veo = ProviderModelItem {
+            id: "google/veo-3".into(),
+            name: "Veo 3".into(),
+            capabilities: Some(json!({
+                "output_modalities": ["video"]
+            })),
+            supported_apis: vec!["videos".into()],
+            ..ProviderModelItem::default()
+        };
+        assert!(model_has_video_gen(&veo));
+        assert!(!model_has_image_gen(&veo));
+        assert!(!model_has_vision(&veo));
+
+        let chat_vision = ProviderModelItem {
+            id: "openai/gpt-4o".into(),
+            name: "GPT-4o".into(),
+            capabilities: Some(json!({
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"]
+            })),
+            ..ProviderModelItem::default()
+        };
+        assert!(model_has_vision(&chat_vision));
+        assert!(!model_has_image_gen(&chat_vision));
+        assert!(!model_has_video_gen(&chat_vision));
+
+        assert!(ModelCapabilityFilter::ALL.contains(&ModelCapabilityFilter::ImageGen));
+        assert!(ModelCapabilityFilter::ALL.contains(&ModelCapabilityFilter::VideoGen));
+    }
+}

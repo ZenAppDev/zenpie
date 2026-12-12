@@ -679,6 +679,9 @@ pub(super) async fn push_runtime_views(
     if let Some(router_cfg) = &router_cfg_opt {
         let _ = tx.send(Update::RouterConfig(router_cfg.clone()));
     }
+    if let Ok(router_status) = admin.router_status().await {
+        let _ = tx.send(Update::RouterStatus(router_status));
+    }
     let active_router = plugins
         .iter()
         .find(|p| {

@@ -250,6 +250,35 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
     )
     .await;
 
+    struct ListModelsRouter(std::sync::Arc<crate::gateway::Shared>);
+    impl zenpie_host::bus::SlotHandler for ListModelsRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a zenpie_host::bus::CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
+            let items: Vec<Value> = self
+                .0
+                .config()
+                .router
+                .routes
+                .iter()
+                .map(|r| serde_json::json!({"id": r.name}))
+                .collect();
+            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
+            Box::pin(async move { Ok(bytes) })
+        }
+    }
+    gw.shared
+        .bus
+        .activate(
+            zenpie_host::Slot::Router,
+            "router-core",
+            std::sync::Arc::new(ListModelsRouter(std::sync::Arc::clone(&gw.shared))),
+        )
+        .expect("activate mock router");
+
     let models_json: Value = read_json(
         client
             .get(format!("{inf_base}/v1/models"))
@@ -401,14 +430,33 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
         .expect("put router");
     assert_eq!(put_router.status(), 200);
 
-    // Router Core reads the raw plugin settings at runtime.
-    let mirrored = gw.shared.config().settings("router-core", "default");
+    // Task 3: `PUT /api/v1/router` preserves `cfg.router` cleanly and reads back via synthesized
+    // `GET /api/v1/plugins/router-core/settings/default`, without writing orphaned mirrors when
+    // `router-core` is uninstalled.
+    let saved_cfg = gw.shared.config();
     assert_eq!(
-        mirrored["routes"][0]["candidates"][0]["supports_images"],
+        saved_cfg.router.routes[0].candidates[0].supports_images,
+        Some(false)
+    );
+    assert_eq!(
+        saved_cfg.router.routes[0].candidates[1].supports_images,
+        None
+    );
+    let read_after: Value = read_json(
+        client
+            .get(&settings_url)
+            .header(ADMIN_HEADER, ADMIN)
+            .send()
+            .await
+            .expect("get settings after put router"),
+    )
+    .await;
+    assert_eq!(
+        read_after["routes"][0]["candidates"][0]["supports_images"],
         false
     );
     assert!(
-        mirrored["routes"][0]["candidates"][1]
+        read_after["routes"][0]["candidates"][1]
             .get("supports_images")
             .is_none()
     );

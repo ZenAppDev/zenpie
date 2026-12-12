@@ -64,10 +64,10 @@ zenpie key add --api --label laptop
 
 ## 能做什么
 
-### 共享模型供应商、多密钥轮换与 4×4 接口格式兼容
+### 共享模型供应商、多密钥轮换与接口格式兼容
 
 - **供应商与多密钥自动轮换。** 按品牌清晰管理供应商，页内直接添加并测试多把密钥（支持轮询或顺次优先备用，遇到限流自动冷却恢复），按能力筛选完整模型列表，并按需查看订阅窗口或按量余额。
-- **自动备用路线与不同格式自动转换。** 同时提供 **OpenAI Chat**（`/v1/chat/completions`）、**OpenAI Responses**（`/v1/responses`）、**Anthropic Messages**（`/v1/messages`）与 **Gemini**（`/v1beta/models/...`）接口——相同格式直接零拷贝转发，不同格式自动转换，向量与重排等非对话接口（`/v1/embeddings`、`/v1/rerank`、`/v1/systemone`）按原格式直通。
+- **网关端点与插件格式转换。** 宿主提供 OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）与 Gemini（`/v1beta/models/...`）端点，同格式请求零拷贝直通。智能选路与跨格式转换由 `router-core`、`protocol-bridge` 插件提供（见 [ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）；未安装时 `{provider}/{model}` 直连仍可用。向量与重排等非对话接口（`/v1/embeddings`、`/v1/rerank`、`/v1/systemone`）按原格式直通。
 
 ### 二维开关矩阵分配 MCP 服务与技能库 + 页内发现黄页
 
@@ -93,7 +93,7 @@ zenpie key add --api --label laptop
 | 运行模式 | 核心职责 |
 | --- | --- |
 | **`zenpie --gui`**（`zenpie-desktop`） | 内嵌 `zenpie-agent` 运行本机 `skills` 与 `agent.*` 插件（只读 `$ZENPIE_SKILLS/**`、固定提交安全审阅与保格式 `SyncExecutor`），渲染 `zenpie-decl 1.1` 插件设置面板，支持顶栏在「本机」与「远程服务器」工作区间即时切换，并自动通过同份程序拉起本地 `zenpie serve`。 |
-| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 接口与 `/mcp`，在 `:3626` 提供需密钥鉴权的管理接口。内置模型路由、四格式兜底转换、多密钥加密轮换与有界联网搜索模拟循环，承载网关侧 7 类插件槽位（`router`、`mcp`、`protocol`、`provider`、`tools`、`middleware`、`observer`）。`zenpie-core`、`zenpie-host`、`zenpie-gateway` 保持严格 100% 零 C 编译；`zenpie` 入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），并支持 `--no-default-features` 无头构建。[零 C 依赖决策](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [单二进制决策](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
+| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 接口与 `/mcp`，在 `:3626` 提供需密钥鉴权的管理接口。宿主只保留动态协议表、同协议零拷贝透传、`{provider}/{model}` 直连与多密钥加密轮换；选路与跨格式转换由插件（`router-core`、`protocol-bridge`）承担，缺插件时返回 `503 router_plugin_required` / `503 protocol_plugin_required`。承载网关侧 7 类插件槽位（`router`、`mcp`、`protocol`、`provider`、`tools`、`middleware`、`observer`）。`zenpie-core`、`zenpie-host`、`zenpie-gateway` 保持严格 100% 零 C 编译；`zenpie` 入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），并支持 `--no-default-features` 无头构建。[网关全插件化决策](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) · [零 C 依赖决策](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [单二进制决策](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## 插件生态（9 类槽位 · 7 类管理分类）
 

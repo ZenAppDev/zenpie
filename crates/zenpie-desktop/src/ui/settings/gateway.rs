@@ -1,7 +1,7 @@
 //! 本地服务与密钥页（`PageId::Gateway`）：
 //! 服务状态与监听地址、AI/管理密钥列表、快速接入代码、中间件管线编排、访问范围规则与 4×4 格式兼容详情抽屉。
 
-use cpui::Ui;
+use cpui::{Scrollbar, Ui};
 use cpui_icons::IconName;
 use zenpie_api::ObserverCircuitState;
 
@@ -121,12 +121,15 @@ impl ShellView {
             .title("接口格式兼容详情（4×4）")
             .size(720.0)
             .children(|ui| {
-                ui.scroll().fill().children(|ui| {
-                    ui.column().w_fill().gap(14.0).children(|ui| {
-                        self.render_protocol_matrix_card(ui);
-                        ProtocolSnippetsView::render(ui, &p, &base_url);
+                ui.scroll()
+                    .fill()
+                    .scrollbar(Scrollbar::Never)
+                    .children(|ui| {
+                        ui.column().w_fill().gap(14.0).children(|ui| {
+                            self.render_protocol_matrix_card(ui);
+                            ProtocolSnippetsView::render(ui, &p, &base_url);
+                        });
                     });
-                });
                 ui.row()
                     .w_fill()
                     .pt(10.0)

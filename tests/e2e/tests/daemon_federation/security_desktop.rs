@@ -1,13 +1,10 @@
 //! `E2E-FED-004`、`E2E-FED-005`、`E2E-FED-007`：双凭据隔离、桌面端多节点零黑盒直管与安全域 Profile 批量收窄。
 
-use std::sync::Arc;
-
 use serde_json::json;
 use zenpie_api::{AddPoolKeyRequest, NetworkZone, NewKeyRequest, ZoneProfile};
 use zenpie_desktop::client::{InstanceConfig, NodeAccessMode};
 use zenpie_desktop::federation::{
-    AdminKeyStorage, DesktopNodeRecord, DesktopNodeStore, FederationWorkspace, InstanceScope,
-    MemorySecrets,
+    DesktopNodeRecord, DesktopNodeStore, FederationWorkspace, InstanceScope,
 };
 use zenpie_e2e::daemon::http_client;
 use zenpie_e2e::upstream::{Reply, Upstream};
@@ -226,11 +223,8 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
     let header = ws.target_node_dialog_header("corp-gpu").expect("header");
     assert!(header.instance_id.as_deref().is_some_and(|s| !s.is_empty()));
 
-    // 桌面端节点清单独立落盘于 desktop-nodes.json，管理 Key 进系统安全存储（ADR-0005），绝不污染 gateway.json
-    let store = DesktopNodeStore::with_backend(
-        home_local.path().join("data"),
-        Arc::new(MemorySecrets::default()),
-    );
+    // 桌面端节点清单及管理密钥独立落盘于 desktop-nodes.json（0600 普通文件，零 OS 钥匙串依赖），绝不污染 gateway.json
+    let store = DesktopNodeStore::in_data_dir(home_local.path().join("data"));
     store
         .save(&[DesktopNodeRecord {
             id: "corp-gpu".into(),
@@ -246,13 +240,12 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
         std::fs::read_to_string(home_local.path().join("data/gateway.json")).unwrap_or_default();
     assert!(!gw_json.contains("desktop-only-admin-key"));
     let nodes_json = std::fs::read_to_string(store.path()).expect("desktop-nodes.json");
-    assert!(
-        !nodes_json.contains("desktop-only-admin-key"),
-        "安全存储可用时管理 Key 不落进文件"
-    );
+    assert!(nodes_json.contains("desktop-only-admin-key"));
+    let loaded = store.load().expect("load desktop nodes");
+    assert_eq!(loaded.len(), 1);
     assert_eq!(
-        store.storage_of().expect("storage"),
-        vec![("corp-gpu".to_string(), AdminKeyStorage::System)]
+        loaded[0].admin_key.as_deref(),
+        Some("desktop-only-admin-key")
     );
 }
 

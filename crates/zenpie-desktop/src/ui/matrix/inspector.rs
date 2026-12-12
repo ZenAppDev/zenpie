@@ -8,14 +8,15 @@ use tokio::sync::oneshot;
 use zenpie_agent::skills_discovery as skills;
 use zenpie_decl::{LoadMode, Targets};
 
+use super::app_grid::tools_for_plugin;
 use super::skill_meta::{
     SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label,
     invalidate_skill_meta_cache,
 };
 use super::{INSPECTOR_SHEET_KEY, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
-    Capability, MatrixRow, PEER_PREFIX, TOOL_PREFIX, is_agent_enabled_on_assignment,
-    toggle_agent_on_assignment,
+    Capability, MatrixRow, PEER_PREFIX, friendly_tool_plugin_label, is_agent_enabled_on_assignment,
+    merge_tool_assignments, toggle_agent_on_assignment, tool_plugin_id, unified_tool_assignment_id,
 };
 use crate::pages::Status;
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
@@ -192,25 +193,77 @@ impl MatrixWorkbenchState {
             .or_else(|| props.current_entry_id.clone())
             .unwrap_or_default();
 
-        let target_rows: Vec<MatrixRow> = props
+        let target_tool_pid = (props.capability == Capability::Mcp)
+            .then(|| tool_plugin_id(&target_id))
+            .flatten();
+
+        let raw_target_rows: Vec<MatrixRow> = props
             .rows
             .iter()
-            .filter(|r| r.assignment.id == target_id)
+            .filter(|r| match target_tool_pid {
+                Some(t_pid) => tool_plugin_id(&r.assignment.id) == Some(t_pid),
+                None => r.assignment.id == target_id,
+            })
             .cloned()
             .collect();
 
-        let Some(primary_row) = target_rows.first().cloned() else {
+        let Some(first_row) = raw_target_rows.first().cloned() else {
             label(ui, type_scale::SUB, p.text_secondary, "该条目已被移除。");
             return false;
         };
 
-        let title = if primary_row.assignment.label.trim().is_empty() {
-            primary_row.assignment.id.clone()
+        let plugin_tools = target_tool_pid
+            .map(|pid| tools_for_plugin(&props.reflected_tools, pid))
+            .unwrap_or_default();
+
+        let (primary_row, target_rows, title, id_chip_text) = if let Some(t_pid) = target_tool_pid {
+            let plugin_name = plugin_tools
+                .iter()
+                .find_map(|t| (!t.plugin_name.trim().is_empty()).then_some(t.plugin_name.trim()))
+                .unwrap_or("");
+            let friendly = friendly_tool_plugin_label(t_pid, plugin_name, &plugin_tools);
+            let canonical_id = if plugin_tools.is_empty() && raw_target_rows.len() == 1 {
+                first_row.assignment.id.clone()
+            } else {
+                unified_tool_assignment_id(t_pid)
+            };
+            let candidates: Vec<_> = raw_target_rows.iter().map(|r| &r.assignment).collect();
+            let merged = merge_tool_assignments(
+                &canonical_id,
+                &friendly,
+                &candidates,
+                plugin_tools.len() > 1
+                    || raw_target_rows.len() > 1
+                    || t_pid == "tools-web-search"
+                    || t_pid == "tools-media-gen",
+            );
+            let mut primary = first_row;
+            primary.assignment = merged.clone();
+            let normalized = vec![primary.clone()];
+            let has_search = plugin_tools.iter().any(|t| t.name == "web_search");
+            let has_fetch = plugin_tools.iter().any(|t| t.name == "fetch");
+            let has_image = plugin_tools.iter().any(|t| t.name == "generate_image");
+            let has_video = plugin_tools.iter().any(|t| t.name == "generate_video");
+            let sub_label = if t_pid == "tools-web-search" || (has_search && has_fetch) {
+                "包含网页搜索与网页正文抓取".to_string()
+            } else if has_image && has_video {
+                "包含 AI 图像生成与 AI 视频生成".to_string()
+            } else if !plugin_name.is_empty() {
+                format!("扩展工具 · {plugin_name}")
+            } else {
+                "扩展工具能力".to_string()
+            };
+            (primary, normalized, merged.label, sub_label)
         } else {
-            primary_row.assignment.label.clone()
+            let row_title = if first_row.assignment.label.trim().is_empty() {
+                first_row.assignment.id.clone()
+            } else {
+                first_row.assignment.label.clone()
+            };
+            let chip = first_row.assignment.id.clone();
+            (first_row, raw_target_rows, row_title, chip)
         };
         let mut group_enabled = target_rows.iter().any(|r| r.assignment.enabled);
-        let id_chip_text = primary_row.assignment.id.clone();
         let mut close_requested = false;
 
         ui.column().fill().children(|ui| {
@@ -240,9 +293,13 @@ impl MatrixWorkbenchState {
                                 },
                             );
                         });
-                        ui.row().children(|ui| {
-                            mono_chip(ui, p, &id_chip_text);
-                        });
+                        if target_tool_pid.is_some() {
+                            label(ui, type_scale::SUB, p.text_secondary, &id_chip_text);
+                        } else {
+                            ui.row().children(|ui| {
+                                mono_chip(ui, p, &id_chip_text);
+                            });
+                        }
                     });
 
                     ui.row().items_center().gap(8.0).children(|ui| {
@@ -278,16 +335,12 @@ impl MatrixWorkbenchState {
             // Scrollable body
             scroll_column(ui).pt(14.0).gap(14.0).children(|ui| {
                 if props.capability == Capability::Mcp {
-                    if primary_row.assignment.id.starts_with(TOOL_PREFIX) {
-                        let tool_info = props
-                            .reflected_tools
-                            .iter()
-                            .find(|t| t.tool_id == primary_row.assignment.id);
+                    if target_tool_pid.is_some() {
                         self.render_inspector_reflected_tool_card(
                             ui,
                             props,
                             &primary_row,
-                            tool_info,
+                            &plugin_tools,
                             effects,
                         );
                     } else if let Some(peer_id) =

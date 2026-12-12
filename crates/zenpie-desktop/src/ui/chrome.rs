@@ -33,6 +33,7 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
         PageId::Agents => IconName::Wrench,
         PageId::Mcp => IconName::Share,
         PageId::Skills => IconName::FileMarkdown,
+        PageId::GlobalRules => IconName::FileText,
         PageId::Providers => IconName::Cpu,
         PageId::Routing => IconName::ArrowLeftRight,
         PageId::Gateway => IconName::Globe,
@@ -508,7 +509,7 @@ impl ShellView {
             p.text_secondary
         };
         let hover_bg = state_layer_hover(&p, active);
-        let row_h = if is_child { 31.0 } else { 35.0 };
+        let row_h = if is_child { 29.0 } else { 33.0 };
         let mx = if collapsed || !is_child { 10.0 } else { 0.0 };
 
         let (_, resp) = ui
@@ -580,7 +581,7 @@ impl ShellView {
                 .row()
                 .w_fill()
                 .mx(10.0)
-                .h(35.0)
+                .h(33.0)
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .center()
                 .when(has_active_child, |r| r.bg(c(p.primary_container)))
@@ -618,7 +619,7 @@ impl ShellView {
                 .row()
                 .w_fill()
                 .mx(10.0)
-                .h(35.0)
+                .h(33.0)
                 .px(11.0)
                 .gap(8.0)
                 .rounded(size::COMPACT_TRACK_RADIUS)
@@ -705,13 +706,13 @@ impl ShellView {
             .overflow_hidden()
             .children(|ui| {
                 // Scrollable main navigation list
-                scroll_column(ui).py(8.0).gap(3.0).children(|ui| {
+                scroll_column(ui).py(6.0).gap(2.0).children(|ui| {
                     let mut prev_section: Option<NavSection> = None;
                     for node in &main_nodes {
                         let sec = node.section();
                         if prev_section != Some(sec) {
                             if prev_section.is_some() {
-                                ui.row().h(6.0);
+                                ui.row().h(4.0);
                             }
                             if !effective_collapsed && let Some(heading) = sec.heading() {
                                 ui.row().px(22.0).pt(2.0).pb(3.0).children(|ui| {

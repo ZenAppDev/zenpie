@@ -1,15 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use serde_json::json;
-use zenpie_agent::Preview;
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, ProviderModelFetchStatus, ProviderModelsEntry,
     ProviderModelsResponse,
 };
-
-use crate::federation::{AdminKeyStorage, FileOnly, MemorySecrets};
 
 use super::keys::AGENT_KEYS_FILE;
 use super::*;
@@ -189,35 +184,37 @@ fn read_and_save_global_rules_and_parse_manifest_rules_support() {
 }
 
 #[test]
-fn agent_key_store_uses_secret_backend_and_falls_back_to_0600_file() {
+fn agent_key_store_persists_directly_in_0600_file() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mem = Arc::new(MemorySecrets::default());
-    let store = AgentKeyStore::with_backend(dir.path(), mem);
+    let store = AgentKeyStore::in_data_dir(dir.path());
     assert_eq!(store.get("opencode").expect("empty"), None);
 
-    let storage = store
+    store
         .save("opencode", "key_1", "zpk_super_secret_123")
-        .expect("save system");
-    assert_eq!(storage, AdminKeyStorage::System);
+        .expect("save key");
     let on_disk = std::fs::read_to_string(dir.path().join(AGENT_KEYS_FILE)).expect("read json");
-    assert!(
-        !on_disk.contains("zpk_super_secret_123"),
-        "系统安全存储可用时明文不得落盘：{on_disk}"
-    );
+    assert!(on_disk.contains("zpk_super_secret_123"));
     assert_eq!(
-        store.get("opencode").expect("get system"),
+        store.get("opencode").expect("get key"),
         Some(("key_1".into(), "zpk_super_secret_123".into()))
     );
 
-    let fallback_dir = tempfile::tempdir().expect("fallback dir");
-    let file_store = AgentKeyStore::with_backend(fallback_dir.path(), Arc::new(FileOnly));
-    let fallback_storage = file_store
-        .save("pi", "key_2", "zpk_fallback_456")
-        .expect("save file");
-    assert_eq!(fallback_storage, AdminKeyStorage::File);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join(AGENT_KEYS_FILE))
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    store
+        .save("pi", "key_2", "zpk_second_456")
+        .expect("save second key");
     assert_eq!(
-        file_store.get("pi").expect("get file"),
-        Some(("key_2".into(), "zpk_fallback_456".into()))
+        store.get("pi").expect("get second key"),
+        Some(("key_2".into(), "zpk_second_456".into()))
     );
 }
 
@@ -395,53 +392,6 @@ fn per_agent_default_model_promotes_or_prepends_and_collects_available_models() 
     let legacy: AgentSyncPolicy =
         serde_json::from_str(r#"{"mode":"merge","sync_models":true}"#).expect("legacy policy");
     assert_eq!(legacy.default_model, None);
-}
-
-#[test]
-fn zed_credential_sync_detects_write_delete_and_non_zed_skip() {
-    let sync_preview = Preview {
-        agent: "agent-zed".into(),
-        digest: "d1".into(),
-        changes: vec![zenpie_agent::FileChange {
-            path: "$CONFIG_DIR/zed/settings.json".into(),
-            real: PathBuf::from("settings.json"),
-            before: Some("{}".into()),
-            after: Some(
-                r#"{"language_models":{"openai_compatible":{"ZenPie":{"api_url":"http://127.0.0.1:3625/v1"}}}}"#
-                    .into(),
-            ),
-        }],
-    };
-    assert_eq!(
-        zed_credential_sync_for_preview("agent-opencode", &sync_preview, "http://127.0.0.1:3625"),
-        None
-    );
-    assert_eq!(
-        zed_credential_sync_for_preview("agent-zed", &sync_preview, "http://127.0.0.1:3625"),
-        Some(ZedCredentialSync::Write {
-            api_url: "http://127.0.0.1:3625/v1".into(),
-        })
-    );
-
-    let unsync_preview = Preview {
-        agent: "agent-zed".into(),
-        digest: "d2".into(),
-        changes: vec![zenpie_agent::FileChange {
-            path: "$CONFIG_DIR/zed/settings.json".into(),
-            real: PathBuf::from("settings.json"),
-            before: Some(
-                r#"{"language_models":{"openai_compatible":{"ZenPie":{"api_url":"http://127.0.0.1:3625/v1"}}}}"#
-                    .into(),
-            ),
-            after: Some(r#"{"language_models":{"openai_compatible":{}}}"#.into()),
-        }],
-    };
-    assert_eq!(
-        zed_credential_sync_for_preview("agent-zed", &unsync_preview, "http://127.0.0.1:3625"),
-        Some(ZedCredentialSync::Delete {
-            api_url: "http://127.0.0.1:3625/v1".into(),
-        })
-    );
 }
 
 #[test]

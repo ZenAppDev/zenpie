@@ -477,10 +477,22 @@ impl AdminClient {
         self.get(paths::PROVIDERS_QUOTA).await
     }
 
-    /// 仅查询已配置 KeyPool 的活跃供应商配额与余额（自适应过滤未绑定供应商/区域）。
+    /// 仅查询已配置 KeyPool 的活跃供应商配额与余额（默认命中后端 60 秒缓存）。
     pub async fn provider_quotas_configured(&self) -> Result<ProviderQuotaResponse, ClientError> {
-        self.get(&format!("{}?configured_only=true", paths::PROVIDERS_QUOTA))
-            .await
+        self.provider_quotas_configured_with_force(false).await
+    }
+
+    /// 仅查询已配置 KeyPool 的活跃供应商配额与余额；`force = true` 时绕过后端 60 秒缓存强制直查上游。
+    pub async fn provider_quotas_configured_with_force(
+        &self,
+        force: bool,
+    ) -> Result<ProviderQuotaResponse, ClientError> {
+        let path = if force {
+            format!("{}?configured_only=true&force=true", paths::PROVIDERS_QUOTA)
+        } else {
+            format!("{}?configured_only=true", paths::PROVIDERS_QUOTA)
+        };
+        self.get(&path).await
     }
 
     /// 零阻塞读取网关已缓存的供应商模型目录快照（`GET /api/v1/providers/models`）。

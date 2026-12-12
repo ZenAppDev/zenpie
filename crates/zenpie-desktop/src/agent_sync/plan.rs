@@ -1,5 +1,4 @@
-//! `agent.plan-sync` / `agent.plan-unsync` payload builders, Zed OS keyring credential sync,
-//! and end-to-end preview orchestration.
+//! `agent.plan-sync` / `agent.plan-unsync` payload builders and end-to-end preview orchestration.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -11,7 +10,7 @@ use zenpie_api::{InferenceModelItem, PluginState};
 
 use super::inspect::{
     collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,
-    inspect_agent_private_state_in_dirs, strip_jsonc_comments,
+    inspect_agent_private_state_in_dirs,
 };
 use super::keys::{AgentKeyStore, ensure_agent_api_key};
 use super::models::{
@@ -270,57 +269,6 @@ async fn load_router_settings(admin: &AdminClient) -> Option<Value> {
         .and_then(|cfg| serde_json::to_value(cfg).ok())
 }
 
-/// Zed 同步落盘后需同步到平台系统钥匙串的凭据动作。
-///
-/// Zed 要求 `language_models.openai_compatible.ZenPie` 必须在 OS 钥匙串中存在以 `api_url` 为键、
-/// `Bearer` 为用户名的凭据条目（Windows `zed:url=<api_url>`、macOS Internet Password、Linux `zed-github-account`），
-/// 否则 `OpenAiCompatibleLanguageModelProvider::is_authenticated` 返回 `false`，Agent 模型下拉列表会隐藏全部 ZenPie 模型。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ZedCredentialSync {
-    /// 写入或更新 Zed 钥匙串条目。
-    Write { api_url: String },
-    /// 解绑时删除对应 `api_url` 的 Zed 钥匙串条目。
-    Delete { api_url: String },
-}
-
-fn extract_zed_zenpie_api_url(raw: &str) -> Option<String> {
-    let cleaned = strip_jsonc_comments(raw);
-    let val: Value = serde_json::from_str(&cleaned).ok()?;
-    val.pointer("/language_models/openai_compatible/ZenPie/api_url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-/// 根据 `agent-zed` 已审阅的 `Preview` 判断应用落盘后需要写入还是清理 Zed 系统钥匙串凭据。
-pub fn zed_credential_sync_for_preview(
-    plugin_id: &str,
-    preview: &Preview,
-    inference_url: &str,
-) -> Option<ZedCredentialSync> {
-    if plugin_id != "agent-zed" {
-        return None;
-    }
-    let default_api_url = format!("{}/v1", inference_url.trim_end_matches('/'));
-    if let Some(ch) = preview
-        .changes
-        .iter()
-        .find(|c| c.path == "$CONFIG_DIR/zed/settings.json")
-    {
-        let before_url = ch.before.as_deref().and_then(extract_zed_zenpie_api_url);
-        let after_url = ch.after.as_deref().and_then(extract_zed_zenpie_api_url);
-        return match (before_url, after_url) {
-            (_, Some(api_url)) => Some(ZedCredentialSync::Write { api_url }),
-            (Some(api_url), None) => Some(ZedCredentialSync::Delete { api_url }),
-            (None, None) => None,
-        };
-    }
-    Some(ZedCredentialSync::Write {
-        api_url: default_api_url,
-    })
-}
-
 fn format_host_plan_error(err: zenpie_agent::HostError) -> String {
     match err {
         zenpie_agent::HostError::NotReady { id, state } => {
@@ -530,7 +478,7 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
         .map_err(format_host_plan_error)
 }
 
-/// 端到端构造参数并调用本机 Agent 插件生成 `Preview`（使用默认系统安全存储/0600 文件回退）。
+/// 端到端构造参数并调用本机 Agent 插件生成 `Preview`（使用 `<data-dir>/desktop-agent-keys.json` `0600` 文件）。
 pub async fn plan_agent_sync(
     admin: &AdminClient,
     host: &LocalHost,

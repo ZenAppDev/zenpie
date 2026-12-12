@@ -605,14 +605,15 @@ pub(super) async fn put_router(
     let router_cfg = router_from_dto(req);
     s.mutate_config("router.updated", |cfg| {
         cfg.router = router_cfg;
-        cfg.sync_router_legacy_mirror();
         Ok(())
     })?;
     s.emit("router.changed", json!({"source": "admin"}));
-    s.emit(
-        "plugin.settings_changed",
-        json!({"id": "router-core", "module": "default"}),
-    );
+    if let Some(active_router) = s.bus.active(Slot::Router) {
+        s.emit(
+            "plugin.settings_changed",
+            json!({"id": active_router.plugin_id, "module": "default"}),
+        );
+    }
     Ok(Json(json!({"ok": true, "revision": s.revision()})))
 }
 

@@ -540,14 +540,6 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
 
     let master_a_hex = "77".repeat(32);
     let master_b_hex = "88".repeat(32);
-    let master_a = [0x77u8; 32];
-    let master_b = [0x88u8; 32];
-    let sealed_admin_on_a = zenpie_x::crypto::seal_enc_v1(
-        &master_a,
-        "desktop_nodes/home-nas/admin_key",
-        b"zp_adm_remote_nas_secret",
-    )
-    .expect("seal admin key a");
     fs::write(
         home_a.join("data/desktop-nodes.json"),
         serde_json::to_vec_pretty(&json!([
@@ -557,20 +549,12 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
                 "zone": "intranet",
                 "inference_url": "http://192.168.1.50:3625",
                 "admin_url": "http://192.168.1.50:3626",
-                "admin_key_storage": "system"
+                "admin_key": "zp_adm_remote_nas_secret"
             }
         ]))
         .expect("nodes json"),
     )
     .expect("write a nodes");
-    fs::write(
-        home_a.join("data/desktop-nodes.keys.json"),
-        serde_json::to_vec_pretty(&json!({
-            "home-nas": sealed_admin_on_a
-        }))
-        .expect("keys json"),
-    )
-    .expect("write a keys");
 
     let daemon_a = Daemon::start(
         &home_a,
@@ -659,7 +643,7 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     let pull_b = admin_b.sync_pull(true).await.expect("pull b");
     assert!(pull_b.applied);
 
-    // 校验 B 上 peers 与 api_key 恢复，且 desktop-nodes.json 与 desktop-nodes.keys.json 用 B 的 MasterKey 重封装落盘
+    // 校验 B 上 peers 与 api_key 恢复，且 desktop-nodes.json 直接还原管理密钥（零 keyring、无 desktop-nodes.keys.json）
     let b_peers = admin_b.peers().await.expect("b peers");
     assert!(b_peers.iter().any(|p| p.id == "home-nas"));
     let b_gw_disk = fs::read_to_string(home_b.join("data/gateway.json")).expect("b gw");
@@ -670,18 +654,17 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
         serde_json::from_slice(&fs::read(home_b.join("data/desktop-nodes.json")).expect("b nodes"))
             .expect("json");
     assert_eq!(b_nodes[0]["id"], "home-nas");
-    assert!(b_nodes[0].get("admin_key").is_none());
-
-    let b_keys: BTreeMap<String, String> = serde_json::from_slice(
-        &fs::read(home_b.join("data/desktop-nodes.keys.json")).expect("b keys"),
-    )
-    .expect("keys map");
-    let sealed_on_b = b_keys.get("home-nas").expect("home-nas key on B");
-    assert!(sealed_on_b.starts_with("enc:v1:"));
-    let decrypted_admin =
-        zenpie_x::crypto::open_enc_v1(&master_b, "desktop_nodes/home-nas/admin_key", sealed_on_b)
-            .expect("open with B master key");
-    assert_eq!(decrypted_admin, b"zp_adm_remote_nas_secret");
+    assert_eq!(b_nodes[0]["admin_key"], "zp_adm_remote_nas_secret");
+    assert!(!home_b.join("data/desktop-nodes.keys.json").exists());
+    let loaded_b_nodes =
+        zenpie_desktop::federation::DesktopNodeStore::in_data_dir(home_b.join("data"))
+            .load()
+            .expect("DesktopNodeStore load on B");
+    assert_eq!(loaded_b_nodes.len(), 1);
+    assert_eq!(
+        loaded_b_nodes[0].admin_key.as_deref(),
+        Some("zp_adm_remote_nas_secret")
+    );
 
     // 校验远程 Agent 规则 / 策略 / 技能库管理面接口端到端可用
     let rules = admin_b

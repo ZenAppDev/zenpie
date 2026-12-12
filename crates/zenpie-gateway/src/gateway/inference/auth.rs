@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use zenpie_api::{NetworkZone, federation_headers};
 use zenpie_core::crypto::{generate_secret, verify_secret};
 
-use super::{InferenceProtocol, REQUEST_BUDGET};
+use super::{ErrorStyle, InboundProtocol, REQUEST_BUDGET};
 use crate::gateway::Shared;
 use crate::gateway::pipeline::PipelineResponse;
 
@@ -82,7 +82,7 @@ pub(super) struct FederationContext {
 pub(super) fn check_federation_headers_for(
     s: &Shared,
     headers: &HeaderMap,
-    protocol: InferenceProtocol,
+    protocol: &InboundProtocol,
 ) -> Result<FederationContext, Response> {
     let via: Vec<String> = headers
         .get(federation_headers::VIA)
@@ -144,7 +144,7 @@ pub(super) fn check_federation_headers(
     s: &Shared,
     headers: &HeaderMap,
 ) -> Result<FederationContext, Response> {
-    check_federation_headers_for(s, headers, InferenceProtocol::OpenAiChat)
+    check_federation_headers_for(s, headers, &InboundProtocol::openai_chat())
 }
 
 pub(super) fn attach_request_id(mut resp: Response, request_id: &str) -> Response {
@@ -171,13 +171,13 @@ fn google_error_status(status: StatusCode) -> &'static str {
 }
 
 pub(super) fn error_payload(
-    protocol: InferenceProtocol,
+    protocol: &InboundProtocol,
     status: StatusCode,
     code: &str,
     message: String,
 ) -> Value {
-    match protocol {
-        InferenceProtocol::Gemini => json!({
+    match protocol.error_style {
+        ErrorStyle::GoogleRpc => json!({
             "error": {
                 "code": status.as_u16(),
                 "status": google_error_status(status),
@@ -185,19 +185,14 @@ pub(super) fn error_payload(
                 "message": message,
             }
         }),
-        InferenceProtocol::OpenAiChat
-        | InferenceProtocol::OpenAiResponses
-        | InferenceProtocol::Anthropic
-        | InferenceProtocol::Embeddings
-        | InferenceProtocol::Rerank
-        | InferenceProtocol::SystemOne => {
+        ErrorStyle::OpenAi => {
             json!({"error": {"type": code, "code": code, "message": message}})
         }
     }
 }
 
 pub(super) fn error_for(
-    protocol: InferenceProtocol,
+    protocol: &InboundProtocol,
     status: StatusCode,
     code: &str,
     message: impl Into<String>,
@@ -210,11 +205,11 @@ pub(super) fn error_for(
 }
 
 pub(super) fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    error_for(InferenceProtocol::OpenAiChat, status, code, message)
+    error_for(&InboundProtocol::openai_chat(), status, code, message)
 }
 
 pub(super) fn pipeline_error_for(
-    protocol: InferenceProtocol,
+    protocol: &InboundProtocol,
     status: StatusCode,
     code: &str,
     message: impl Into<String>,
@@ -249,7 +244,7 @@ pub(super) fn authenticate_for(
     s: &Shared,
     headers: &HeaderMap,
     query_key: Option<&str>,
-    protocol: InferenceProtocol,
+    protocol: &InboundProtocol,
 ) -> Result<Caller, Response> {
     let Some(presented) = presented_api_key_with_query(headers, query_key) else {
         return Err(error_for(
@@ -298,5 +293,5 @@ pub(super) fn authenticate_for(
 }
 
 pub(super) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Response> {
-    authenticate_for(s, headers, None, InferenceProtocol::OpenAiChat)
+    authenticate_for(s, headers, None, &InboundProtocol::openai_chat())
 }

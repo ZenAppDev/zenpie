@@ -8,9 +8,7 @@ created: 2026-12-07
 
 ## 背景
 
-[ADR-0021](0021-Use-CPUI-with-zero-C-guard.md)（原 ADR-0012）实测表明，`wasmtime` 51 的 `build.rs` 会无条件编译 `helpers.c`（Windows 另编 `windows.c`）。这直接打破了核心与宿主侧 `CC=/bin/false` 零 C 编译红线。
-
-同时，Cranelift JIT 会迫使 macOS 公证申请 `com.apple.security.cs.allow-jit`，并引入平台相关的 `.cwasm` AOT 磁盘缓存。在落地 `zenpie-host` Stage 3–7 运行时原型前，须先定案 Wasm 引擎。
+[ADR-0021](0021-Use-CPUI-with-zero-C-guard.md)（原 ADR-0012）实测表明，`wasmtime` 51 的 `build.rs` 会无条件编译 `helpers.c`（Windows 另编 `windows.c`），直接打破核心与宿主侧 `CC=/bin/false` 零 C 编译红线。Cranelift JIT 还会迫使 macOS 公证申请 `com.apple.security.cs.allow-jit`，并引入平台相关的 `.cwasm` 磁盘缓存。
 
 ## 结论
 
@@ -23,7 +21,7 @@ created: 2026-12-07
 
 ## 否决的方案
 
-- **保留 `wasmtime` 并登记白名单豁免极小 C 文件**：会迫使网关侧放弃无条件 `CC=/bin/false` 断言，增加 Windows/Linux 交叉构建环境复杂度、macOS `allow-jit` 公证面与 `.cwasm` 磁盘缓存管理成本；而 zenpie 插件控制面调用轻量、数据面已走 `BodyHandle` 零拷贝直通，不值得为 JIT 付出上述代价。
+- **保留 `wasmtime` 并登记白名单豁免极小 C 文件**：放弃无条件 `CC=/bin/false` 断言，增加交叉构建复杂度、macOS `allow-jit` 公证面与 `.cwasm` 磁盘缓存成本；插件控制面调用轻量、数据面已经零拷贝直通，不值得为 JIT 付出这些代价。
 - **网关侧移除 Wasm，仅跑 `declarative` + `rust-dylib` 并把 Wasm 下沉桌面端**：会破坏无头 `zenpie serve`（含远程 Docker 服务器默认关闭动态库）的跨平台安全沙箱插件能力，违背双宿主一致架构。
 
 ## 重查条件

@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use cpui::Ui;
+use cpui::{Align, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedReceiver;
 use zenpie_api::{AddPoolKeyRequest, ObserverCircuitState, ProviderQuotaStatus};
@@ -67,10 +67,10 @@ impl ShellView {
 
         let subtitle = match live.usage_last_refreshed {
             Some(ts) => format!(
-                "实时统计模型用量、缓存效率与供应商额度 · {}",
+                "实时统计模型用量、缓存效率与供应商额度 · 每分钟自动刷新 · {}",
                 format_synced_ago(Some(ts))
             ),
-            None => "实时统计模型用量、缓存效率与各供应商剩余额度".to_string(),
+            None => "实时统计模型用量、缓存效率与各供应商剩余额度（每分钟自动刷新）".to_string(),
         };
 
         // ------------------------------------------------------------ 4-metric KPI strip values
@@ -97,14 +97,13 @@ impl ShellView {
             Status::Idle
         };
 
-        let token_val = if tel.has_token_data {
-            format!(
-                "{} / {}",
+        let (input_val, output_val) = if tel.has_token_data {
+            (
                 format_token_count(tel.input_tokens),
-                format_token_count(tel.output_tokens)
+                format_token_count(tel.output_tokens),
             )
         } else {
-            "0 / 0".into()
+            ("0".to_string(), "0".to_string())
         };
         let token_note = if tel.reasoning_tokens > 0 {
             format!(
@@ -154,28 +153,11 @@ impl ShellView {
             None => Status::Idle,
         };
 
-        let kpis = [
-            ("今日请求", req_val, req_note, p.text_primary, req_st),
-            (
-                "输入 / 输出 Token",
-                token_val,
-                token_note,
-                p.text_primary,
-                if tel.has_token_data {
-                    Status::Ok
-                } else {
-                    Status::Idle
-                },
-            ),
-            ("缓存命中", cache_val, cache_note, cache_fg, cache_st),
-            (
-                "平均耗时",
-                latency_val,
-                latency_note,
-                p.text_primary,
-                latency_st,
-            ),
-        ];
+        let token_st = if tel.has_token_data {
+            Status::Ok
+        } else {
+            Status::Idle
+        };
 
         let mut actions = UsageOverviewActions::default();
 
@@ -201,28 +183,43 @@ impl ShellView {
             });
 
             scroll_column(ui).gap(20.0).children(|ui| {
-                // 4-column KPI strip
-                tonal_section(ui, &p)
-                    .flex_row()
-                    .py(18.0)
-                    .px(6.0)
-                    .children(|ui| {
-                        for (idx, (title, val, note, fg, st)) in kpis.into_iter().enumerate() {
-                            if idx > 0 {
-                                ui.column().w(1.0).h_fill().bg(c(p.outline_variant()));
-                            }
-                            ui.column().w_fill().px(16.0).gap(6.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, title);
-                                metric_text(ui, fg, val);
-                                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-                                    dot(ui, &p, st);
-                                    label(ui, type_scale::SUB, p.text_secondary, note)
-                                        .w_fill()
-                                        .truncate();
-                                });
-                            });
-                        }
+                // Equal-width 4-column KPI strip with locked baseline & tabular numerals
+                tonal_section(ui, &p).py(16.0).px(4.0).children(|ui| {
+                    ui.grid_cols(4).w_fill().items_stretch().children(|ui| {
+                        render_kpi_cell(ui, &p, false, "今日请求", &req_note, req_st, |ui| {
+                            metric_text(ui, p.text_primary, &req_val).truncate();
+                        });
+                        render_kpi_cell(
+                            ui,
+                            &p,
+                            true,
+                            "输入 / 输出 Token",
+                            &token_note,
+                            token_st,
+                            |ui| {
+                                label(ui, type_scale::CAPTION, p.text_tertiary, "输入");
+                                metric_text(ui, p.text_primary, &input_val);
+                                label(ui, type_scale::BODY, p.text_tertiary, "/");
+                                label(ui, type_scale::CAPTION, p.text_tertiary, "输出");
+                                metric_text(ui, p.text_primary, &output_val);
+                            },
+                        );
+                        render_kpi_cell(ui, &p, true, "缓存命中", &cache_note, cache_st, |ui| {
+                            metric_text(ui, cache_fg, &cache_val).truncate();
+                        });
+                        render_kpi_cell(
+                            ui,
+                            &p,
+                            true,
+                            "平均耗时",
+                            &latency_note,
+                            latency_st,
+                            |ui| {
+                                metric_text(ui, p.text_primary, &latency_val).truncate();
+                            },
+                        );
                     });
+                });
 
                 // Provider quota section
                 render_provider_quota_section(ui, &p, live, hide_accounts, now_secs, &mut actions);
@@ -434,6 +431,51 @@ struct UsageOverviewActions {
     quota_setup_action: Option<QuotaSetupAction>,
     flush_observer_id: Option<String>,
     toggle_observer: Option<(usize, bool)>,
+}
+
+fn render_kpi_cell(
+    ui: &mut Ui<'_>,
+    p: &crate::tokens::Palette,
+    divider_left: bool,
+    title: &str,
+    note: &str,
+    status: Status,
+    metric: impl FnOnce(&mut Ui<'_>),
+) {
+    ui.row().w_fill().h_fill().items_stretch().children(|ui| {
+        if divider_left {
+            ui.column()
+                .w(1.0)
+                .h_fill()
+                .my(2.0)
+                .bg(c(p.outline_variant()));
+        }
+        ui.column().w_fill().px(18.0).gap(6.0).children(|ui| {
+            ui.row().w_fill().h(20.0).items_center().children(|ui| {
+                label(ui, type_scale::SUB, p.text_secondary, title)
+                    .w_fill()
+                    .truncate();
+            });
+            ui.row()
+                .w_fill()
+                .h(32.0)
+                .items_baseline()
+                .gap(6.0)
+                .children(metric);
+            ui.row()
+                .w_fill()
+                .h(20.0)
+                .items_center()
+                .gap(6.0)
+                .children(|ui| {
+                    dot(ui, p, status);
+                    label(ui, type_scale::SUB, p.text_secondary, note)
+                        .tabular_nums(true)
+                        .w_fill()
+                        .truncate();
+                });
+        });
+    });
 }
 
 fn render_provider_quota_section(
@@ -669,25 +711,28 @@ fn render_provider_quota_section(
 
                                         ui.row()
                                             .w_fill()
+                                            .min_h(24.0)
                                             .items_center()
                                             .justify_between()
-                                            .gap(12.0)
+                                            .gap(16.0)
                                             .children(|ui| {
                                                 ui.row()
                                                     .w_fill()
                                                     .items_center()
-                                                    .gap(12.0)
+                                                    .gap(14.0)
                                                     .children(|ui| {
-                                                        ui.row().w(136.0).children(|ui| {
-                                                            label(
-                                                                ui,
-                                                                type_scale::SUB,
-                                                                p.text_secondary,
-                                                                &win.name,
-                                                            )
-                                                            .w_fill()
-                                                            .truncate();
-                                                        });
+                                                        ui.row().w(168.0).items_center().children(
+                                                            |ui| {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::SUB,
+                                                                    p.text_secondary,
+                                                                    &win.name,
+                                                                )
+                                                                .w_fill()
+                                                                .truncate();
+                                                            },
+                                                        );
 
                                                         if let Some(r) = ratio {
                                                             let bar_color = if r >= 0.95 {
@@ -729,14 +774,21 @@ fn render_provider_quota_section(
                                                     });
 
                                                 if let Some(r) = &reset {
-                                                    label(
-                                                        ui,
-                                                        type_scale::SUB,
-                                                        p.text_tertiary(),
-                                                        r,
-                                                    )
-                                                    .tabular_nums(true)
-                                                    .truncate();
+                                                    ui.row()
+                                                        .min_w(148.0)
+                                                        .items_center()
+                                                        .justify_end()
+                                                        .children(|ui| {
+                                                            label(
+                                                                ui,
+                                                                type_scale::SUB,
+                                                                p.text_tertiary(),
+                                                                r,
+                                                            )
+                                                            .tabular_nums(true)
+                                                            .text_align(Align::End)
+                                                            .truncate();
+                                                        });
                                                 }
                                             });
                                     }

@@ -1,6 +1,6 @@
 //! Live AI Tools page (`AI 工具`): Google Workspace stacked 52px tool rows, unambiguous
 //! model + provider attribution, plugin-driven thinking effort selector, effective context cap
-//! hints, smooth 520px preview & rollback drawer, and global `AGENTS.md` rules.
+//! hints, and smooth 520px preview & rollback drawer.
 
 mod drawer;
 mod model_picker;
@@ -19,32 +19,19 @@ use model_picker::{
     ModelPickerEntry, build_model_picker_entries_with_keypools, resolve_model_entry,
 };
 use row::AgentRowViewFlags;
-use sheets::{
-    AGENTS_MD_SHEET_KEY, AgentDefaultModelSheetState, AgentsMdSheetState,
-    open_agent_model_sheet_state, open_agents_md_sheet_state, render_agent_model_sheet,
-    render_agents_md_sheet,
-};
+use sheets::{AgentDefaultModelSheetState, open_agent_model_sheet_state, render_agent_model_sheet};
 
 use super::ShellView;
 use super::components::{
-    c, dot, empty_state_card, hairline_h, label, mono_text, padded_page, page_header_bar,
-    pointer_on_hover, scroll_column, section_divider, state_layer_hover, tonal_section,
+    c, dot, empty_state_card, hairline_h, label, padded_page, page_header_bar, pointer_on_hover,
+    scroll_column, state_layer_hover, tonal_section,
 };
-use super::state::format_bytes;
 use crate::agent_sync::{AgentSyncPolicy, available_agent_models_with_keypools};
 use crate::pages::Status;
 use crate::plugins::PluginHost;
 use crate::session::{Command, LiveAgentRow};
-use crate::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
+use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{Palette, type_scale};
-
-pub(super) const AGENTS_MD_TEMPLATE: &str = "\
-# Global Agent Instructions
-
-- Prefer concise, verifiable edits and run relevant local tests before finishing.
-- Keep secrets, API keys, and tokens out of source code, logs, and commits.
-- Preserve unrelated local changes in the workspace.
-";
 
 /// Unified context window presets shared with `ui/models.rs` for 1-click inline switching.
 pub(super) const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = &[
@@ -62,7 +49,6 @@ struct AgentsUiState {
     effort_picker_agent: Option<String>,
     context_picker_agent: Option<String>,
     context_resync_hint_agent: Option<String>,
-    agents_md_sheet: Option<AgentsMdSheetState>,
     model_sheet: Option<AgentDefaultModelSheetState>,
 }
 
@@ -81,12 +67,7 @@ enum AgentUiAction {
     Redetect,
     OpenPluginsMarketplace,
     EnablePlugin(String),
-    GotoSyncSettings,
     GotoRoutingPolicy,
-    OpenAgentsMd {
-        path_display: String,
-        content: String,
-    },
     OpenModelSheet {
         plugin_id: String,
         agent_name: String,
@@ -303,37 +284,26 @@ impl AgentRowColumns {
 
 impl ShellView {
     /// Live `AI 工具` page: stacked 52px tool rows, collapsible disabled-tools section,
-    /// `AGENTS.md` global rules underneath, 520px right-hand preview & rollback drawer,
-    /// and modal sheets for `AGENTS.md` editing & model selection.
+    /// 520px right-hand preview & rollback drawer, and default model picker sheet.
     pub(super) fn live_agents(&mut self, ui: &mut Ui<'_>) {
         let p = *self.palette();
 
-        // Consume one-shot deep-link focus/sheet triggers immediately.
-        if let Some(live) = &mut self.live {
-            if let Some(target_pid) = live.pending_focus_agent.take() {
-                let in_inactive = live
-                    .agent_rows
-                    .iter()
-                    .any(|r| r.plugin_id == target_pid && (!r.active || !r.detected));
-                with_agents_ui(|s| {
-                    s.expanded_agent = Some(target_pid);
-                    s.effort_picker_agent = None;
-                    s.context_picker_agent = None;
-                    if in_inactive {
-                        s.show_inactive = true;
-                    }
-                });
-            }
-            if std::mem::take(&mut live.pending_open_agents_md) {
-                let rules = &live.global_rules;
-                let path_display = if rules.path.as_os_str().is_empty() {
-                    "~/.zenpie/config/AGENTS.md".to_string()
-                } else {
-                    rules.path.display().to_string()
-                };
-                open_agents_md_sheet_state(path_display, rules.content.clone());
-                ui.open_dialog(AGENTS_MD_SHEET_KEY);
-            }
+        // Consume one-shot deep-link focus triggers immediately.
+        if let Some(live) = &mut self.live
+            && let Some(target_pid) = live.pending_focus_agent.take()
+        {
+            let in_inactive = live
+                .agent_rows
+                .iter()
+                .any(|r| r.plugin_id == target_pid && (!r.active || !r.detected));
+            with_agents_ui(|s| {
+                s.expanded_agent = Some(target_pid);
+                s.effort_picker_agent = None;
+                s.context_picker_agent = None;
+                if in_inactive {
+                    s.show_inactive = true;
+                }
+            });
         }
 
         let Some(live) = self.live.as_ref() else {
@@ -390,7 +360,7 @@ impl ShellView {
                         Some(if is_local {
                             "统一同步各编程工具的模型、思考强度、工具集与全局规则，写入前可预览变更并自动备份"
                         } else {
-                            "正在编辑远程服务器的全局规则（AGENTS.md）与各工具同步策略；本机工具文件写入已锁定"
+                            "正在编辑远程服务器的各工具同步策略；本机工具文件写入已锁定"
                         }),
                         |ui| {
                             if is_local
@@ -499,9 +469,6 @@ impl ShellView {
                                 &mut actions,
                             );
                         }
-
-                        section_divider(ui, &p);
-                        render_global_rules_section(ui, &p, live, &mut actions);
                     });
                 });
             });
@@ -516,8 +483,7 @@ impl ShellView {
             self.handle_agent_action(ui, action);
         }
 
-        // Render modal sheets if open.
-        render_agents_md_sheet(ui, &p, &tx_for_sheets);
+        // Render modal sheet if open.
         render_agent_model_sheet(ui, &p, &tx_for_sheets);
     }
 
@@ -542,18 +508,8 @@ impl ShellView {
                     live.message = Some("正在启用工具接入…".into());
                 }
             }
-            AgentUiAction::GotoSyncSettings => {
-                self.goto(PageId::Settings(SettingsSection::Sync));
-            }
             AgentUiAction::GotoRoutingPolicy => {
                 self.goto(PageId::Routing);
-            }
-            AgentUiAction::OpenAgentsMd {
-                path_display,
-                content,
-            } => {
-                open_agents_md_sheet_state(path_display, content);
-                ui.open_dialog(AGENTS_MD_SHEET_KEY);
             }
             AgentUiAction::OpenModelSheet {
                 plugin_id,
@@ -769,124 +725,4 @@ fn render_inactive_agents_section(
     if toggle_clicked {
         with_agents_ui(|s| s.show_inactive = !s.show_inactive);
     }
-}
-
-/// Clean `全局规则 (AGENTS.md)` tonal section directly underneath the AI tools list.
-fn render_global_rules_section(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    live: &super::state::LiveMatrix,
-    actions: &mut Vec<AgentUiAction>,
-) {
-    let rules = &live.global_rules;
-    let has_content = rules.exists && !rules.content.trim().is_empty();
-    let path_display = if rules.path.as_os_str().is_empty() {
-        "~/.zenpie/config/AGENTS.md".to_string()
-    } else {
-        rules.path.display().to_string()
-    };
-    let sync_enabled = live
-        .sync
-        .as_ref()
-        .is_some_and(|s| s.enabled && s.config.sync_agents_md);
-
-    let status_summary = if has_content {
-        format!(
-            "已配置 · {} · {}",
-            format_bytes(rules.bytes as u64),
-            if sync_enabled {
-                "已开启多设备同步"
-            } else if live.active_workspace.is_local() {
-                "仅保存在本机"
-            } else {
-                "保存在当前远程服务器"
-            }
-        )
-    } else if rules.exists {
-        "文件为空 · 点击右侧开始编写".to_string()
-    } else {
-        "尚未创建 · 编写后可同步给所有已选 AI 工具".to_string()
-    };
-
-    let preview_lines: Vec<&str> = rules
-        .content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .take(4)
-        .collect();
-    let total_non_empty = rules
-        .content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .count();
-
-    tonal_section(ui, p).p(20.0).gap(12.0).children(|ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .children(|ui| {
-                ui.column().w_fill().gap(2.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::GROUP,
-                        p.text_primary,
-                        "全局规则 (AGENTS.md)",
-                    );
-                    label(ui, type_scale::SUB, p.text_secondary, &status_summary);
-                });
-                ui.row().items_center().gap(8.0).children(|ui| {
-                    if ui.button("多设备同步").ghost().small().clicked() {
-                        actions.push(AgentUiAction::GotoSyncSettings);
-                    }
-                    if ui
-                        .button(if has_content {
-                            "编辑规则"
-                        } else {
-                            "创建规则"
-                        })
-                        .outline()
-                        .small()
-                        .clicked()
-                    {
-                        actions.push(AgentUiAction::OpenAgentsMd {
-                            path_display: path_display.clone(),
-                            content: rules.content.clone(),
-                        });
-                    }
-                });
-            });
-
-        mono_text(ui, p.text_tertiary(), &path_display).truncate();
-
-        if preview_lines.is_empty() {
-            label(
-                ui,
-                type_scale::SUB,
-                p.text_secondary,
-                "在这里写下所有 AI 工具通用的协作习惯与约束，同步时会自动写入各工具的规则文件。",
-            );
-        } else {
-            ui.column()
-                .w_fill()
-                .p(12.0)
-                .rounded(8.0)
-                .bg(c(p.surface_container_high()))
-                .gap(2.0)
-                .children(|ui| {
-                    for line in &preview_lines {
-                        mono_text(ui, p.text_primary, line).truncate();
-                    }
-                    if total_non_empty > 4 {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            format!("共 {total_non_empty} 行规则，点击「编辑规则」查看完整内容"),
-                        );
-                    }
-                });
-        }
-    });
 }

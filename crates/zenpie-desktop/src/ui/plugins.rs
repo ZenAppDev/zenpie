@@ -5,8 +5,9 @@
 //!   实时精确统计（0 已安装即显示 `0`，消除旧版 `+2` 幽灵计数与孤儿槽位）。
 //! - 右侧 `520px` 滑出式插件详情与配置抽屉 + 原生权限确认与卸载弹窗。
 
+mod decl_actions;
 mod decl_form;
-mod decl_merge;
+pub(in crate::ui) mod decl_merge;
 mod decl_nodes;
 mod inspector;
 mod inspector_overlay;
@@ -226,9 +227,14 @@ impl ShellView {
         crate::plugins::PluginSessionTap::new(rx)
     }
 
-    /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉。
+    /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉，并统一触发声明式界面与密钥池刷新。
     pub fn open_plugin_inspector(&mut self, plugin_id: String) {
-        self.inspected_plugin_id = Some(plugin_id);
+        self.inspected_plugin_id = Some(plugin_id.clone());
+        if let Some(live) = &self.live
+            && !live.plugin_ui_loading.contains(&plugin_id)
+        {
+            let _ = live.tx.send(Command::LoadPluginUi(plugin_id));
+        }
     }
 
     /// 关闭插件详情抽屉并立即释放抽屉内部状态（由导航切换、工作区切换和托盘隐藏统一调用）。

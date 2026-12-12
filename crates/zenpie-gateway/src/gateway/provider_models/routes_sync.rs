@@ -387,18 +387,15 @@ pub(crate) fn merge_discovered_models_into_router_settings(
 }
 
 fn router_settings_view(cfg: &zenpie_core::config::GatewayConfig) -> Value {
-    let mut base = match cfg.settings(ROUTER_CORE_ID, "default") {
-        Value::Object(m) => m,
-        _ => Map::new(),
-    };
-    if !cfg.router.is_empty()
-        && let Value::Object(router_obj) = cfg.router.to_legacy_value()
-    {
-        for (k, v) in router_obj {
-            base.insert(k, v);
-        }
+    if !cfg.router.is_empty() {
+        return cfg.router.to_legacy_value();
     }
-    Value::Object(base)
+    let legacy = cfg.settings(ROUTER_CORE_ID, "default");
+    if legacy.is_object() {
+        legacy
+    } else {
+        Value::Object(Map::new())
+    }
 }
 
 pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {
@@ -572,10 +569,6 @@ pub(crate) fn prune_unconfigured_pool_routes(
     });
     if removed > 0 {
         cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
-        cfg.plugin_settings
-            .entry(ROUTER_CORE_ID.to_string())
-            .or_default()
-            .insert("default".to_string(), settings);
     }
     removed
 }
@@ -834,10 +827,6 @@ pub(super) fn sync_routes_with_config_detailed(
     }
     if pruned > 0 || !added.is_empty() || healed > 0 {
         cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
-        cfg.plugin_settings
-            .entry(ROUTER_CORE_ID.to_string())
-            .or_default()
-            .insert("default".to_string(), settings);
     }
     (added, pruned, healed)
 }

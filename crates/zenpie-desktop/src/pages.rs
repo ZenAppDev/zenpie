@@ -658,6 +658,27 @@ fn usage_page() -> DashboardPage {
     page
 }
 
+fn global_rules_page() -> FormSettingsPage {
+    FormSettingsPage {
+        groups: vec![(
+            s("全局规则（AGENTS.md）"),
+            vec![
+                FormRow {
+                    label: s("规则文件路径"),
+                    control: Control::Text(s("~/.zenpie/config/AGENTS.md")),
+                    help: s("所有 AI 工具共享的全局规则，可在「AI 工具」页按需勾选同步。"),
+                },
+                FormRow {
+                    label: s("多设备同步"),
+                    control: Control::Switch(true),
+                    help: s("随私有 Git 仓库在多台电脑间同步全局规则。"),
+                },
+            ],
+        )],
+        dirty: 0,
+    }
+}
+
 /// 某页的原型内容。`drawer` 只对 Agent 接入页生效（打开 Diff 审批抽屉）。
 pub fn demo_page(page: &PageId, drawer: bool) -> PageContent {
     match page {
@@ -666,6 +687,7 @@ pub fn demo_page(page: &PageId, drawer: bool) -> PageContent {
         PageId::Providers | PageId::Routing => PageContent::MasterDetail(models_page()),
         PageId::Mcp => PageContent::MasterDetail(mcp_page()),
         PageId::Skills => PageContent::MasterDetail(skills_page()),
+        PageId::GlobalRules => PageContent::FormSettings(global_rules_page()),
         PageId::Agents => PageContent::GridCards(agents_page(drawer)),
         PageId::Plugins => PageContent::GridCards(plugins_page()),
         PageId::Gateway | PageId::Settings(_) => PageContent::FormSettings(settings_page()),

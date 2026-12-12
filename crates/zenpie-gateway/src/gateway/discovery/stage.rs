@@ -311,13 +311,15 @@ impl Shared {
                 .any(|o| o.plugin_id == id);
         let has_config_refs = cfg_snapshot.active_plugins.iter().any(|p| p == id)
             || pipeline_changed
-            || cfg_snapshot.granted_hosts.contains_key(id);
+            || cfg_snapshot.granted_hosts.contains_key(id)
+            || cfg_snapshot.plugin_settings.contains_key(id);
         if has_config_refs {
             self.mutate_config("plugin.removed", |cfg| {
                 cfg.active_plugins.retain(|p| p != id);
                 cfg.pipeline.middlewares.retain(|m| m.plugin_id != id);
                 cfg.pipeline.observers.retain(|o| o.plugin_id != id);
                 cfg.granted_hosts.remove(id);
+                cfg.plugin_settings.remove(id);
                 Ok(())
             })?;
         }
@@ -385,15 +387,22 @@ impl Shared {
             lock(&self.ledger).confirm(&candidate);
         }
         self.save_ledger()?;
-        // 首次安装多例 Provider / Tools 插件时默认加入 active_plugins，使 CLI / API / 桌面端一致即装即用
-        if !was_installed
+        // 首次安装多例 Provider / Tools 插件，或首次安装当前尚无激活插件的独占核心槽位
+        // （Router / Protocol / Mcp）时默认加入 active_plugins，使 CLI / API / 桌面端一致即装即用；
+        // 若同独占槽位已有其它激活插件则保持未启用，由用户显式执行独占切换。
+        let should_auto_enable = !was_installed
             && staged.manifest.modules.iter().any(|m| {
                 matches!(
                     m.slot,
                     zenpie_host::Slot::Provider | zenpie_host::Slot::Tools
-                )
-            })
-        {
+                ) || (matches!(
+                    m.slot,
+                    zenpie_host::Slot::Router
+                        | zenpie_host::Slot::Protocol
+                        | zenpie_host::Slot::Mcp
+                ) && self.bus.active(m.slot).is_none())
+            });
+        if should_auto_enable {
             self.mutate_config("plugin.auto_enable", |cfg| {
                 if !cfg.active_plugins.iter().any(|p| p == id) {
                     cfg.active_plugins.push(id.to_string());

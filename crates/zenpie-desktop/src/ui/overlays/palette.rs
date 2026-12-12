@@ -138,6 +138,12 @@ impl ShellView {
                 action: PaletteAction::Goto(PageId::Skills),
             });
         }
+        items.push(PaletteItem {
+            title: "工具与技能 · 全局规则".into(),
+            subtitle: "集中编写并保存所有 AI 工具共享的全局规则（AGENTS.md）".into(),
+            keywords: "rules global agents.md instructions markdown 规则 全局规则".into(),
+            action: PaletteAction::Goto(PageId::GlobalRules),
+        });
         for cap in &self.capabilities {
             if matches!(cap.slot.as_str(), "mcp" | "skills") {
                 continue;
@@ -158,7 +164,7 @@ impl ShellView {
                 action: PaletteAction::Goto(PageId::Providers),
             },
             PaletteItem {
-                title: "模型路线与限制".into(),
+                title: "路由与转发".into(),
                 subtitle: "设置默认模型、模型别名与主备故障自动切换顺序".into(),
                 keywords: "routing router strategy fallback alias".into(),
                 action: PaletteAction::Goto(PageId::Routing),

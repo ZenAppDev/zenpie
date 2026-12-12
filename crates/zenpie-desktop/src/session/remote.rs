@@ -1,4 +1,4 @@
-//! 远程服务器连通性探测、OS Keyring 持久化（`ADR-0005`）与本机一键转发接入。
+//! 远程服务器连通性探测、`.zenpie/data/desktop-nodes.json`（`0600` 文件）持久化与本机一键转发接入。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -154,7 +154,7 @@ pub(super) struct ConnectedRemoteOutcome {
     pub(super) forwarding_warning: Option<String>,
 }
 
-/// 验证并保存远程服务器至 `DesktopNodeStore`（管理密钥进系统安全存储，`ADR-0005`），
+/// 验证并保存远程服务器至 `DesktopNodeStore`（直接写入 `.zenpie/data/desktop-nodes.json` `0600` 文件），
 /// 并在勾选「同时允许本机直接调用」时自动为本地服务注册/更新远程转发。
 pub(super) async fn connect_remote_server(
     data_dir: &Path,

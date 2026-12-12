@@ -112,17 +112,6 @@ pub mod paths {
     pub const MCP_SERVERS: &str = "/api/v1/mcp/servers";
     /// 当前所有活跃 `Slot::Tools` 插件反射为 MCP 的工具列表（只读）。
     pub const MCP_TOOLS: &str = "/api/v1/mcp/tools";
-    /// Built-in MCP Hub configuration (retired; use standalone `Slot::Mcp` plugin settings).
-    #[deprecated(note = "Built-in MCP Hub was retired; use standalone Slot::Mcp plugin settings.")]
-    pub const MCP_CONFIG: &str = "/api/v1/mcp/config";
-    /// Built-in WebSearch/Fetch source configuration (retired; use standalone `Slot::Mcp` plugin settings).
-    #[deprecated(
-        note = "Built-in MCP search config was retired; use standalone Slot::Mcp plugin settings."
-    )]
-    pub const MCP_SEARCH: &str = "/api/v1/mcp/search";
-    /// Built-in Skills Hub configuration (retired; use standalone `Slot::Skills` plugin).
-    #[deprecated(note = "Built-in Skills Hub was retired; use standalone Slot::Skills plugin.")]
-    pub const SKILLS_CONFIG: &str = "/api/v1/skills/config";
     /// 全局及按供应商的推理期联网搜索策略（`auto` | `native_only` | `emulate` | `off`）。
     pub const WEB_SEARCH_POLICY: &str = "/api/v1/web-search/policy";
     /// Built-in Router configuration (`routes`, `aliases`, `default_route`).

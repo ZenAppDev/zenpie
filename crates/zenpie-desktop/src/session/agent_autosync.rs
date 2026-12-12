@@ -12,8 +12,8 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, LocalPlugin, LocalState};
 
+use super::Update;
 use super::views::live_agent_rows;
-use super::{Update, ZedCredentialUpdate};
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::client::AdminClient;
 
@@ -201,7 +201,7 @@ pub(super) fn select_auto_resync_candidates(
         .collect()
 }
 
-/// 串行执行本机已接入 AI 工具的幂等自动重同步（空 diff 零落盘、不覆盖手动漂移、自动同步 Zed 钥匙串）。
+/// 串行执行本机已接入 AI 工具的幂等自动重同步（空 diff 零落盘、不覆盖手动漂移）。
 pub(super) async fn auto_resync_local_agents(
     ctx: &AutoResyncContext,
     scope: AutoResyncScope,
@@ -253,38 +253,6 @@ pub(super) async fn auto_resync_local_agents(
                 match ctx.host.apply(&preview, &preview.digest) {
                     Ok(_) => {
                         report.synced_names.push(candidate.plugin_name);
-                        if let Some(action) = crate::agent_sync::zed_credential_sync_for_preview(
-                            &candidate.plugin_id,
-                            &preview,
-                            &ctx.inference_url,
-                        ) {
-                            match action {
-                                crate::agent_sync::ZedCredentialSync::Write { api_url } => {
-                                    let store = crate::agent_sync::AgentKeyStore::in_data_dir(
-                                        &ctx.data_dir,
-                                    );
-                                    if let Ok(key) = crate::agent_sync::ensure_agent_api_key(
-                                        &ctx.admin, &store, "zed",
-                                    )
-                                    .await
-                                    {
-                                        let _ = ctx.tx.send(Update::ZedCredentials(
-                                            ZedCredentialUpdate {
-                                                api_url,
-                                                api_key: Some(key),
-                                            },
-                                        ));
-                                    }
-                                }
-                                crate::agent_sync::ZedCredentialSync::Delete { api_url } => {
-                                    let _ =
-                                        ctx.tx.send(Update::ZedCredentials(ZedCredentialUpdate {
-                                            api_url,
-                                            api_key: None,
-                                        }));
-                                }
-                            }
-                        }
                     }
                     Err(e) => {
                         report.failed_count += 1;

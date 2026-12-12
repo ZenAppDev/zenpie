@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
@@ -17,12 +16,12 @@ use super::agent_autosync::{
 };
 use super::commands_ops::dispatch_ops_command;
 use super::plugin_sync::{push_plugins_local, spawn_catalog_sync, spawn_safe_plugin_updates};
+use super::plugin_ui::{spawn_invoke_plugin_action, spawn_load_plugin_ui};
+use super::quota_cache::{mark_quota_fetched, spawn_quota_refresh};
 use super::remote::{
     RemoteHealthEntry, connect_remote_server, probe_all_managed_servers, probe_remote_server,
 };
-use super::views::{
-    build_plugin_action_call, fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot,
-};
+use super::views::{fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot};
 use super::worker::WorkspaceRuntime;
 use super::{Command, Update, WorkspaceTarget};
 use crate::federation::DesktopNodeStore;
@@ -354,6 +353,11 @@ pub(super) async fn dispatch_command(
                 *request,
                 crate::hub::Request::SaveProviderStdInstance { .. }
             );
+            let mutated_keypool_plugin: Option<String> = match &*request {
+                crate::hub::Request::AddPoolKey { plugin, .. }
+                | crate::hub::Request::UpdatePoolKey { plugin, .. } => Some(plugin.clone()),
+                _ => None,
+            };
             if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
                 if rt.active_workspace.is_local() {
                     if let Some(message) =
@@ -415,6 +419,7 @@ pub(super) async fn dispatch_command(
                 let data_dir = rt.data_dir.clone();
                 let matrix = rt.matrix.clone();
                 let autosync_ctx = rt.make_auto_resync_ctx(tx);
+                let quota_stamp = Arc::clone(&rt.last_quota_fetch);
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     let was_unconfigured = if let Some((ref plugin, ref pool_or_prov)) =
@@ -448,8 +453,21 @@ pub(super) async fn dispatch_command(
                             }
                             push_runtime_views(&admin, active_host.as_deref(), &data_dir, &tx)
                                 .await;
-                            if cred_mut && let Ok(quotas) = admin.provider_quotas_configured().await
+                            if let Some(pid) = mutated_keypool_plugin.as_deref() {
+                                let (describe, status_view, error) =
+                                    fetch_plugin_ui(&admin, active_host.as_deref(), pid).await;
+                                let _ = tx.send(Update::PluginUiLoaded {
+                                    plugin_id: pid.to_string(),
+                                    describe,
+                                    status_view,
+                                    error,
+                                });
+                            }
+                            if cred_mut
+                                && let Ok(quotas) =
+                                    admin.provider_quotas_configured_with_force(true).await
                             {
+                                mark_quota_fetched(&quota_stamp, Instant::now());
                                 let _ = tx.send(Update::ProviderQuotas(quotas));
                             }
                             if let Some((plugin_id, provider_id)) = refresh_target {
@@ -518,24 +536,24 @@ pub(super) async fn dispatch_command(
             }
         },
         Command::RefreshProviderQuotas => {
-            if !rt.quota_in_flight.swap(true, Ordering::AcqRel) {
-                let _ = tx.send(Update::ProviderQuotasLoading(true));
-                let q_admin = rt.admin.clone();
-                let q_tx = tx.clone();
-                let q_guard = Arc::clone(&rt.quota_in_flight);
-                tokio::spawn(async move {
-                    match q_admin.provider_quotas_configured().await {
-                        Ok(resp) => {
-                            let _ = q_tx.send(Update::ProviderQuotas(resp));
-                        }
-                        Err(e) => {
-                            let _ = q_tx.send(Update::Error(format!("查询供应商配额失败：{e}")));
-                        }
-                    }
-                    let _ = q_tx.send(Update::ProviderQuotasLoading(false));
-                    q_guard.store(false, Ordering::Release);
-                });
-            }
+            spawn_quota_refresh(
+                rt.admin.clone(),
+                tx.clone(),
+                Arc::clone(&rt.quota_in_flight),
+                Arc::clone(&rt.last_quota_fetch),
+                true,
+                true,
+            );
+        }
+        Command::EnsureProviderQuotasFresh => {
+            spawn_quota_refresh(
+                rt.admin.clone(),
+                tx.clone(),
+                Arc::clone(&rt.quota_in_flight),
+                Arc::clone(&rt.last_quota_fetch),
+                false,
+                false,
+            );
         }
         Command::SyncPlugins { force, mark_seen } => {
             spawn_catalog_sync(rt.make_sync_ctx(tx), force, mark_seen);
@@ -935,6 +953,14 @@ pub(super) async fn dispatch_command(
                         }
                         push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
                             .await;
+                        let (describe, status_view, error) =
+                            fetch_plugin_ui(&rt.admin, rt.active_local_host(), &id).await;
+                        let _ = tx.send(Update::PluginUiLoaded {
+                            plugin_id: id,
+                            describe,
+                            status_view,
+                            error,
+                        });
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e.to_string()));
@@ -943,115 +969,27 @@ pub(super) async fn dispatch_command(
             }
         },
         Command::LoadPluginUi(plugin_id) => {
-            let _ = tx.send(Update::PluginUiLoading {
-                plugin_id: plugin_id.clone(),
-                loading: true,
-            });
-            let p_admin = rt.admin.clone();
-            let p_host = rt.active_local_host_arc();
-            let p_tx = tx.clone();
-            tokio::spawn(async move {
-                let (describe, status_view, error) =
-                    fetch_plugin_ui(&p_admin, p_host.as_deref(), &plugin_id).await;
-                let _ = p_tx.send(Update::PluginUiLoaded {
-                    plugin_id: plugin_id.clone(),
-                    describe,
-                    status_view,
-                    error,
-                });
-                let _ = p_tx.send(Update::PluginUiLoading {
-                    plugin_id,
-                    loading: false,
-                });
-            });
+            spawn_load_plugin_ui(
+                rt.admin.clone(),
+                rt.active_local_host_arc(),
+                tx.clone(),
+                plugin_id,
+            );
         }
         Command::InvokePluginAction {
             plugin_id,
             action_id,
             payload,
         } => {
-            let p_admin = rt.admin.clone();
-            let p_host = rt.active_local_host_arc();
-            let p_data = rt.data_dir.clone();
-            let p_tx = tx.clone();
-            tokio::spawn(async move {
-                let call = build_plugin_action_call(&action_id, payload);
-                let is_local = p_host
-                    .as_deref()
-                    .is_some_and(|h| h.plugins().iter().any(|p| p.id == plugin_id));
-                let invoke_res: Result<serde_json::Value, String> = if is_local {
-                    let host = p_host.as_deref().expect("checked is_local");
-                    match host
-                        .ui_call(
-                            &plugin_id,
-                            "invoke-action",
-                            serde_json::json!({ "module": "default", "call": call }),
-                        )
-                        .await
-                    {
-                        Ok(v) => Ok(v),
-                        Err(local_err) => p_admin
-                            .plugin_ui_invoke_action(&plugin_id, "default", &call)
-                            .await
-                            .map_err(|_| local_err.to_string()),
-                    }
-                } else {
-                    match p_admin
-                        .plugin_ui_invoke_action(&plugin_id, "default", &call)
-                        .await
-                    {
-                        Ok(v) => Ok(v),
-                        Err(gw_err) => {
-                            if let Some(host) = p_host.as_deref() {
-                                host.ui_call(
-                                    &plugin_id,
-                                    "invoke-action",
-                                    serde_json::json!({ "module": "default", "call": call }),
-                                )
-                                .await
-                                .map_err(|_| gw_err.to_string())
-                            } else {
-                                Err(gw_err.to_string())
-                            }
-                        }
-                    }
-                };
-                match invoke_res {
-                    Ok(res) => {
-                        let msg = res
-                            .get("message")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("已执行插件 {plugin_id} 操作 {action_id}"));
-                        let (describe, status_view, error) =
-                            fetch_plugin_ui(&p_admin, p_host.as_deref(), &plugin_id).await;
-                        let _ = p_tx.send(Update::PluginUiLoaded {
-                            plugin_id: plugin_id.clone(),
-                            describe,
-                            status_view,
-                            error,
-                        });
-                        let _ = p_tx.send(Update::PluginActionResult {
-                            plugin_id: plugin_id.clone(),
-                            action_id: action_id.clone(),
-                            result: res.clone(),
-                        });
-                        push_runtime_views(&p_admin, p_host.as_deref(), &p_data, &p_tx).await;
-                        if res.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
-                            let _ = p_tx.send(Update::Error(msg));
-                        } else {
-                            let _ = p_tx.send(Update::Notice(msg));
-                        }
-                    }
-                    Err(e) => {
-                        let _ = p_tx.send(Update::Error(format!(
-                            "执行插件 {plugin_id} 操作 {action_id} 失败：{e}"
-                        )));
-                    }
-                }
-            });
+            spawn_invoke_plugin_action(
+                rt.admin.clone(),
+                rt.active_local_host_arc(),
+                rt.data_dir.clone(),
+                tx.clone(),
+                plugin_id,
+                action_id,
+                payload,
+            );
         }
         other => return dispatch_ops_command(rt, other, tx).await,
     }

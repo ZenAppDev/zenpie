@@ -270,12 +270,23 @@ pub(super) fn import_local_files(
             let val: Value = serde_json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
             let sanitized_nodes = sanitize_desktop_nodes_value(&val)?;
-            let resolved = resolve_value_paths(&sanitized_nodes, path_ctx)?;
-            atomic_write_restricted(
-                &desktop_nodes_disk_path(s),
-                &canonical_json_bytes(&resolved),
-            )
-            .map_err(|e| SyncError::Io(e.to_string()))?;
+            let mut resolved = resolve_value_paths(&sanitized_nodes, path_ctx)?;
+            let disk_path = desktop_nodes_disk_path(s);
+            let existing_keys = load_existing_desktop_node_keys(&disk_path);
+            if !existing_keys.is_empty()
+                && let Some(arr) = resolved.as_array_mut()
+            {
+                for item in arr.iter_mut() {
+                    if let Some(obj) = item.as_object_mut()
+                        && let Some(id) = obj.get("id").and_then(Value::as_str)
+                        && let Some(key) = existing_keys.get(id)
+                    {
+                        obj.insert("admin_key".into(), json!(key));
+                    }
+                }
+            }
+            atomic_write_restricted(&disk_path, &canonical_json_bytes(&resolved))
+                .map_err(|e| SyncError::Io(e.to_string()))?;
             applied.push(rel.clone());
         } else if rel == "local/desktop-prefs.json" {
             let val: Value = serde_json::from_slice(bytes)
@@ -356,6 +367,27 @@ fn desktop_nodes_disk_path(s: &Shared) -> PathBuf {
     s.dirs.data.join("desktop-nodes.json")
 }
 
+fn load_existing_desktop_node_keys(path: &Path) -> BTreeMap<String, String> {
+    let mut keys = BTreeMap::new();
+    let Ok(raw) = fs::read_to_string(path) else {
+        return keys;
+    };
+    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&raw) else {
+        return keys;
+    };
+    for item in arr {
+        if let (Some(id), Some(key)) = (
+            item.get("id").and_then(Value::as_str),
+            item.get("admin_key").and_then(Value::as_str),
+        ) && !id.trim().is_empty()
+            && !key.trim().is_empty()
+        {
+            keys.insert(id.to_string(), key.to_string());
+        }
+    }
+    keys
+}
+
 fn sanitize_desktop_nodes_value(val: &Value) -> Result<Value, SyncError> {
     let arr = val
         .as_array()
@@ -367,9 +399,7 @@ fn sanitize_desktop_nodes_value(val: &Value) -> Result<Value, SyncError> {
             .cloned()
             .ok_or_else(|| SyncError::Invalid("desktop-nodes.json 条目必须是对象".into()))?;
         obj.remove("admin_key");
-        if obj.get("admin_key_storage").and_then(Value::as_str) == Some("file") {
-            obj.insert("admin_key_storage".into(), json!("system"));
-        }
+        obj.remove("admin_key_storage");
         out.push(Value::Object(obj));
     }
     Ok(Value::Array(out))

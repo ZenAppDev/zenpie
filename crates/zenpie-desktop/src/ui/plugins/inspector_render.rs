@@ -9,18 +9,20 @@ use zenpie_decl::{ActionSpec, DeclNode, FieldKind};
 
 use super::decl_form::save_row;
 use super::inspector::{
-    INSPECTOR_SECTION_ORDER, InspectorSection, PluginInspectorState, native_settings_page,
+    INSPECTOR_SECTION_ORDER, InspectorSection, PluginInspectorState, SAVE_BLOCKED_NOT_LOADED,
+    native_settings_page,
 };
 use super::redact_diff::{parse_redact_diff_model, render_redact_diff_section};
 use super::search::record_debug_bounds;
 use super::{friendly_plugin_status, plugin_inspector_scroll_id};
+use crate::pages::Status;
 use crate::plugins::{PluginHost, RemoveConfirmModel, format_capability_summary};
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, hairline_h, label, mono_text, pointer_on_hover, scroll_column, state_layer_hover,
+    c, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column, state_layer_hover,
     status_pill, tonal_section,
 };
 use crate::ui::models::RoutingSection;
@@ -427,13 +429,13 @@ impl PluginInspectorState {
         clock_offset: Duration,
     ) -> Option<InspectorHostAction> {
         self.poll_inflight(ui, clock_offset);
-        self.ensure_schema_inputs();
         let target_mod = self.target_module();
         let module_changed = self.loaded_module.as_deref() != Some(target_mod.as_str());
         if self.needs_detail_load || (module_changed && !self.busy_saving) {
             self.needs_detail_load = false;
             self.load_module(target_mod, clock_offset);
         }
+        self.ensure_schema_inputs();
 
         let p = self.palette;
         let (st, status_label) = friendly_plugin_status(&self.row);
@@ -481,6 +483,12 @@ impl PluginInspectorState {
 
         let mut host_action: Option<InspectorHostAction> = None;
         let mut reload_ui_clicked = false;
+        let mut save_schema_clicked = false;
+        let has_unsaved_schema = has_schema_fields && self.has_unsaved_schema_changes();
+        let show_generic_action_result = self
+            .latest_action_result
+            .as_ref()
+            .is_some_and(|(aid, _)| !(aid == "test_redact" && redact_model.is_some()));
 
         ui.column().fill().overflow_hidden().children(|ui| {
             // Header
@@ -562,25 +570,27 @@ impl PluginInspectorState {
                             .pb(28.0)
                             .gap(14.0)
                             .children(|ui| {
-                                if let Some(err) = &self.error {
-                                    ui.column()
-                                        .w_fill()
-                                        .p(10.0)
-                                        .rounded(8.0)
-                                        .bg(c(p.error_soft))
-                                        .children(|ui| {
-                                            label(ui, type_scale::SUB, p.error, err);
-                                        });
-                                }
-                                if let Some(msg) = &self.notice {
-                                    ui.column()
-                                        .w_fill()
-                                        .p(10.0)
-                                        .rounded(8.0)
-                                        .bg(c(p.ok_soft))
-                                        .children(|ui| {
-                                            label(ui, type_scale::SUB, p.ok, msg);
-                                        });
+                                if !has_schema_fields {
+                                    if let Some(err) = &self.error {
+                                        ui.column()
+                                            .w_fill()
+                                            .p(10.0)
+                                            .rounded(8.0)
+                                            .bg(c(p.error_soft))
+                                            .children(|ui| {
+                                                label(ui, type_scale::SUB, p.error, err).w_fill();
+                                            });
+                                    }
+                                    if let Some(msg) = &self.notice {
+                                        ui.column()
+                                            .w_fill()
+                                            .p(10.0)
+                                            .rounded(8.0)
+                                            .bg(c(p.ok_soft))
+                                            .children(|ui| {
+                                                label(ui, type_scale::SUB, p.ok, msg).w_fill();
+                                            });
+                                    }
                                 }
                                 if let Some(act) = self.render_update_banner(ui) {
                                     host_action = Some(act);
@@ -598,7 +608,8 @@ impl PluginInspectorState {
                                                         type_scale::SUB,
                                                         p.text_secondary,
                                                         "正在加载插件设置界面…",
-                                                    );
+                                                    )
+                                                    .w_fill();
                                                 });
                                             }
                                         }
@@ -613,18 +624,25 @@ impl PluginInspectorState {
                                             if let Some(s) =
                                                 schema.as_ref().filter(|s| !s.fields.is_empty())
                                             {
-                                                self.render_schema_form_section(
-                                                    shell,
-                                                    ui,
-                                                    s,
-                                                    clock_offset,
-                                                );
+                                                self.render_schema_form_section(ui, s);
                                             }
                                         }
                                         InspectorSection::Actions => {
-                                            self.render_actions_section(shell, ui, &all_actions);
+                                            self.render_actions_section(
+                                                shell,
+                                                ui,
+                                                &all_actions,
+                                                clock_offset,
+                                            );
                                             if let Some(model) = &redact_model {
                                                 render_redact_diff_section(shell, ui, &p, model);
+                                            }
+                                            if show_generic_action_result {
+                                                self.render_generic_action_result_section(
+                                                    shell,
+                                                    ui,
+                                                    &all_actions,
+                                                );
                                             }
                                         }
                                         InspectorSection::DeclNodes => {
@@ -632,40 +650,43 @@ impl PluginInspectorState {
                                         }
                                         InspectorSection::Permissions => {
                                             tonal_section(ui, &p).p(14.0).gap(6.0).children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::GROUP,
-                                            p.text_primary,
-                                            "已授权权限与来源",
-                                        );
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            format!(
-                                                "来源：{} · 运行环境：{}",
-                                                self.row.source,
-                                                self.row.host.label()
-                                            ),
-                                        );
-                                        if cap_rows.is_empty() {
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                p.text_secondary,
-                                                "该插件未申请额外的网络或本地文件访问权限。",
-                                            );
-                                        } else {
-                                            for (k, v) in &cap_rows {
+                                                label(
+                                                    ui,
+                                                    type_scale::GROUP,
+                                                    p.text_primary,
+                                                    "已授权权限与来源",
+                                                );
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
                                                     p.text_secondary,
-                                                    format!("{k}：{v}"),
-                                                );
-                                            }
-                                        }
-                                    });
+                                                    format!(
+                                                        "来源：{} · 运行环境：{}",
+                                                        self.row.source,
+                                                        self.row.host.label()
+                                                    ),
+                                                )
+                                                .w_fill();
+                                                if cap_rows.is_empty() {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_secondary,
+                                                        "该插件未申请额外的网络或本地文件访问权限。",
+                                                    )
+                                                    .w_fill();
+                                                } else {
+                                                    for (k, v) in &cap_rows {
+                                                        label(
+                                                            ui,
+                                                            type_scale::SUB,
+                                                            p.text_secondary,
+                                                            format!("{k}：{v}"),
+                                                        )
+                                                        .w_fill();
+                                                    }
+                                                }
+                                            });
                                         }
                                         InspectorSection::RawJson => {
                                             self.render_raw_settings(
@@ -682,6 +703,126 @@ impl PluginInspectorState {
                         });
                     });
             record_debug_bounds(shell, "inspector-body", body_resp.rect());
+
+            // Sticky Save Bar OUTSIDE scroll container for declarative ConfigSchema forms
+            if has_schema_fields {
+                hairline_h(ui, &p);
+                let (_, bar_resp) = ui
+                    .column()
+                    .w_fill()
+                    .px(20.0)
+                    .py(10.0)
+                    .bg(c(p.surface_container))
+                    .gap(8.0)
+                    .children_with_response(|ui| {
+                        if let Some(err) = &self.error {
+                            ui.column()
+                                .w_fill()
+                                .px(10.0)
+                                .py(8.0)
+                                .rounded(8.0)
+                                .bg(c(p.error_soft))
+                                .children(|ui| {
+                                    label(ui, type_scale::SUB, p.error, err).w_fill();
+                                });
+                        }
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .children(|ui| {
+                                let (_, status_resp) = ui
+                                    .row()
+                                    .w_fill()
+                                    .items_center()
+                                    .gap(6.0)
+                                    .children_with_response(|ui| {
+                                        if self.busy && self.busy_saving {
+                                            ui.icon(IconName::Refresh)
+                                                .size(13.0)
+                                                .text_color(c(p.info));
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                "正在保存设置…",
+                                            )
+                                            .w_fill();
+                                        } else if !self.detail_loaded {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                SAVE_BLOCKED_NOT_LOADED,
+                                            )
+                                            .w_fill();
+                                        } else if has_unsaved_schema {
+                                            dot(ui, &p, Status::Warn);
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.warn,
+                                                "有未保存的更改",
+                                            )
+                                            .w_fill();
+                                        } else if let Some(msg) = &self.notice {
+                                            dot(ui, &p, Status::Ok);
+                                            label(ui, type_scale::SUB, p.ok, msg).w_fill();
+                                        } else {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                "配置已与当前运行状态同步",
+                                            )
+                                            .w_fill();
+                                        }
+                                    });
+                                if !self.detail_loaded && !self.busy_saving {
+                                    record_debug_bounds(
+                                        shell,
+                                        "inspector-save-blocked",
+                                        status_resp.rect(),
+                                    );
+                                    record_debug_bounds(
+                                        shell,
+                                        "inspector-schema-save-blocked",
+                                        status_resp.rect(),
+                                    );
+                                } else if has_unsaved_schema {
+                                    record_debug_bounds(
+                                        shell,
+                                        "inspector-dirty-indicator",
+                                        status_resp.rect(),
+                                    );
+                                }
+
+                                let (clicked, save_resp) = ui.row().children_with_response(|ui| {
+                                    ui.button(if self.busy && self.busy_saving {
+                                        "保存中…"
+                                    } else if self.busy {
+                                        "读取中…"
+                                    } else {
+                                        "保存设置"
+                                    })
+                                    .primary()
+                                    .small()
+                                    .disabled(self.busy || !self.detail_loaded)
+                                    .clicked()
+                                });
+                                record_debug_bounds(
+                                    shell,
+                                    "inspector-save-schema",
+                                    save_resp.rect(),
+                                );
+                                if clicked {
+                                    save_schema_clicked = true;
+                                }
+                            });
+                    });
+                record_debug_bounds(shell, "inspector-sticky-save-bar", bar_resp.rect());
+            }
 
             // Footer
             hairline_h(ui, &p);
@@ -737,6 +878,10 @@ impl PluginInspectorState {
                 });
         });
 
+        if save_schema_clicked && let Some(s) = schema.as_ref() {
+            self.save_schema_form(s, clock_offset);
+        }
+
         if reload_ui_clicked {
             let _ = self.tx.send(Command::LoadPluginUi(self.row.id.clone()));
             let m = self.target_module();
@@ -744,18 +889,26 @@ impl PluginInspectorState {
         }
 
         // Local secret add/edit modal when triggered from FieldKind::Secret
-        let mut close_secret_modal = false;
-        let mut secret_notice: Option<String> = None;
-        if let Some(modal) = self.secret_modal.as_mut() {
-            let (closed, notice) = modal.render(ui, &p, &self.tx);
-            close_secret_modal = closed;
-            secret_notice = notice;
-        }
-        if close_secret_modal {
-            self.secret_modal = None;
-        }
-        if let Some(msg) = secret_notice {
-            self.notice = Some(msg);
+        let secret_outcome = self
+            .secret_modal
+            .as_mut()
+            .map(|modal| modal.render(ui, &p, &self.tx));
+        if let Some(outcome) = secret_outcome {
+            if outcome.closed {
+                self.secret_modal = None;
+            }
+            if let Some(msg) = outcome.notice {
+                self.notice = Some(msg);
+            }
+            if outcome.added_pool.is_some() || outcome.updated_pool.is_some() {
+                let _ = self.tx.send(Command::LoadPluginUi(self.row.id.clone()));
+            }
+            if let Some(pool) = outcome.added_pool {
+                let enabled_key = format!("{pool}_enabled");
+                if self.bool_fields.get(&enabled_key) == Some(&false) {
+                    self.bool_fields.insert(enabled_key, true);
+                }
+            }
         }
 
         host_action

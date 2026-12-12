@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Url;
@@ -94,26 +94,7 @@ fn valid_record(name: &str, version: &str) -> bool {
         && server_path_part(version, 128)
 }
 
-fn safe_header(name: &str) -> bool {
-    HeaderName::from_bytes(name.as_bytes()).is_ok()
-        && !matches!(
-            name,
-            "host"
-                | "content-type"
-                | "content-length"
-                | "accept"
-                | "connection"
-                | "transfer-encoding"
-                | "upgrade"
-                | "te"
-                | "trailer"
-                | "keep-alive"
-                | "proxy-connection"
-                | "proxy-authorization"
-                | "mcp-session-id"
-                | "mcp-protocol-version"
-        )
-}
+use super::mcp_servers::safe_header_name as safe_header;
 
 fn active_mcp_plugin_id(s: &Shared) -> Option<String> {
     s.plugin_infos()

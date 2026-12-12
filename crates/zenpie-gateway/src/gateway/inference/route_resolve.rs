@@ -9,7 +9,8 @@ use zenpie_api::{RouteDecisionTrace, TraceHop};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 
-use super::{CONTROL_BUDGET, InferenceProtocol};
+use super::{CONTROL_BUDGET, InboundProtocol};
+use crate::gateway::Shared;
 use crate::gateway::pipeline::b64;
 use crate::gateway::protocol::normalize_protocol;
 use crate::gateway::provider_models::active_provider_plugins;
@@ -17,7 +18,6 @@ use crate::gateway::routing::{
     RouteFeatures, RouterStepReply, build_prompt_digest, parse_router_reply,
 };
 use crate::gateway::trace::hop;
-use crate::gateway::{Shared, lock};
 
 fn default_target() -> String {
     "provider".into()
@@ -82,87 +82,27 @@ impl RouteCandidate {
     }
 }
 
+/// 调用激活的独占 `Slot::Router` 插件执行选路或模型目录列举（无内置引擎兜底）。
 pub(super) async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
-    if s.bus.active(Slot::Router).is_some() {
-        let payload = serde_json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
-        let out = s
-            .bus
-            .invoke(
-                &CallContext::host().with_budget(CONTROL_BUDGET),
-                Slot::Router,
-                "select-candidates",
-                &payload,
-            )
-            .await
-            .map_err(|e| e.into_plugin_error())?;
-        return serde_json::from_slice(&out)
-            .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")));
+    if s.bus.active(Slot::Router).is_none() {
+        return Err(PluginError::new(
+            ErrorCode::Unsupported,
+            "router_plugin_inactive",
+        ));
     }
-    let cfg = s.config();
-    let router_cfg = if !cfg.router.is_empty() {
-        cfg.router
-    } else {
-        zenpie_core::router::RouterConfig::from_legacy_value(
-            &cfg.settings("router-core", "default"),
+    let payload = serde_json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
+    let out = s
+        .bus
+        .invoke(
+            &CallContext::host().with_budget(CONTROL_BUDGET),
+            Slot::Router,
+            "select-candidates",
+            &payload,
         )
-    };
-    let op = ctx.get("op").and_then(Value::as_str).unwrap_or("route");
-    if op == "list-models" {
-        let models = zenpie_core::router::RouterEngine::list_models(&router_cfg);
-        return serde_json::to_value(models)
-            .map_err(|e| PluginError::internal(format!("内置 router 序列化模型列表失败：{e}")));
-    }
-    let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
-    let proto = ctx
-        .get("canonical_protocol")
-        .or_else(|| ctx.get("protocol"))
-        .and_then(Value::as_str)
-        .unwrap_or("openai_chat");
-    let translatable: Vec<String> = ctx
-        .get("translatable_protocols")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let exact_only = ctx
-        .get("exact_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let default_only = ctx
-        .get("default_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let selected = {
-        let mut engine = lock(&s.router_engine);
-        if default_only {
-            engine.select_default_candidates(&router_cfg, proto, &translatable)
-        } else if exact_only {
-            engine.select_candidates_exact(&router_cfg, model, proto, &translatable)
-        } else {
-            engine.select_candidates(&router_cfg, model, proto, &translatable)
-        }
-    };
-    if selected.is_empty()
-        && !default_only
-        && let Some(target) = router_cfg.aliases.get(model)
-        && let Some((peer_id, remote_model)) = target.split_once('/')
-        && cfg.peers.iter().any(|p| p.id == peer_id)
-    {
-        let allow_tx = !zenpie_core::router::is_passthrough_only_protocol(proto);
-        return Ok(json!([{
-            "target": "peer",
-            "peer_id": peer_id,
-            "model": remote_model,
-            "allow_protocol_translation": allow_tx,
-            "allow_cross_zone_fallback": false,
-        }]));
-    }
-    serde_json::to_value(selected)
-        .map_err(|e| PluginError::internal(format!("内置 router 序列化候选失败：{e}")))
+        .await
+        .map_err(|e| e.into_plugin_error())?;
+    serde_json::from_slice(&out)
+        .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
 }
 
 /// Resolve unambiguous provider-qualified model IDs (`{provider_id}/{model_id}` or
@@ -223,12 +163,13 @@ pub(super) fn resolve_provider_qualified_candidates(
 
 pub(super) struct RouteQuery<'a> {
     pub(super) request: &'a Value,
-    pub(super) protocol: InferenceProtocol,
+    pub(super) protocol: &'a InboundProtocol,
     pub(super) translatable_protocols: &'a [String],
     pub(super) model: &'a str,
     pub(super) agent: Option<&'a str>,
     pub(super) stream: bool,
     pub(super) exact_only: bool,
+    pub(super) default_only: bool,
     pub(super) now_ms: u64,
     pub(super) features: &'a RouteFeatures,
 }
@@ -247,11 +188,11 @@ pub(super) async fn resolve_route_candidates(
         agent,
         stream,
         exact_only,
+        default_only,
         now_ms,
         features,
     } = q;
     let protocol_str = protocol.as_str();
-    // 兼容旧版 router-core v0.1.x：`protocol` 对 OpenAI Chat 传 `"openai"`，同时附带 `canonical_protocol` 与 `translatable_protocols`
     let mut route_ctx = json!({
         "op": "route",
         "model": model,
@@ -261,6 +202,7 @@ pub(super) async fn resolve_route_candidates(
         "agent": agent,
         "stream": stream,
         "exact_only": exact_only,
+        "default_only": default_only,
         "now_ms": now_ms,
         "session_key": features.session_key,
         "first_user_hash": features.first_user_hash,
@@ -428,70 +370,57 @@ pub(super) async fn report_outcome(
     session: &OutcomeSession,
     args: OutcomeArgs<'_>,
 ) {
-    if s.bus.active(Slot::Router).is_some() {
-        let now_ms = s.now_ms();
-        let payload = if candidate.is_peer() {
-            json!({"outcome": {
-                "target": "peer",
-                "peer_id": candidate.resolved_peer_id(),
-                "model": candidate.model,
-                "id": candidate.id,
-                "ok": args.ok,
-                "detail": args.detail,
-                "status": args.status,
-                "error_code": args.error_code,
-                "session_key": session.session_key,
-                "route_model": session.route_model,
-                "first_user_hash": session.first_user_hash,
-                "now_ms": now_ms,
-                "affinity_break": args.affinity_break,
-                "failover_rebind": args.failover_rebind,
-                "clear_affinity": args.clear_affinity,
-            }})
-        } else {
-            json!({"outcome": {
-                "target": "provider",
-                "plugin": candidate.plugin,
-                "provider": candidate.provider,
-                "model": candidate.model,
-                "id": candidate.id,
-                "ok": args.ok,
-                "detail": args.detail,
-                "status": args.status,
-                "error_code": args.error_code,
-                "session_key": session.session_key,
-                "route_model": session.route_model,
-                "first_user_hash": session.first_user_hash,
-                "now_ms": now_ms,
-                "affinity_break": args.affinity_break,
-                "failover_rebind": args.failover_rebind,
-                "clear_affinity": args.clear_affinity,
-            }})
-        };
-        let _ = s
-            .bus
-            .invoke(
-                &CallContext::host().with_budget(Duration::from_secs(5)),
-                Slot::Router,
-                "on-outcome",
-                &serde_json::to_vec(&payload).unwrap_or_default(),
-            )
-            .await;
+    if s.bus.active(Slot::Router).is_none() {
         return;
     }
-    let outcome = zenpie_core::router::RouteOutcome {
-        target: if candidate.is_peer() {
-            "peer".into()
-        } else {
-            "provider".into()
-        },
-        plugin: (!candidate.plugin.is_empty()).then(|| candidate.plugin.clone()),
-        provider: (!candidate.provider.is_empty()).then(|| candidate.provider.clone()),
-        peer_id: candidate.resolved_peer_id().map(str::to_string),
-        model: candidate.model.clone().unwrap_or_default(),
-        ok: args.ok,
+    let now_ms = s.now_ms();
+    let payload = if candidate.is_peer() {
+        json!({"outcome": {
+            "target": "peer",
+            "peer_id": candidate.resolved_peer_id(),
+            "model": candidate.model,
+            "id": candidate.id,
+            "ok": args.ok,
+            "detail": args.detail,
+            "status": args.status,
+            "error_code": args.error_code,
+            "session_key": session.session_key,
+            "route_model": session.route_model,
+            "first_user_hash": session.first_user_hash,
+            "now_ms": now_ms,
+            "affinity_break": args.affinity_break,
+            "failover_rebind": args.failover_rebind,
+            "clear_affinity": args.clear_affinity,
+        }})
+    } else {
+        json!({"outcome": {
+            "target": "provider",
+            "plugin": candidate.plugin,
+            "provider": candidate.provider,
+            "model": candidate.model,
+            "id": candidate.id,
+            "ok": args.ok,
+            "detail": args.detail,
+            "status": args.status,
+            "error_code": args.error_code,
+            "session_key": session.session_key,
+            "route_model": session.route_model,
+            "first_user_hash": session.first_user_hash,
+            "now_ms": now_ms,
+            "affinity_break": args.affinity_break,
+            "failover_rebind": args.failover_rebind,
+            "clear_affinity": args.clear_affinity,
+        }})
     };
-    lock(&s.router_engine).record_outcome(&outcome);
+    let _ = s
+        .bus
+        .invoke(
+            &CallContext::host().with_budget(Duration::from_secs(5)),
+            Slot::Router,
+            "on-outcome",
+            &serde_json::to_vec(&payload).unwrap_or_default(),
+        )
+        .await;
 }
 
 pub(super) async fn report_clear_affinity(s: &Shared, session: &OutcomeSession, detail: &str) {

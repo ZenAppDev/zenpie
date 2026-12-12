@@ -8,7 +8,7 @@
 
 ## 1. 设计原则与三种插件形态
 
-ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）：宿主内置模型路由与四协议兜底转换，并保留多密钥轮换、权限校验、配置落盘执行器与技能安全审阅原语；`mcp` 与 `skills` 不保留宿主内置运行时回退，统一通过公开 ABI 运行独立插件。
+ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）：宿主仅保留动态协议路由表、同协议零拷贝透传、`{provider}/{model}` 直连、多密钥轮换、权限校验、配置落盘执行器与技能安全审阅原语；`router`、`protocol`、`mcp`、`skills` 四类核心独占槽位均不保留宿主内置业务回退，统一通过公开 ABI 运行独立插件。
 
 1. **核心、宿主与网关库零 C 编译**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；`zenpie-core`、`zenpie-host`、`zenpie-gateway` 与插件链路不引入 `cc` / `cmake` / NASM 依赖（由 `deny.toml`、`tests/deps` 与 `gateway-zero-c` 守门，见 [ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)）。
 2. **控制面与数据面分离**：元信息、声明式 UI（`zenpie-decl`）、配置、路由上下文、搜索参数、分配策略与 `SyncPlan` 一律以 UTF-8 JSON 字节过边界，字段演进不破坏二进制 ABI；流式 LLM 推理与大体积 HTTP 响应体经宿主 `BodyHandle`（`u32`）零拷贝直通。
@@ -28,17 +28,17 @@ ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0019](../ad
 
 ### 2.1 槽位基数约束（`exclusive` vs `multi`）
 
-全部 9 类槽位定义与宿主归属以 [`crates/zenpie-host/src/slot.rs`](../../crates/zenpie-host/src/slot.rs) 为唯一真源，基数由宿主锁定，插件清单不得伪报（联网搜索 `web_search` / `fetch` 由 `mcp` 承载，见 [07-websearch.md](07-websearch.md)）：
+全部 9 类槽位定义与宿主归属以 [`crates/zenpie-host/src/slot.rs`](../../crates/zenpie-host/src/slot.rs) 为唯一真源，基数由宿主锁定，插件清单不得伪报。下表只记与插件作者直接相关的接管规则；联网搜索（`web_search` / `fetch`）由 `mcp` 承载，见 [07-websearch.md](07-websearch.md)：
 
 | 槽位（`slot`） | 基数 | 运行宿主 | 运行与接管规则 |
 | --- | --- | --- | --- |
-| `router` | `exclusive` | `zenpie serve` | 内置纯 Rust 路由引擎默认可用；安装外部插件（如 `router-core`）后外部插件优先接管，全局最多激活 1 个 |
-| `mcp` | `exclusive` | `zenpie serve` | 无宿主内置运行时回退（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）；由 `mcp-hub`（或替代插件）提供远程 MCP、4 源发现黄页与联网搜索工具 |
-| `protocol` | `exclusive` | `zenpie serve` | 内置四协议兜底转换默认可用；安装外部 `1.1` 插件（如 `protocol-bridge`）后优先接管（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） |
+| `router` | `exclusive` | `zenpie serve` | 无宿主内置路由引擎（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）；直连 `{provider}/{model}` 与 `{peer}/{model}` 始终可用，路线选路委派给 `router-core`（缺插件返回 `503 router_plugin_required`） |
+| `mcp` | `exclusive` | `zenpie serve` | 无宿主内置运行时回退（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）；由 `mcp-hub`（或替代插件）提供远程 MCP、4 源发现黄页与远程服务器工具 |
+| `protocol` | `exclusive` | `zenpie serve` | 无宿主内置编解码器（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）；宿主保留动态协议路由表与同协议零拷贝透传，跨协议转换与控制操作委派给 `1.1` 插件（如 `protocol-bridge`，[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） |
 | `skills` | `exclusive` | `zenpie-agent` | 无宿主内置运行时回退；由桌面端内嵌 `zenpie-agent` 运行 `skills-hub`（或替代插件） |
 | `provider` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；单插件可注册多个 `provider_id` |
 | `agent` | `multi` | `zenpie-agent` | 允许同时激活 `0..N` 个；一 AI 工具一插件，注册唯一 `agent_id` |
-| `tools` | `multi` | `zenpie serve` | 独立实用工具插件（清理、迁移、批处理等，与 `/mcp` 和请求拦截链无关）；声明 `[ui]` 或 `decl_version` 时校验并调用 `ui-decl` |
+| `tools` | `multi` | `zenpie serve` | 实用工具插件（如联网搜索、媒体生成、清理批处理），支持动态反射到 `/mcp` 并按需渲染 `ui-decl` |
 | `middleware` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；按 `gateway.json` 显式顺序执行请求/响应拦截链 |
 | `observer` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；异步只读订阅脱敏后的请求与用量事件 |
 
@@ -225,7 +225,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 ### 6.2 `registry.json` 分发与 `plugin.toml` 约束
 
-索引发现、来源绑定 SHA-256 与安装前权限变更确认见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)（实现见 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs)）。`plugin.toml` 完整字段定义以 [`crates/zenpie-host/src/manifest.rs`](../../crates/zenpie-host/src/manifest.rs) 与 [`crates/zenpie-host/tests/manifest.rs`](../../crates/zenpie-host/tests/manifest.rs) 为准：
+索引发现、来源绑定 SHA-256 与安装前权限变更确认见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)（实现见 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs)）。`plugin.toml` 全字段以 [`crates/zenpie-host/src/manifest.rs`](../../crates/zenpie-host/src/manifest.rs) 与其测试为准，本文只列作者最常改错的约束：
 
 - `schema_version` 固定为 `1`；`abi_version` 与可选 `decl_version` 仅支持 `1.x`（`0.1` 已退役）。
 - `[[modules]]` 至少 1 项，`cardinality` 必须与宿主槽位内置基数一致；`[ui].nav_slot = "capability"` 仅允许独占槽位声明，多例插件必须为 `"none"`。

@@ -36,17 +36,7 @@ impl AgentPrivateState {
     }
 }
 
-pub(super) fn default_os_config_dir(home: &Path) -> PathBuf {
-    if cfg!(windows) {
-        if let Some(a) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            return PathBuf::from(a);
-        }
-        return home.join("AppData/Roaming");
-    }
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| home.join(".config"), PathBuf::from)
-}
+pub(super) use zenpie_x::default_os_config_dir;
 
 fn resolve_global_virtual_path(virt: &str, home: &Path, os_config_dir: &Path) -> Option<PathBuf> {
     let (base, rest) = if let Some(r) = virt.strip_prefix("~/") {

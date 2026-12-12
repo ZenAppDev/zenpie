@@ -96,89 +96,7 @@ fn parse_two_part_version(rest: &str) -> Option<(u32, u32)> {
     Some((maj, min))
 }
 
-/// Whether `model_id` is in the Claude 4.6 family (`4-6` / `4.6`), which rejects
-/// `output_config.effort = "xhigh"` with HTTP 400.
-pub(crate) fn is_claude_4_6_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    parse_claude_version(&bare) == Some((4, 6))
-}
-
-/// Whether `model_id` is Claude Sonnet 5.5 (`between_tools` off semantics).
-pub(crate) fn is_claude_sonnet_5_5_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    bare.contains("sonnet") && parse_claude_version(&bare) == Some((5, 5))
-}
-
-/// Whether `model_id` is an Anthropic model that cannot disable thinking (`claude-opus-5.5`, `fable-5*`, `mythos-5*`).
-pub(crate) fn is_claude_always_thinking_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    (bare.contains("opus") && parse_claude_version(&bare) == Some((5, 5)))
-        || bare.starts_with("fable-5")
-        || bare.starts_with("mythos-5")
-}
-
-/// Whether `model_id` is an adaptive OpenAI model (`gpt-5.1*`, `gpt-5.2*`, `gpt-5.3*`,
-/// `gpt-6*`, plus `gpt-5.3/5.4/5.5-codex`, excluding earlier `-codex` / `-pro` / `-chat` / `astra`
-/// variants) that accepts `"reasoning_effort": "none"`.
-pub(crate) fn is_openai_adaptive_none_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    let Some(rest) = bare.strip_prefix("gpt-") else {
-        return false;
-    };
-    if bare
-        .split(['-', '_'])
-        .any(|seg| matches!(seg, "pro" | "chat" | "astra"))
-        || bare.starts_with("gpt-6.1-sol")
-        || bare.starts_with("gpt-6.2-sol")
-    {
-        return false;
-    }
-    let is_codex = bare.split(['-', '_']).any(|seg| seg == "codex");
-    let ver_token = rest.split(['-', '_']).next().unwrap_or_default();
-    if let Some((maj_s, min_s)) = ver_token.split_once('.') {
-        let min_head = min_s.split('.').next().unwrap_or(min_s);
-        if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_head.parse::<u32>()) {
-            if is_codex {
-                return maj == 5 && (3..=5).contains(&min);
-            }
-            return maj >= 6 || (maj == 5 && min >= 1);
-        }
-        false
-    } else {
-        !is_codex && ver_token.parse::<u32>().is_ok_and(|maj| maj >= 6)
-    }
-}
-
-pub(super) fn protocol_from_supported_api(raw: &str) -> Option<&'static str> {
-    let lower = raw.trim().to_ascii_lowercase();
-    let stripped = lower
-        .strip_prefix("/v1beta/")
-        .or_else(|| lower.strip_prefix("v1beta/"))
-        .or_else(|| lower.strip_prefix("/v1/"))
-        .or_else(|| lower.strip_prefix("v1/"))
-        .unwrap_or(lower.as_str())
-        .trim_matches('/');
-    match stripped {
-        "chat.completions" | "chat_completions" | "chat/completions" | "chat" | "openai_chat"
-        | "openai-chat" => Some("openai_chat"),
-        "responses" | "openai_responses" | "openai-responses" => Some("openai_responses"),
-        "messages" | "anthropic" => Some("anthropic"),
-        "generatecontent"
-        | "streamgeneratecontent"
-        | ":generatecontent"
-        | ":streamgeneratecontent"
-        | "gemini" => Some("gemini"),
-        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
-            Some("embeddings")
-        }
-        "rerank" | "reranking" | "openai_rerank" | "openai-rerank" | "cohere_rerank"
-        | "cohere-rerank" => Some("rerank"),
-        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
-            Some("systemone")
-        }
-        _ => None,
-    }
-}
+pub(super) use zenpie_x::protocol::protocol_from_supported_api;
 
 fn derive_protocols_from_supported_apis(supported_apis: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -245,67 +163,10 @@ pub(super) fn reconcile_model_protocols(
     }
 }
 
-/// Whether `model_id` supports Gemini 3+ `thinkingLevel` rather than 2.x `thinkingBudget`.
-pub(crate) fn is_gemini_3_or_newer(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    let Some(rest) = bare.strip_prefix("gemini-") else {
-        return false;
-    };
-    let num_token: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    num_token.parse::<u32>().is_ok_and(|major| major >= 3)
-}
-
 /// Whether `model_id` is Gemini 4 Neon / Hydrogen, which natively supports `thinkingLevel = "xhigh"`.
-pub(crate) fn is_gemini_4_xhigh_model(model_id: &str) -> bool {
+fn is_gemini_4_xhigh_model(model_id: &str) -> bool {
     let bare = bare_model_id(model_id);
     bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen")
-}
-
-/// Whether `model_id` is GLM 5.2+ (5.2, 5.3, 5.4, 6.x), which accepts discrete effort levels
-/// alongside `thinking: {type: "enabled"}` (rather than adaptive thinking).
-pub(crate) fn is_glm_effort_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    let Some(rest) = bare.strip_prefix("glm-") else {
-        return false;
-    };
-    parse_two_part_version(rest).is_some_and(|(maj, min)| maj > 5 || (maj == 5 && min >= 2))
-}
-
-/// Whether `model_id` is GLM 5.3+ (5.3, 5.4, 6.x), which cannot disable thinking.
-pub(crate) fn is_glm_always_thinking_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    let Some(rest) = bare.strip_prefix("glm-") else {
-        return false;
-    };
-    parse_two_part_version(rest).is_some_and(|(maj, min)| maj > 5 || (maj == 5 && min >= 3))
-}
-
-/// Whether `model_id` is a MiniMax always-thinking model (`M2*`, `M3.1*`, `M4*`) that rejects
-/// `thinking.type = "disabled"` on Anthropic-compatible endpoints (base `MiniMax-M3` supports off).
-pub(crate) fn is_minimax_fixed_thinking_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    bare.starts_with("minimax-m2")
-        || bare.starts_with("minimax-m3.1")
-        || bare.starts_with("minimax-m3-1")
-        || bare.starts_with("minimax-m4")
-}
-
-/// Whether `model_id` uses Anthropic adaptive thinking (`thinking: {type: "adaptive"}` + `output_config.effort`)
-/// rather than legacy fixed `budget_tokens` or GLM's `thinking: {type: "enabled"}` + `output_config.effort`.
-pub(crate) fn is_anthropic_adaptive_model(model_id: &str) -> bool {
-    let bare = bare_model_id(model_id);
-    if bare.starts_with("fable-5") || bare.starts_with("mythos-5") {
-        return true;
-    }
-    if let Some((maj, min)) = parse_claude_version(&bare) {
-        return maj >= 5 || (maj == 4 && min >= 6);
-    }
-    if let Some(rest) = bare.strip_prefix("minimax-m")
-        && let Some((maj, min)) = parse_two_part_version(rest)
-    {
-        return maj >= 4 || (maj == 3 && min >= 1);
-    }
-    false
 }
 
 pub(super) fn is_openai_o_series(bare: &str) -> bool {

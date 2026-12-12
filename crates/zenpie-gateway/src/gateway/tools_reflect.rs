@@ -88,8 +88,16 @@ pub(crate) fn active_tools_plugins(s: &Shared) -> Vec<String> {
     ids
 }
 
-/// Build the caller-scoped list of enabled non-chat media (`image` / `video`) models across active
-/// configured `Slot::Provider` plugins for `ctx.available_media_models`.
+fn provider_pool_usable_for_media(s: &Shared, plugin_id: &str, pool: &str) -> bool {
+    if pool.trim().is_empty() {
+        return true;
+    }
+    s.keypools.has_available_key(plugin_id, pool)
+}
+
+/// Build the caller-scoped list of enabled media-capable (`image` / `video`, including multimodal
+/// models such as `["text", "image"]`) models across active configured `Slot::Provider` plugins
+/// with usable credentials in `s.keypools` for `ctx.available_media_models`.
 pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Caller>) -> Vec<Value> {
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
@@ -110,8 +118,11 @@ pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Call
             continue;
         }
         let pool = effective_entry_pool(entry);
+        if !provider_pool_usable_for_media(s, &entry.plugin_id, pool) {
+            continue;
+        }
         for item in &entry.models {
-            if !item.enabled || item.id.trim().is_empty() || !item.is_media_only_model() {
+            if !item.enabled || item.id.trim().is_empty() || !item.supports_media_generation() {
                 continue;
             }
             let qualified = format!("{}/{}", entry.provider_id, item.id);
@@ -124,22 +135,45 @@ pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Call
             {
                 continue;
             }
-            let mods: Vec<String> = item
-                .output_modalities()
-                .into_iter()
-                .filter(|m| m == "image" || m == "video")
-                .collect();
-            if mods.is_empty() {
+            let mut mods = item.output_modalities();
+            for kind in item.media_kinds() {
+                if !mods.iter().any(|m| m == kind) {
+                    mods.push(kind.to_string());
+                }
+            }
+            if !mods.iter().any(|m| m == "image" || m == "video") {
                 continue;
             }
-            out.push(json!({
+            let raw_protos = if item.protocols.is_empty() {
+                &entry.protocols
+            } else {
+                &item.protocols
+            };
+            let mut protocols = Vec::new();
+            for p in raw_protos {
+                let norm = crate::gateway::protocol::normalize_protocol(p);
+                if !norm.is_empty() && !protocols.contains(&norm) {
+                    protocols.push(norm);
+                }
+            }
+            let mut obj = json!({
                 "id": qualified,
                 "provider_plugin_id": entry.plugin_id,
                 "provider_id": entry.provider_id,
                 "pool": pool,
                 "upstream_model": item.id,
                 "output_modalities": mods,
-            }));
+                "protocols": protocols,
+            });
+            if let Some(pref) = item
+                .preferred_api
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                obj["preferred_api"] = json!(pref);
+            }
+            out.push(obj);
         }
     }
     out
@@ -216,20 +250,22 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
         let payload = payload.clone();
         async move {
             let call_ctx = CallContext::host().with_budget(CONTROL_BUDGET);
-            // Prefer direct Wasm plugin call when loaded via Loader; fall back to SlotBus multi-route
-            // (enables unit/integration tests with mock SlotHandler registrations on Slot::Tools).
-            let raw_val = if let Ok(plugin) = s.loader.plugin(&plugin_id).await {
-                match plugin
-                    .call(&call_ctx, "tools", "discover-tools", payload)
+            // Prefer Loader metadata cache when the plugin is registered as a Wasm Slot::Tools
+            // module (keeps dormant lazy tools plugins from instantiating on discovery); fall back
+            // to SlotBus multi-route for mock SlotHandler registrations in tests.
+            let raw_val = if s.loader.has_slot(&plugin_id, Slot::Tools) {
+                match s
+                    .loader
+                    .call_cached_metadata(
+                        &plugin_id,
+                        &call_ctx,
+                        "tools",
+                        "discover-tools",
+                        &payload,
+                    )
                     .await
                 {
-                    Ok(out) => match unwrap_result(out.value.unwrap_or(Value::Null)) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            tracing::warn!(plugin = %plugin_id, error = %e, "Slot::Tools discover-tools failed");
-                            return Vec::new();
-                        }
-                    },
+                    Ok(v) => v,
                     Err(e) => {
                         tracing::warn!(plugin = %plugin_id, error = %e, "Slot::Tools discover-tools call failed");
                         return Vec::new();

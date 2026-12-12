@@ -1,6 +1,7 @@
 //! Right workspace Tab 2 (`可用模型 (enabled/total)`) on `模型供应商`:
-//! - Full-height inline model list with search, capability chips (`全部 | 已启用 | 深度思考 | 视觉理解 | 联网搜索`),
-//!   `全选 / 仅推荐 / 清空` batch buttons, context/format tags (`128K`, `1M`), and 1-click switches.
+//! - Full-height inline model list with search, capability chips
+//!   (`全部 | 已启用 | 深度思考 | 视觉理解 | 图像生成 | 视频生成 | 联网搜索`),
+//!   `全选 / 仅推荐 / 清空` batch buttons, context/modality/format tags, and 1-click switches.
 
 use std::collections::BTreeSet;
 
@@ -9,10 +10,11 @@ use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
 
-use super::catalog::{
-    ModelCapabilityFilter, ProviderBrandGroup, model_has_reasoning, model_has_vision,
-    model_has_web_search, recommended_model_ids,
+use super::capabilities::{
+    ModelCapabilityFilter, model_has_image_gen, model_has_reasoning, model_has_video_gen,
+    model_has_vision, model_has_web_search, recommended_model_ids,
 };
+use super::catalog::ProviderBrandGroup;
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
@@ -114,6 +116,8 @@ impl ProviderModelsTabState {
                     ModelCapabilityFilter::Enabled => is_on,
                     ModelCapabilityFilter::Reasoning => model_has_reasoning(m),
                     ModelCapabilityFilter::Vision => model_has_vision(m),
+                    ModelCapabilityFilter::ImageGen => model_has_image_gen(m),
+                    ModelCapabilityFilter::VideoGen => model_has_video_gen(m),
                     ModelCapabilityFilter::WebSearch => model_has_web_search(m),
                 };
                 if !cap_ok {
@@ -394,6 +398,8 @@ impl ProviderModelsTabState {
                                 .map(format_context_tokens);
                             let has_think = model_has_reasoning(m);
                             let has_vis = model_has_vision(m);
+                            let has_img_gen = model_has_image_gen(m);
+                            let has_vid_gen = model_has_video_gen(m);
                             let has_web = model_has_web_search(m);
                             let reasoning_note = format_reasoning_summary(&m.reasoning_efforts);
 
@@ -462,6 +468,12 @@ impl ProviderModelsTabState {
                                                             p,
                                                             format_protocol_name(proto),
                                                         );
+                                                    }
+                                                    if has_img_gen {
+                                                        info_pill(ui, p, "图像生成");
+                                                    }
+                                                    if has_vid_gen {
+                                                        info_pill(ui, p, "视频生成");
                                                     }
                                                     if has_think {
                                                         subtle_pill(ui, p, "深度思考");

@@ -3,8 +3,8 @@
 //! 每个条目包含三个控制维度：是否启用（`enabled`）× 分配给哪些 AI 工具（`targets`）× 常驻或按需加载（`load_mode`），
 //! 统一保存在核心组件模块设置里的 `assignments`（`zenpie_decl::Assignment`）。
 //!
-//! - MCP（含所有活跃 `Slot::Tools` 插件动态反射出的 `tool:<plugin_id>::<name>` 工具）在本地服务或当前服务器运行：
-//!   经管理接口写入插件设置后广播 `plugin.settings_changed`；
+//! - MCP（含所有活跃 `Slot::Tools` 插件动态反射出的整插件能力 `tool:<plugin_id>`，兼容旧版 `tool:<plugin_id>::<name>`）
+//!   在本地服务或当前服务器运行：经管理接口写入插件设置后广播 `plugin.settings_changed`；
 //! - 远程服务器导出的 MCP 工具（08-multi-instance-federation.md §5.1）按服务器生成 `peer:<peer_id>` 行，
 //!   未分配时默认不加载（§7.3：新增远程服务器不会自动扩大任何 AI 工具的可见范围）；
 //! - 技能库在本机运行：写入内嵌 `zenpie-agent` 的插件设置并持久化落盘，下次 `list-index` 即刻生效。
@@ -12,6 +12,14 @@
 pub mod catalog;
 pub mod paste;
 pub mod skills_catalog;
+pub mod tool_groups;
+
+pub use tool_groups::{
+    ActiveMcpCapability, DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
+    active_mcp_capabilities, friendly_tool_plugin_label, merge_tool_assignments,
+    reflected_tool_plugin_id, reflected_tool_summary, strip_detached_plugin_suffix, tool_plugin_id,
+    unified_tool_assignment_id,
+};
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -117,13 +125,7 @@ impl MatrixFilter {
     }
 }
 
-/// 远程服务器在 MCP 矩阵里的分配 ID 前缀（与 `Slot::Mcp` 插件约定一致）。
-pub const PEER_PREFIX: &str = "peer:";
-
-/// `Slot::Tools` 工具插件在 MCP 矩阵里的分配 ID 前缀（`tool:<plugin_id>::<tool_name>`）。
-pub const TOOL_PREFIX: &str = "tool:";
-
-fn default_assignment(id: &str, label: &str) -> Assignment {
+pub(crate) fn default_assignment(id: &str, label: &str) -> Assignment {
     Assignment {
         id: id.to_string(),
         label: label.to_string(),
@@ -135,7 +137,7 @@ fn default_assignment(id: &str, label: &str) -> Assignment {
 
 /// 未分配时的默认值：外部 MCP 服务与技能为「全部 AI 工具、常驻加载」；
 /// 动态反射的 `Slot::Tools` 工具（`tool:*`）与远程服务器工具（`peer:*`，08 规范 §7.3）默认关闭，需在矩阵中显式开启。
-fn unassigned(id: &str, label: &str) -> Assignment {
+pub(crate) fn unassigned(id: &str, label: &str) -> Assignment {
     if id.starts_with(TOOL_PREFIX) || id.starts_with(PEER_PREFIX) {
         Assignment {
             enabled: false,
@@ -306,7 +308,7 @@ pub fn rows_with_peers(
 
 /// 同 [`rows_with_peers`]，MCP 再按网关 `/api/v1/mcp/tools` 动态反射全部活跃 `Slot::Tools` 插件工具。
 ///
-/// 每个反射工具生成 `tool:<plugin_id>::<name>` 行（未分配时默认关闭）；
+/// 同一工具插件合并生成单一 `tool:<plugin_id>` 行（未分配时默认关闭，兼容读取旧版 `tool:<plugin_id>::<name>` 与裸工具名）；
 /// 已有分配记录但对应工具插件已停用/卸载的 `tool:*` 行也会保留并标记「插件未启用」，便于查看与清理。
 pub fn rows_with_peers_and_tools(
     capability: Capability,
@@ -319,7 +321,7 @@ pub fn rows_with_peers_and_tools(
         Capability::Mcp => ("servers", "label"),
         Capability::Skills => ("skills", "name"),
     };
-    let mut entries: Vec<(String, String)> = settings
+    let entries: Vec<(String, String)> = settings
         .get(list)
         .and_then(Value::as_array)
         .into_iter()
@@ -336,40 +338,93 @@ pub fn rows_with_peers_and_tools(
         .collect();
     let assigned = assignments_of(settings);
     if capability == Capability::Mcp {
-        let mut tool_rows: Vec<(String, String)> = Vec::new();
+        let server_ids: BTreeSet<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
+        let mut plugin_order: Vec<String> = Vec::new();
         for tool in reflected_tools {
-            let tid = tool.tool_id.trim();
-            if tid.is_empty() || tool_rows.iter().any(|(existing, _)| existing == tid) {
-                continue;
+            let pid = reflected_tool_plugin_id(tool);
+            if !pid.is_empty() && !plugin_order.iter().any(|existing| existing == pid) {
+                plugin_order.push(pid.to_string());
             }
-            let display = tool
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| Some(tool.name.trim()).filter(|s| !s.is_empty()))
-                .unwrap_or(tid)
-                .to_string();
-            tool_rows.push((tid.to_string(), display));
         }
+
+        let mut unified_tool_rows: Vec<MatrixRow> = Vec::new();
+        for t_pid in &plugin_order {
+            let plugin_tools: Vec<&ReflectedToolInfo> = reflected_tools
+                .iter()
+                .filter(|t| reflected_tool_plugin_id(t) == t_pid)
+                .collect();
+            let plugin_name = plugin_tools
+                .iter()
+                .find_map(|t| (!t.plugin_name.trim().is_empty()).then_some(t.plugin_name.trim()))
+                .unwrap_or("");
+            let display_label = friendly_tool_plugin_label(t_pid, plugin_name, &plugin_tools);
+            let canonical_id = unified_tool_assignment_id(t_pid);
+            let matching: Vec<&Assignment> = assigned
+                .iter()
+                .filter(|a| {
+                    tool_plugin_id(&a.id) == Some(t_pid.as_str())
+                        || (!server_ids.contains(a.id.as_str())
+                            && plugin_tools.iter().any(|t| t.name == a.id))
+                })
+                .collect();
+            let merged = merge_tool_assignments(
+                &canonical_id,
+                &display_label,
+                &matching,
+                plugin_tools.len() > 1 || t_pid == "tools-web-search" || t_pid == "tools-media-gen",
+            );
+            unified_tool_rows.push(MatrixRow {
+                capability,
+                plugin_id: plugin_id.to_string(),
+                assignment: merged,
+            });
+        }
+
+        // Preserve detached tool:* assignments when a tool plugin is disabled or uninstalled,
+        // grouping multiple tools from the same inactive plugin into a single row.
+        let mut detached_plugins: Vec<String> = Vec::new();
         for a in &assigned {
-            if let Some(rest) = a.id.strip_prefix(TOOL_PREFIX)
-                && !tool_rows.iter().any(|(tid, _)| tid == &a.id)
+            if let Some(t_pid) = tool_plugin_id(&a.id)
+                && !plugin_order.iter().any(|active| active == t_pid)
+                && !detached_plugins.iter().any(|seen| seen == t_pid)
             {
-                let base = if a.label.trim().is_empty() {
-                    rest.split("::").last().unwrap_or(rest)
-                } else {
-                    a.label.trim()
-                };
-                let label = if base.ends_with("（插件未启用）") {
-                    base.to_string()
-                } else {
-                    format!("{base}（插件未启用）")
-                };
-                tool_rows.push((a.id.clone(), label));
+                detached_plugins.push(t_pid.to_string());
             }
         }
-        entries.extend(tool_rows);
+        for t_pid in detached_plugins {
+            let matching: Vec<&Assignment> = assigned
+                .iter()
+                .filter(|a| tool_plugin_id(&a.id) == Some(t_pid.as_str()))
+                .collect();
+            let canonical_id = if matching.len() == 1 {
+                matching[0].id.clone()
+            } else {
+                unified_tool_assignment_id(&t_pid)
+            };
+            let base_label = friendly_tool_plugin_label(
+                &t_pid,
+                matching
+                    .iter()
+                    .find_map(|a| {
+                        let lbl = strip_detached_plugin_suffix(&a.label);
+                        (!lbl.is_empty() && !tool_groups::is_legacy_single_tool_label(lbl))
+                            .then_some(lbl)
+                    })
+                    .unwrap_or(&t_pid),
+                &[],
+            );
+            let detached_label = format!("{base_label}{DETACHED_PLUGIN_SUFFIX}");
+            let mut merged =
+                merge_tool_assignments(&canonical_id, &detached_label, &matching, true);
+            if !merged.label.ends_with(DETACHED_PLUGIN_SUFFIX) {
+                merged.label = format!("{}{DETACHED_PLUGIN_SUFFIX}", merged.label.trim());
+            }
+            unified_tool_rows.push(MatrixRow {
+                capability,
+                plugin_id: plugin_id.to_string(),
+                assignment: merged,
+            });
+        }
 
         let mut peer_ids: Vec<(String, String)> = peers
             .iter()
@@ -379,10 +434,42 @@ pub fn rows_with_peers_and_tools(
             if let Some(id) = a.id.strip_prefix(PEER_PREFIX)
                 && !peer_ids.iter().any(|(pid, _)| pid == &a.id)
             {
-                peer_ids.push((a.id.clone(), format!("远程服务器 · {id}（已移除）")));
+                peer_ids.push((
+                    a.id.clone(),
+                    format!("远程服务器 · {id}{REMOVED_PEER_SUFFIX}"),
+                ));
             }
         }
-        entries.extend(peer_ids);
+
+        let mut rows: Vec<MatrixRow> = entries
+            .into_iter()
+            .map(|(id, label)| MatrixRow {
+                capability,
+                plugin_id: plugin_id.to_string(),
+                assignment: match assigned.iter().find(|a| a.id == id) {
+                    Some(a) if a.label.is_empty() => Assignment {
+                        label: label.clone(),
+                        ..a.clone()
+                    },
+                    Some(a) => a.clone(),
+                    None => unassigned(&id, &label),
+                },
+            })
+            .collect();
+        rows.extend(unified_tool_rows);
+        rows.extend(peer_ids.into_iter().map(|(id, label)| MatrixRow {
+            capability,
+            plugin_id: plugin_id.to_string(),
+            assignment: match assigned.iter().find(|a| a.id == id) {
+                Some(a) if a.label.is_empty() => Assignment {
+                    label: label.clone(),
+                    ..a.clone()
+                },
+                Some(a) => a.clone(),
+                None => unassigned(&id, &label),
+            },
+        }));
+        return rows;
     }
     entries
         .into_iter()
@@ -402,16 +489,40 @@ pub fn rows_with_peers_and_tools(
 }
 
 /// 写入（覆盖同 id）一条分配，其余设置字段原样保留（纯函数）。
+///
+/// 当写入整插件级 `tool:<plugin_id>` 分配时，同时清理该插件遗留的单工具 `tool:<plugin_id>::*` 与裸工具名条目，
+/// 并剥离临时的「（插件未启用）」后缀，确保 `mcp-hub` 不会因旧单工具记录而覆盖整插件统一开关。
 pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
     let mut out = if settings.is_object() {
         settings.clone()
     } else {
         json!({})
     };
+    let mut clean_assignment = assignment.clone();
+    if tool_plugin_id(&clean_assignment.id).is_some() {
+        clean_assignment.label = strip_detached_plugin_suffix(&clean_assignment.label).to_string();
+    }
+    let server_ids: BTreeSet<String> = settings
+        .get("servers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
     let mut list = assignments_of(settings);
-    match list.iter_mut().find(|a| a.id == assignment.id) {
-        Some(a) => *a = assignment.clone(),
-        None => list.push(assignment.clone()),
+    if let Some(t_pid) = tool_plugin_id(&clean_assignment.id)
+        && clean_assignment.id == unified_tool_assignment_id(t_pid)
+    {
+        let per_tool_prefix = format!("{TOOL_PREFIX}{t_pid}::");
+        let bare_aliases = tool_groups::legacy_bare_tool_names(t_pid);
+        list.retain(|a| {
+            !a.id.starts_with(&per_tool_prefix)
+                && !(bare_aliases.contains(&a.id.as_str()) && !server_ids.contains(&a.id))
+        });
+    }
+    match list.iter_mut().find(|a| a.id == clean_assignment.id) {
+        Some(a) => *a = clean_assignment,
+        None => list.push(clean_assignment),
     }
     out["assignments"] = serde_json::to_value(list).unwrap_or(Value::Null);
     out
@@ -597,7 +708,12 @@ impl Matrix {
         let known = self.rows_for(c, &plugin, &current).await;
         let mut next = current;
         for assignment in assignments {
-            if !known.iter().any(|r| r.assignment.id == assignment.id) {
+            let entry_known = known.iter().any(|r| {
+                r.assignment.id == assignment.id
+                    || (tool_plugin_id(&r.assignment.id).is_some()
+                        && tool_plugin_id(&r.assignment.id) == tool_plugin_id(&assignment.id))
+            });
+            if !entry_known {
                 return Err(MatrixError::UnknownEntry(assignment.id.clone()));
             }
             next = upsert(&next, assignment);
@@ -656,10 +772,11 @@ mod tests {
     }
 
     #[test]
-    fn reflected_tools_render_dynamically_opt_in_and_keep_detached_assignments() {
+    fn reflected_tools_unify_same_plugin_search_and_fetch_and_migrate_legacy_per_tool_rows() {
         let s = json!({
             "assignments": [
                 {"id": "tool:tools-web-search::web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
+                {"id": "tool:tools-web-search::fetch", "enabled": false, "targets": {"mode": "specific", "agents": ["codex"]}},
                 {"id": "tool:tools-removed::legacy_tool", "enabled": true}
             ]
         });
@@ -671,6 +788,17 @@ mod tests {
                 name: "web_search".into(),
                 title: Some("Web Search".into()),
                 description: "Search the web".into(),
+                category: Some("search".into()),
+                input_schema: None,
+                annotations: None,
+            },
+            ReflectedToolInfo {
+                tool_id: "tool:tools-web-search::fetch".into(),
+                plugin_id: "tools-web-search".into(),
+                plugin_name: "联网搜索".into(),
+                name: "fetch".into(),
+                title: Some("Web Fetch".into()),
+                description: "Fetch web page content".into(),
                 category: Some("search".into()),
                 input_schema: None,
                 annotations: None,
@@ -692,18 +820,103 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "tool:tools-web-search::web_search",
-                "tool:tools-media::generate_image",
+                "tool:tools-web-search",
+                "tool:tools-media",
                 "tool:tools-removed::legacy_tool"
             ]
         );
-        assert!(rows[0].assignment.enabled, "已有分配的工具沿用启用状态");
-        assert!(!rows[1].assignment.enabled, "未分配的反射工具默认关闭");
-        assert_eq!(rows[1].assignment.label, "Generate Image");
+        assert!(
+            rows[0].assignment.enabled,
+            "已有单工具启用的插件沿用启用状态"
+        );
+        assert_eq!(rows[0].assignment.label, "联网搜索与网页抓取");
+        assert_eq!(
+            rows[0].assignment.targets,
+            Targets::Specific {
+                agents: vec!["claude".into()]
+            }
+        );
+        assert!(!rows[1].assignment.enabled, "未分配的反射工具插件默认关闭");
+        assert_eq!(rows[1].assignment.label, "图像与视频生成");
         assert!(rows[2].assignment.label.contains("插件未启用"));
+
+        // Upserting unified `tool:tools-web-search` cleans up legacy `tool:tools-web-search::*` entries.
+        let saved = upsert(&s, &rows[0].assignment);
+        let saved_ids: Vec<String> = assignments_of(&saved).into_iter().map(|a| a.id).collect();
+        assert_eq!(
+            saved_ids,
+            ["tool:tools-removed::legacy_tool", "tool:tools-web-search"]
+        );
+
+        // Saving a detached row never persists `（插件未启用）`, and re-enabling restores clean label.
+        let saved_detached = upsert(&saved, &rows[2].assignment);
+        let detached_saved_lbl = assignments_of(&saved_detached)
+            .into_iter()
+            .find(|a| a.id == "tool:tools-removed::legacy_tool")
+            .expect("detached entry persisted")
+            .label;
+        assert!(!detached_saved_lbl.contains(DETACHED_PLUGIN_SUFFIX));
+
+        // Legacy bare `web_search` assignment is also picked up and cleaned when migrating to unified ID.
+        let bare_settings = json!({
+            "assignments": [
+                {"id": "web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["zed"]}}
+            ]
+        });
+        let bare_rows =
+            rows_with_peers_and_tools(Capability::Mcp, "mcp-hub", &bare_settings, &[], &tools);
+        assert!(bare_rows[0].assignment.enabled);
+        assert_eq!(
+            bare_rows[0].assignment.targets,
+            Targets::Specific {
+                agents: vec!["zed".into()]
+            }
+        );
+        let migrated_bare = upsert(&bare_settings, &bare_rows[0].assignment);
+        let migrated_ids: Vec<String> = assignments_of(&migrated_bare)
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(migrated_ids, ["tool:tools-web-search"]);
+
+        // Coexisting unified + legacy per-tool assignments reflect per-tool runtime precedence
+        // (matching `mcp-hub`), and `active_mcp_capabilities` stays 100% single-source with matrix.
+        let coexisting = json!({
+            "servers": [{"id": "context7", "label": "Context7"}],
+            "assignments": [
+                {"id": "tool:tools-web-search", "enabled": false, "targets": {"mode": "global"}},
+                {"id": "tool:tools-web-search::web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
+                {"id": "tool:tools-removed::legacy_tool", "enabled": true, "targets": {"mode": "global"}}
+            ]
+        });
+        let caps = active_mcp_capabilities(
+            "mcp-hub",
+            &coexisting,
+            &[zenpie_api::McpServerInfo {
+                id: "context7".into(),
+                plugin_id: "mcp-hub".into(),
+                label: "Context7".into(),
+                url: "https://mcp.context7.com/mcp".into(),
+                auth_pool: None,
+                auth_headers: Vec::new(),
+                source: None,
+            }],
+            &[],
+            &tools,
+            &["claude".into(), "codex".into()],
+        );
+        let cap_ids: Vec<&str> = caps.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            cap_ids,
+            ["context7", "tool:tools-web-search"],
+            "active_mcp_capabilities includes enabled external server + unified active tool plugin, excluding disabled tools-media and detached tools-removed"
+        );
+        assert_eq!(caps[1].label, "联网搜索与网页抓取");
+        assert!(caps[1].is_tool_plugin);
+
         assert!(
             rows_with_peers_and_tools(Capability::Skills, "s", &s, &[], &tools).is_empty(),
-            "技能库矩阵不包含 Slot::Tools 反射工具"
+            "技能库矩阵不包含工具插件"
         );
     }
 

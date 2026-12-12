@@ -8,11 +8,11 @@
 
 ## 1. 核心原则与安全红线
 
-1. **零云端 SaaS、零 C 编译**：直接通过 `zenpie-x` 受控子进程调用系统 `git` CLI 对接用户自有私有 Git 仓库（GitHub / GitLab / Gitea / Forgejo / 自建 SSH 或 HTTPS 仓库），不引入 `libgit2-sys`，原生复用系统 SSH Key、Git Credential Manager 与钥匙串。
-2. **默认关闭、默认不传密钥**：`sync.enabled` 与 `sync_secrets` 默认均为 `false`；仅在用户主动开启并配置独立 256 位同步密钥 `SyncKey`（恢复口令 `zp-sync-v1-<base32>`，与各设备本机 `MasterKey` 物理隔离）时，才以 `enc:sync:v1:` 端到端加密写入 `secrets/secrets.enc.json`。
+1. **零云端 SaaS、零 C 编译、仅限私有仓库**：直接通过 `zenpie-x` 受控子进程调用系统 `git` CLI 对接用户自有**私有** Git 仓库（GitHub / GitLab / Gitea / Forgejo / 自建 SSH 或 HTTPS 私有仓库），不引入 `libgit2-sys`，原生复用系统 SSH Key 与 Git Credential Manager。因同步内容包含用户配置与可选密钥信封，**严禁绑定公开仓库**。
+2. **默认关闭、全量文件化密钥（零 OS 钥匙串）**：`sync.enabled` 与 `sync_secrets` 默认均为 `false`；本机密钥以 `0600` 普通文件存于 `~/.zenpie/data/`（见 [ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)）。仅当用户开启 `sync_secrets` 并配置独立 `SyncKey`（恢复口令 `zp-sync-v1-<base32>`，存于 `.zenpie/data/sync.key`，`0600`，与本机 `MasterKey` 物理隔离）时，才以 `enc:sync:v1:` 加密写入 `secrets/secrets.enc.json`。
 3. **单写者快照边界**：同步协调器持有 `run/sync.lock`，经网关管理接口 `/api/v1/sync/export|import` 与进程内 `zenpie-agent` 交换规范化快照，不直接跨进程改写 `data/gateway.json`；无头 `zenpie sync` 仅同步 `gateway/`（与网关密钥项），原样保留仓库中的 `local/` 子树。
 4. **周期自动同步与默认较新优先裁决**：默认开启每 `15` 分钟后台双向自动同步（`auto_fetch_interval_mins = 15`，`auto_sync = true`；`SyncKey` 未解锁时自动跳过密文变更并保留远端指纹；关闭 `auto_sync` 则仅执行只读 `git fetch`）。三方冲突默认采用 `latest_wins`（按 `local_file_updated_at` 与远端 `manifest.json` 的 `file_updated_at` 自动保留较新一方，新设备首次接入空配置自动视作基线一致）；切为 `manual` 时暂停并逐文件等待 `keep_local` / `accept_remote` 裁决。
-5. **防 Git 钩子代码执行**：每次调用 `git` 强制注入 `-c core.hooksPath=<empty-hooks-dir> -c core.fsmonitor=false -c core.symlinks=false -c protocol.ext.allow=never` 及 `GIT_TERMINAL_PROMPT=0`；HTTPS 令牌存入系统钥匙串（[ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)）并仅经短生命周期 `GIT_ASKPASS` 回调提供。
+5. **防 Git 钩子代码执行**：每次调用 `git` 强制注入 `-c core.hooksPath=<empty-hooks-dir> -c core.fsmonitor=false -c core.symlinks=false -c protocol.ext.allow=never` 及 `GIT_TERMINAL_PROMPT=0`；HTTPS PAT 可经 `ZENPIE_SYNC_GIT_TOKEN` 或本机 `.zenpie/data/sync-git.token`（`0600` 文件，[ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)）读取，并仅经短生命周期 `GIT_ASKPASS` 回调提供。
 
 ---
 
@@ -37,13 +37,13 @@
 
 - **`gateway/` 网关配置域**：覆盖订阅源、期望插件清单与本机工具激活清单（`data/agent-active.json`，导入时按 `data/agent-trust-ledger.toml` 过滤，未授权项进入 `pending_install_plugins`）、路由规则与安全域（`router`、`zone_profiles`）、模型上下文/思考策略与联网搜索策略（`gateway/policy.json`：`model_policy`、`web_search_mode`、`provider_web_search_modes`）、供应商与模型可见性（`providers.json`：`settings`、`keypools` 拓扑、`granted_hosts`、`model_visibility`）、`mcp.json`、`pipeline.json`、`protocol.json` 及可选 `peers-template.json`（`sync_peers_template` 开启时导出非敏感拓扑，不含明文 `api_key`）。
 - **`local/` 桌面与编排域**：覆盖四维 Profile、受管技能清单与自建技能树（`local/skills-manifest.json` 保留 POSIX `/` 路径，`local/skills/<id>/**` 单文件 `<= 2 MiB`、总计 `<= 16 MiB`）、`AGENTS.md` 全局与模板规则（`sync_agents_md` 默认开；导入仅将受影响工具标为 `pending_sync_agents`）、Agent 同步策略（`config/agent-sync-policies.json`）、可选远程服务器清单 `local/desktop-nodes.json`（剥离明文 `admin_key`）及非窗口 `DesktopPrefs`（`local/desktop-prefs.json` 仅白名单同步主题、字体、缩放、托盘、`reduce_motion`、`hide_accounts`、`sidebar_collapsed`、`last_page`、`last_scope`、`preferred_scope`，硬排除窗口像素坐标）。
-- **硬排除资产（严禁导出至 Git 仓库，由 [`crates/zenpie-x/src/sync.rs`](../../crates/zenpie-x/src/sync.rs) 守门）**：`config/network.toml`、`data/instance.json`、`data/master.key`、未加密的远程服务器管理密钥、`data/trust-ledger.toml` 与 `data/agent-trust-ledger.toml`、`data/plugins/` 二进制包、`data/update/`、`data/models/`、`data/agent-snapshots/`、`state/`、`cache/`、`logs/`、`run/`、窗口像素坐标，以及 `~/.claude` / `~/.codex` 等外部 AI 工具原生配置文件。
+- **硬排除资产（严禁导出至 Git 仓库，由 [`crates/zenpie-x/src/sync/paths.rs`](../../crates/zenpie-x/src/sync/paths.rs) 守门）**：`config/network.toml`、`data/instance.json`、`data/master.key`、`data/sync.key`、`data/sync-git.token`、`data/desktop-nodes.json`（含明文 `admin_key` 的本地原文件）、`data/desktop-agent-keys.json`、`data/trust-ledger.toml` 与 `data/agent-trust-ledger.toml`、`data/plugins/` 二进制包、`data/update/`、`data/models/`、`data/agent-snapshots/`、`state/`、`cache/`、`logs/`、`run/`、窗口像素坐标，以及 `~/.claude` / `~/.codex` 等外部 AI 工具原生配置文件。
 
 ---
 
 ## 3. 端到端密钥协议、跨平台路径清洗与三方合并
 
-- **`enc:sync:v1:` 未变零 Diff 加密**：由 `SyncKey` 经 `HKDF-SHA256` 分别派生加密子密钥与不可逆指纹（`HMAC-SHA256` 前 16 位十六进制）；每条凭据以 `AES-256-GCM` 加密并绑定逻辑条目路径作为 AAD（覆盖 `keypools/<plugin>/<pool>/key-<id>`，且在 `sync_peers_template = true` 时一并覆盖转发 `peers/<id>/api_key` 与来自 `data/desktop-nodes.keys.json` 的远程管理密钥 `desktop_nodes/<id>/admin_key`）。导入端以本机 `MasterKey` 重封装写入 `data/desktop-nodes.keys.json`（`0600`），桌面端加载时自动回填系统钥匙串。推送前若常量时间比对明文未变，原样保留既有密文使 Git 产生 **0 行 Diff**；缺/错 `SyncKey` 或 AAD 校验失败时严格 fail-closed，绝不清空本机已有密钥。
+- **`enc:sync:v1:` 未变零 Diff 加密**：`SyncKey` 经 `HKDF-SHA256` 派生加密子密钥与指纹（`HMAC-SHA256` 前 16 位十六进制）；每条凭据以 `AES-256-GCM` 加密并绑定逻辑路径作为 AAD（覆盖 `keypools/<plugin>/<pool>/key-<id>`，且在 `sync_peers_template = true` 时覆盖转发 `peers/<id>/api_key` 与 `desktop_nodes/<id>/admin_key`）。导入端先写拓扑文件（保留本机既有 `admin_key`），再把解密后的管理密钥合并回 `data/desktop-nodes.json`（`0600`），全程零系统钥匙串调用。推送前若明文未变，原样保留既有密文，Git 产生 **0 行 Diff**；缺/错 `SyncKey` 或 AAD 校验失败时严格 fail-closed，不清空本机密钥。
 - **跨 OS 逻辑路径解耦**：所有同步路径在导出时清洗为 `$HOME/...`、`$ZENPIE_HOME/...` 或 `$REPO_ROOT/...`（配合 Git `repo_match` 绑定项目）并统一为 POSIX `/`；无法归约为逻辑前缀的裸绝对路径直接拦截并提示改为仅保留本机。
 - **三方状态机**：基于 `state/sync-state.json` 的 `base_hashes` 判定 `Clean`、`RemoteAhead`、`LocalAhead`、`Converged` 与 `Conflict`；若另一台设备推送了不同文件改动，协调器自动无冲突合并后再提交推送；同文件冲突按 `conflict_policy` 执行 `latest_wins` 自动裁决或 `manual` 暂停等待逐文件选择。
 

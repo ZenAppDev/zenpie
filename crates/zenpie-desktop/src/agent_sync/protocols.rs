@@ -1,5 +1,6 @@
 //! Protocol alias normalization and pure non-chat passthrough (`embeddings` / `rerank` /
-//! `systemone`) model detection so coding agents only receive chat-capable models.
+//! `systemone` / `images` / `videos`) model detection so coding agents only receive chat-capable models.
+//! Canonical protocol constants and mappings are re-exported from [`zenpie_x::protocol`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,47 +10,18 @@ use zenpie_api::{
     ProviderModelsEntry, ProviderModelsResponse,
 };
 
-/// 对话生成协议规范标识（与 `zenpie_core::router::CHAT_PROTOCOLS` 保持一致）。
-pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
-
-/// 非对话同协议透传协议规范标识（与 `zenpie_core::router::PASSTHROUGH_PROTOCOLS` 保持一致）。
-pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "systemone"];
-
-/// 将协议名或兼容别名归一化为网关规范协议 ID（大小写不敏感，去除首尾空白，对齐规范 §2.1）。
-pub fn normalize_protocol(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "openai" | "openai_chat" | "openai-chat" | "chat" => "openai_chat".into(),
-        "responses" | "openai_responses" | "openai-responses" => "openai_responses".into(),
-        "anthropic" | "claude" => "anthropic".into(),
-        "gemini" | "google" => "gemini".into(),
-        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
-            "embeddings".into()
-        }
-        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => "rerank".into(),
-        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
-            "systemone".into()
-        }
-        other => other.to_string(),
-    }
-}
-
-/// 判断协议是否属于 4 套对话生成协议（`CHAT_PROTOCOLS`）。
-pub fn is_chat_protocol(raw: &str) -> bool {
-    let norm = normalize_protocol(raw);
-    CHAT_PROTOCOLS.contains(&norm.as_str())
-}
-
-/// 判断协议是否属于非对话同协议透传协议（`PASSTHROUGH_PROTOCOLS`）。
-pub fn is_passthrough_only_protocol(raw: &str) -> bool {
-    let norm = normalize_protocol(raw);
-    PASSTHROUGH_PROTOCOLS.contains(&norm.as_str())
-}
+use zenpie_x::protocol::protocol_from_supported_api as supported_api_to_protocol;
+pub use zenpie_x::protocol::{
+    CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, is_chat_protocol, is_passthrough_only_protocol,
+    normalize_protocol,
+};
 
 /// 判断模型的协议集合是否**仅支持非对话透传协议**（有效协议非空，且不含任何 `CHAT_PROTOCOLS`）。
 ///
 /// - 空列表（未携带协议元数据的旧自定义路由）返回 `false`（保留）；
 /// - 同时含对话协议与透传协议的多能力模型返回 `false`（保留）；
-/// - 仅含非对话协议（如 `["embeddings"]`、`["rerank"]`、`["systemone"]`）返回 `true`（从编程 Agent 列表中剔除）。
+/// - 仅含非对话协议（如 `["embeddings"]`、`["rerank"]`、`["systemone"]`、`["images"]`、`["videos"]`）
+///   返回 `true`（从编程 Agent 列表中剔除）。
 pub fn is_pure_passthrough_protocols<S: AsRef<str>>(protocols: &[S]) -> bool {
     let mut has_non_empty = false;
     for raw in protocols {
@@ -63,31 +35,6 @@ pub fn is_pure_passthrough_protocols<S: AsRef<str>>(protocols: &[S]) -> bool {
         }
     }
     has_non_empty
-}
-
-fn supported_api_to_protocol(raw: &str) -> Option<&'static str> {
-    let lower = raw.trim().to_ascii_lowercase();
-    let stripped = lower
-        .strip_prefix("/v1beta/")
-        .or_else(|| lower.strip_prefix("v1beta/"))
-        .or_else(|| lower.strip_prefix("/v1/"))
-        .or_else(|| lower.strip_prefix("v1/"))
-        .unwrap_or(lower.trim_start_matches('/'));
-    match stripped {
-        "chat.completions" | "chat_completions" | "chat/completions" | "chat" | "openai_chat"
-        | "openai-chat" => Some("openai_chat"),
-        "responses" | "openai_responses" | "openai-responses" => Some("openai_responses"),
-        "messages" | "anthropic" => Some("anthropic"),
-        "generatecontent" | "streamgeneratecontent" | "gemini" => Some("gemini"),
-        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
-            Some("embeddings")
-        }
-        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => Some("rerank"),
-        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
-            Some("systemone")
-        }
-        _ => None,
-    }
 }
 
 pub(crate) fn provider_item_effective_protocols(

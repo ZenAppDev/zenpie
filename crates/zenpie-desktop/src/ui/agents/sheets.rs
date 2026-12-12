@@ -1,4 +1,4 @@
-//! Modal sheets for editing global `AGENTS.md` rules and picking an AI tool's default model.
+//! Modal sheet for picking an AI tool's default model.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ModelPolicyDto;
 
 use super::model_picker::{ModelPickerEntry, apply_agent_model_choice, resolve_model_entry};
-use super::{AGENTS_MD_TEMPLATE, format_context_tokens, with_agents_ui};
+use super::{format_context_tokens, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
@@ -17,14 +17,7 @@ use crate::ui::components::{
     weight,
 };
 
-pub(super) const AGENTS_MD_SHEET_KEY: &str = "agents-md-editor-sheet";
 pub(super) const AGENT_MODEL_SHEET_KEY: &str = "agent-default-model-sheet";
-
-#[derive(Clone)]
-pub(super) struct AgentsMdSheetState {
-    pub(super) path_display: String,
-    pub(super) content: String,
-}
 
 #[derive(Clone)]
 pub(super) struct AgentDefaultModelSheetState {
@@ -56,15 +49,6 @@ impl AgentDefaultModelSheetState {
     }
 }
 
-pub(super) fn open_agents_md_sheet_state(path_display: String, initial_content: String) {
-    with_agents_ui(|s| {
-        s.agents_md_sheet = Some(AgentsMdSheetState {
-            path_display,
-            content: initial_content,
-        });
-    });
-}
-
 pub(super) fn open_agent_model_sheet_state(
     plugin_id: String,
     agent_name: String,
@@ -87,77 +71,6 @@ pub(super) fn open_agent_model_sheet_state(
             custom_model,
         });
     });
-}
-
-/// Render the `AGENTS.md` global rules editor sheet when active.
-pub(super) fn render_agents_md_sheet(ui: &mut Ui<'_>, p: &Palette, tx: &UnboundedSender<Command>) {
-    if ui.dialog_dismissed(AGENTS_MD_SHEET_KEY) {
-        with_agents_ui(|s| s.agents_md_sheet = None);
-        return;
-    }
-    let Some(mut state) = with_agents_ui(|s| s.agents_md_sheet.clone()) else {
-        return;
-    };
-
-    let mut close_sheet = false;
-    let mut save_content: Option<String> = None;
-
-    ui.sheet(AGENTS_MD_SHEET_KEY)
-        .title("编辑全局规则 (AGENTS.md)")
-        .side(Side::Right)
-        .size(640.0)
-        .children(|ui| {
-            ui.column().w_fill().h_fill().gap(12.0).children(|ui| {
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    format!(
-                        "保存路径：{}（保存后可在工具列表中一键同步，或随多设备同步到其他电脑）",
-                        state.path_display
-                    ),
-                );
-
-                ui.textarea(&mut state.content).h(380.0).mono().placeholder(
-                    "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯与规则…",
-                );
-
-                let is_empty = state.content.trim().is_empty();
-                ui.row()
-                    .w_fill()
-                    .pt(6.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row().items_center().children(|ui| {
-                            if is_empty && ui.button("填入常用模板").outline().small().clicked()
-                            {
-                                state.content = AGENTS_MD_TEMPLATE.to_string();
-                            }
-                        });
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("取消").ghost().clicked() {
-                                close_sheet = true;
-                            }
-                            if ui.button("保存规则").primary().clicked() {
-                                save_content = Some(state.content.clone());
-                                close_sheet = true;
-                            }
-                        });
-                    });
-            });
-        });
-
-    if let Some(content) = save_content {
-        let _ = tx.send(Command::SaveGlobalRules { content });
-    }
-    if close_sheet {
-        ui.close_dialog(AGENTS_MD_SHEET_KEY);
-        with_agents_ui(|s| s.agents_md_sheet = None);
-    } else {
-        with_agents_ui(|s| s.agents_md_sheet = Some(state));
-    }
 }
 
 /// Render the per-agent default model picker sheet when active.

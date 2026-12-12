@@ -1,0 +1,379 @@
+//! Dedicated built-in `PageId::GlobalRules` (`工具与技能 · 全局规则`) page.
+//!
+//! Provides a flat, in-page `AGENTS.md` editor with template insertion, direct save,
+//! and multi-device sync status without side drawers or vertical page scrollbars.
+
+use cpui::Ui;
+use cpui_icons::IconName;
+
+use super::ShellView;
+use super::components::{
+    dot, hairline_h, label, mono_chip, padded_page, page_header_bar, status_pill, subtle_pill,
+    tonal_section,
+};
+use super::state::format_bytes;
+use crate::pages::Status;
+use crate::session::{Command, WorkspaceTarget};
+use crate::shell::{PageId, SettingsSection};
+use crate::tokens::type_scale;
+
+const GLOBAL_RULES_STATE_KEY: &str = "global-rules-page-state";
+
+/// Default starter template inserted by the `"填入常用模板"` action.
+pub(super) const AGENTS_MD_TEMPLATE: &str = "\
+# Global Agent Instructions
+
+- Prefer concise, verifiable edits and run relevant local tests before finishing.
+- Keep secrets, API keys, and tokens out of source code, logs, and commits.
+- Preserve unrelated local changes in the workspace.
+";
+
+#[derive(Debug, Clone, Default)]
+struct GlobalRulesPageState {
+    initialized: bool,
+    workspace: Option<WorkspaceTarget>,
+    synced_source: String,
+    draft: String,
+    just_saved: bool,
+}
+
+impl GlobalRulesPageState {
+    fn sync_from_live(&mut self, workspace: &WorkspaceTarget, live_content: &str) {
+        let workspace_changed = self.workspace.as_ref() != Some(workspace);
+        if !self.initialized || workspace_changed {
+            self.initialized = true;
+            self.workspace = Some(workspace.clone());
+            self.synced_source = live_content.to_string();
+            self.draft = live_content.to_string();
+            self.just_saved = false;
+            return;
+        }
+        if live_content != self.synced_source {
+            let user_clean = self.draft == self.synced_source || self.just_saved;
+            self.synced_source = live_content.to_string();
+            if user_clean {
+                self.draft = live_content.to_string();
+                self.just_saved = false;
+            }
+        }
+    }
+}
+
+fn apply_template_to_draft(draft: &mut String) -> bool {
+    let trimmed = draft.trim();
+    if trimmed.is_empty() {
+        *draft = AGENTS_MD_TEMPLATE.to_string();
+        return true;
+    }
+    let tpl_trimmed = AGENTS_MD_TEMPLATE.trim();
+    if trimmed.contains(tpl_trimmed) {
+        return false;
+    }
+    if !draft.ends_with('\n') {
+        draft.push('\n');
+    }
+    draft.push('\n');
+    draft.push_str(AGENTS_MD_TEMPLATE);
+    true
+}
+
+impl ShellView {
+    /// Flat in-page `全局规则 (AGENTS.md)` editor fitting cleanly on a single screen.
+    pub(super) fn live_global_rules(&mut self, ui: &mut Ui<'_>) {
+        let p = *self.palette();
+
+        let Some(live) = self.live.as_ref() else {
+            padded_page(ui).gap(16.0).children(|ui| {
+                page_header_bar(
+                    ui,
+                    &p,
+                    "全局规则",
+                    Some("集中编写所有 AI 工具共享的全局规则（AGENTS.md），按需同步到各编程工具"),
+                    |_| {},
+                );
+                tonal_section(ui, &p).p(20.0).children(|ui| {
+                    label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                });
+            });
+            return;
+        };
+
+        let is_local = live.active_workspace.is_local();
+        let workspace = live.active_workspace.clone();
+        let rules = live.global_rules.clone();
+        let sync_enabled = live
+            .sync
+            .as_ref()
+            .is_some_and(|s| s.enabled && s.config.sync_agents_md);
+        let synced_agents_count = live
+            .agent_rows
+            .iter()
+            .filter(|r| r.active && r.detected && r.policy.sync_rules)
+            .count();
+
+        let mut state: GlobalRulesPageState = ui.local_mut(
+            GLOBAL_RULES_STATE_KEY,
+            GlobalRulesPageState::default,
+            std::mem::take,
+        );
+        state.sync_from_live(&workspace, &rules.content);
+
+        let path_display = if rules.path.as_os_str().is_empty() {
+            "~/.zenpie/config/AGENTS.md".to_string()
+        } else {
+            rules.path.display().to_string()
+        };
+        let is_dirty = state.draft != rules.content;
+        let has_saved_content = rules.exists && !rules.content.trim().is_empty();
+        let draft_lines = if state.draft.is_empty() {
+            0
+        } else {
+            state.draft.lines().count()
+        };
+        let draft_bytes = state.draft.len();
+
+        let (file_status, file_status_text) = if is_dirty {
+            (Status::Warn, "有未保存修改")
+        } else if has_saved_content {
+            (Status::Ok, "已保存")
+        } else if rules.exists {
+            (Status::Idle, "空文件")
+        } else {
+            (Status::Idle, "尚未创建")
+        };
+
+        let (sync_status, sync_status_text) = if sync_enabled {
+            (Status::Ok, "已开启多设备同步")
+        } else if is_local {
+            (Status::Idle, "仅保存在本机")
+        } else {
+            (Status::Ok, "保存在当前远程服务器")
+        };
+
+        let subtitle = if is_local {
+            "集中编写所有 AI 工具共享的全局规则（AGENTS.md），各工具可在「AI 工具」页按需开启同步"
+        } else {
+            "正在编辑当前远程服务器的全局规则（AGENTS.md），保存后将在该服务器生效"
+        };
+
+        // Size editor height proportionally to viewport so the full page fits in 1 screen with zero scrollbars.
+        let (_, vp_h) = ui.window_size();
+        let editor_h = (vp_h - 336.0).clamp(220.0, 560.0);
+
+        let mut nav_target: Option<PageId> = None;
+        let mut save_content: Option<String> = None;
+        let mut reset_draft = false;
+        let mut insert_template = false;
+
+        padded_page(ui).gap(14.0).children(|ui| {
+            page_header_bar(ui, &p, "全局规则", Some(subtitle), |ui| {
+                if ui
+                    .button("前往 AI 工具")
+                    .icon(IconName::Wrench)
+                    .ghost()
+                    .small()
+                    .clicked()
+                {
+                    nav_target = Some(PageId::Agents);
+                }
+                if ui
+                    .button("多设备同步")
+                    .icon(IconName::Sync)
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    nav_target = Some(PageId::Settings(SettingsSection::Sync));
+                }
+            });
+
+            // Compact status & multi-device sync summary strip
+            tonal_section(ui, &p)
+                .px(18.0)
+                .py(12.0)
+                .gap(10.0)
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(12.0)
+                        .children(|ui| {
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                status_pill(ui, &p, file_status, file_status_text);
+                                mono_chip(ui, &p, &path_display);
+                                if synced_agents_count > 0 {
+                                    subtle_pill(
+                                        ui,
+                                        &p,
+                                        format!("{synced_agents_count} 款 AI 工具已勾选同步"),
+                                    );
+                                }
+                            });
+
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                dot(ui, &p, sync_status);
+                                label(ui, type_scale::SUB, p.text_secondary, sync_status_text);
+                            });
+                        });
+                });
+
+            // Flat in-page AGENTS.md editor card (no drawer, zero page overflow)
+            tonal_section(ui, &p)
+                .p(18.0)
+                .gap(12.0)
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(12.0)
+                        .children(|ui| {
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                ui.icon(IconName::FileText)
+                                    .size(15.0)
+                                    .text_color(super::components::c(p.text_secondary));
+                                label(ui, type_scale::GROUP, p.text_primary, "AGENTS.md 规则正文");
+                            });
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                format!(
+                                    "{draft_lines} 行 · {}",
+                                    format_bytes(draft_bytes as u64)
+                                ),
+                            )
+                            .tabular_nums(true);
+                        });
+
+                    hairline_h(ui, &p);
+
+                    ui.textarea(&mut state.draft)
+                        .w_fill()
+                        .h(editor_h)
+                        .mono()
+                        .placeholder(
+                            "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯、代码规范与安全约束…",
+                        );
+
+                    ui.row()
+                        .w_fill()
+                        .pt(2.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(12.0)
+                        .children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "保存后不会直接改动本机 AI 工具配置；前往「AI 工具」页预览确认后再写入。",
+                            )
+                            .w_fill()
+                            .truncate();
+
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                if is_dirty && ui.button("放弃修改").ghost().small().clicked() {
+                                    reset_draft = true;
+                                }
+                                if ui.button("填入常用模板").outline().small().clicked() {
+                                    insert_template = true;
+                                }
+                                if ui
+                                    .button("保存规则")
+                                    .primary()
+                                    .small()
+                                    .disabled(!is_dirty && rules.exists)
+                                    .clicked()
+                                {
+                                    save_content = Some(state.draft.clone());
+                                }
+                            });
+                        });
+                });
+        });
+
+        if reset_draft {
+            state.draft = rules.content.clone();
+            state.just_saved = false;
+        }
+        if insert_template && !apply_template_to_draft(&mut state.draft) {
+            self.push_toast("当前内容已包含常用模板", false);
+        }
+        if let Some(content) = save_content {
+            state.just_saved = true;
+            if let Some(live) = &self.live {
+                let _ = live.tx.send(Command::SaveGlobalRules { content });
+            }
+        }
+
+        ui.local_mut(
+            GLOBAL_RULES_STATE_KEY,
+            GlobalRulesPageState::default,
+            |slot| {
+                *slot = state;
+            },
+        );
+
+        if let Some(target) = nav_target {
+            self.goto(target);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset, size};
+    use crate::ui::theme_sync::{build_font_set, palette_to_cpui_theme};
+
+    #[test]
+    fn template_helper_fills_empty_and_avoids_duplicate_insert() {
+        let mut draft = String::new();
+        assert!(apply_template_to_draft(&mut draft));
+        assert_eq!(draft, AGENTS_MD_TEMPLATE);
+        assert!(!apply_template_to_draft(&mut draft));
+
+        let mut custom = "# My Rules\n- Keep commits atomic.".to_string();
+        assert!(apply_template_to_draft(&mut custom));
+        assert!(custom.contains("# My Rules"));
+        assert!(custom.contains("# Global Agent Instructions"));
+        assert!(!apply_template_to_draft(&mut custom));
+    }
+
+    #[test]
+    fn global_rules_page_renders_offscreen_in_light_and_dark() {
+        let fonts = build_font_set(None, None);
+        for (preset, app_mode, mode) in [
+            (
+                ThemePreset::GraphiteLight,
+                AppearanceMode::Light,
+                ThemeMode::Light,
+            ),
+            (
+                ThemePreset::GraphiteDark,
+                AppearanceMode::Dark,
+                ThemeMode::Dark,
+            ),
+        ] {
+            let pal = Palette::for_preset(preset, AccentPreset::Graphite);
+            let mut shell = ShellView::new(PageId::GlobalRules, mode, false)
+                .with_preview_live()
+                .with_preview_appearance(preset, app_mode, AccentPreset::Graphite, true);
+            let mut target = cpui::Offscreen::with_fonts(
+                size::DEFAULT_WINDOW.0,
+                size::DEFAULT_WINDOW.1,
+                1.0,
+                &fonts,
+            )
+            .expect("offscreen");
+            let mut ctx = cpui::Context::new(palette_to_cpui_theme(&pal, true));
+            ctx.set_locale(cpui::Locale::zh_cn());
+            ctx.frame(&mut target, &mut shell);
+            ctx.frame(&mut target, &mut shell);
+            assert!(!target.snapshot().pixels.is_empty());
+        }
+    }
+}

@@ -1,5 +1,5 @@
 //! `zenpie-preview` 命令行入口：支持插件声明式清单校验与基于 `cpui::Offscreen` 的
-//! 全量 16 页面 / 主题 / 托盘浮窗无头 PNG 截图预览，并兼容 `.github/scripts/desktop-smoke.*` 参数。
+//! 全量 17 页面 / 主题 / 托盘浮窗无头 PNG 截图预览，并兼容 `.github/scripts/desktop-smoke.*` 参数。
 
 #![forbid(unsafe_code)]
 
@@ -25,7 +25,7 @@ struct Cli {
     /// 可选声明式界面 JSON 路径（默认读取 `<plugin_dir>/ui.json` 或生成基础预览）。
     #[arg(long)]
     decl: Option<PathBuf>,
-    /// 列出全部 16 个稳定页面 key。
+    /// 列出全部 17 个稳定页面 key。
     #[arg(long)]
     list_pages: bool,
     /// 兼容 `desktop-smoke.*` 标志（无头模式下忽略图形事件循环）。
@@ -37,7 +37,7 @@ struct Cli {
     /// 要无头渲染的桌面页面 key（如 `overview`、`capability:mcp-hub`、`settings:appearance`）。
     #[arg(long)]
     page: Option<String>,
-    /// 批量渲染全部 16 个稳定页面。
+    /// 批量渲染全部 17 个稳定页面。
     #[arg(long)]
     all_pages: bool,
     /// 渲染系统托盘迷你浮窗（`440x392`）。
@@ -58,7 +58,7 @@ struct Cli {
     /// 初始展开详情抽屉（兼容 `desktop-smoke.*`）。
     #[arg(long)]
     drawer: bool,
-    /// 逻辑窗口尺寸（如 `1240x800`，默认 `1200x780`）。
+    /// 逻辑窗口尺寸（如 `1560x960`，默认 `1560x960`）。
     #[arg(long)]
     size: Option<String>,
     /// 像素缩放倍率（`1.0`..=`3.0`，默认 `1.0`）。

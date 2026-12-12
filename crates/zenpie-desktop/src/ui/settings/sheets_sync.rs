@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cpui::Ui;
+use cpui::{Scrollbar, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -128,13 +128,16 @@ fn render_sync_config_sheet(
         .title("配置多设备同步仓库")
         .size(520.0)
         .children(|ui| {
-            ui.scroll().fill().children(|ui| {
+            ui.scroll()
+                    .fill()
+                    .scrollbar(Scrollbar::Never)
+                    .children(|ui| {
                 ui.column().w_fill().gap(14.0).p(4.0).children(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
-                        "仅通过本机 Git 与你自己的私有仓库同步配置，不会上传明文密钥或本机端口状态。",
+                        "请务必使用你自己的私有 Git 仓库进行多设备同步；本机密钥均以普通 0600 文件存于 .zenpie/data/，不依赖系统钥匙串。",
                     );
 
                     if let Some(err) = &state.error {
@@ -261,9 +264,9 @@ fn render_sync_config_sheet(
                             type_scale::CAPTION,
                             p.text_secondary,
                             if let Some(fp) = &state.base.sync_key_fingerprint {
-                                format!("当前已绑定同步恢复口令（指纹 {fp}），留空则保持不变。")
+                                format!("当前已绑定同步恢复口令（指纹 {fp} · 存于 .zenpie/data/sync.key），留空则保持不变。")
                             } else {
-                                "口令仅保存在本机系统钥匙串中，不会上传到 Git 仓库。".into()
+                                "口令保存在本机 .zenpie/data/sync.key（0600 文件）中，不会上传到 Git 仓库；同步仓库必须设为私有。".into()
                             },
                         );
                     });
@@ -601,49 +604,52 @@ fn render_sync_conflict_sheet(
                 );
                 hairline_h(ui, p);
 
-                ui.scroll().fill().children(|ui| {
-                    ui.row().w_fill().gap(10.0).children(|ui| {
-                        ui.column()
-                            .w_fill()
-                            .p(10.0)
-                            .gap(6.0)
-                            .rounded(size::CARD_RADIUS)
-                            .bg(c(p.surface_container_high))
-                            .children(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, "本机版本内容");
-                                mono_text(
-                                    ui,
-                                    p.text_primary,
-                                    if item.local_preview.trim().is_empty() {
-                                        "（本机版本已删除或为空）"
-                                    } else {
-                                        item.local_preview.as_str()
-                                    },
-                                )
-                                .selectable();
-                            });
+                ui.scroll()
+                    .fill()
+                    .scrollbar(Scrollbar::Never)
+                    .children(|ui| {
+                        ui.row().w_fill().gap(10.0).children(|ui| {
+                            ui.column()
+                                .w_fill()
+                                .p(10.0)
+                                .gap(6.0)
+                                .rounded(size::CARD_RADIUS)
+                                .bg(c(p.surface_container_high))
+                                .children(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, "本机版本内容");
+                                    mono_text(
+                                        ui,
+                                        p.text_primary,
+                                        if item.local_preview.trim().is_empty() {
+                                            "（本机版本已删除或为空）"
+                                        } else {
+                                            item.local_preview.as_str()
+                                        },
+                                    )
+                                    .selectable();
+                                });
 
-                        ui.column()
-                            .w_fill()
-                            .p(10.0)
-                            .gap(6.0)
-                            .rounded(size::CARD_RADIUS)
-                            .bg(c(p.surface_container_high))
-                            .children(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, "远程版本内容");
-                                mono_text(
-                                    ui,
-                                    p.text_primary,
-                                    if item.remote_preview.trim().is_empty() {
-                                        "（远程版本已删除或为空）"
-                                    } else {
-                                        item.remote_preview.as_str()
-                                    },
-                                )
-                                .selectable();
-                            });
+                            ui.column()
+                                .w_fill()
+                                .p(10.0)
+                                .gap(6.0)
+                                .rounded(size::CARD_RADIUS)
+                                .bg(c(p.surface_container_high))
+                                .children(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, "远程版本内容");
+                                    mono_text(
+                                        ui,
+                                        p.text_primary,
+                                        if item.remote_preview.trim().is_empty() {
+                                            "（远程版本已删除或为空）"
+                                        } else {
+                                            item.remote_preview.as_str()
+                                        },
+                                    )
+                                    .selectable();
+                                });
+                        });
                     });
-                });
 
                 hairline_h(ui, p);
                 ui.row()

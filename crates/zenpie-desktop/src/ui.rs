@@ -27,6 +27,7 @@ mod chrome;
 pub mod components;
 mod flow_canvas;
 mod font_store;
+mod global_rules;
 mod hub_drawer;
 mod key_sheet;
 mod matrix;
@@ -103,7 +104,6 @@ pub struct ShellView {
     wake_slot: SessionWakeSlot,
     waker_attached: bool,
     pending_quit: bool,
-    zed_cred_err_rx: Option<mpsc::Receiver<String>>,
     external_skills: Vec<ExternalSkill>,
     external_skills_loading: bool,
     ota_hint: Option<String>,
@@ -202,7 +202,6 @@ impl ShellView {
             wake_slot: Arc::new(RwLock::new(None)),
             waker_attached: false,
             pending_quit: false,
-            zed_cred_err_rx: None,
             external_skills: Vec::new(),
             external_skills_loading: false,
             ota_hint: None,

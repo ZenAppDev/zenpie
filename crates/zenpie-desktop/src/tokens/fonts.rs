@@ -508,7 +508,7 @@ pub mod size {
     /// Minimum window dimensions.
     pub const MIN_WINDOW: (f32, f32) = (960.0, 640.0);
     /// Default window dimensions.
-    pub const DEFAULT_WINDOW: (f32, f32) = (1400.0, 880.0);
+    pub const DEFAULT_WINDOW: (f32, f32) = (1560.0, 960.0);
     /// macOS traffic-light inset clearance.
     pub const MACOS_TRAFFIC_LIGHTS: f32 = 76.0;
     /// Centered command-bar pill width range.
@@ -534,7 +534,7 @@ pub mod size {
     /// Slim active remote server sub-banner height.
     pub const REMOTE_BANNER_H: f32 = 28.0;
     /// Generous centered max reading width inside the workspace sheet.
-    pub const CONTENT_MAX_W: f32 = 1200.0;
+    pub const CONTENT_MAX_W: f32 = 1360.0;
     /// Workspace content padding `(vertical, horizontal)`.
     pub const CONTENT_PAD: (f32, f32) = (24.0, 32.0);
     /// Scope / anomaly banner height.

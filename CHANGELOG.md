@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- **全网关路由与协议转换插件化（ADR-0023）**：退役宿主内置 `RouterEngine`、`protocol_codec`、硬编码 `InferenceProtocol` 枚举及 4 协议推理与联网搜索特判，新增开放式动态协议路由表（合并基准零拷贝透传端点与 `Slot::Protocol` / `Slot::Provider` 声明端点）；同协议请求继续零拷贝流式透传，`{provider}/{model}` 与 `{peer}/{model}` 直连无需插件即可使用，智能选路与跨协议转换完全交由 `router-core` / `protocol-bridge` 插件承担（缺插件时返回带操作指引的 `503 router_plugin_required` / `503 protocol_plugin_required`），核心独占槽位（`router` / `protocol` / `mcp`）首次安装且槽位为空时自动启用。
+- **Nano Banana 等多模态生图与媒体生成全链路**：网关 `tools_reflect` 识别所有启用的 `supports_media_generation()` 模型（含 `["text","image"]` 多模态生图模型）并过滤密钥池无可用密钥的供应商，配合 `provider-zenmux`、`provider-std` 与 `tools-media-gen` 支持 Gemini `:generateContent` / `/v1/chat/completions` 多模态生图与媒体代理；桌面端模型列表新增「图片 / 视频」能力筛选。
+- **独立「全局规则」编辑页与 60 秒额度缓存**：桌面端「能力与工具」分组新增独立的「全局规则（`AGENTS.md`）」一屏平铺编辑页（保留各 AI 工具抽屉内独立的「同步全局规则」开关）；网关 `/api/v1/providers/quota` 新增 60 秒 TTL 缓存（支持 `?force=true` 强制刷新、SingleFlight 并发去重、密钥池/插件变更自动失效与 24 小时活跃后台定时刷新），桌面端主界面与托盘被动切换统一复用 60 秒缓存。
+
+### Changed
+
+- **彻底移除 OS 钥匙串依赖，凭据统一以 `0600` 文件落盘 `.zenpie/data/`（ADR-0022）**：移除 `keyring`、`secret-service` 与三平台原生钥匙串绑定；远程节点管理密钥（`desktop-nodes.json`）、AI 工具签发密钥（`desktop-agent-keys.json`）与同步 Git 令牌（`sync-git.token`）统一以 `0600` 权限落盘至 `.zenpie/data/`，跨设备同步直接读写 `desktop-nodes.json` 并硬排除本地敏感凭据文件，消除授权弹窗与无头/CI 环境兼容问题。
+- **无头网关 `zenpie serve` 内存大幅优化（约 80 → 26 MiB）**：收敛 Tokio 线程池（`clamp(2, 4)`、`1 MiB` 栈、上限 8 阻塞线程，支持 `ZENPIE_WORKER_THREADS` 覆盖）并接入 `mi_collect(true)` 主动回收页；进程级共享 TLS `RootCertStore` / `ClientConfig` 并延迟初始化内网 HTTP 客户端；将 `wasmi::Engine` 粒度下沉至单模块以支持冷卸载与临时探测后完整释放字节码（`60s` 空闲回收、`>4 MiB` 实例淘汰、`300s` 懒插件冷驱逐与落盘静态元数据缓存 `<cache>/plugin-metadata.json`）；日志回溯改为 `64 KiB` 倒序分块读取，`models.dev` 改为零 DOM 流式反序列化。Windows 实测加载 14 个 Wasm 插件热缓存工作集由约 80 MiB 降至约 25.9 MiB（空载约 20.5 MiB）。
+- **桌面端全页布局、全插件配置持久化与系统托盘升级**：默认窗口扩大至 `1560×960` 且全端滚动视图统一隐藏滚动条（`Scrollbar::Never`）；多列卡片网格全面改为等高拉伸对齐；重排「外观与字体」极性分组预设与完整字体卡片，对齐「总览 / 用量」输入输出列；所有插件接入配置与密钥回填、独立底部吸底保存栏、操作前自动落盘与通用结果反馈，卸载插件清理 `plugin_settings` 残留并保留 `cfg.router`；统一主界面 MCP 矩阵与托盘为单一插件聚合数据源；Windows 托盘切换为纯 Rust `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`），右键直接弹出 `248px` CPUI 主题自适应快捷菜单（移除抽象菜单项并修复深色主题对比度问题），托盘「请求记录」改为 5 行满高填充且无分页留白。
+- **依赖瘦身、公共代码去重与文档/ADR 清理**：`zenpie-core` 移除 `subtle` / `base64` 复用 `zenpie-x::crypto`，`zenpie-host` 将 `flate2` / `tar` 下沉至 `dev-dependencies` 复用 `zenpie-x::archive`，`zenpie` 仅在 macOS 引入 `cpui-desktop`；抽出 `zenpie-x::protocol` 与主机白名单校验单源，移除桌面端约 585 行重复弹窗实现与废弃协议常量；系统清理并精简全仓 `docs/`、`README` 与 ADR 过时/冗长表述，实现 `docstrata check` 与 `context-lint --all` 零错误零提示。
+
+### Fixed
+
+- **宽窗路由页空白、孤儿配置残留与句柄泄漏修复**：移除「路由与转发」卡片宽度限制消除宽窗右侧空白；修复 `router-core` 卸载后误写 `plugin_settings["router-core"]` 孤儿配置的问题；修复 `zenpie-plugin` `body_read_all` 出错时未释放 `BodyHandle` 的潜在泄漏；修复 `ota_updater` 端到端测试未隔离宿主 `ZENPIE_HOME` 导致的误判。
+
 ## [0.0.4] - 2026-12-11
 
 ### Added

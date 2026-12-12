@@ -8,6 +8,8 @@ mod commands_ops;
 mod commands_sync;
 mod models;
 mod plugin_sync;
+mod plugin_ui;
+pub(crate) mod quota_cache;
 mod remote;
 #[cfg(test)]
 mod tests;
@@ -23,8 +25,8 @@ use zenpie_api::{
     McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo,
     PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
     ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse,
-    ReflectedToolInfo, RouterConfigDto, Status as GatewayStatus, StatusView, StorageStats,
-    SyncConfigDto, SyncResolutionChoice, SyncStatus, UpdatePeerRequest,
+    ReflectedToolInfo, RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView,
+    StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus, UpdatePeerRequest,
     UpdateProviderModelsSelectionRequest, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
@@ -170,22 +172,6 @@ pub(crate) struct IssuedKeyBanner {
     pub(crate) secret: String,
 }
 
-/// 写往 Zed 平台钥匙串的凭据同步载荷（自定义 `Debug` 避免明文密钥进入任何日志）。
-#[derive(Clone)]
-pub(crate) struct ZedCredentialUpdate {
-    pub(crate) api_url: String,
-    pub(crate) api_key: Option<String>,
-}
-
-impl std::fmt::Debug for ZedCredentialUpdate {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ZedCredentialUpdate")
-            .field("api_url", &self.api_url)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .finish()
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct LiveOverview {
     pub(crate) status: GatewayStatus,
@@ -216,9 +202,9 @@ pub(crate) enum Command {
         admin_url: String,
         admin_key: String,
     },
-    /// 保存远程服务器管理密钥至系统安全存储，按需配置本机直接转发，并可立即切换过去。
+    /// 保存远程服务器管理密钥至 `.zenpie/data/desktop-nodes.json`（`0600`），按需配置本机直接转发，并可立即切换过去。
     ConnectRemoteServer(ConnectRemoteRequest),
-    /// 从桌面端移除远程服务器记录（并清理系统安全存储中的管理密钥）。
+    /// 从桌面端 `.zenpie/data/desktop-nodes.json` 移除远程服务器记录及管理密钥。
     RemoveRemoteServer {
         id: String,
     },
@@ -232,6 +218,8 @@ pub(crate) enum Command {
         id: String,
     },
     RefreshProviderQuotas,
+    /// 按 60 秒缓存策略确保配额数据新鲜（缓存未过期时不触发上游刷新）。
+    EnsureProviderQuotasFresh,
     SyncPlugins {
         force: bool,
         mark_seen: bool,
@@ -453,6 +441,7 @@ pub(crate) enum Update {
     McpServerTested(McpServerTestResult),
     RouterSettings(serde_json::Value),
     RouterConfig(RouterConfigDto),
+    RouterStatus(RouterStatus),
     ProviderStdSettings(serde_json::Value),
     ModelPolicy(ModelPolicyDto),
     WebSearchPolicy(WebSearchPolicyDto),
@@ -475,6 +464,10 @@ pub(crate) enum Update {
         describe: Option<PluginUiDescribe>,
         status_view: Option<StatusView>,
         error: Option<String>,
+    },
+    PluginActionRunning {
+        plugin_id: String,
+        action_id: Option<String>,
     },
     PluginActionResult {
         plugin_id: String,
@@ -526,7 +519,6 @@ pub(crate) enum Update {
     },
     ExternalSkills(Vec<ExternalSkill>),
     ExternalSkillsLoading(bool),
-    ZedCredentials(ZedCredentialUpdate),
     SseConnected(bool),
     ProviderPluginInstalled {
         plugin_id: String,

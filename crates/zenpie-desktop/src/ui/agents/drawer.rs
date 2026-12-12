@@ -55,7 +55,8 @@ pub(super) fn render_agent_expanded_details(
         local_notes.push(format!("最近备份：{s}"));
     }
     if row.plugin_id == "agent-zed" {
-        local_notes.push("同步时自动写入系统钥匙串，重启 Zed 生效".to_string());
+        local_notes
+            .push("API Key 保存在 .zenpie/data/desktop-agent-keys.json（0600 文件）".to_string());
     }
     if !row.version.trim().is_empty() {
         local_notes.push(format!("插件版本 v{}", row.version));

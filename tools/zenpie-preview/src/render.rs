@@ -1,4 +1,4 @@
-//! CPUI `Offscreen` headless renderer and PNG exporter for all 16 stable ZenPie desktop pages,
+//! CPUI `Offscreen` headless renderer and PNG exporter for all 17 stable ZenPie desktop pages,
 //! theme presets (`light` / `dark` / `glass` / all 14 `ThemePreset`s), and system tray popups.
 
 use std::collections::BTreeSet;
@@ -20,12 +20,13 @@ use zenpie_desktop::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 
 use crate::{PreviewError, Result};
 
-/// All 16 stable desktop page keys preserved across CLI, `desktop.json`, and CI smoke harnesses.
+/// All 17 stable desktop page keys preserved across CLI, `desktop.json`, and CI smoke harnesses.
 pub const STABLE_PAGE_KEYS: &[&str] = &[
     "overview",
     "agents",
     "mcp",
     "skills",
+    "rules",
     "providers",
     "routing",
     "gateway",
@@ -40,13 +41,14 @@ pub const STABLE_PAGE_KEYS: &[&str] = &[
     "settings:storage",
 ];
 
-/// Return all 16 stable [`PageId`] values in canonical display order.
+/// Return all 17 stable [`PageId`] values in canonical display order.
 pub fn all_stable_pages() -> Vec<PageId> {
     vec![
         PageId::Overview,
         PageId::Agents,
         PageId::Mcp,
         PageId::Skills,
+        PageId::GlobalRules,
         PageId::Providers,
         PageId::Routing,
         PageId::Gateway,

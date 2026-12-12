@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use cpui::{App, Context, Key, Offscreen, Snapshot, Ui};
+use cpui::{App, Bitmap, ClipboardImage, Context, Key, Offscreen, Snapshot, Ui};
 
 use crate::prefs::DesktopPrefs;
 use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemePreset, WindowBackdrop};
@@ -501,4 +501,244 @@ fn cpui_tray_quick_menu_renders_themes_and_dismisses_on_escape() {
     let out = ctx.frame(&mut target, &mut app);
     assert!(out.close_window);
     assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
+}
+
+fn maybe_dump_screenshot(name: &str, snap: &Snapshot) {
+    let Ok(dir) = std::env::var("ZENPIE_TRAY_SCREENSHOT_DIR") else {
+        return;
+    };
+    let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+    for &px in &snap.pixels {
+        let a = (px >> 24) as u8;
+        let (r, g, b) = ((px >> 16) as u8, (px >> 8) as u8, px as u8);
+        rgba.extend_from_slice(&[r, g, b, a]);
+    }
+    let bmp = Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+    let png = ClipboardImage::from_bitmap(&bmp)
+        .expect("png encode")
+        .into_png();
+    let out = std::path::Path::new(&dir).join(name);
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(&out, png).expect("write tray screenshot");
+}
+
+#[core::prelude::v1::test]
+fn recent_requests_tab_fills_panel_without_pagination_or_bottom_gap() {
+    let fonts = build_font_set(None, None);
+    let demo = TraySnapshot::demo();
+    assert!(
+        demo.recent_requests.len() > REQUESTS_VISIBLE_COUNT,
+        "demo fixture should exceed visible cap to prove excess items do not render a pager"
+    );
+
+    for scale in [0.90_f32, 1.0, 1.15, 1.25] {
+        let h = fixed_popover_height(scale);
+        let prefs = DesktopPrefs {
+            theme_preset: ThemePreset::GraphiteDark,
+            appearance_mode: AppearanceMode::Dark,
+            text_scale: scale,
+            reduce_motion: true,
+            ..DesktopPrefs::default()
+        };
+        let palette = prefs.resolve_palette(true);
+        let mut view = TrayPopoverView::new(
+            TrayStore::new(demo.clone()),
+            prefs,
+            PopoverAnchorEdge::Bottom,
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
+        );
+        view.set_tab(PopoverTab::Requests);
+        let mut app = PopoverApp(view);
+        let mut target = Offscreen::with_fonts(POPOVER_WIDTH, h, 1.0, &fonts)
+            .expect("requests offscreen")
+            .transparent(true);
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        if (scale - 1.0).abs() < 1e-3 {
+            maybe_dump_screenshot("tray-popover-requests-dark.png", target.snapshot());
+        }
+
+        let panel_rect = app
+            .0
+            .test_probes
+            .requests_panel_rect
+            .expect("requests panel rect must be laid out");
+        let row_rects = &app.0.test_probes.request_row_rects;
+        assert_eq!(
+            row_rects.len(),
+            REQUESTS_VISIBLE_COUNT,
+            "scale {scale}: must render exactly {REQUESTS_VISIBLE_COUNT} visible request rows without pagination"
+        );
+        for (i, req) in demo
+            .recent_requests
+            .iter()
+            .take(REQUESTS_VISIBLE_COUNT)
+            .enumerate()
+        {
+            assert_eq!(
+                row_rects[i].0, req.time_label,
+                "scale {scale}: row {i} time mismatch"
+            );
+            assert!(
+                row_rects[i].1.y + row_rects[i].1.h <= h + 1.0,
+                "scale {scale}: row {i} overflowed popover height {h}: {:?}",
+                row_rects[i].1
+            );
+        }
+        assert!(
+            !row_rects
+                .iter()
+                .any(|(t, _)| t == &demo.recent_requests[REQUESTS_VISIBLE_COUNT].time_label),
+            "scale {scale}: items past REQUESTS_VISIBLE_COUNT must stay hidden without pagination"
+        );
+
+        // Panel bottom sits flush against the 10px body bottom padding above the 46px footer,
+        // and the last row fills all the way to the panel bottom edge (zero bottom gap).
+        let footer_top = h - 46.0;
+        let panel_bottom = panel_rect.y + panel_rect.h;
+        let panel_to_footer_gap = footer_top - panel_bottom;
+        assert!(
+            (panel_to_footer_gap - 10.0).abs() <= 2.5,
+            "scale {scale}: panel bottom {panel_bottom:.1} left gap {panel_to_footer_gap:.1}px above footer {footer_top:.1}"
+        );
+        let last_row = row_rects.last().expect("last row").1;
+        let last_row_bottom_gap = panel_bottom - (last_row.y + last_row.h);
+        assert!(
+            last_row_bottom_gap <= 3.0,
+            "scale {scale}: last request row bottom {:.1} left {last_row_bottom_gap:.1}px gap inside panel bottom {panel_bottom:.1}",
+            last_row.y + last_row.h
+        );
+    }
+}
+
+#[core::prelude::v1::test]
+fn usage_tab_switch_emits_cached_quota_event_and_tools_tab_shows_plain_labels() {
+    let fonts = build_font_set(None, None);
+    let h = fixed_popover_height(1.0);
+    let events: Arc<std::sync::Mutex<Vec<TrayEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events_cb = Arc::clone(&events);
+
+    let mut live_snap = TraySnapshot::demo();
+    live_snap.demo_mode = false;
+    let view = TrayPopoverView::new(
+        TrayStore::new(live_snap),
+        DesktopPrefs::default(),
+        PopoverAnchorEdge::Bottom,
+        Arc::new(move |ev| {
+            events_cb.lock().expect("lock").push(ev);
+        }),
+        Arc::new(|| {}),
+    );
+    let mut app = PopoverApp(view);
+    let mut target = Offscreen::with_fonts(POPOVER_WIDTH, h, 1.0, &fonts)
+        .expect("offscreen")
+        .transparent(true);
+    let mut ctx = Context::new(cpui::Theme::light());
+    ctx.frame(&mut target, &mut app);
+
+    // Switching to Usage via key '2' emits EnsureQuotasCached (NOT unconditional RefreshQuotas).
+    ctx.input.text.push('2');
+    ctx.frame(&mut target, &mut app);
+    assert_eq!(
+        *events.lock().expect("lock"),
+        vec![TrayEvent::EnsureQuotasCached]
+    );
+
+    // Switching to Tools via key '4' shows grouped MCP count and jargon-free tags.
+    ctx.input.text.push('4');
+    ctx.frame(&mut target, &mut app);
+    maybe_dump_screenshot("tray-popover-tools-light.png", target.snapshot());
+    assert_eq!(
+        app.0.test_probes.mcp_header_text.as_deref(),
+        Some("已启用 · 3 项")
+    );
+    assert_eq!(
+        app.0.test_probes.mcp_rows,
+        vec![
+            ("联网搜索与网页抓取".to_string(), "扩展工具".to_string()),
+            ("生图与生视频工具".to_string(), "扩展工具".to_string()),
+            ("Context7 文档检索".to_string(), "context7".to_string()),
+        ]
+    );
+    assert!(
+        !app.0
+            .test_probes
+            .mcp_rows
+            .iter()
+            .any(|(_, tag)| tag.starts_with("tool:")),
+        "internal `tool:` prefix must never leak into tray UI"
+    );
+}
+
+#[core::prelude::v1::test]
+fn quick_menu_renders_clean_copy_and_high_contrast_in_light_and_dark_themes() {
+    let fonts = build_font_set(None, None);
+    let h = desired_quick_menu_height(1.0);
+
+    for (preset, mode) in [
+        (ThemePreset::GraphiteLight, AppearanceMode::Light),
+        (ThemePreset::GraphiteDark, AppearanceMode::Dark),
+        (ThemePreset::FrostedObsidian, AppearanceMode::Dark),
+    ] {
+        let prefs = DesktopPrefs {
+            theme_preset: preset,
+            appearance_mode: mode,
+            reduce_motion: true,
+            ..DesktopPrefs::default()
+        };
+        let is_dark = mode == AppearanceMode::Dark;
+        let palette = prefs.resolve_palette(is_dark);
+        let mut app = MenuApp(TrayMenuView::new(
+            TrayStore::new(TraySnapshot::demo()),
+            prefs,
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
+        ));
+        let mut target = Offscreen::with_fonts(QUICK_MENU_WIDTH, h, 1.0, &fonts)
+            .expect("menu offscreen")
+            .transparent(true);
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+
+        let labels = &app.0.rendered_labels;
+        assert!(labels.iter().any(|l| l == "打开 ZenPie 主窗口"));
+        assert!(labels.iter().any(|l| l == "复制服务地址"));
+        assert!(labels.iter().any(|l| l == "仅退出界面"));
+        assert!(labels.iter().any(|l| l == "全部退出（含本地服务）"));
+        assert!(!labels.iter().any(|l| l.contains("状态浮窗")));
+        assert!(!labels.iter().any(|l| l.contains("快捷操作浮层")));
+
+        // Verify luminance separation between background and rendered text pixels (prevents dark-on-dark).
+        let snap = target.snapshot();
+        let file_name = match preset {
+            ThemePreset::GraphiteLight => "tray-quick-menu-light.png",
+            ThemePreset::GraphiteDark => "tray-quick-menu-dark.png",
+            ThemePreset::FrostedObsidian => "tray-quick-menu-obsidian.png",
+            _ => "tray-quick-menu.png",
+        };
+        maybe_dump_screenshot(file_name, snap);
+        let mut min_lum = 255u32;
+        let mut max_lum = 0u32;
+        for y in 12..(snap.height as usize - 12) {
+            for x in 12..(snap.width as usize - 12) {
+                let px = snap.pixels[y * snap.width as usize + x];
+                if (px >> 24) < 200 {
+                    continue;
+                }
+                let r = (px >> 16) & 0xFF;
+                let g = (px >> 8) & 0xFF;
+                let b = px & 0xFF;
+                let lum = (299 * r + 587 * g + 114 * b) / 1000;
+                min_lum = min_lum.min(lum);
+                max_lum = max_lum.max(lum);
+            }
+        }
+        assert!(
+            max_lum.saturating_sub(min_lum) >= 120,
+            "{preset:?}: insufficient contrast range ({min_lum}..={max_lum})"
+        );
+    }
 }

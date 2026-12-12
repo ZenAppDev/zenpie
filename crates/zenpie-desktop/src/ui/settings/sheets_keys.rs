@@ -1,6 +1,6 @@
 //! 创建 AI 调用密钥、创建管理密钥、新增/编辑访问范围规则三个右侧表单抽屉（CPUI Sheet）。
 
-use cpui::Ui;
+use cpui::{Scrollbar, Ui};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{NetworkZone, NewKeyRequest, ZoneProfile};
 
@@ -109,122 +109,125 @@ fn render_api_key_sheet(
         .title("创建 AI 调用密钥")
         .size(500.0)
         .children(|ui| {
-            ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().gap(12.0).p(4.0).children(|ui| {
-                    if let Some(err) = &state.error {
-                        label(ui, type_scale::SUB, p.error, err);
-                    }
-
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "密钥备注（必填）");
-                        ui.text_input(&mut state.label)
-                            .placeholder("备注名称，如 cursor-work 或 my-script")
-                            .autofocus()
-                            .w_fill();
-                    });
-
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "绑定 AI 工具（选填）");
-                        ui.text_input(&mut state.agent)
-                            .placeholder("选填：绑定 AI 工具名称（如 claude / opencode）")
-                            .w_fill();
-                        if !agents.is_empty() {
-                            ui.flow().w_fill().gap(6.0).children(|ui| {
-                                for ag in agents {
-                                    if ui.button(ag).ghost().small().clicked() {
-                                        state.agent = ag.clone();
-                                    }
-                                }
-                            });
+            ui.scroll()
+                .fill()
+                .scrollbar(Scrollbar::Never)
+                .children(|ui| {
+                    ui.column().w_fill().gap(12.0).p(4.0).children(|ui| {
+                        if let Some(err) = &state.error {
+                            label(ui, type_scale::SUB, p.error, err);
                         }
-                    });
 
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            "允许调用的模型（选填）",
-                        );
-                        ui.text_input(&mut state.models)
-                            .placeholder("选填：限制可用模型，逗号分隔（留空为不限）")
-                            .w_fill();
-                    });
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "密钥备注（必填）");
+                            ui.text_input(&mut state.label)
+                                .placeholder("备注名称，如 cursor-work 或 my-script")
+                                .autofocus()
+                                .w_fill();
+                        });
 
-                    if !zone_profiles.is_empty() {
                         ui.column().w_fill().gap(6.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "绑定 AI 工具（选填）");
+                            ui.text_input(&mut state.agent)
+                                .placeholder("选填：绑定 AI 工具名称（如 claude / opencode）")
+                                .w_fill();
+                            if !agents.is_empty() {
+                                ui.flow().w_fill().gap(6.0).children(|ui| {
+                                    for ag in agents {
+                                        if ui.button(ag).ghost().small().clicked() {
+                                            state.agent = ag.clone();
+                                        }
+                                    }
+                                });
+                            }
+                        });
+
+                        ui.column().w_fill().gap(4.0).children(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
                                 p.text_primary,
-                                "绑定访问范围规则（选填）",
+                                "允许调用的模型（选填）",
                             );
-                            ui.flow().w_fill().gap(6.0).children(|ui| {
-                                let none_active = state.selected_profile.is_none();
-                                let btn = ui.button("不限制").small();
-                                let clicked = if none_active {
-                                    btn.primary().clicked()
-                                } else {
-                                    btn.outline().clicked()
-                                };
-                                if clicked {
-                                    state.selected_profile = None;
-                                }
-                                for zp in zone_profiles {
-                                    let active =
-                                        state.selected_profile.as_deref() == Some(zp.id.as_str());
-                                    let title = if zp.label.trim().is_empty() {
-                                        zp.id.as_str()
-                                    } else {
-                                        zp.label.as_str()
-                                    };
-                                    let btn = ui.button(title).small();
-                                    let clicked = if active {
+                            ui.text_input(&mut state.models)
+                                .placeholder("选填：限制可用模型，逗号分隔（留空为不限）")
+                                .w_fill();
+                        });
+
+                        if !zone_profiles.is_empty() {
+                            ui.column().w_fill().gap(6.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_primary,
+                                    "绑定访问范围规则（选填）",
+                                );
+                                ui.flow().w_fill().gap(6.0).children(|ui| {
+                                    let none_active = state.selected_profile.is_none();
+                                    let btn = ui.button("不限制").small();
+                                    let clicked = if none_active {
                                         btn.primary().clicked()
                                     } else {
                                         btn.outline().clicked()
                                     };
                                     if clicked {
-                                        state.selected_profile = Some(zp.id.clone());
+                                        state.selected_profile = None;
                                     }
-                                }
+                                    for zp in zone_profiles {
+                                        let active = state.selected_profile.as_deref()
+                                            == Some(zp.id.as_str());
+                                        let title = if zp.label.trim().is_empty() {
+                                            zp.id.as_str()
+                                        } else {
+                                            zp.label.as_str()
+                                        };
+                                        let btn = ui.button(title).small();
+                                        let clicked = if active {
+                                            btn.primary().clicked()
+                                        } else {
+                                            btn.outline().clicked()
+                                        };
+                                        if clicked {
+                                            state.selected_profile = Some(zp.id.clone());
+                                        }
+                                    }
+                                });
+                            });
+                        }
+
+                        ui.column().w_fill().gap(6.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                "允许访问的网络范围（均不勾选表示不限）",
+                            );
+                            ui.row().gap(14.0).items_center().children(|ui| {
+                                ui.checkbox(&mut state.allow_local, "本机");
+                                ui.checkbox(&mut state.allow_intranet, "局域网");
+                                ui.checkbox(&mut state.allow_external, "公网");
                             });
                         });
-                    }
 
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            "允许访问的网络范围（均不勾选表示不限）",
-                        );
-                        ui.row().gap(14.0).items_center().children(|ui| {
-                            ui.checkbox(&mut state.allow_local, "本机");
-                            ui.checkbox(&mut state.allow_intranet, "局域网");
-                            ui.checkbox(&mut state.allow_external, "公网");
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                "允许的环境备注（选填）",
+                            );
+                            ui.text_input(&mut state.allowed_envs)
+                                .placeholder("选填：限制允许的环境备注，逗号分隔（如 公司, 家里）")
+                                .w_fill();
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                "创建后完整密钥仅展示一次，请及时复制保存。",
+                            );
                         });
                     });
-
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            "允许的环境备注（选填）",
-                        );
-                        ui.text_input(&mut state.allowed_envs)
-                            .placeholder("选填：限制允许的环境备注，逗号分隔（如 公司, 家里）")
-                            .w_fill();
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_secondary,
-                            "创建后完整密钥仅展示一次，请及时复制保存。",
-                        );
-                    });
                 });
-            });
 
             ui.row()
                 .w_fill()
@@ -365,77 +368,80 @@ fn render_zone_profile_sheet(
         .title(title)
         .size(460.0)
         .children(|ui| {
-            ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().gap(12.0).p(4.0).children(|ui| {
-                    if let Some(err) = &state.error {
-                        label(ui, type_scale::SUB, p.error, err);
-                    }
+            ui.scroll()
+                .fill()
+                .scrollbar(Scrollbar::Never)
+                .children(|ui| {
+                    ui.column().w_fill().gap(12.0).p(4.0).children(|ui| {
+                        if let Some(err) = &state.error {
+                            label(ui, type_scale::SUB, p.error, err);
+                        }
 
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "规则标识");
-                        if let Some(eid) = &state.editing_id {
-                            ui.row()
-                                .w_fill()
-                                .px(10.0)
-                                .py(7.0)
-                                .rounded(6.0)
-                                .bg(c(p.surface_container_high))
-                                .children(|ui| {
-                                    mono_text(ui, p.text_secondary, eid);
-                                });
-                        } else {
-                            ui.text_input(&mut state.id)
-                                .placeholder("规则标识，如 corp-lan-only")
-                                .autofocus()
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "规则标识");
+                            if let Some(eid) = &state.editing_id {
+                                ui.row()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(7.0)
+                                    .rounded(6.0)
+                                    .bg(c(p.surface_container_high))
+                                    .children(|ui| {
+                                        mono_text(ui, p.text_secondary, eid);
+                                    });
+                            } else {
+                                ui.text_input(&mut state.id)
+                                    .placeholder("规则标识，如 corp-lan-only")
+                                    .autofocus()
+                                    .w_fill();
+                            }
+                        });
+
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "显示名称");
+                            let mut input = ui
+                                .text_input(&mut state.label)
+                                .placeholder("显示名称，如 公司项目 · 仅局域网")
                                 .w_fill();
-                        }
-                    });
+                            if is_edit {
+                                input = input.autofocus();
+                            }
+                            drop(input);
+                        });
 
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "显示名称");
-                        let mut input = ui
-                            .text_input(&mut state.label)
-                            .placeholder("显示名称，如 公司项目 · 仅局域网")
-                            .w_fill();
-                        if is_edit {
-                            input = input.autofocus();
-                        }
-                        drop(input);
-                    });
+                        ui.column().w_fill().gap(6.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                "允许访问的网络范围（均不勾选表示不限）",
+                            );
+                            ui.row().gap(14.0).items_center().children(|ui| {
+                                ui.checkbox(&mut state.allow_local, "本机");
+                                ui.checkbox(&mut state.allow_intranet, "局域网");
+                                ui.checkbox(&mut state.allow_external, "公网");
+                            });
+                        });
 
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            "允许访问的网络范围（均不勾选表示不限）",
-                        );
-                        ui.row().gap(14.0).items_center().children(|ui| {
-                            ui.checkbox(&mut state.allow_local, "本机");
-                            ui.checkbox(&mut state.allow_intranet, "局域网");
-                            ui.checkbox(&mut state.allow_external, "公网");
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                "允许的环境备注（选填）",
+                            );
+                            ui.text_input(&mut state.allowed_envs)
+                                .placeholder("选填：逗号分隔的环境备注，如 公司")
+                                .w_fill();
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                "保存后，所有绑定该规则的 AI 调用密钥将立即按新范围生效。",
+                            );
                         });
                     });
-
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            "允许的环境备注（选填）",
-                        );
-                        ui.text_input(&mut state.allowed_envs)
-                            .placeholder("选填：逗号分隔的环境备注，如 公司")
-                            .w_fill();
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_secondary,
-                            "保存后，所有绑定该规则的 AI 调用密钥将立即按新范围生效。",
-                        );
-                    });
                 });
-            });
 
             ui.row()
                 .w_fill()

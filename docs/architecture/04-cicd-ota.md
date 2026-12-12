@@ -90,7 +90,7 @@ ZenPie 按平台定位分发对应形态（[ADR-0020](../adr/0020-Unify-desktop-
 
 ### 5.1 检查、四重 SHA-256 校验与持久化暂存
 
-1. **版本发现、通道隔离与 URL 白名单**：支持 `UpdateChannel::Stable`（默认，无论 `0.x` 还是 `1.x` 均只请求 `GET https://api.github.com/repos/ZenAppDev/zenpie/releases/latest` 且过滤一切预发布版本）与 `UpdateChannel::Prerelease`（请求 `/releases?per_page=20` 并在正式版与 `-rc.N` 预发布版中选择最高版本）。版本号按 SemVer 2.0 预发布规则比较（如 `0.0.4-rc.1 < 0.0.4-rc.2 < 0.0.4`），支持 `~/.zenpie/config/network.toml` 代理与按通道隔离的 6 小时 `ETag` 缓存 `~/.zenpie/cache/ota-latest.json`。桌面端在「设置 → 通用 → 软件更新」提供「接收预发布测试版」开关，CLI 通过 `zenpie update check|apply --channel|--prerelease` 覆盖。仅当 `tag > current_version()` 时按当前 `(OS, ARCH)` 匹配唯一归档，强制核验下载前缀 `https://github.com/ZenAppDev/zenpie/releases/download/<tag>/<expected_name>`（拒绝查询串、转义与 `..`）。未在原生归档矩阵内的平台（如 Intel macOS 或 Linux）静默返回无可用更新。
+1. **版本发现、通道隔离与 URL 白名单**：默认 `Stable` 通道只请求 GitHub Releases 的 `latest` 接口并过滤预发布版；`Prerelease` 通道改取最近 20 条正式版与 `-rc.N` 预发布版中的最高版本。版本号按 SemVer 2.0 比较（如 `0.0.4-rc.1 < 0.0.4-rc.2 < 0.0.4`）。支持 `~/.zenpie/config/network.toml` 代理与按通道隔离的 6 小时 `ETag` 缓存。界面开关在「设置 → 通用 → 软件更新」，CLI 为 `zenpie update check|apply --channel|--prerelease`。仅当新版本更高时，按 `(OS, ARCH)` 匹配唯一归档，并强制核验下载 URL 前缀（拒绝查询串、转义与 `..`）。不在原生归档矩阵内的平台（如 Intel macOS、Linux）静默返回无更新。
 2. **安全解压与四重流式 SHA-256**：单包与解压后可执行文件上限均为 `256 MiB`（按实际写出字节数限流防压缩炸弹），仅提取 `zenpie` / `zenpie.exe`；依次在「下载归档比对 `.sha256` → 解压完成 → 写入 `<data-dir>/update/zenpie[.exe].pending` → 替换落盘后」执行四次 64 KiB 分块流式校验，任一步不匹配立即中止并从 `.zenpie-previous` 回滚。
 3. **原子提交标记与 3 次熔断对账**：`<data-dir>/update/manifest.json`（含 `version`、`sha256`、`relaunch_args`）固定最后原子写入。启动对账 `reconcile_pending_update()` 检测到已生效时清理暂存并展示一次性更新完成轻提示；检测到待应用且 `attempts < 3` 时**先落盘递增 `attempts`** 再装弹替换，连续失败满 3 次自动丢弃损坏暂存，杜绝无限重启死循环。
 
@@ -98,7 +98,7 @@ ZenPie 按平台定位分发对应形态（[ADR-0020](../adr/0020-Unify-desktop-
 
 桌面端与本地后台服务共用同一份 `zenpie[.exe]` 映像，替换前必须先释放双进程文件锁：
 
-1. **排空停止本地服务并等待 PID 退出**：触发「全部退出」或更新重启时，先断开桌面与托盘 SSE 连接（且绝不误取消已装弹的后台 OTA 替换器），再经本机 IPC `status` 获取运行中 `zenpie serve` 的 PID 并依次通过 IPC `stop` → HTTP `POST /admin/shutdown` 兜底 → 宽限超时后安全终止已核验的非自身守护进程 PID；`zenpie serve` 退出时以有界 `shutdown_timeout(2s)` 回收 Tokio 运行时，确保迅速释放进程与可执行文件锁（当网关与当前进程指向同一可执行文件时自动跳过自锁重复替换）。
+1. **排空停止本地服务并等待 PID 退出**：触发「全部退出」或更新重启时，先断开 SSE 连接（不误取消已装弹的 OTA 替换器），再经 IPC `status` 取 `zenpie serve` 的 PID，通过 IPC `stop` 停服，超时后用 HTTP `POST /admin/shutdown` 兜底。`zenpie serve` 退出时以 `shutdown_timeout(2s)` 回收运行时，释放进程与可执行文件锁。
 2. **Windows 自拷贝脱离辅助进程**：将自身拷贝为带单调序号的 `<data-dir>/update/zenpie-update-helper-*.exe`（清除标准句柄继承标志并以 `CREATE_NO_WINDOW` 启动），通过**只读匿名 `stdin` 管道等待父进程 EOF** 再核验进程表退出（零轮询、抗 PID 复用），随后抢占持久化文件锁 `<exe>.zenpie-update-lock`，经同目录 `.zenpie-incoming` / `.zenpie-previous` 完成原子替换与复验，并按 `relaunch_args`（桌面端为 `["--gui"]`）重拉起。
 3. **macOS 新 inode 原子换包**：脱离 `/bin/sh` 脚本（全单引号字面量转义）使用 `cp -p` + 同卷 `mv -f` 切换新 inode（规避 Apple Silicon 原地覆写已映射签名页触发 `SIGKILL`），运行在 `ZenPie.app` 内时同步更新 `Info.plist` 版本（`CFBundleShortVersionString` 写完整版本、`CFBundleVersion` 将 `-rc.N` 映射为纯数字 `X.Y.Z.N`）；只读目录（如未拖出 `.dmg`）直接提示移至可写目录，不尝试提权。
 4. **`main()` 初始化顺序防竞态**：严格按「拦截 `--zenpie-apply-update` → 处理 `--version`/`--help` 与初始化 `logs/zenpie-*.log` → Windows 发布版非便携 GUI 自安装至 `~/.zenpie/bin/zenpie.exe` → 抢占单实例锁 → 清理已退出进程的过期暂存（锁占用时跳过）→ `reconcile_pending_update()` → 启动服务或桌面界面」顺序执行。

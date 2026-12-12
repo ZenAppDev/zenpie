@@ -1,4 +1,7 @@
 //! 本节点 `provider.*` 候选的协议校验、推理强度钳制、WebSearch 策略裁决与请求载荷构造。
+//!
+//! 跨协议转译与同协议推理/Token 上限/WebSearch 改写均委托独占 `Slot::Protocol` 插件；
+//! 无需改写的同协议与非对话透传请求直接走零拷贝 `Body::from_bytes` 通道。
 
 use axum::body::Bytes;
 use axum::http::StatusCode;
@@ -9,12 +12,9 @@ use zenpie_host::wasm::{Body, CallOutput};
 
 use super::auth::pipeline_error_for;
 use super::dispatch::{CandidateStep, DispatchState};
-use super::reasoning::{
-    clamp_request_token_limits, effort_clamp_get, inject_reasoning_effort,
-    should_skip_post_translation_effort,
-};
+use super::reasoning::{effort_clamp_get, should_skip_post_translation_effort};
 use super::route_resolve::{RouteCandidate, provider_hop};
-use super::{CONTROL_BUDGET, validate_gemini_model, web_search};
+use super::{CONTROL_BUDGET, validate_path_model, web_search};
 use crate::gateway::Shared;
 use crate::gateway::protocol::{
     ProtocolLease, TranslationError, normalize_protocol, same_protocol,
@@ -48,10 +48,11 @@ pub(super) struct PreparedProviderCall {
     pub(super) emulated_round0: Option<(Value, String)>,
 }
 
-/// Check generically whether WebSearch emulation is available via any reflected `web_search` tool
+/// Check generically whether WebSearch emulation is available: requires an active `Slot::Protocol`
+/// plugin (for stand-in tool injection and round codecs) plus any reflected `web_search` tool
 /// exported by active `Slot::Tools` plugins or an active `Slot::Mcp` plugin catalog.
 pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool) -> bool {
-    if is_recursive_search {
+    if is_recursive_search || s.bus.active(Slot::Protocol).is_none() {
         return false;
     }
     if crate::gateway::tools_reflect::find_plugin_tool_by_name(s, "web_search")
@@ -94,6 +95,30 @@ pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool
     })
 }
 
+async fn target_supports_ws_with_function_tools(s: &Shared, target_protocol: &str) -> bool {
+    let (specs, _) = s.protocol.active_endpoint_specs(s).await;
+    specs
+        .iter()
+        .find(|sp| sp.id == target_protocol)
+        .map_or(target_protocol != "gemini", |sp| {
+            sp.supports_native_web_search_with_function_tools
+        })
+}
+
+fn rewrite_model_only_body(
+    request: &Value,
+    raw_body: &Bytes,
+    raw_body_model: Option<&str>,
+    eff_model: &str,
+) -> Bytes {
+    if raw_body_model == Some(eff_model) || !request.is_object() {
+        return raw_body.clone();
+    }
+    let mut candidate_req = request.clone();
+    candidate_req["model"] = Value::String(eff_model.to_string());
+    Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_else(|_| raw_body.to_vec()))
+}
+
 pub(super) async fn prepare_provider_candidate(
     state: &mut DispatchState<'_>,
     candidate: &RouteCandidate,
@@ -111,12 +136,13 @@ pub(super) async fn prepare_provider_candidate(
         ref request,
         ref raw_body_model,
         is_recursive_search,
+        needs_synthetic_search_sanitize,
         ref inbound_web_search,
         ref inbound_effort,
         protocol,
         protocol_str,
         path,
-        gemini,
+        path_target,
         ref model,
         stream,
         ref forward,
@@ -128,7 +154,6 @@ pub(super) async fn prepare_provider_candidate(
         ..
     } = *state;
     let raw_body_model = raw_body_model.as_deref();
-    // 本节点自有 provider 候选
     let eff_model = candidate
         .model
         .as_deref()
@@ -213,7 +238,6 @@ pub(super) async fn prepare_provider_candidate(
         ));
         return Err(CandidateStep::Next);
     }
-    // Determine effective reasoning effort, model token limits, and WebSearch capability metadata.
     // Non-chat passthrough protocols strictly skip reasoning effort, token clamping, & WebSearch.
     let (
         model_max_output,
@@ -295,9 +319,15 @@ pub(super) async fn prepare_provider_candidate(
             let policy_mode =
                 cfg_snapshot.effective_web_search_mode(&eff_plugin, &candidate.provider);
             let can_emulate = can_emulate_web_search(s, is_recursive_search).await;
+            let target_ws_with_fn = if needs_translation {
+                target_supports_ws_with_function_tools(s, &target_protocol).await
+            } else {
+                protocol.supports_native_web_search_with_function_tools
+            };
             let action = web_search::resolve_web_search_action(
                 policy_mode,
                 &target_protocol,
+                target_ws_with_fn,
                 is_media_only,
                 model_web_search.as_ref(),
                 inb_ws,
@@ -308,6 +338,7 @@ pub(super) async fn prepare_provider_candidate(
         }
         None => None,
     };
+
     let (
         upstream_path,
         req_headers,
@@ -327,6 +358,15 @@ pub(super) async fn prepare_provider_candidate(
             "lossy_mode": proto_cfg.lossy_mode,
             "agent_id": effective_agent,
         });
+        if let Some(ref eff) = inject_effort {
+            req_ctx["reasoning_effort"] = json!(eff);
+        }
+        if let Some(max_out) = model_max_output {
+            req_ctx["model_max_output"] = json!(max_out);
+        }
+        if let Some(ctx_cap) = effective_context_cap {
+            req_ctx["effective_context_cap"] = json!(ctx_cap);
+        }
         match ws_action.as_ref() {
             Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
                 req_ctx["web_search_mode"] = json!("native");
@@ -359,69 +399,50 @@ pub(super) async fn prepare_provider_candidate(
             .await
         {
             Ok(t) => {
-                let effective_inject = inject_effort
-                    .as_deref()
-                    .filter(|eff| !should_skip_post_translation_effort(&t.warnings, eff));
-                if let Some(ref sent) = sent_effort
-                    && should_skip_post_translation_effort(&t.warnings, sent)
+                let skipped_by_safety = t
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("reasoning_skipped_by_safety"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || sent_effort
+                        .as_deref()
+                        .is_some_and(|sent| should_skip_post_translation_effort(&t.warnings, sent));
+                if skipped_by_safety {
+                    sent_effort = None;
+                    tb.trace.reasoning_effort = None;
+                } else if let Some(applied) = t
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("applied_reasoning_effort"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
                 {
+                    sent_effort = Some(applied.to_string());
+                    tb.trace.reasoning_effort = Some(applied.to_string());
+                } else if inject_effort.is_some() && inbound_effort.is_none() {
                     sent_effort = None;
                     tb.trace.reasoning_effort = None;
                 }
+
                 let want_emulate = matches!(
                     ws_action,
                     Some(web_search::ResolvedWebSearchAction::Emulate)
                 );
                 if !is_passthrough {
                     match t.body.collect().await {
-                        Ok(mut bytes) => {
-                            let mut parsed_opt = serde_json::from_slice::<Value>(&bytes).ok();
-                            let mut mutated = false;
-                            if let Some(parsed) = parsed_opt.as_mut() {
-                                if let Some(eff) = effective_inject {
-                                    inject_reasoning_effort(
-                                        parsed,
-                                        &target_protocol,
-                                        eff_model,
-                                        model_max_output,
-                                        eff,
-                                    );
-                                    mutated = true;
-                                }
-                                if clamp_request_token_limits(
-                                    &target_protocol,
-                                    parsed,
-                                    model_max_output,
-                                    effective_context_cap,
-                                ) {
-                                    mutated = true;
-                                }
-                                if mutated && let Ok(rewritten) = serde_json::to_vec(parsed) {
-                                    bytes = rewritten;
-                                }
-                            }
-                            let emulated_info = if want_emulate && let Some(mut parsed) = parsed_opt
-                            {
-                                let standin = t
+                        Ok(bytes) => {
+                            let emulated_info = if want_emulate
+                                && let Some(standin) = t
                                     .meta
                                     .as_ref()
                                     .and_then(|m| {
                                         m.get("emulated_search_tool").and_then(Value::as_str)
                                     })
                                     .filter(|s| !s.is_empty())
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| {
-                                        // Built-in fallback codec drops native search; inject stand-in directly.
-                                        let inb_ws = inbound_web_search
-                                            .as_ref()
-                                            .expect("emulate implies inbound_web_search");
-                                        web_search::inject_target_standin_tool(
-                                            &target_protocol,
-                                            &mut parsed,
-                                            inb_ws,
-                                        )
-                                    });
-                                Some((parsed, standin))
+                                && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
+                            {
+                                Some((parsed, standin.to_string()))
                             } else {
                                 None
                             };
@@ -469,6 +490,23 @@ pub(super) async fn prepare_provider_candidate(
                         None,
                     )
                 }
+            }
+            Err(TranslationError::PluginRequired(msg)) => {
+                if is_private_local {
+                    *attempted_private_zone = true;
+                }
+                tb.hop(TraceHop {
+                    upstream_protocol: Some(target_protocol.clone()),
+                    translated: true,
+                    ..provider_hop(candidate, "failed", Some(msg.clone()))
+                });
+                *last = Some(pipeline_error_for(
+                    protocol,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "protocol_plugin_required",
+                    msg,
+                ));
+                return Err(CandidateStep::Next);
             }
             Err(TranslationError::Rejected(msg)) => {
                 if is_private_local {
@@ -526,18 +564,9 @@ pub(super) async fn prepare_provider_candidate(
             ));
             return Err(CandidateStep::Next);
         }
-        let mut emulated_info: Option<(Value, String)> = None;
-        let ws_needs_rewrite = matches!(
-            ws_action.as_ref(),
-            Some(web_search::ResolvedWebSearchAction::Strip)
-                | Some(web_search::ResolvedWebSearchAction::Emulate)
-        ) || matches!(
-            ws_action.as_ref(),
-            Some(web_search::ResolvedWebSearchAction::Native(q)) if !q.is_empty()
-        );
-        let (p, bytes) = match gemini {
+        let upstream_path = match path_target {
             Some(g) => {
-                if let Err(reason) = validate_gemini_model(eff_model) {
+                if let Err(reason) = validate_path_model(eff_model) {
                     if is_private_local {
                         *attempted_private_zone = true;
                     }
@@ -550,146 +579,127 @@ pub(super) async fn prepare_provider_candidate(
                     ));
                     return Err(CandidateStep::Next);
                 }
-                let raw_bytes = if is_passthrough {
-                    body.clone()
-                } else {
-                    let mut candidate_req = request.clone();
-                    let mut mutated = false;
-                    if let Some(ref eff) = inject_effort {
-                        inject_reasoning_effort(
-                            &mut candidate_req,
-                            &target_protocol,
-                            eff_model,
-                            model_max_output,
-                            eff,
-                        );
-                        mutated = true;
-                    }
-                    if clamp_request_token_limits(
-                        &target_protocol,
-                        &mut candidate_req,
-                        model_max_output,
-                        effective_context_cap,
-                    ) {
-                        mutated = true;
-                    }
-                    if ws_needs_rewrite {
-                        match ws_action.as_ref() {
-                            Some(web_search::ResolvedWebSearchAction::Strip) => {
-                                web_search::strip_native_web_search_in_place(
-                                    protocol,
-                                    &mut candidate_req,
-                                );
-                            }
-                            Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
-                                web_search::apply_same_protocol_native_quirks(
-                                    &target_protocol,
-                                    eff_model,
-                                    quirks,
-                                    &mut candidate_req,
-                                );
-                            }
-                            Some(web_search::ResolvedWebSearchAction::Emulate) => {
-                                let inb_ws = inbound_web_search
-                                    .as_ref()
-                                    .expect("emulate implies inbound_web_search");
-                                let standin = web_search::inject_target_standin_tool(
-                                    &target_protocol,
-                                    &mut candidate_req,
-                                    inb_ws,
-                                );
-                                emulated_info = Some((candidate_req.clone(), standin));
-                            }
-                            None => {}
-                        }
-                        mutated = true;
-                    }
-                    if mutated {
-                        Bytes::from(
-                            serde_json::to_vec(&candidate_req).unwrap_or_else(|_| body.to_vec()),
-                        )
-                    } else {
-                        body.clone()
-                    }
-                };
-                (g.canonical_path(eff_model), raw_bytes)
+                g.canonical_path(eff_model)
             }
-            None => {
-                let raw_bytes = if is_passthrough && raw_body_model == Some(eff_model) {
-                    body.clone()
-                } else {
-                    let mut candidate_req = request.clone();
-                    let mut mutated = false;
-                    if raw_body_model != Some(eff_model) {
-                        candidate_req["model"] = Value::String(eff_model.to_string());
-                        mutated = true;
+            None => path.to_string(),
+        };
+
+        let ws_needs_rewrite = matches!(
+            ws_action.as_ref(),
+            Some(web_search::ResolvedWebSearchAction::Strip)
+                | Some(web_search::ResolvedWebSearchAction::Emulate)
+        ) || matches!(
+            ws_action.as_ref(),
+            Some(web_search::ResolvedWebSearchAction::Native(q)) if !q.is_empty()
+        );
+        let needs_protocol_prep = !is_passthrough
+            && (needs_synthetic_search_sanitize
+                || inject_effort.is_some()
+                || model_max_output.is_some()
+                || effective_context_cap.is_some()
+                || ws_needs_rewrite);
+
+        let mut emulated_info: Option<(Value, String)> = None;
+        let bytes = if !needs_protocol_prep {
+            // Pure zero-copy passthrough (or simple model-name rewrite when alias differs).
+            if path_target.is_some() {
+                body.clone()
+            } else {
+                rewrite_model_only_body(request, body, raw_body_model, eff_model)
+            }
+        } else {
+            let mut prep_ctx = json!({
+                "schema_version": 1,
+                "request_id": fed.request_id,
+                "protocol": protocol_str,
+                "from_protocol": protocol_str,
+                "to_protocol": target_protocol,
+                "inbound_model": model,
+                "upstream_model": eff_model,
+                "stream": stream,
+                "sanitize_synthetic_search": needs_synthetic_search_sanitize,
+                "rewrite_model_field": path_target.is_none(),
+            });
+            if let Some(ref eff) = inject_effort {
+                prep_ctx["reasoning_effort"] = json!(eff);
+            }
+            if let Some(max_out) = model_max_output {
+                prep_ctx["model_max_output"] = json!(max_out);
+            }
+            if let Some(ctx_cap) = effective_context_cap {
+                prep_ctx["effective_context_cap"] = json!(ctx_cap);
+            }
+            match ws_action.as_ref() {
+                Some(web_search::ResolvedWebSearchAction::Strip) => {
+                    prep_ctx["web_search"] = json!({ "action": "strip" });
+                }
+                Some(web_search::ResolvedWebSearchAction::Native(quirks)) if !quirks.is_empty() => {
+                    prep_ctx["web_search"] = json!({ "action": "native", "quirks": quirks });
+                }
+                Some(web_search::ResolvedWebSearchAction::Emulate) => {
+                    let mut ws_obj = json!({ "action": "emulate" });
+                    if let Some(inb_ws) = inbound_web_search.as_ref() {
+                        ws_obj["inbound"] = inb_ws.to_json();
                     }
-                    if !is_passthrough {
-                        if let Some(ref eff) = inject_effort {
-                            inject_reasoning_effort(
-                                &mut candidate_req,
-                                &target_protocol,
-                                eff_model,
-                                model_max_output,
-                                eff,
-                            );
-                            mutated = true;
-                        }
-                        if clamp_request_token_limits(
-                            &target_protocol,
-                            &mut candidate_req,
-                            model_max_output,
-                            effective_context_cap,
-                        ) {
-                            mutated = true;
-                        }
-                        if ws_needs_rewrite {
-                            match ws_action.as_ref() {
-                                Some(web_search::ResolvedWebSearchAction::Strip) => {
-                                    web_search::strip_native_web_search_in_place(
-                                        protocol,
-                                        &mut candidate_req,
-                                    );
-                                }
-                                Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
-                                    web_search::apply_same_protocol_native_quirks(
-                                        &target_protocol,
-                                        eff_model,
-                                        quirks,
-                                        &mut candidate_req,
-                                    );
-                                }
-                                Some(web_search::ResolvedWebSearchAction::Emulate) => {
-                                    let inb_ws = inbound_web_search
-                                        .as_ref()
-                                        .expect("emulate implies inbound_web_search");
-                                    let standin = web_search::inject_target_standin_tool(
-                                        &target_protocol,
-                                        &mut candidate_req,
-                                        inb_ws,
-                                    );
-                                    emulated_info = Some((candidate_req.clone(), standin));
-                                }
-                                None => {}
-                            }
-                            mutated = true;
-                        }
+                    prep_ctx["web_search"] = ws_obj;
+                }
+                _ => {}
+            }
+            match s
+                .protocol
+                .call_request_control_op(
+                    s,
+                    ctx,
+                    crate::gateway::protocol::ControlRequestInput {
+                        op: "prepare-same-protocol",
+                        req_ctx: prep_ctx,
+                        url: &upstream_path,
+                        headers: forward.clone(),
+                        body: body.clone(),
+                    },
+                )
+                .await
+            {
+                Ok(Some(out)) => {
+                    if inject_effort.is_some()
+                        && out
+                            .meta
+                            .get("applied_reasoning_effort")
+                            .and_then(Value::as_str)
+                            .is_none()
+                        && inbound_effort.is_none()
+                    {
+                        sent_effort = None;
+                        tb.trace.reasoning_effort = None;
                     }
-                    if mutated {
-                        Bytes::from(
-                            serde_json::to_vec(&candidate_req).unwrap_or_else(|_| body.to_vec()),
-                        )
-                    } else {
+                    if matches!(
+                        ws_action,
+                        Some(web_search::ResolvedWebSearchAction::Emulate)
+                    ) && let Some(standin) = out
+                        .meta
+                        .get("emulated_search_tool")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        && let Ok(parsed) = serde_json::from_slice::<Value>(&out.body)
+                    {
+                        emulated_info = Some((parsed, standin.to_string()));
+                    }
+                    out.body
+                }
+                Ok(None) | Err(_) => {
+                    // Graceful degradation when no protocol plugin is installed or control op unsupported.
+                    if path_target.is_some() {
                         body.clone()
+                    } else {
+                        rewrite_model_only_body(request, body, raw_body_model, eff_model)
                     }
-                };
-                (path.to_string(), raw_bytes)
+                }
             }
         };
         let retry_buf =
             (!is_passthrough && bytes.len() <= MAX_RETRY_BODY_BYTES).then(|| bytes.clone());
         (
-            p,
+            upstream_path,
             forward.clone(),
             Body::from_bytes(bytes),
             retry_buf,

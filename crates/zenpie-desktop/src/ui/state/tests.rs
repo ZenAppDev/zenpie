@@ -35,6 +35,7 @@ impl LiveMatrix {
             pending_delete_mcp: None,
             router_settings: serde_json::Value::Null,
             router_config: Default::default(),
+            router_status: None,
             provider_std_settings: serde_json::Value::Null,
             peers: vec![],
             api_keys: vec![],
@@ -53,6 +54,7 @@ impl LiveMatrix {
             network_test_result: None,
             network_testing: false,
             provider_quotas: None,
+            provider_quotas_fetched_at: None,
             provider_quotas_loading: false,
             sse_connected: false,
             usage_last_refreshed: None,
@@ -73,7 +75,6 @@ impl LiveMatrix {
             marketplace_plugin_category: PluginCategory::All,
             snapshot_loaded: false,
             pending_focus_agent: None,
-            pending_open_agents_md: false,
             mcp_enabled: true,
             skills_enabled: false,
             plugin_ui_cache: BTreeMap::new(),
@@ -81,6 +82,8 @@ impl LiveMatrix {
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
             plugin_action_results: BTreeMap::new(),
+            plugin_action_latest: BTreeMap::new(),
+            plugin_action_running: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
             approval_request_seq: 0,
@@ -360,6 +363,7 @@ fn with_preview_live_renders_all_live_pages_offscreen() {
         (PageId::Overview, false),
         (PageId::Agents, false),
         (PageId::Agents, true),
+        (PageId::GlobalRules, false),
         (PageId::Mcp, false),
         (PageId::Skills, false),
         (PageId::Providers, false),
@@ -541,5 +545,65 @@ fn approval_modal_dispatches_install_only_and_install_and_enable_flags() {
     assert!(
         saw_install_enable,
         "clicking 安装并启用 must send ConfirmApply with enable_after_install: true"
+    );
+}
+
+#[core::prelude::v1::test]
+fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
+    use zenpie_api::ProviderQuotaResponse;
+
+    use crate::session::Command;
+    use crate::tokens::ThemeMode;
+
+    let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, false);
+    let (live, mut rx) = LiveMatrix::new_for_test();
+    shell.live = Some(live);
+
+    // 1. Cold cache: entering Usage triggers cached EnsureProviderQuotasFresh (not forced).
+    shell.navigate_to(PageId::Usage);
+    let cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, Command::EnsureProviderQuotasFresh)),
+        "cold cache on Usage entry should request EnsureProviderQuotasFresh, got {cmds:?}"
+    );
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, Command::RefreshProviderQuotas)),
+        "page navigation must never trigger manual force RefreshProviderQuotas"
+    );
+
+    // 2. Fresh cache (< 60s): switching Overview <-> Usage skips refetch completely.
+    let now = zenpie_x::now_unix_secs();
+    if let Some(live) = shell.live.as_mut() {
+        live.provider_quotas = Some(ProviderQuotaResponse {
+            fetched_at: now,
+            entries: Vec::new(),
+        });
+        live.provider_quotas_fetched_at = Some(now);
+    }
+    shell.navigate_to(PageId::Overview);
+    shell.navigate_to(PageId::Usage);
+    let fresh_cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(
+        !fresh_cmds.iter().any(|c| matches!(
+            c,
+            Command::EnsureProviderQuotasFresh | Command::RefreshProviderQuotas
+        )),
+        "fresh (<60s) quota cache must skip refetch on tab switches, got {fresh_cmds:?}"
+    );
+
+    // 3. Stale cache (>= 60s): entering Usage triggers EnsureProviderQuotasFresh again.
+    if let Some(live) = shell.live.as_mut() {
+        live.provider_quotas_fetched_at = Some(now.saturating_sub(65));
+    }
+    shell.navigate_to(PageId::Usage);
+    let stale_cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(
+        stale_cmds
+            .iter()
+            .any(|c| matches!(c, Command::EnsureProviderQuotasFresh)),
+        "stale (>=60s) quota cache must trigger EnsureProviderQuotasFresh, got {stale_cmds:?}"
     );
 }

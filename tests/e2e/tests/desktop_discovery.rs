@@ -252,7 +252,7 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         .preview_install("observer-a", Some("official"), PluginHost::Gateway)
         .await
         .expect("preview gw install");
-    assert_eq!(gw_install.primary_action, "确认并安装");
+    assert_eq!(gw_install.primary_action, "安装并启用");
     assert_eq!(gw_install.package_sha256.len(), 64);
     assert_eq!(gw_install.new_combined_sha256.len(), 64);
     center

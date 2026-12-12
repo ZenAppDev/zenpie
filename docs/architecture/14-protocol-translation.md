@@ -1,6 +1,6 @@
 # ZenPie 接口格式兼容与协议转换架构规范（核心组件 `protocol` 槽位）
 
-> 状态：已落地 ABI `1.1`、内置四协议兜底转换、官方 `protocol-bridge` 插件与非对话接口同格式直通（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。
+> 状态：已落地 ABI `1.1`、纯插件化 `protocol-bridge`、动态协议路由表与基线零拷贝透传（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[07-websearch.md](07-websearch.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[12-middleware-and-observer.md](12-middleware-and-observer.md)。
 
 ---
@@ -9,16 +9,17 @@
 
 在多 AI 工具工作流中，客户端请求格式常与上游模型接口格式不一致（如 OpenAI 格式客户端调用 Claude 模型，或同一条备用路线内主备供应商采用不同接口格式）。ZenPie 在 `zenpie serve` 网关侧设置核心独占槽位 **`protocol`**（world `protocol-plugin`），遵循以下边界：
 
-1. **相同格式直接转发、不同格式自动转换**：当入站格式与命中候选格式一致（`N == M`）时，宿主**不调用**转换器，直接走 `BodyHandle` 零拷贝流式直通；仅当命中异格式候选（`N != M`）时才按需执行转换。
-2. **内置兜底 + 外部插件优先接管**：未安装外部 `protocol` 插件时，宿主内置编解码器（[`crates/zenpie-gateway/src/gateway/protocol_codec.rs`](../../crates/zenpie-gateway/src/gateway/protocol_codec.rs)）自动提供 4 套对话格式的 12 组有向互转；安装外部 `1.1` 插件（如 `ZenAppDev/zenpie-plugins` 中的 `core/protocol-bridge`，`http_allow_hosts = []` 零网络权限）后由外部插件优先接管。
-3. **候选级调度与异格式备用切换**：转换位于网关候选循环内部，宿主以 `O(1)` 引用计数 `Bytes` 持有经过请求处理链后的原始入站请求；主候选遇到 `401/403/429/5xx` 回退到另一格式的备用候选时，始终从原始入站请求重新转换，不做二次链式互转。
-4. **ABI `1.1` 黑盒契约**：[`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit) 仅暴露 `capabilities`、`translate-request` 与 `translate-response`，中间表示（Canonical IR）封装在插件内部不锁死 ABI；宿主 `GENERATIONS` 同时保留 `1.1` 与 `1.0`，旧 `1.0` 插件免重编加载（[03-plugin-abi.md §8.1](03-plugin-abi.md)）。
+1. **同格式零拷贝转发、异格式纯插件转换**：入站协议与命中候选一致时，宿主走 `BodyHandle` 零拷贝直通；命中异格式候选时经 `Slot::Protocol` 转换。
+2. **动态协议路由表 + 零内置编解码器**：宿主已退役原内置编解码器与固定 `InferenceProtocol` 枚举，改由 [`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs) 合并基线透传端点、`Slot::Protocol` 端点与 `Slot::Provider` 声明端点。所有跨协议转换由独立 `1.1` 插件（如 `core/protocol-bridge`，`http_allow_hosts = []` 零网络权限）提供；未安装时同协议透传仍可用，跨协议请求返回 `503 protocol_plugin_required` 中文引导。
+3. **协议级控制面委派**：入站探测、同协议思考强度改写与拒绝识别、联网搜索模拟轮次解析与事件合成均通过 `Slot::Protocol` 控制操作（`inspect-inbound`、`prepare-same-protocol`、`parse-effort-refusal`、`ws-parse-emit-round`、`ws-emit-searches`、`ws-append-round`、`ws-finish`）委派给插件，不在宿主硬编码具体协议格式或模型特判；插件未安装时平滑降级。
+4. **候选级调度与异格式备用切换**：转换位于网关候选循环内部，宿主以 `O(1)` 引用计数 `Bytes` 持有经过请求处理链后的原始入站请求；主候选遇到 `401/403/429/5xx` 回退到另一格式的备用候选时，始终从原始入站请求重新转换，不做二次链式互转。
+5. **ABI `1.1` 黑盒契约**：[`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit) 仅暴露 `capabilities`、`translate-request` 与 `translate-response`，中间表示（Canonical IR）封装在插件内部不锁死 ABI；宿主 `GENERATIONS` 同时保留 `1.1` 与 `1.0`，旧 `1.0` 插件免重编加载（[03-plugin-abi.md §8.1](03-plugin-abi.md)）。
 
 ---
 
-## 2. 7 套标准协议分层：4 套对话互转 + 3 套非对话直通
+## 2. 动态协议路由表：4 套对话互转 + 5 套基线透传 + 插件扩展端点
 
-[`crates/zenpie-core/src/router.rs`](../../crates/zenpie-core/src/router.rs) 与 [`crates/zenpie-gateway/src/gateway/inference.rs`](../../crates/zenpie-gateway/src/gateway/inference.rs) 将 AI 接口（`:3625`）原生支持的 7 套协议显式划分为两类：
+[`crates/zenpie-core/src/router.rs`](../../crates/zenpie-core/src/router.rs)、[`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs) 与 [`crates/zenpie-gateway/src/gateway/inference.rs`](../../crates/zenpie-gateway/src/gateway/inference.rs) 使用开放字符串协议 ID（`protocol_id: String`），将 AI 接口（`:3625`）的基线端点划分为两类，并动态并入 `Slot::Protocol` 与 `Slot::Provider` 声明的自定义端点：
 
 ### 2.1 对话生成协议（`CHAT_PROTOCOLS` · 支持 4×4 跨格式互转）
 
@@ -40,6 +41,10 @@
 | `embeddings` | `embedding`, `openai_embeddings` | `POST /v1/embeddings` | 复用调用密钥鉴权、网络范围、请求处理链、多密钥轮换、跨候选备用与远程服务器单跳转发；固定不触发跨格式转换 |
 | `rerank` | `reranking`, `openai_rerank`, `cohere_rerank` | `POST /v1/rerank` | 同上；非流式遥测同时兼容 `usage` 与 Cohere 风格 `meta.tokens` |
 | `systemone` | `system_one`, `decisions`, `decision`, `jev` | `POST /v1/systemone` | 同上；沙箱内 `router-core` 仍直连已授权外部 HTTPS 域名，不回连本机回环 |
+| `images` | `image` | `POST /v1/images/generations`、`POST /v1/images/edits` | 同上；零拷贝透传大体积图像生成与编辑请求，不注入思考参数 |
+| `videos` | `video` | `POST /v1/videos`、`POST /v1/videos/generations` | 同上；零拷贝透传视频生成请求，与 `/v1/videos/{id}/content` 受控流式代理配合使用 |
+
+除上述 9 套基线端点外，`Slot::Protocol::capabilities.endpoints` 与 `Slot::Provider::list-providers.endpoints` 均可按 `ProtocolEndpointSpec`（`id`、`aliases`、`method`、`path`、`stream_path`、`path_prefixes`、`error_style`）动态注册新的入站端点，无需重新编译网关。
 
 非对话透传强制遵守四条不变量（由 [`tests/e2e/tests/daemon_passthrough.rs`](../../tests/e2e/tests/daemon_passthrough.rs) `E2E-PASS-001..005` 守卫）：
 1. 选路固定令 `translatable_protocols = []`，未显式声明该透传协议的聊天候选绝不误接请求；
@@ -75,4 +80,4 @@
 ## 4. 管理接口、界面归位与端到端验收
 
 - **管理接口与桌面端归位（对齐 [02-layout.md](02-layout.md)）**：管理接口（`:3626`）提供 `GET/PUT /api/v1/protocol` 与 SSE `protocol.updated`，并在 `TraceHop` 记录 `upstream_protocol`、`translated` 与 `translation_warnings`。桌面端不设独立侧栏项，在 **`路由与转发 -> 接口格式兼容 (4×4)`** 标签页内直接平铺展示 4×4 格式兼容矩阵、可复制的本地接口地址、兼容模式切换与 `curl`/SDK 示例。
-- **端到端验收（[`tests/e2e/tests/daemon_protocol.rs`](../../tests/e2e/tests/daemon_protocol.rs) & [`daemon_passthrough.rs`](../../tests/e2e/tests/daemon_passthrough.rs)）**：覆盖同格式零拷贝（`E2E-PROTO-001`）、4×4 非流式/流式 SSE 互转（`002`）、`best_effort` vs `strict` 与错误体转写（`003`）、异格式回退与插件陷阱隔离（`004`）、远程服务器单跳跨格式与防外泄优先级（`005`）、热切换排空（`006`）、高并发长流取消零句柄泄漏（`007`），以及非对话透传（`E2E-PASS-001..005`）。
+- **端到端验收（[`tests/e2e/tests/daemon_protocol.rs`](../../tests/e2e/tests/daemon_protocol.rs) & [`daemon_passthrough.rs`](../../tests/e2e/tests/daemon_passthrough.rs)）**：覆盖同格式零拷贝、4×4 流式/非流式互转、`best_effort` 与 `strict`、异格式回退、远程单跳跨格式、热切换排空、高并发取消零泄漏，以及非对话透传。具体用例编号以测试源码为准。
