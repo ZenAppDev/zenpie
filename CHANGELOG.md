@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-12
+
 ### Added
 
 - **全网关路由与协议转换插件化（ADR-0023）**：退役宿主内置 `RouterEngine`、`protocol_codec`、硬编码 `InferenceProtocol` 枚举及 4 协议推理与联网搜索特判，新增开放式动态协议路由表（合并基准零拷贝透传端点与 `Slot::Protocol` / `Slot::Provider` 声明端点）；同协议请求继续零拷贝流式透传，`{provider}/{model}` 与 `{peer}/{model}` 直连无需插件即可使用，智能选路与跨协议转换完全交由 `router-core` / `protocol-bridge` 插件承担（缺插件时返回带操作指引的 `503 router_plugin_required` / `503 protocol_plugin_required`），核心独占槽位（`router` / `protocol` / `mcp`）首次安装且槽位为空时自动启用。
@@ -87,7 +89,8 @@
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...HEAD
+[0.0.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/ZenAppDev/zenpie/compare/v0.0.1...v0.0.2
