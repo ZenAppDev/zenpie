@@ -15,9 +15,10 @@ use super::dispatch::{CandidateStep, DispatchMeta, DispatchState};
 use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate};
 use super::reasoning::{effort_clamp_put, parse_effort_refusal_accepted};
 use super::route_resolve::{
-    OutcomeArgs, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
+    OutcomeArgs, OutcomeSession, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
 };
 use super::web_search;
+use crate::gateway::Shared;
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::attach_warning_header;
 use crate::gateway::provider_models::clamp_effort;
@@ -78,6 +79,55 @@ fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
         }
     }
     None
+}
+
+fn wrap_stream_with_failure_outcome(
+    body: Body,
+    s: &Arc<Shared>,
+    candidate: &RouteCandidate,
+    outcome_session: &OutcomeSession,
+    should_wrap: bool,
+) -> Body {
+    if !should_wrap || outcome_session.session_key.is_empty() {
+        return body;
+    }
+    let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+    let shared_stream = Arc::clone(s);
+    let cand_stream = candidate.clone();
+    let sess_stream = outcome_session.clone();
+    tokio::spawn(async move {
+        let mut body = body;
+        while let Some(item) = body.next_chunk().await {
+            match item {
+                Ok(chunk) => {
+                    if tx.send(Ok(chunk)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let code_str = e.code.as_wit().to_string();
+                    let _ = tx.send(Err(e)).await;
+                    report_outcome(
+                        &shared_stream,
+                        &cand_stream,
+                        &sess_stream,
+                        OutcomeArgs {
+                            ok: false,
+                            detail: "stream_interrupted",
+                            status: None,
+                            error_code: Some(&code_str),
+                            affinity_break: true,
+                            failover_rebind: false,
+                            clear_affinity: true,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
+    });
+    wrapped
 }
 
 pub(super) async fn dispatch_provider_candidate(
@@ -661,47 +711,8 @@ pub(super) async fn dispatch_provider_candidate(
                     },
                 )
                 .await;
-                let body_for_pipeline = if tr_ok && !outcome_session.session_key.is_empty() {
-                    let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-                    let shared_stream = Arc::clone(s);
-                    let cand_stream = candidate.clone();
-                    let sess_stream = outcome_session.clone();
-                    let mut body = tr.body;
-                    tokio::spawn(async move {
-                        while let Some(item) = body.next_chunk().await {
-                            match item {
-                                Ok(chunk) => {
-                                    if tx.send(Ok(chunk)).await.is_err() {
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    let code_str = e.code.as_wit().to_string();
-                                    let _ = tx.send(Err(e)).await;
-                                    report_outcome(
-                                        &shared_stream,
-                                        &cand_stream,
-                                        &sess_stream,
-                                        OutcomeArgs {
-                                            ok: false,
-                                            detail: "stream_interrupted",
-                                            status: None,
-                                            error_code: Some(&code_str),
-                                            affinity_break: true,
-                                            failover_rebind: false,
-                                            clear_affinity: true,
-                                        },
-                                    )
-                                    .await;
-                                    return;
-                                }
-                            }
-                        }
-                    });
-                    wrapped
-                } else {
-                    tr.body
-                };
+                let body_for_pipeline =
+                    wrap_stream_with_failure_outcome(tr.body, s, candidate, outcome_session, tr_ok);
                 return CandidateStep::done(
                     PipelineResponse {
                         status: StatusCode::from_u16(tr.status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -814,47 +825,8 @@ pub(super) async fn dispatch_provider_candidate(
             HeaderValue::from_static("true"),
         );
     }
-    let body_for_pipeline = if is_ok && !outcome_session.session_key.is_empty() {
-        let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-        let shared_stream = Arc::clone(s);
-        let cand_stream = candidate.clone();
-        let sess_stream = outcome_session.clone();
-        tokio::spawn(async move {
-            let mut body = upstream;
-            while let Some(item) = body.next_chunk().await {
-                match item {
-                    Ok(chunk) => {
-                        if tx.send(Ok(chunk)).await.is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        let code_str = e.code.as_wit().to_string();
-                        let _ = tx.send(Err(e)).await;
-                        report_outcome(
-                            &shared_stream,
-                            &cand_stream,
-                            &sess_stream,
-                            OutcomeArgs {
-                                ok: false,
-                                detail: "stream_interrupted",
-                                status: None,
-                                error_code: Some(&code_str),
-                                affinity_break: true,
-                                failover_rebind: false,
-                                clear_affinity: true,
-                            },
-                        )
-                        .await;
-                        return;
-                    }
-                }
-            }
-        });
-        wrapped
-    } else {
-        upstream
-    };
+    let body_for_pipeline =
+        wrap_stream_with_failure_outcome(upstream, s, candidate, outcome_session, is_ok);
     CandidateStep::done(
         PipelineResponse {
             status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),

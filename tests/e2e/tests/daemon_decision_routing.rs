@@ -1,6 +1,6 @@
 //! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方 `router-core 1.2.0` + `provider-std` + 本地假上游，
 //! 完整端到端验收动态选模路由（`crates/zenpie-gateway/src/gateway/routing.rs`）全部场景 `E2E-DECISION-001` ~ `008`
-//! 及 `zenpie-plugin-test` 合规检查。
+//! 及 `zenpie-plugin::testing` 合规检查。
 
 #![forbid(unsafe_code)]
 

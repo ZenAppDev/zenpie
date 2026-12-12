@@ -25,6 +25,10 @@ mod routing;
 #[cfg(test)]
 mod visual_tests;
 
+pub(in crate::ui) use self::routing::{
+    RouterEngineAvailability, resolve_router_engine_availability,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cpui::Ui;
@@ -578,6 +582,19 @@ impl ShellView {
                 }
                 ModelsTabAction::GotoKeysTab => {
                     self.models_ui.provider_tab = ProviderDetailTab::Keys;
+                }
+                ModelsTabAction::OpenRouterMarketplace => {
+                    self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
+                }
+                ModelsTabAction::EnableRouterPlugin { id, host } => {
+                    let _ = tx.send(Command::SwitchExclusive {
+                        id,
+                        slot: "router".to_string(),
+                        host,
+                    });
+                }
+                ModelsTabAction::OpenCorePlugins => {
+                    self.open_plugins(PluginSection::Installed, PluginCategory::Core);
                 }
             }
         }

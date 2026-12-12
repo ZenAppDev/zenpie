@@ -73,12 +73,17 @@ pub struct ShellView {
     accent: AccentPreset,
     ui_font: Option<String>,
     mono_font: Option<String>,
-    custom_fonts_expanded: bool,
+    startup_ui_font: Option<String>,
+    startup_mono_font: Option<String>,
+    startup_fonts_captured: bool,
     fonts_initialized: bool,
     installed_fonts: BTreeSet<String>,
+    startup_registered_fonts: BTreeSet<String>,
     downloading_fonts: BTreeSet<String>,
     font_download_error: Option<String>,
+    font_restart_notice: Option<String>,
     font_download_rx: Option<mpsc::Receiver<FontDownloadOutcome>>,
+    font_probe_rx: Option<mpsc::Receiver<BTreeSet<String>>>,
     text_scale: f32,
     close_to_tray: bool,
     reduce_motion: bool,
@@ -171,12 +176,17 @@ impl ShellView {
             accent,
             ui_font: None,
             mono_font: None,
-            custom_fonts_expanded: false,
+            startup_ui_font: None,
+            startup_mono_font: None,
+            startup_fonts_captured: false,
             fonts_initialized: false,
             installed_fonts: BTreeSet::new(),
+            startup_registered_fonts: BTreeSet::new(),
             downloading_fonts: BTreeSet::new(),
             font_download_error: None,
+            font_restart_notice: None,
             font_download_rx: None,
+            font_probe_rx: None,
             text_scale: DEFAULT_TEXT_SCALE,
             close_to_tray: true,
             reduce_motion: false,
@@ -259,7 +269,7 @@ impl ShellView {
         if self.page != PageId::Plugins {
             self.clear_plugin_inspector();
         }
-        if self.page != PageId::Requests {
+        if !matches!(self.page, PageId::Overview | PageId::Requests) {
             self.flow_canvas_state.reset();
         }
     }
@@ -335,8 +345,9 @@ impl ShellView {
         }
         self.poll_updates();
         if !self.fonts_initialized {
-            self.load_cached_fonts_once();
+            self.load_cached_fonts_once(ui.waker());
         }
+        self.poll_font_probe();
         self.sync_window_theme(ui);
         self.record_window_bounds(ui);
         self.handle_global_shortcuts(ui);
@@ -344,10 +355,13 @@ impl ShellView {
         let p = *self.palette();
         let (width, _) = ui.window_size();
         let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(width);
+        let active_ui_font = self.active_ui_font_kind();
 
-        // Root shell chrome (solid sidebar tone or translucent glass gradient)
+        // Root shell chrome (solid sidebar tone or translucent glass gradient) with live UI font
+        // inheritance across all pages, TopBar, and Sidebar.
         ui.column()
             .fill()
+            .font(active_ui_font)
             .when_some(p.shell_gradient, |col, grad| {
                 col.bg_gradient(gradient_from_spec(grad))
             })
@@ -400,6 +414,7 @@ impl App for ShellView {
             self.attach_waker(app.waker());
         }
         self.poll_updates();
+        self.poll_font_probe();
         if self.take_quit_request() {
             app.quit();
         }

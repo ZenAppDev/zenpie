@@ -67,11 +67,11 @@ fn agent_policies_path(s: &Shared) -> PathBuf {
     s.dirs.config.join("agent-sync-policies.json")
 }
 
-fn agent_settings_path(s: &Shared) -> PathBuf {
+pub(crate) fn agent_settings_path(s: &Shared) -> PathBuf {
     s.dirs.data.join("agent-settings.json")
 }
 
-fn skills_lock_path(s: &Shared) -> PathBuf {
+pub(crate) fn skills_lock_path(s: &Shared) -> PathBuf {
     s.dirs.data.join("skills-lock.json")
 }
 
@@ -79,7 +79,7 @@ fn skills_root_dir(s: &Shared) -> PathBuf {
     s.dirs.data.join("skills")
 }
 
-fn skills_local_dir(s: &Shared) -> PathBuf {
+pub(crate) fn skills_local_dir(s: &Shared) -> PathBuf {
     skills_root_dir(s).join("local")
 }
 

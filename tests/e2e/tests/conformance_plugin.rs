@@ -1,4 +1,4 @@
-//! Layer D（`conformance`）：插件一致性测试套件（`zenpie-plugin-test`）与真实宿主对齐、
+//! Layer D（`conformance`）：插件一致性测试套件（`zenpie-plugin::testing`）与真实宿主对齐、
 //! 以及离线预览工具 `zenpie-preview` 的 `1.x` 前向兼容降级验收（06-e2e-testing.md §2.5 `E2E-PLUGIN-001` & `E2E-PLUGIN-002`）。
 
 #![forbid(unsafe_code)]
@@ -19,7 +19,7 @@ use zenpie_plugin::testing::{
 };
 
 /// E2E-PLUGIN-001：
-/// 1. 使用 `zenpie-plugin-test::ConformanceSuite` 跑完 7 项核心一致性检查；
+/// 1. 使用 `zenpie_plugin::testing::ConformanceSuite` 跑完 7 项核心一致性检查；
 /// 2. 使用同一 `tests/e2e/fixtures/guest` Core Wasm 夹具在真实 `zenpie-host` 上验证
 ///    越权 HTTP 拒绝与独占槽位互斥行为与 `FakeHost` 完全一致。
 #[tokio::test]

@@ -21,7 +21,6 @@ use crate::plugins::{
 };
 
 pub(super) const PREVIEW_NOW_SECS: u64 = 1_765_440_000;
-const PREVIEW_NOW_MS: u64 = PREVIEW_NOW_SECS * 1_000;
 
 pub(super) struct PreviewProviders {
     pub providers: Vec<ProviderDescriptorInfo>,
@@ -347,10 +346,13 @@ pub(super) fn preview_router_and_protocol() -> (RouterConfigDto, ProtocolStatus,
 }
 
 pub(super) fn preview_telemetry() -> PreviewTelemetry {
+    // Anchor sample traces to the current wall clock so preview renders live + 10s-retained
+    // topology flows alongside accurate 24-hour overview metrics.
+    let live_now_ms = zenpie_x::now_unix_ms();
     let traces = vec![
         TraceRow {
             request_id: s("req-preview-01"),
-            started_at_ms: PREVIEW_NOW_MS - 3_200,
+            started_at_ms: live_now_ms.saturating_sub(1_950),
             kind: s("inference"),
             agent: s("claude"),
             key_id: Some(s("key_claude_local")),
@@ -369,7 +371,7 @@ pub(super) fn preview_telemetry() -> PreviewTelemetry {
         },
         TraceRow {
             request_id: s("req-preview-02"),
-            started_at_ms: PREVIEW_NOW_MS - 12_500,
+            started_at_ms: live_now_ms.saturating_sub(5_800),
             kind: s("inference"),
             agent: s("codex"),
             key_id: Some(s("key_codex_local")),
@@ -386,7 +388,7 @@ pub(super) fn preview_telemetry() -> PreviewTelemetry {
         },
         TraceRow {
             request_id: s("req-preview-03"),
-            started_at_ms: PREVIEW_NOW_MS - 38_000,
+            started_at_ms: live_now_ms.saturating_sub(8_100),
             kind: s("inference"),
             agent: s("opencode"),
             target: s("mimo-v2-pro"),
@@ -404,7 +406,7 @@ pub(super) fn preview_telemetry() -> PreviewTelemetry {
         },
         TraceRow {
             request_id: s("req-preview-04"),
-            started_at_ms: PREVIEW_NOW_MS - 95_000,
+            started_at_ms: live_now_ms.saturating_sub(95_000),
             kind: s("mcp"),
             agent: s("claude"),
             target: s("context7/query-docs"),

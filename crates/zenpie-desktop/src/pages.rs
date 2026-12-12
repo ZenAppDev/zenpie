@@ -1,7 +1,7 @@
 //! 4 套标准页面模板的视图模型（02-layout.md §3、§4）与 M0 原型数据。
 //!
 //! M0 的目标是「主骨架与 4 套模板三平台实跑」：数据先用贴近线框图的原型数据，
-//! 接入管理 API（`zenpie-client`）与插件声明（`zenpie-decl`）是 M2 的工作。
+//! 演示与预览数据模型；实时页面数据经 `client`（管理 API）与 `zenpie-decl`（插件声明）驱动。
 //! 插件声明的节点树经 [`DeclNode`] 渲染，未知节点降级为占位框（02-layout.md §5）。
 
 use zenpie_decl::{DeclNode, LoadMode, PageLayout};

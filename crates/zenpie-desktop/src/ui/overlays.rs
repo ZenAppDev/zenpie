@@ -40,11 +40,12 @@ impl ShellView {
         }
     }
 
-    /// TopBar Quick Appearance Popover anchored to `trigger`: zero-scroll 5×3 compact swatch grid
-    /// showing all 14 themes in one view, 10 circular accent dots, 7 font schemes, polarity & zoom.
+    /// TopBar Quick Appearance Popover anchored to `trigger`: zero-scroll compact swatch grid
+    /// showing polarity-matched themes, 10 circular accent dots, 6 curated font schemes, and zoom.
     pub(in crate::ui) fn appearance_popover_for(&mut self, ui: &mut Ui<'_>, trigger: &Response) {
         let p = *self.palette();
         let dark_preview = p.is_dark();
+        let active_ui_font = self.active_ui_font_kind();
         let mode_options: Vec<&str> = AppearanceMode::ALL.iter().map(|m| m.label()).collect();
         let mode_idx = AppearanceMode::ALL
             .iter()
@@ -75,331 +76,341 @@ impl ShellView {
             .align(Align::End)
             .w(416.0)
             .children(|ui| {
-                ui.column().w_fill().gap(8.0).children(|ui| {
-                    // Header row
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .children(|ui| {
-                            label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
-                            let hover_bg = state_layer_hover(&p, false);
-                            let (_, more_resp) = ui
-                                .row()
-                                .px(8.0)
-                                .py(2.0)
-                                .rounded(size::COMPACT_CONTROL_RADIUS)
-                                .hover(|s| s.bg(hover_bg))
-                                .children_with_response(|ui| {
-                                    label(ui, type_scale::SUB, p.accent_text(), "全部设置 →");
-                                });
-                            pointer_on_hover(ui, &more_resp);
-                            if more_resp.clicked() {
-                                goto_appearance = true;
-                                ui.close_popover();
-                            }
-                        });
-
-                    // Polarity segmented toggle
-                    if let Some(idx) = segmented_control(ui, &p, &mode_options, mode_idx)
-                        && let Some(&mode) = AppearanceMode::ALL.get(idx)
-                    {
-                        picked_mode = Some(mode);
-                    }
-
-                    // Polarity-aligned compact zero-scroll swatch rows (5 solid/frosted + 4 gradients)
-                    let solid_presets: &[ThemePreset] = if dark_preview {
-                        &[
-                            ThemePreset::GraphiteDark,
-                            ThemePreset::GoogleDark,
-                            ThemePreset::EspressoDark,
-                            ThemePreset::MidnightNord,
-                            ThemePreset::FrostedObsidian,
-                        ]
-                    } else {
-                        &[
-                            ThemePreset::GraphiteLight,
-                            ThemePreset::GoogleLight,
-                            ThemePreset::WarmPaper,
-                            ThemePreset::NordicFrost,
-                            ThemePreset::FrostedLight,
-                        ]
-                    };
-                    let gradient_presets: &[ThemePreset] = &[
-                        ThemePreset::AuroraGlass,
-                        ThemePreset::MistGradient,
-                        ThemePreset::SunsetGlass,
-                        ThemePreset::SakuraGlass,
-                    ];
-
-                    for (cols, group) in [(5u32, solid_presets), (4u32, gradient_presets)] {
-                        ui.grid_cols(cols)
+                ui.column()
+                    .w_fill()
+                    .font(active_ui_font)
+                    .gap(8.0)
+                    .children(|ui| {
+                        // Header row
+                        ui.row()
                             .w_fill()
-                            .gap(5.0)
-                            .items_stretch()
+                            .items_center()
+                            .justify_between()
                             .children(|ui| {
-                                for &preset in group {
-                                    let active = active_preset == preset;
-                                    let (shell_rgb, canvas_rgb, pill_rgb) =
-                                        preset.preview_colors(dark_preview);
-                                    let preview_grad = preset.preview_gradient(dark_preview);
+                                label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
+                                let hover_bg = state_layer_hover(&p, false);
+                                let (_, more_resp) = ui
+                                    .row()
+                                    .px(8.0)
+                                    .py(2.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .hover(|s| s.bg(hover_bg))
+                                    .children_with_response(|ui| {
+                                        label(ui, type_scale::SUB, p.accent_text(), "全部设置 →");
+                                    });
+                                pointer_on_hover(ui, &more_resp);
+                                if more_resp.clicked() {
+                                    goto_appearance = true;
+                                    ui.close_popover();
+                                }
+                            });
+
+                        // Polarity segmented toggle
+                        if let Some(idx) = segmented_control(ui, &p, &mode_options, mode_idx)
+                            && let Some(&mode) = AppearanceMode::ALL.get(idx)
+                        {
+                            picked_mode = Some(mode);
+                        }
+
+                        // Polarity-aligned compact zero-scroll swatch rows (5 solid/frosted + 4 gradients)
+                        let solid_presets: &[ThemePreset] = if dark_preview {
+                            &[
+                                ThemePreset::GraphiteDark,
+                                ThemePreset::GoogleDark,
+                                ThemePreset::EspressoDark,
+                                ThemePreset::MidnightNord,
+                                ThemePreset::FrostedObsidian,
+                            ]
+                        } else {
+                            &[
+                                ThemePreset::GraphiteLight,
+                                ThemePreset::GoogleLight,
+                                ThemePreset::WarmPaper,
+                                ThemePreset::NordicFrost,
+                                ThemePreset::FrostedLight,
+                            ]
+                        };
+                        let gradient_presets: &[ThemePreset] = &[
+                            ThemePreset::AuroraGlass,
+                            ThemePreset::MistGradient,
+                            ThemePreset::SunsetGlass,
+                            ThemePreset::SakuraGlass,
+                        ];
+
+                        for (cols, group) in [(5u32, solid_presets), (4u32, gradient_presets)] {
+                            ui.grid_cols(cols)
+                                .w_fill()
+                                .gap(5.0)
+                                .items_stretch()
+                                .children(|ui| {
+                                    for &preset in group {
+                                        let active = active_preset == preset;
+                                        let (shell_rgb, canvas_rgb, pill_rgb) =
+                                            preset.preview_colors(dark_preview);
+                                        let preview_grad = preset.preview_gradient(dark_preview);
+                                        let hover_bg = state_layer_hover(&p, active);
+
+                                        let (_, resp) = ui
+                                            .column()
+                                            .w_fill()
+                                            .p(4.0)
+                                            .gap(3.0)
+                                            .rounded(size::COMPACT_TRACK_RADIUS)
+                                            .bg(c(if active {
+                                                p.primary_container
+                                            } else {
+                                                p.surface_container
+                                            }))
+                                            .border(
+                                                1.0,
+                                                c(if active { p.accent } else { p.hairline }),
+                                            )
+                                            .hover(|s| s.bg(hover_bg))
+                                            .children_with_response(|ui| {
+                                                ui.row()
+                                                    .w_fill()
+                                                    .h(16.0)
+                                                    .p(2.0)
+                                                    .gap(2.0)
+                                                    .rounded(4.0)
+                                                    .items_center()
+                                                    .border(1.0, c_alpha(p.hairline, 0.55))
+                                                    .when_some(preview_grad, |r, grad| {
+                                                        r.bg_gradient(gradient_from_spec(grad))
+                                                    })
+                                                    .when(preview_grad.is_none(), |r| {
+                                                        r.bg(c(shell_rgb))
+                                                    })
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .size(9.0, 5.0)
+                                                            .rounded_full()
+                                                            .bg(c(pill_rgb));
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .h_fill()
+                                                            .rounded(3.0)
+                                                            .bg(c(canvas_rgb));
+                                                    });
+
+                                                ui.row()
+                                                    .w_fill()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(2.0)
+                                                    .children(|ui| {
+                                                        ui.text(preset.label())
+                                                            .w_fill()
+                                                            .text_size(10.5)
+                                                            .font_weight(weight(if active {
+                                                                600
+                                                            } else {
+                                                                500
+                                                            }))
+                                                            .line_height(14.0)
+                                                            .text_color(c(if active {
+                                                                p.on_primary_container
+                                                            } else {
+                                                                p.text_primary
+                                                            }))
+                                                            .truncate();
+                                                        if active {
+                                                            ui.icon(IconName::Check)
+                                                                .size(9.5)
+                                                                .text_color(c(
+                                                                    p.on_primary_container
+                                                                ));
+                                                        }
+                                                    });
+                                            });
+                                        pointer_on_hover(ui, &resp);
+                                        if resp.clicked() {
+                                            picked_preset = Some(preset);
+                                        }
+                                    }
+                                });
+                        }
+
+                        hairline_h(ui, &p);
+
+                        // 10 circular accent dots
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(8.0)
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, "强调色");
+                                ui.row().items_center().gap(5.0).children(|ui| {
+                                    for &acc in AccentPreset::ALL {
+                                        let active = active_accent == acc;
+                                        let (_, resp) = ui
+                                            .row()
+                                            .size(20.0, 20.0)
+                                            .rounded_full()
+                                            .bg(c(acc.swatch()))
+                                            .when(active, |r| r.border(2.0, c(p.text_primary)))
+                                            .center()
+                                            .children_with_response(|ui| {
+                                                if active {
+                                                    ui.icon(IconName::Check)
+                                                        .size(10.0)
+                                                        .text_color(c(0xFFFFFF));
+                                                }
+                                            });
+                                        pointer_on_hover(ui, &resp);
+                                        if resp.clicked() {
+                                            picked_accent = Some(acc);
+                                        }
+                                    }
+                                });
+                            });
+
+                        hairline_h(ui, &p);
+
+                        // 6 curated FontScheme quick pills (`系统默认` first)
+                        ui.column().w_fill().gap(5.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, "字体方案");
+                            ui.flow().w_fill().gap(5.0).children(|ui| {
+                                for (s_idx, &scheme) in fonts::FontScheme::ALL.iter().enumerate() {
+                                    let active =
+                                        scheme.matches(ui_font.as_deref(), mono_font.as_deref());
+                                    let downloading =
+                                        downloading_schemes.get(s_idx).copied().unwrap_or(false);
+                                    let needs_download =
+                                        font_store::missing_downloadables_for_scheme(
+                                            scheme,
+                                            &installed_fonts,
+                                        )
+                                        .is_ok_and(|list| !list.is_empty());
                                     let hover_bg = state_layer_hover(&p, active);
 
                                     let (_, resp) = ui
-                                        .column()
-                                        .w_fill()
-                                        .p(4.0)
+                                        .row()
+                                        .h(22.0)
+                                        .px(8.0)
                                         .gap(3.0)
-                                        .rounded(size::COMPACT_TRACK_RADIUS)
+                                        .items_center()
+                                        .rounded(size::COMPACT_CONTROL_RADIUS)
                                         .bg(c(if active {
                                             p.primary_container
                                         } else {
-                                            p.surface_container
+                                            p.surface_container_high
                                         }))
-                                        .border(1.0, c(if active { p.accent } else { p.hairline }))
                                         .hover(|s| s.bg(hover_bg))
                                         .children_with_response(|ui| {
-                                            ui.row()
-                                                .w_fill()
-                                                .h(16.0)
-                                                .p(2.0)
-                                                .gap(2.0)
-                                                .rounded(4.0)
-                                                .items_center()
-                                                .border(1.0, c_alpha(p.hairline, 0.55))
-                                                .when_some(preview_grad, |r, grad| {
-                                                    r.bg_gradient(gradient_from_spec(grad))
-                                                })
-                                                .when(preview_grad.is_none(), |r| {
-                                                    r.bg(c(shell_rgb))
-                                                })
-                                                .children(|ui| {
-                                                    ui.row()
-                                                        .size(9.0, 5.0)
-                                                        .rounded_full()
-                                                        .bg(c(pill_rgb));
-                                                    ui.row()
-                                                        .w_fill()
-                                                        .h_fill()
-                                                        .rounded(3.0)
-                                                        .bg(c(canvas_rgb));
-                                                });
-
-                                            ui.row()
-                                                .w_fill()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(2.0)
-                                                .children(|ui| {
-                                                    ui.text(preset.label())
-                                                        .w_fill()
-                                                        .text_size(10.5)
-                                                        .font_weight(weight(if active {
-                                                            600
-                                                        } else {
-                                                            500
-                                                        }))
-                                                        .line_height(14.0)
-                                                        .text_color(c(if active {
-                                                            p.on_primary_container
-                                                        } else {
-                                                            p.text_primary
-                                                        }))
-                                                        .truncate();
+                                            if downloading {
+                                                ui.icon(IconName::Loader).size(10.0).text_color(c(
                                                     if active {
-                                                        ui.icon(IconName::Check)
-                                                            .size(9.5)
-                                                            .text_color(c(p.on_primary_container));
-                                                    }
-                                                });
+                                                        p.on_primary_container
+                                                    } else {
+                                                        p.accent_text
+                                                    },
+                                                ));
+                                            } else if needs_download && !active {
+                                                ui.icon(IconName::ArrowDown)
+                                                    .size(10.0)
+                                                    .text_color(c(p.accent_text));
+                                            }
+                                            ui.text(if downloading {
+                                                "下载中…"
+                                            } else {
+                                                scheme.label()
+                                            })
+                                            .font(font_scheme_preview_kind(scheme))
+                                            .text_size(11.5)
+                                            .font_weight(weight(if active { 600 } else { 500 }))
+                                            .line_height(15.0)
+                                            .text_color(c(if active {
+                                                p.on_primary_container
+                                            } else {
+                                                p.text_primary
+                                            }))
+                                            .truncate();
                                         });
                                     pointer_on_hover(ui, &resp);
                                     if resp.clicked() {
-                                        picked_preset = Some(preset);
+                                        picked_scheme = Some(scheme);
                                     }
                                 }
                             });
-                    }
+                        });
 
-                    hairline_h(ui, &p);
+                        hairline_h(ui, &p);
 
-                    // 10 circular accent dots
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, "强调色");
-                            ui.row().items_center().gap(5.0).children(|ui| {
-                                for &acc in AccentPreset::ALL {
-                                    let active = active_accent == acc;
-                                    let (_, resp) = ui
+                        // Text scale - / 100% / +
+                        let can_zoom_out = text_scale > MIN_TEXT_SCALE + 0.001;
+                        let can_zoom_in = text_scale < MAX_TEXT_SCALE - 0.001;
+                        let hover_bg = state_layer_hover(&p, false);
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, "文字缩放");
+                                ui.row().items_center().gap(5.0).children(|ui| {
+                                    let (_, out_resp) = ui
                                         .row()
-                                        .size(20.0, 20.0)
-                                        .rounded_full()
-                                        .bg(c(acc.swatch()))
-                                        .when(active, |r| r.border(2.0, c(p.text_primary)))
+                                        .size(24.0, 24.0)
+                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                        .bg(c(p.surface_container_high))
+                                        .when(can_zoom_out, |r| r.hover(|s| s.bg(hover_bg)))
+                                        .when(!can_zoom_out, |r| r.opacity(0.45))
                                         .center()
                                         .children_with_response(|ui| {
-                                            if active {
-                                                ui.icon(IconName::Check)
-                                                    .size(10.0)
-                                                    .text_color(c(0xFFFFFF));
-                                            }
+                                            ui.icon(IconName::Minus)
+                                                .size(12.0)
+                                                .text_color(c(p.text_primary));
                                         });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
-                                        picked_accent = Some(acc);
-                                    }
-                                }
-                            });
-                        });
-
-                    hairline_h(ui, &p);
-
-                    // 7 FontScheme quick pills
-                    ui.column().w_fill().gap(5.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "字体方案");
-                        ui.flow().w_fill().gap(5.0).children(|ui| {
-                            for (s_idx, &scheme) in fonts::FontScheme::ALL.iter().enumerate() {
-                                let active =
-                                    scheme.matches(ui_font.as_deref(), mono_font.as_deref());
-                                let downloading =
-                                    downloading_schemes.get(s_idx).copied().unwrap_or(false);
-                                let needs_download = font_store::missing_downloadables_for_scheme(
-                                    scheme,
-                                    &installed_fonts,
-                                )
-                                .is_ok_and(|list| !list.is_empty());
-                                let hover_bg = state_layer_hover(&p, active);
-
-                                let (_, resp) = ui
-                                    .row()
-                                    .h(22.0)
-                                    .px(8.0)
-                                    .gap(3.0)
-                                    .items_center()
-                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                    .bg(c(if active {
-                                        p.primary_container
-                                    } else {
-                                        p.surface_container_high
-                                    }))
-                                    .hover(|s| s.bg(hover_bg))
-                                    .children_with_response(|ui| {
-                                        if downloading {
-                                            ui.icon(IconName::Loader).size(10.0).text_color(c(
-                                                if active {
-                                                    p.on_primary_container
-                                                } else {
-                                                    p.accent_text
-                                                },
-                                            ));
-                                        } else if needs_download && !active {
-                                            ui.icon(IconName::ArrowDown)
-                                                .size(10.0)
-                                                .text_color(c(p.accent_text));
+                                    if can_zoom_out {
+                                        pointer_on_hover(ui, &out_resp);
+                                        if out_resp.clicked() {
+                                            zoom_delta = Some(-1);
                                         }
-                                        ui.text(if downloading {
-                                            "下载中…"
-                                        } else {
-                                            scheme.label()
-                                        })
-                                        .font(font_scheme_preview_kind(scheme))
-                                        .text_size(11.5)
-                                        .font_weight(weight(if active { 600 } else { 500 }))
-                                        .line_height(15.0)
-                                        .text_color(c(if active {
-                                            p.on_primary_container
-                                        } else {
-                                            p.text_primary
-                                        }))
-                                        .truncate();
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    picked_scheme = Some(scheme);
-                                }
-                            }
-                        });
-                    });
-
-                    hairline_h(ui, &p);
-
-                    // Text scale - / 100% / +
-                    let can_zoom_out = text_scale > MIN_TEXT_SCALE + 0.001;
-                    let can_zoom_in = text_scale < MAX_TEXT_SCALE - 0.001;
-                    let hover_bg = state_layer_hover(&p, false);
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, "文字缩放");
-                            ui.row().items_center().gap(5.0).children(|ui| {
-                                let (_, out_resp) = ui
-                                    .row()
-                                    .size(24.0, 24.0)
-                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                    .bg(c(p.surface_container_high))
-                                    .when(can_zoom_out, |r| r.hover(|s| s.bg(hover_bg)))
-                                    .when(!can_zoom_out, |r| r.opacity(0.45))
-                                    .center()
-                                    .children_with_response(|ui| {
-                                        ui.icon(IconName::Minus)
-                                            .size(12.0)
-                                            .text_color(c(p.text_primary));
-                                    });
-                                if can_zoom_out {
-                                    pointer_on_hover(ui, &out_resp);
-                                    if out_resp.clicked() {
-                                        zoom_delta = Some(-1);
                                     }
-                                }
 
-                                let (_, reset_resp) = ui
-                                    .row()
-                                    .h(24.0)
-                                    .px(9.0)
-                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                    .bg(c(p.surface_container))
-                                    .hover(|s| s.bg(hover_bg))
-                                    .center()
-                                    .children_with_response(|ui| {
-                                        mono_text(
-                                            ui,
-                                            p.text_primary,
-                                            format_text_scale(text_scale),
-                                        );
-                                    });
-                                pointer_on_hover(ui, &reset_resp);
-                                if reset_resp.clicked() {
-                                    zoom_reset = true;
-                                }
-
-                                let (_, in_resp) = ui
-                                    .row()
-                                    .size(24.0, 24.0)
-                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                    .bg(c(p.surface_container_high))
-                                    .when(can_zoom_in, |r| r.hover(|s| s.bg(hover_bg)))
-                                    .when(!can_zoom_in, |r| r.opacity(0.45))
-                                    .center()
-                                    .children_with_response(|ui| {
-                                        ui.icon(IconName::Plus)
-                                            .size(12.0)
-                                            .text_color(c(p.text_primary));
-                                    });
-                                if can_zoom_in {
-                                    pointer_on_hover(ui, &in_resp);
-                                    if in_resp.clicked() {
-                                        zoom_delta = Some(1);
+                                    let (_, reset_resp) = ui
+                                        .row()
+                                        .h(24.0)
+                                        .px(9.0)
+                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                        .bg(c(p.surface_container))
+                                        .hover(|s| s.bg(hover_bg))
+                                        .center()
+                                        .children_with_response(|ui| {
+                                            mono_text(
+                                                ui,
+                                                p.text_primary,
+                                                format_text_scale(text_scale),
+                                            );
+                                        });
+                                    pointer_on_hover(ui, &reset_resp);
+                                    if reset_resp.clicked() {
+                                        zoom_reset = true;
                                     }
-                                }
+
+                                    let (_, in_resp) = ui
+                                        .row()
+                                        .size(24.0, 24.0)
+                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                        .bg(c(p.surface_container_high))
+                                        .when(can_zoom_in, |r| r.hover(|s| s.bg(hover_bg)))
+                                        .when(!can_zoom_in, |r| r.opacity(0.45))
+                                        .center()
+                                        .children_with_response(|ui| {
+                                            ui.icon(IconName::Plus)
+                                                .size(12.0)
+                                                .text_color(c(p.text_primary));
+                                        });
+                                    if can_zoom_in {
+                                        pointer_on_hover(ui, &in_resp);
+                                        if in_resp.clicked() {
+                                            zoom_delta = Some(1);
+                                        }
+                                    }
+                                });
                             });
-                        });
-                });
+                    });
             });
 
         if goto_appearance {

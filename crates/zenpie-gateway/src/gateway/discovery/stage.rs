@@ -106,7 +106,7 @@ impl Shared {
         Ok(diff)
     }
 
-    /// 从本地开发目录暂存插件并返回 Diff（`zenpied plugins install --dev <dir>`）。
+    /// 从本地开发目录暂存插件并返回 Diff（`zenpie plugins install --dev <dir>`）。
     pub fn preview_dev(&self, dir: &Path) -> Result<UpdateDiff, GatewayError> {
         if !dir.is_dir() {
             return Err(GatewayError::Invalid(format!(

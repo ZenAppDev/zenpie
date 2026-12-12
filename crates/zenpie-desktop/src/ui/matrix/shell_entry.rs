@@ -312,8 +312,27 @@ impl ShellView {
             }
             MatrixSideEffect::OpenPluginConfig { plugin_id } => {
                 ui.close_dialog(INSPECTOR_SHEET_KEY);
-                self.open_plugins(PluginSection::Installed, PluginCategory::All);
-                self.open_plugin_inspector(plugin_id);
+                let is_installed = self
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.local_plugins.as_ref())
+                    .is_some_and(|snap| snap.installed.iter().any(|r| r.id == plugin_id));
+                if is_installed {
+                    self.open_plugins(PluginSection::Installed, PluginCategory::All);
+                    self.open_plugin_inspector(plugin_id);
+                } else {
+                    if let Some(live) = &self.live {
+                        let _ = live.tx.send(Command::SyncPlugins {
+                            force: false,
+                            mark_seen: false,
+                        });
+                    }
+                    self.open_plugins(PluginSection::Marketplace, PluginCategory::Tools);
+                    self.push_toast(
+                        format!("插件 {plugin_id} 尚未安装，已跳转至插件市场"),
+                        false,
+                    );
+                }
             }
         }
     }

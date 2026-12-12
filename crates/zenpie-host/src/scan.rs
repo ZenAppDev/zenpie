@@ -139,10 +139,10 @@ fn read_regular_file(
     Ok(())
 }
 
-fn collect_dir(
+fn walk_regular_files(
     dir: &Path,
     rel: &str,
-    files: &mut BTreeMap<String, Vec<u8>>,
+    on_file: &mut impl FnMut(&Path, &str) -> Result<(), ScanError>,
 ) -> Result<(), ScanError> {
     let entries = std::fs::read_dir(dir).map_err(|e| io_error(dir, &e))?;
     for entry in entries {
@@ -163,12 +163,22 @@ fn collect_dir(
                 path: abs.display().to_string(),
             });
         } else if file_type.is_dir() {
-            collect_dir(&abs, &child, files)?;
+            walk_regular_files(&abs, &child, on_file)?;
         } else {
-            read_regular_file(&abs, &child, files)?;
+            on_file(&abs, &child)?;
         }
     }
     Ok(())
+}
+
+fn collect_dir(
+    dir: &Path,
+    rel: &str,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), ScanError> {
+    walk_regular_files(dir, rel, &mut |abs, child| {
+        read_regular_file(abs, child, files)
+    })
 }
 
 /// 扫描一个插件目录：解析清单、校验合法性、检查产物存在性。
@@ -395,30 +405,9 @@ fn stat_regular_file(abs: &Path, rel: &str, out: &mut Vec<FileStat>) -> Result<(
 }
 
 fn collect_stats_dir(dir: &Path, rel: &str, out: &mut Vec<FileStat>) -> Result<(), ScanError> {
-    let entries = std::fs::read_dir(dir).map_err(|e| io_error(dir, &e))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| io_error(dir, &e))?;
-        let abs = entry.path();
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            return Err(ScanError::Io {
-                path: abs.display().to_string(),
-                reason: "文件名不是合法 UTF-8，无法得到跨平台一致的摘要".to_string(),
-            });
-        };
-        let child = format!("{rel}/{name}");
-        let file_type = entry.file_type().map_err(|e| io_error(&abs, &e))?;
-        if file_type.is_symlink() {
-            return Err(ScanError::Symlink {
-                path: abs.display().to_string(),
-            });
-        } else if file_type.is_dir() {
-            collect_stats_dir(&abs, &child, out)?;
-        } else {
-            stat_regular_file(&abs, &child, out)?;
-        }
-    }
-    Ok(())
+    walk_regular_files(dir, rel, &mut |abs, child| {
+        stat_regular_file(abs, child, out)
+    })
 }
 
 fn collect_plugin_stats(path: &Path, manifest: &Manifest) -> Result<Vec<FileStat>, ScanError> {

@@ -1,23 +1,12 @@
 //! Tray-idle window lifecycle, GPU detach/reattach coordination, SSE refresh throttling,
 //! and safe allocator/working-set reclamation hooks.
 //!
-//! This module stays 100% safe Rust inside the `#![forbid(unsafe_code)]` `desktop` library crate.
-//! Platform FFI (`mi_collect` via `mimalloc` and Win32 `SetProcessWorkingSetSize`) lives in
-//! `crates/desktop/src/main.rs` and registers via [`register_memory_hooks`].
+//! This module stays 100% safe Rust inside the `#![forbid(unsafe_code)]` `zenpie-desktop` library crate.
+//! Platform FFI (`mi_collect` via `mimalloc`) lives in
+//! `crates/zenpie/src/gui/single_instance.rs` and registers via [`register_memory_hooks`].
 
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
-
-/// Grace period after the last GPUI window closes before switching to headless mode
-/// (detaching the Windows D3D11 session & VSync thread, or switching macOS to `Accessory`).
-///
-/// Gives `WindowsWindow::drop`'s async `DestroyWindow` task time to finish and avoids
-/// churning the GPU device during immediate popup-to-main-window or popover-to-menu handoffs.
-pub const GPU_DETACH_DELAY: Duration = Duration::from_millis(600);
-
-/// Follow-up delay after GPU detach before running `mi_collect(true)` and OS working-set trim,
-/// giving the VSync thread and `session` worker thread time to exit and drop their final handles.
-pub const MEMORY_RECLAIM_DELAY: Duration = Duration::from_millis(350);
 
 /// Minimum interval between SSE-triggered tray snapshot pulls while a window or popup is active.
 pub const TRAY_SSE_ACTIVE_MIN_INTERVAL: Duration = Duration::from_secs(2);
@@ -137,8 +126,8 @@ impl TrayWindowLifecycle {
 
     /// Whether the platform must switch from `Headless` back to `Windowed` before opening a window.
     ///
-    /// - On **Windows**, GPUI's `WindowsPlatform::open_window` requires an active `D3D11Session`
-    ///   for both main windows and `WindowKind::PopUp` tray popups.
+    /// - On **Windows**, tray windows require an active windowing session for both main windows
+    ///   and borderless tray popups.
     /// - On **macOS**, `Accessory` (headless) mode can render menu-bar popups without flashing
     ///   the Dock icon, so only reopening the main window switches back to `Regular` (`Windowed`).
     pub const fn needs_attach_gpu_before_open(&self, is_windows: bool, opening_main: bool) -> bool {
@@ -158,7 +147,7 @@ impl TrayWindowLifecycle {
 }
 
 /// Decide whether `zenpie-desktop` should boot directly into headless tray mode without creating
-/// the main GPUI window or attaching a GPU session (e.g. OS login autostart with `--minimized`).
+/// the main desktop window (e.g. OS login autostart with `--minimized`).
 pub const fn should_start_tray_headless(
     supports_tray_platform: bool,
     tray_runtime_enabled: bool,
@@ -270,7 +259,7 @@ impl TrayRefreshThrottle {
 
 // ---------------------------------------------------------------- Safe memory reclamation hooks
 
-/// Platform memory reclamation callbacks registered once by `crates/desktop/src/main.rs`.
+/// Platform memory reclamation callbacks registered once by `crates/zenpie/src/gui/single_instance.rs`.
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryHooks {
     /// Force the global allocator (`mimalloc`) to collect and decommit freed pages for the

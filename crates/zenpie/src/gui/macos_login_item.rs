@@ -299,7 +299,7 @@ fn open_system_settings() {
 /// `NSAppleEventManager.sharedAppleEventManager.currentAppleEvent` 持有启动事件 `oapp`。
 pub(super) fn launched_as_login_item() -> bool {
     let _pool = AutoreleasePool::new();
-    // SAFETY: NSAppleEventManager is part of Foundation (always loaded by GPUI on macOS).
+    // SAFETY: NSAppleEventManager is part of Foundation (always loaded on macOS GUI builds).
     unsafe {
         let cls = objc_getClass(c"NSAppleEventManager".as_ptr());
         if cls.is_null() {

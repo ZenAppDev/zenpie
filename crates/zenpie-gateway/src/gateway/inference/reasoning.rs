@@ -7,17 +7,11 @@ use axum::body::Bytes;
 use serde_json::{Value, json};
 use zenpie_host::bus::CallContext;
 
+use super::contains_subslice;
 use super::web_search::InboundWebSearchInfo;
 use crate::gateway::Shared;
 use crate::gateway::protocol::InboundProtocol;
 use crate::gateway::provider_models::normalize_effort_list;
-
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|w| w == needle)
-}
 
 /// Zero-allocation fast pre-scan on raw inbound bytes to avoid control-op round-trips when
 /// the request mentions neither reasoning/thinking nor output_config.

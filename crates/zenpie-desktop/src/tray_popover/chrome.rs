@@ -13,6 +13,23 @@ use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, wei
 
 use super::{TrayPopoverView, normalize_tab, status_dot_color, strip_leading_v, visible_tabs};
 
+fn render_refresh_icon_button(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Color) -> bool {
+    let (_, ref_resp) = ui
+        .row()
+        .size(28.0, 28.0)
+        .rounded_full()
+        .hover(|s| s.bg(hover_bg))
+        .center()
+        .children_with_response(|ui| {
+            ui.icon(IconName::Refresh)
+                .size(13.0)
+                .text_color(c(p.text_secondary));
+        });
+    ui.tooltip(&ref_resp, "刷新状态");
+    pointer_on_hover(ui, &ref_resp);
+    ref_resp.clicked()
+}
+
 /// Result of clicking a compact inline pager (`‹ 1/N ›`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PagerAction {
@@ -254,20 +271,7 @@ impl TrayPopoverView {
                             copy_clicked = true;
                         }
 
-                        let (_, ref_resp) = ui
-                            .row()
-                            .size(28.0, 28.0)
-                            .rounded_full()
-                            .hover(|s| s.bg(hover_bg))
-                            .center()
-                            .children_with_response(|ui| {
-                                ui.icon(IconName::Refresh)
-                                    .size(13.0)
-                                    .text_color(c(p.text_secondary));
-                            });
-                        ui.tooltip(&ref_resp, "刷新状态");
-                        pointer_on_hover(ui, &ref_resp);
-                        if ref_resp.clicked() {
+                        if render_refresh_icon_button(ui, p, hover_bg) {
                             refresh_clicked = true;
                         }
 
@@ -334,20 +338,7 @@ impl TrayPopoverView {
                             copy_clicked = true;
                         }
 
-                        let (_, ref_resp) = ui
-                            .row()
-                            .size(28.0, 28.0)
-                            .rounded_full()
-                            .hover(|s| s.bg(hover_bg))
-                            .center()
-                            .children_with_response(|ui| {
-                                ui.icon(IconName::Refresh)
-                                    .size(13.0)
-                                    .text_color(c(p.text_secondary));
-                            });
-                        ui.tooltip(&ref_resp, "刷新状态");
-                        pointer_on_hover(ui, &ref_resp);
-                        if ref_resp.clicked() {
+                        if render_refresh_icon_button(ui, p, hover_bg) {
                             refresh_clicked = true;
                         }
                     }

@@ -21,7 +21,7 @@ use crate::matrix::catalog::{
 };
 use crate::matrix::paste::recognize_paste_input;
 use crate::pages::Status;
-use crate::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
+use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::components::{
     c, empty_state_card, hairline_h, info_pill, label, pointer_on_hover, scroll_column,
     state_layer_hover, status_pill, subtle_pill, weight,
@@ -30,6 +30,46 @@ use crate::ui::hub_drawer::{HubStream, format_synced_ago, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 
 pub(super) const MCP_GUIDED_SHEET_KEY: &str = "mcp-guided-setup-sheet";
+
+/// Responsive 2/3-column directory card grid metrics shared by MCP & Skills discovery views.
+pub(super) fn directory_grid_metrics(ui: &Ui<'_>) -> (usize, f32) {
+    let (vp_w, _) = ui.window_size();
+    let sb_w = if sidebar_collapsed(vp_w) {
+        size::SIDEBAR_COLLAPSED_W
+    } else {
+        size::SIDEBAR_W
+    };
+    let avail = (vp_w - sb_w - 58.0).max(340.0);
+    let mut cols = grid_columns(vp_w).clamp(1, 3);
+    let calc_w = |n: usize| ((avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor();
+    while cols > 1 && calc_w(cols) < 280.0 {
+        cols -= 1;
+    }
+    (cols, calc_w(cols))
+}
+
+/// Interactive bordered directory card shell shared by MCP & Skills discovery views.
+pub(super) fn directory_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    hover_shadow: (f32, f32, cpui::Color),
+    f: impl FnOnce(&mut Ui<'_>),
+) {
+    let (hover_blur, hover_oy, hover_col) = hover_shadow;
+    ui.column()
+        .w_fill()
+        .p(16.0)
+        .rounded(size::CARD_RADIUS)
+        .bg(c(p.canvas))
+        .border(1.0, c(p.hairline))
+        .hover(|s| {
+            s.border(1.0, c(p.border_strong))
+                .shadow(hover_blur, hover_oy, hover_col)
+        })
+        .justify_between()
+        .gap(12.0)
+        .children(f);
+}
 
 pub(super) struct GuidedSetupState {
     pub(super) preview: mcp::Preview,
@@ -491,19 +531,7 @@ impl MatrixWorkbenchState {
         hairline_h(ui, &p);
 
         // Responsive 2/3-col card width calculation
-        let (vp_w, _) = ui.window_size();
-        let sb_w = if sidebar_collapsed(vp_w) {
-            size::SIDEBAR_COLLAPSED_W
-        } else {
-            size::SIDEBAR_W
-        };
-        let avail = (vp_w - sb_w - 58.0).max(340.0);
-        let mut cols = grid_columns(vp_w).clamp(1, 3);
-        let calc_w = |n: usize| ((avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor();
-        while cols > 1 && calc_w(cols) < 280.0 {
-            cols -= 1;
-        }
-        let card_w = calc_w(cols);
+        let (cols, card_w) = directory_grid_metrics(ui);
 
         let filtered = filter_mcp_listings(
             &self.mcp_directory.page.items,
@@ -538,7 +566,7 @@ impl MatrixWorkbenchState {
                         |_| {},
                     );
                 } else {
-                    let (hover_blur, hover_oy, hover_col) = card_hover_shadow(&p);
+                    let hover_shadow = card_hover_shadow(&p);
                     ui.grid_cols(cols as u32)
                         .w_fill()
                         .gap(size::GRID_GAP)
@@ -563,19 +591,7 @@ impl MatrixWorkbenchState {
                                 == Some(item.name.as_str());
 
                             ui.key(("mcp-card", (idx, item.name.as_str())), |ui| {
-                                ui.column()
-                                    .w_fill()
-                                    .p(16.0)
-                                    .rounded(size::CARD_RADIUS)
-                                    .bg(c(p.canvas))
-                                    .border(1.0, c(p.hairline))
-                                    .hover(|s| {
-                                        s.border(1.0, c(p.border_strong))
-                                            .shadow(hover_blur, hover_oy, hover_col)
-                                    })
-                                    .justify_between()
-                                    .gap(12.0)
-                                    .children(|ui| {
+                                directory_card(ui, &p, hover_shadow, |ui| {
                                         ui.column().w_fill().gap(8.0).children(|ui| {
                                             ui.row()
                                                 .w_fill()

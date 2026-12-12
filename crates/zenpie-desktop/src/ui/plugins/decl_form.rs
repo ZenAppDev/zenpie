@@ -301,7 +301,6 @@ impl PluginInspectorState {
                         .get(&field.key)
                         .cloned()
                         .unwrap_or_default();
-                    let hover_bg = state_layer_hover(&p, false);
                     let mut picked = None;
                     ui.column().w_fill().gap(6.0).children(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
@@ -313,39 +312,19 @@ impl PluginInspectorState {
                                 } else {
                                     opt.label.as_str()
                                 };
-                                let (_, resp) =
-                                    ui.key(format!("decl-sel-{}-{}", field.key, opt.value), |ui| {
-                                        ui.row()
-                                            .h(30.0)
-                                            .px(12.0)
-                                            .rounded(size::COMPACT_TRACK_RADIUS)
-                                            .bg(c(if active {
-                                                p.primary_container
-                                            } else {
-                                                p.surface_container_high
-                                            }))
-                                            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                                            .items_center()
-                                            .children_with_response(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    if active {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_primary
-                                                    },
-                                                    opt_label,
-                                                )
-                                                .font_weight(weight(if active {
-                                                    600
-                                                } else {
-                                                    400
-                                                }));
-                                            })
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
+                                if decl_option_chip(
+                                    ui,
+                                    &p,
+                                    format!("decl-sel-{}-{}", field.key, opt.value),
+                                    opt_label,
+                                    active,
+                                    DeclChipStyle {
+                                        height: 30.0,
+                                        px: 12.0,
+                                        inactive_bg: p.surface_container_high,
+                                        show_check: false,
+                                    },
+                                ) {
                                     picked = Some(opt.value.clone());
                                 }
                             }
@@ -356,7 +335,6 @@ impl PluginInspectorState {
                     }
                 }
                 FieldKind::MultiSelect { options } => {
-                    let hover_bg = state_layer_hover(&p, false);
                     let mut toggled = None;
                     ui.column().w_fill().gap(6.0).children(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
@@ -369,47 +347,19 @@ impl PluginInspectorState {
                                 } else {
                                     opt.label.as_str()
                                 };
-                                let (_, resp) = ui.key(
+                                if decl_option_chip(
+                                    ui,
+                                    &p,
                                     format!("decl-msel-{}-{}", field.key, opt.value),
-                                    |ui| {
-                                        ui.row()
-                                            .h(30.0)
-                                            .px(11.0)
-                                            .rounded(size::COMPACT_TRACK_RADIUS)
-                                            .bg(c(if active {
-                                                p.primary_container
-                                            } else {
-                                                p.surface_container_high
-                                            }))
-                                            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                                            .items_center()
-                                            .gap(5.0)
-                                            .children_with_response(|ui| {
-                                                if active {
-                                                    ui.icon(IconName::Check)
-                                                        .size(12.0)
-                                                        .text_color(c(p.on_primary_container));
-                                                }
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    if active {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_primary
-                                                    },
-                                                    opt_label,
-                                                )
-                                                .font_weight(weight(if active {
-                                                    600
-                                                } else {
-                                                    400
-                                                }));
-                                            })
+                                    opt_label,
+                                    active,
+                                    DeclChipStyle {
+                                        height: 30.0,
+                                        px: 11.0,
+                                        inactive_bg: p.surface_container_high,
+                                        show_check: true,
                                     },
-                                );
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
+                                ) {
                                     toggled = Some(opt.value.clone());
                                 }
                             }
@@ -572,6 +522,59 @@ impl PluginInspectorState {
             });
         }
     }
+}
+
+pub(super) struct DeclChipStyle {
+    pub(super) height: f32,
+    pub(super) px: f32,
+    pub(super) inactive_bg: u32,
+    pub(super) show_check: bool,
+}
+
+/// Shared option chip pill used by declarative form `Select`/`MultiSelect` and action confirmation inputs.
+pub(super) fn decl_option_chip(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    key: String,
+    opt_label: &str,
+    active: bool,
+    style: DeclChipStyle,
+) -> bool {
+    let hover_bg = state_layer_hover(p, false);
+    let (_, resp) = ui.key(key, |ui| {
+        ui.row()
+            .h(style.height)
+            .px(style.px)
+            .rounded(size::COMPACT_TRACK_RADIUS)
+            .bg(c(if active {
+                p.primary_container
+            } else {
+                style.inactive_bg
+            }))
+            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+            .items_center()
+            .when(style.show_check, |r| r.gap(5.0))
+            .children_with_response(|ui| {
+                if style.show_check && active {
+                    ui.icon(IconName::Check)
+                        .size(12.0)
+                        .text_color(c(p.on_primary_container));
+                }
+                label(
+                    ui,
+                    type_scale::SUB,
+                    if active {
+                        p.on_primary_container
+                    } else {
+                        p.text_primary
+                    },
+                    opt_label,
+                )
+                .font_weight(weight(if active { 600 } else { 400 }));
+            })
+    });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
 }
 
 fn render_field_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {

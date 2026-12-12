@@ -467,30 +467,6 @@ pub fn segmented_control<S: AsRef<str>>(
     picked
 }
 
-/// Interactive rounded row helper with hover state-layer & pointer cursor.
-pub fn clickable_row<R>(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    selected: bool,
-    f: impl FnOnce(&mut Ui<'_>) -> R,
-) -> (R, Response) {
-    let hover_bg = state_layer_hover(p, selected);
-    let (res, resp) = ui
-        .row()
-        .w_fill()
-        .px(10.0)
-        .py(8.0)
-        .rounded(size::COMPACT_TRACK_RADIUS)
-        .items_center()
-        .when(selected, |r| r.bg(c(p.primary_container)))
-        .when(!selected, |r| r.hover(|s| s.bg(hover_bg)))
-        .children_with_response(f);
-    if resp.hovered() {
-        ui.set_cursor(CursorIcon::Pointer);
-    }
-    (res, resp)
-}
-
 /// Set pointer cursor when a response is hovered.
 #[inline]
 pub fn pointer_on_hover(ui: &mut Ui<'_>, resp: &Response) {

@@ -339,7 +339,7 @@ pub(crate) fn export_gateway_snapshot_with_pending(
     Ok(SyncGatewaySnapshot { files, secrets })
 }
 
-/// 将规范 `gateway/*` 快照与已解密内存凭据导入本机 `zenpied`（严守单写者边界，保留本机 `instance_id` / `admin_keys` / `api_keys`）。
+/// 将规范 `gateway/*` 快照与已解密内存凭据导入本机 `zenpie` 网关（严守单写者边界，保留本机 `instance_id` / `admin_keys` / `api_keys`）。
 pub(crate) async fn import_gateway_snapshot(
     s: &Arc<Shared>,
     snapshot: &SyncGatewaySnapshot,

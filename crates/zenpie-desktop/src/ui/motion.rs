@@ -8,14 +8,6 @@ use crate::tokens::{Palette, grid_columns, size, type_scale};
 pub use super::components::state_layer_hover;
 use super::components::{c, label, tonal_section};
 
-/// Brisk cubic deceleration curve (strictly monotonic ease-out, zero overshoot).
-#[inline]
-pub fn m3_ease_out(t: f32) -> f32 {
-    let clamped = t.clamp(0.0, 1.0);
-    let inv = 1.0 - clamped;
-    1.0 - inv * inv * inv
-}
-
 /// Build a CPUI [`Motion`] curve honoring `reduce_motion` (`0.0s` instant snap when reduced).
 #[inline]
 pub fn motion_for(reduce_motion: bool, seconds: f32) -> Motion {

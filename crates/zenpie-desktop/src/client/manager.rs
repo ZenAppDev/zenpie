@@ -1,6 +1,6 @@
 //! 多节点平等直连管理器（08-multi-instance-federation.md §6 / §8.4）。
 //!
-//! 桌面端与测试层通过 [`InstanceManager`] 并行直连本机与任意数量远端/内网 `zenpied` 管理面：
+//! 桌面端与测试层通过 [`InstanceManager`] 并行直连本机与任意数量远端/内网 `zenpie` 管理面：
 //! - **零黑盒**：每个已授权节点都持有独立 [`AdminClient`]，可平等查询并编辑其 `KeyPool`、插件、日志与 Peer；
 //! - **只读推理节点降级**：未配置管理 Key 的节点以 [`NodeAccessMode::InferenceOnly`] 登记，
 //!   仅展示在线态与可用能力摘要，不暴露写操作；

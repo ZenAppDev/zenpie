@@ -12,6 +12,7 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_agent::skills_discovery as skills;
 
+use super::mcp_directory::{directory_card, directory_grid_metrics};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{Request, Response};
 use crate::matrix::Capability;
@@ -21,7 +22,7 @@ use crate::matrix::catalog::{
 };
 use crate::matrix::paste::{RecognizedPaste, recognize_paste_input};
 use crate::pages::Status;
-use crate::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
+use crate::tokens::type_scale;
 use crate::ui::components::{
     c, empty_state_card, hairline_h, info_pill, label, pointer_on_hover, scroll_column,
     status_pill, subtle_pill,
@@ -473,19 +474,7 @@ impl MatrixWorkbenchState {
         hairline_h(ui, &p);
 
         // Responsive card width
-        let (vp_w, _) = ui.window_size();
-        let sb_w = if sidebar_collapsed(vp_w) {
-            size::SIDEBAR_COLLAPSED_W
-        } else {
-            size::SIDEBAR_W
-        };
-        let avail = (vp_w - sb_w - 58.0).max(340.0);
-        let mut cols = grid_columns(vp_w).clamp(1, 3);
-        let calc_w = |n: usize| ((avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor();
-        while cols > 1 && calc_w(cols) < 280.0 {
-            cols -= 1;
-        }
-        let card_w = calc_w(cols);
+        let (cols, card_w) = directory_grid_metrics(ui);
 
         let installed = SkillsDirectoryState::installed_skill_ids(props);
         let enriched: Vec<SkillCatalogEntry> = self
@@ -534,10 +523,10 @@ impl MatrixWorkbenchState {
                         |_| {},
                     );
                 } else {
-                    let (hover_blur, hover_oy, hover_col) = card_hover_shadow(&p);
+                    let hover_shadow = card_hover_shadow(&p);
                     ui.grid_cols(cols as u32)
                         .w_fill()
-                        .gap(size::GRID_GAP)
+                        .gap(crate::tokens::size::GRID_GAP)
                         .items_stretch()
                         .children(|ui| {
                             for (idx, card) in grouped_cards.iter().enumerate() {
@@ -545,19 +534,7 @@ impl MatrixWorkbenchState {
                                     SkillDirectoryCard::Single(entry) => {
                                         let gh_href =
                                             format!("https://github.com/{}", entry.repository);
-                                        ui.column()
-                                            .w_fill()
-                                            .p(16.0)
-                                        .rounded(size::CARD_RADIUS)
-                                        .bg(c(p.canvas))
-                                        .border(1.0, c(p.hairline))
-                                        .hover(|s| {
-                                            s.border(1.0, c(p.border_strong))
-                                                .shadow(hover_blur, hover_oy, hover_col)
-                                        })
-                                        .justify_between()
-                                        .gap(12.0)
-                                        .children(|ui| {
+                                        directory_card(ui, &p, hover_shadow, |ui| {
                                             ui.column().w_fill().gap(8.0).children(|ui| {
                                                 label(
                                                     ui,
@@ -624,19 +601,7 @@ impl MatrixWorkbenchState {
                                     let installed_cnt =
                                         skills.iter().filter(|s| s.installed).count();
                                     let gh_href = format!("https://github.com/{repository}");
-                                    ui.column()
-                                        .w_fill()
-                                        .p(16.0)
-                                        .rounded(size::CARD_RADIUS)
-                                        .bg(c(p.canvas))
-                                        .border(1.0, c(p.hairline))
-                                        .hover(|s| {
-                                            s.border(1.0, c(p.border_strong))
-                                                .shadow(hover_blur, hover_oy, hover_col)
-                                        })
-                                        .justify_between()
-                                        .gap(12.0)
-                                        .children(|ui| {
+                                    directory_card(ui, &p, hover_shadow, |ui| {
                                             ui.column().w_fill().gap(8.0).children(|ui| {
                                                 ui.row()
                                                     .w_fill()

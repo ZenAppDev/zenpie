@@ -442,7 +442,7 @@ fn aggregates_today_usage_excluding_yesterday_and_forwarded_hops() {
 
 #[test]
 fn strips_win32_caption_frame_bits_and_enables_ws_popup() {
-    // Observed Win32 GWL_STYLE for GPUI `WindowKind::PopUp` (`WS_VISIBLE | WS_CLIPSIBLINGS | WS_CAPTION`).
+    // Observed Win32 GWL_STYLE for tray popup (`WS_VISIBLE | WS_CLIPSIBLINGS | WS_CAPTION`).
     const WS_VISIBLE: u32 = 0x1000_0000;
     const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
     let initial = WS_VISIBLE | WS_CLIPSIBLINGS | WIN32_WS_CAPTION | WIN32_WS_THICKFRAME;

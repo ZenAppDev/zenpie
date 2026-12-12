@@ -26,7 +26,9 @@ pub(super) struct TraceDrawerOutcome {
 
 fn format_stop_reason(reason: &str) -> String {
     match reason.trim() {
-        "end_turn" | "stop" | "STOP" => "正常完成".into(),
+        "end_turn" | "stop" | "STOP" | "completed" => "正常完成".into(),
+        "pending" => "异步生成中".into(),
+        "error" | "failed" => "执行失败".into(),
         "max_tokens" | "length" | "MAX_TOKENS" => "达到长度上限".into(),
         "tool_use" | "tool_calls" => "调用外部工具".into(),
         "content_filter" | "safety" | "SAFETY" => "触发安全过滤".into(),
@@ -111,19 +113,24 @@ pub(super) fn render_trace_drawer(
         }
         _ => t.agent.clone(),
     };
-    let actual_val = t
+    let is_mcp = t.kind == "mcp";
+    let actual_raw = t
         .actual_model
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("与请求模型一致")
-        .to_string();
-    let actual_changed = t
-        .actual_model
-        .as_deref()
-        .is_some_and(|m| !m.trim().is_empty() && m != t.target);
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mcp_has_model = is_mcp && actual_raw.is_some_and(|m| !m.starts_with("tool:"));
+    let actual_val = match actual_raw {
+        Some(m) => m.to_string(),
+        None if is_mcp => "—".to_string(),
+        None => "与请求模型一致".to_string(),
+    };
+    let actual_changed = !is_mcp && actual_raw.is_some_and(|m| m != t.target);
 
+    let expected_served = actual_raw.unwrap_or(t.target.as_str());
     let served_changed = t.served_model.as_deref().is_some_and(|m| {
-        !m.trim().is_empty() && m != t.actual_model.as_deref().unwrap_or(t.target.as_str())
+        let trimmed = m.trim();
+        !trimmed.is_empty() && trimmed != expected_served
     });
     let served_val = match t.served_model.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(m) if served_changed => format!("{m}（与目标不一致）"),
@@ -131,14 +138,28 @@ pub(super) fn render_trace_drawer(
         None => "—".into(),
     };
 
-    let effort_val = match t
-        .reasoning_effort
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(e) => format_effort_label(e),
-        None => "未指定 / 默认".into(),
+    let (sixth_title, sixth_val) = if is_mcp && t.reasoning_effort.is_none() {
+        (
+            "调用类型",
+            if mcp_has_model {
+                "模型工具调用".to_string()
+            } else {
+                "MCP 工具调用".to_string()
+            },
+        )
+    } else {
+        (
+            "思考强度",
+            match t
+                .reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(e) => format_effort_label(e),
+                None => "未指定 / 默认".into(),
+            },
+        )
     };
 
     let proto_val = match format_trace_protocol(t) {
@@ -274,9 +295,18 @@ pub(super) fn render_trace_drawer(
                 .py(16.0)
                 .gap(14.0)
                 .children(|ui| {
-                    // Section 1: 模型与路线
+                    // Section 1: 模型与路线 / 工具与模型路线
                     tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
-                        label(ui, type_scale::GROUP, p.text_primary, "模型与路线");
+                        label(
+                            ui,
+                            type_scale::GROUP,
+                            p.text_primary,
+                            if is_mcp {
+                                "工具与模型路线"
+                            } else {
+                                "模型与路线"
+                            },
+                        );
                         ui.grid_cols(2)
                             .w_fill()
                             .gap(12.0)
@@ -293,16 +323,35 @@ pub(super) fn render_trace_drawer(
                                 render_kv_cell(
                                     ui,
                                     p,
-                                    "模型供应商",
+                                    if is_mcp && !mcp_has_model {
+                                        "执行服务"
+                                    } else {
+                                        "模型供应商"
+                                    },
                                     &t.provider,
                                     p.text_primary,
                                     false,
                                 );
-                                render_kv_cell(ui, p, "请求模型", &t.target, p.text_primary, true);
                                 render_kv_cell(
                                     ui,
                                     p,
-                                    "实际调用模型",
+                                    if is_mcp {
+                                        "调用工具"
+                                    } else {
+                                        "请求模型"
+                                    },
+                                    &t.target,
+                                    p.text_primary,
+                                    true,
+                                );
+                                render_kv_cell(
+                                    ui,
+                                    p,
+                                    if is_mcp && !mcp_has_model {
+                                        "工具标识"
+                                    } else {
+                                        "实际调用模型"
+                                    },
                                     &actual_val,
                                     if actual_changed {
                                         p.warn
@@ -326,8 +375,8 @@ pub(super) fn render_trace_drawer(
                                 render_kv_cell(
                                     ui,
                                     p,
-                                    "思考强度",
-                                    &effort_val,
+                                    sixth_title,
+                                    &sixth_val,
                                     p.text_primary,
                                     false,
                                 );
@@ -620,6 +669,7 @@ fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_last: 
             hop.peer_id.as_deref().unwrap_or("未知服务器")
         ),
         "mcp" => "MCP 工具".to_string(),
+        "tools" => format!("工具插件 · {}", hop.plugin.as_deref().unwrap_or("内置工具")),
         _ => match (hop.provider.as_deref(), hop.plugin.as_deref()) {
             (Some(prov), Some(plug)) if prov != plug => format!("{prov} ({plug})"),
             (Some(prov), _) => prov.to_string(),

@@ -54,6 +54,10 @@ fn friendly_capability_item(tool: &ReflectedToolInfo) -> (String, String) {
                 },
             )
         }
+        "generation_result" => (
+            "异步生成结果查询".to_string(),
+            "轮询查询尚未完成的图像或视频异步生成任务状态，并获取最终结果链接".to_string(),
+        ),
         other => {
             let title = tool
                 .title
@@ -68,7 +72,7 @@ fn friendly_capability_item(tool: &ReflectedToolInfo) -> (String, String) {
 }
 
 impl MatrixWorkbenchState {
-    /// 渲染扩展工具插件能力详情卡片，并提供直达该插件配置抽屉的入口。
+    /// 渲染扩展工具插件能力详情卡片，并提供直达该插件配置抽屉的入口；若用户移除失效条目则返回 `true` 关闭抽屉。
     pub(super) fn render_inspector_reflected_tool_card(
         &self,
         ui: &mut Ui<'_>,
@@ -76,7 +80,7 @@ impl MatrixWorkbenchState {
         row: &MatrixRow,
         tools: &[&ReflectedToolInfo],
         effects: &mut Vec<MatrixSideEffect>,
-    ) {
+    ) -> bool {
         let p = &props.palette;
         let inferred_plugin = tool_plugin_id(&row.assignment.id);
         let plugin_id = tools
@@ -86,6 +90,7 @@ impl MatrixWorkbenchState {
             .or(inferred_plugin)
             .unwrap_or_default()
             .to_string();
+        let mut removed_close = false;
 
         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
             ui.row()
@@ -182,11 +187,21 @@ impl MatrixWorkbenchState {
                     ui,
                     type_scale::SUB,
                     p.text_secondary,
-                    "对应工具插件当前未启用或已卸载。可点击上方「配置插件与密钥…」检查插件状态，或关闭本条目的启用开关。",
+                    "对应工具插件当前未启用或已卸载。可点击上方「配置插件与密钥…」安装或启用该插件，或点击下方按钮移除此失效条目。",
                 )
                 .w_fill();
+                ui.row().w_fill().justify_end().children(|ui| {
+                    if ui.button("移除旧条目").danger().small().clicked() {
+                        let _ = props.tx.send(Command::RemoveMatrixEntry {
+                            capability: row.capability,
+                            entry_id: row.assignment.id.clone(),
+                        });
+                        removed_close = true;
+                    }
+                });
             }
         });
+        removed_close
     }
 
     /// 渲染远程 MCP 服务器详情卡片；若用户确认删除服务器返回 `true` 以便关闭抽屉。

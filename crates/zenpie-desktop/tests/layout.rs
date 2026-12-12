@@ -412,10 +412,17 @@ fn e2e_desktop_001_typography_scale_and_fonts() {
         "JetBrains Mono"
     );
 
-    // Curated FontScheme invariants: 7 pairings (5 OS built-ins + Developer + WenKai), mutually exclusive matching, backed by presets
-    assert_eq!(fonts::FontScheme::ALL.len(), 7);
-    assert!(fonts::FontScheme::SystemModern.matches(None, None));
-    assert!(fonts::FontScheme::SystemModern.matches(
+    // Curated FontScheme invariants: 6 pairings (`SystemDefault` first + 2 OS built-ins + 3 open-source),
+    // mutually exclusive matching, backed by presets, with explicit `"系统默认"` first in pickers.
+    assert_eq!(fonts::FontScheme::ALL.len(), 6);
+    assert_eq!(fonts::FontScheme::ALL[0], fonts::FontScheme::SystemDefault);
+    assert_eq!(fonts::FontScheme::SystemDefault.label(), "系统默认");
+    assert_eq!(fonts::UI_PRESETS[0], ("", "系统默认"));
+    assert_eq!(fonts::MONO_PRESETS[0], ("", "系统默认"));
+    assert_eq!(fonts::display_ui_font(None), "系统默认");
+    assert_eq!(fonts::display_mono_font(None), "系统默认");
+    assert!(fonts::FontScheme::SystemDefault.matches(None, None));
+    assert!(fonts::FontScheme::SystemDefault.matches(
         Some(fonts::default_ui_font()),
         Some(fonts::default_mono_font())
     ));

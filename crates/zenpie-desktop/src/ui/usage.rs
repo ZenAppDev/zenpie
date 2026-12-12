@@ -78,6 +78,14 @@ impl UsageTelemetrySummary {
             }
             if t.kind == "mcp" {
                 s.mcp_requests += 1;
+                if let Some(inp) = t.input_tokens {
+                    s.has_token_data = true;
+                    s.input_tokens = s.input_tokens.saturating_add(inp);
+                }
+                if let Some(out) = t.output_tokens {
+                    s.has_token_data = true;
+                    s.output_tokens = s.output_tokens.saturating_add(out);
+                }
                 continue;
             }
             s.inference_requests += 1;

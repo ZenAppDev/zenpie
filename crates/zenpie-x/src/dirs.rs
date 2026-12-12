@@ -101,11 +101,6 @@ impl Dirs {
         self.config.join("update-prefs.json")
     }
 
-    /// 对等节点订阅配置：`<config>/peers.toml`。
-    pub fn peers_config_path(&self) -> PathBuf {
-        self.config.join("peers.toml")
-    }
-
     /// 跨设备同步配置：`<config>/sync.toml`（13-cross-device-sync.md §8.1）。
     pub fn sync_config_path(&self) -> PathBuf {
         self.config.join("sync.toml")
@@ -164,11 +159,6 @@ impl Dirs {
     /// KeyPool 冷却与失效状态：`<state>/keypool-health.json`。
     pub fn keypool_health_path(&self) -> PathBuf {
         self.state.join("keypool-health.json")
-    }
-
-    /// 待用户确认的暂存包元数据目录：`<state>/staged`。
-    pub fn staged_dir(&self) -> PathBuf {
-        self.state.join("staged")
     }
 
     /// 本地插件扫描快检索引：`<cache>/scan-index.json`。

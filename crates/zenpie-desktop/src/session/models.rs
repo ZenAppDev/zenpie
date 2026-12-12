@@ -13,10 +13,23 @@ use zenpie_api::{
 use crate::agent_sync::AgentKeyStore;
 
 /// 本地合成 `/v1/models` 详细模型列表，支持启用筛选、供应商归属、同名冲突消歧、思考强度与上下文上限。
+#[cfg(test)]
 pub(super) fn synthesize_detailed_models(
     provider_models: &ProviderModelsResponse,
     router_settings: &serde_json::Value,
     model_policy: &ModelPolicyDto,
+) -> Vec<InferenceModelItem> {
+    synthesize_detailed_models_for_router(provider_models, router_settings, model_policy, true)
+}
+
+/// 按当前是否存在活跃路由插件合成详细模型列表：
+/// - `router_active == true`：融合路由组、别名与单供应商裸模型名；
+/// - `router_active == false`：严格忽略路由配置并仅生成 `{provider_id}/{model_id}` 直连名称，与实时 `/v1/models` 一致。
+pub(super) fn synthesize_detailed_models_for_router(
+    provider_models: &ProviderModelsResponse,
+    router_settings: &serde_json::Value,
+    model_policy: &ModelPolicyDto,
+    router_active: bool,
 ) -> Vec<InferenceModelItem> {
     type PmRef<'a> = (
         &'a zenpie_api::ProviderModelsEntry,
@@ -53,8 +66,13 @@ pub(super) fn synthesize_detailed_models(
         }
     }
 
+    let effective_router = if router_active {
+        router_settings
+    } else {
+        &serde_json::Value::Null
+    };
     let mut route_candidates: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
-    if let Some(routes) = router_settings
+    if let Some(routes) = effective_router
         .get("routes")
         .and_then(serde_json::Value::as_array)
     {
@@ -113,8 +131,55 @@ pub(super) fn synthesize_detailed_models(
         }
     };
 
+    if !router_active {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for entry in &provider_models.providers {
+            if entry.status == ProviderModelFetchStatus::Unconfigured
+                || (entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty())
+            {
+                continue;
+            }
+            let lbl = if entry.label.trim().is_empty() {
+                entry.provider_id.clone()
+            } else {
+                entry.label.clone()
+            };
+            for item in &entry.models {
+                if !item.enabled
+                    || item.id.trim().is_empty()
+                    || item.is_media_only_model()
+                    || crate::agent_sync::provider_item_is_pure_passthrough(entry, item)
+                {
+                    continue;
+                }
+                let qualified = format!("{}/{}", entry.provider_id, item.id.trim());
+                if !seen.insert(qualified.clone()) {
+                    continue;
+                }
+                out.push(InferenceModelItem {
+                    id: qualified,
+                    owned_by: lbl.clone(),
+                    zone: None,
+                    env: None,
+                    translated: false,
+                    protocols: crate::agent_sync::provider_item_effective_protocols(entry, item),
+                    providers: vec![ModelProviderOrigin {
+                        plugin: entry.plugin_id.clone(),
+                        provider: entry.provider_id.clone(),
+                        label: lbl.clone(),
+                    }],
+                    reasoning_efforts: normalize_effort_list(&item.reasoning_efforts),
+                    default_reasoning_effort: item.default_reasoning_effort.clone(),
+                    limit: cap_limit(item.limit.as_ref()),
+                });
+            }
+        }
+        return out;
+    }
+
     let (_, ordered_ids) =
-        crate::agent_sync::available_agent_models(router_settings, provider_models);
+        crate::agent_sync::available_agent_models(effective_router, provider_models);
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
 
@@ -294,6 +359,7 @@ pub(super) struct DetailedModelsQuery<'a> {
     pub(super) provider_models: &'a ProviderModelsResponse,
     pub(super) router_settings: &'a serde_json::Value,
     pub(super) model_policy: &'a ModelPolicyDto,
+    pub(super) router_active: bool,
 }
 
 /// 在本机工作区优先复用已缓存的无限制 AI 调用密钥读取 `/v1/models`，否则或远程工作区下走本地合成。
@@ -353,5 +419,58 @@ pub(super) async fn fetch_detailed_models(q: DetailedModelsQuery<'_>) -> Vec<Inf
         }
     }
 
-    synthesize_detailed_models(q.provider_models, q.router_settings, q.model_policy)
+    synthesize_detailed_models_for_router(
+        q.provider_models,
+        q.router_settings,
+        q.model_policy,
+        q.router_active,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use zenpie_api::{
+        ModelPolicyDto, ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
+        ProviderModelsResponse,
+    };
+
+    use super::synthesize_detailed_models_for_router;
+
+    #[test]
+    fn inactive_router_synthesis_emits_only_provider_qualified_models_without_bare_routes() {
+        let pm = ProviderModelsResponse {
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-mimo".into(),
+                provider_id: "mimo".into(),
+                label: "Xiaomi MiMo".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "mimo-v2.6-pro".into(),
+                    name: "MiMo V2.6 Pro".into(),
+                    enabled: true,
+                    protocols: vec!["openai_chat".into()],
+                    ..ProviderModelItem::default()
+                }],
+                ..ProviderModelsEntry::default()
+            }],
+            ..ProviderModelsResponse::default()
+        };
+        let stale_router = json!({
+            "default_route": "mimo-v2.6-pro",
+            "routes": [{
+                "name": "mimo-v2.6-pro",
+                "candidates": [{"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro"}]
+            }]
+        });
+
+        let out = synthesize_detailed_models_for_router(
+            &pm,
+            &stale_router,
+            &ModelPolicyDto::default(),
+            false,
+        );
+        let ids: Vec<&str> = out.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["mimo/mimo-v2.6-pro"]);
+    }
 }

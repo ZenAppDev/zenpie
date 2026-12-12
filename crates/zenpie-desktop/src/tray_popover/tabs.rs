@@ -14,6 +14,25 @@ use super::{
     paginate_slice, recent_request_row_height,
 };
 
+fn render_manage_link(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Color) -> bool {
+    let (_, resp) = ui
+        .row()
+        .px(8.0)
+        .py(2.0)
+        .rounded_full()
+        .hover(|s| s.bg(hover_bg))
+        .items_center()
+        .children_with_response(|ui| {
+            ui.text("管理 →")
+                .text_size(12.0)
+                .font_weight(weight(500))
+                .text_color(c(p.accent_text))
+                .truncate();
+        });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
 impl TrayPopoverView {
     pub(super) fn render_usage_tab(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
         let hover_bg = state_layer_hover(p, false);
@@ -487,22 +506,7 @@ impl TrayPopoverView {
                                 ui.row().items_center().gap(6.0).children(|ui| {
                                     pager_action =
                                         Self::render_pager(ui, p, mcp_page, mcp_total_pages);
-                                    let (_, resp) = ui
-                                        .row()
-                                        .px(8.0)
-                                        .py(2.0)
-                                        .rounded_full()
-                                        .hover(|s| s.bg(hover_bg))
-                                        .items_center()
-                                        .children_with_response(|ui| {
-                                            ui.text("管理 →")
-                                                .text_size(12.0)
-                                                .font_weight(weight(500))
-                                                .text_color(c(p.accent_text))
-                                                .truncate();
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
+                                    if render_manage_link(ui, p, hover_bg) {
                                         open_page = Some(PageId::Mcp);
                                     }
                                 });
@@ -571,22 +575,7 @@ impl TrayPopoverView {
                             });
                         });
 
-                        let (_, resp) = ui
-                            .row()
-                            .px(8.0)
-                            .py(2.0)
-                            .rounded_full()
-                            .hover(|s| s.bg(hover_bg))
-                            .items_center()
-                            .children_with_response(|ui| {
-                                ui.text("管理 →")
-                                    .text_size(12.0)
-                                    .font_weight(weight(500))
-                                    .text_color(c(p.accent_text))
-                                    .truncate();
-                            });
-                        pointer_on_hover(ui, &resp);
-                        if resp.clicked() {
+                        if render_manage_link(ui, p, hover_bg) {
                             open_page = Some(PageId::Skills);
                         }
                     });

@@ -1,5 +1,6 @@
-//! Live Overview page (`总览`): Google Material 3 tonal metrics, local service status,
-//! recent request traces with fixed-width right-aligned monospace columns, and multi-device connections.
+//! Live Overview page (`总览`): Google Material 3 tonal metrics, real-time flow topology card
+//! with 10-second post-completion retention, local service status, recent request traces, and
+//! multi-device connections.
 
 use cpui::{Align, Ui};
 use cpui_icons::IconName;
@@ -177,18 +178,20 @@ impl ShellView {
     /// Live `总览` page: opens directly into workspace metrics, local service status,
     /// recent request traces, and optional multi-device connections.
     pub(super) fn live_overview(&mut self, ui: &mut Ui<'_>) {
-        let Some(live) = self.live.as_ref() else {
-            return;
-        };
-
         let p = self.palette;
-        let now_ms = zenpie_x::now_unix_secs().saturating_mul(1000);
-        let today = summarize_today_traces(&live.traces, now_ms);
+        let now_ms = zenpie_x::now_unix_ms();
         let hide_accounts = self.hide_accounts();
         let mcp_enabled = self.is_mcp_enabled();
         let skills_enabled = self.is_skills_enabled();
+        let reduce_motion = self.reduce_motion();
         let gateway_copied = self.gateway_copied;
         let (_endpoint_url, gw_status) = self.gateway_endpoint_and_status();
+        let gw_online = !matches!(gw_status, Status::Error);
+
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let today = summarize_today_traces(&live.traces, now_ms);
 
         let (service_status_label, service_detail) = match &live.overview {
             Some(ov) if ov.status.safe_mode => (
@@ -401,6 +404,15 @@ impl ShellView {
                     });
                 });
 
+                // Real-time flow topology card (shared with Request Logs, 10s post-completion retention)
+                if let Some(flow_req) = self
+                    .flow_canvas_state
+                    .render(ui, p, reduce_motion, live, gw_online)
+                {
+                    selected_trace_id = Some(flow_req);
+                    nav_target = Some(PageId::Requests);
+                }
+
                 // Section 1: 网关状态 + 常用入口
                 tonal_section(ui, &p).p(18.0).gap(14.0).children(|ui| {
                     ui.row()
@@ -532,7 +544,10 @@ impl ShellView {
                             let model_display = tr
                                 .actual_model
                                 .as_deref()
-                                .filter(|s| !s.trim().is_empty())
+                                .filter(|s| {
+                                    let t = s.trim();
+                                    !t.is_empty() && !t.starts_with("tool:")
+                                })
                                 .unwrap_or(&tr.target);
                             let agent_display = friendly_agent_name(&tr.agent);
                             let provider_display = if tr.provider.trim().is_empty() {

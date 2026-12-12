@@ -1,4 +1,5 @@
-//! Real trace topology normalization and live telemetry HUD metrics for the orbital flow canvas.
+//! Real trace topology normalization, completion-anchored 10-second retention windowing,
+//! and live telemetry HUD metrics for the signal flow topology card.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -6,7 +7,7 @@ use zenpie_api::{PoolStatus, ProviderDescriptorInfo};
 
 use super::engine::FlowFlight;
 use super::{
-    LIVE_ACTIVE_WINDOW_MS, LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES,
+    LIVE_RETENTION_WINDOW_MS, LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES,
     METER_TICK_COUNT,
 };
 use crate::federation::TraceRow;
@@ -14,7 +15,52 @@ use crate::session::{LiveAgentRow, LiveOverview};
 use crate::ui::state::LiveMatrix;
 use crate::ui::usage::format_timestamp_hms;
 
-/// Agent node displayed on the left orbital arc.
+/// Effective completion/activity Unix timestamp (ms) of a trace (`started_at_ms + total_ms`).
+///
+/// Anchoring the 10-second retention window on completion rather than request start ensures long
+/// LLM or image-generation requests (`total_ms > 10s`) remain visible for a full 10 seconds after
+/// finishing instead of expiring before their trace arrives.
+#[inline]
+pub(crate) fn trace_activity_at_ms(tr: &TraceRow) -> u64 {
+    if tr.started_at_ms == 0 {
+        return 0;
+    }
+    tr.started_at_ms.saturating_add(tr.total_ms)
+}
+
+/// Resolve the display provider key for a trace (routing model-backed MCP tools like
+/// `tools-media-gen` to their real upstream model provider when reported).
+pub(crate) fn resolve_trace_provider_key(tr: &TraceRow) -> String {
+    if tr.kind == "mcp" {
+        let p = tr.provider.trim();
+        let lower = p.to_ascii_lowercase();
+        if !p.is_empty()
+            && p != "—"
+            && p != "-"
+            && lower != "mcp"
+            && lower != "mcp-hub"
+            && !lower.starts_with("tools-")
+            && !lower.starts_with("mcp:")
+        {
+            return canonical_provider_key(p);
+        }
+        return "mcp".to_string();
+    }
+    canonical_provider_key(&tr.provider)
+}
+
+/// Resolve the concise model or tool target label for a trace.
+pub(crate) fn resolve_trace_model_label(tr: &TraceRow) -> Option<String> {
+    let actual_clean = tr
+        .actual_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("tool:"));
+    let raw = actual_clean.unwrap_or(tr.target.as_str());
+    short_model_label(raw)
+}
+
+/// Agent pill node displayed in the left lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentNode {
     pub(crate) key: String,
@@ -23,7 +69,7 @@ pub(crate) struct AgentNode {
     pub(crate) recent_requests: usize,
 }
 
-/// Provider node displayed on the right orbital arc.
+/// Provider pill node displayed in the right lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProviderNode {
     pub(crate) key: String,
@@ -34,18 +80,19 @@ pub(crate) struct ProviderNode {
     pub(crate) recent_requests: usize,
 }
 
-/// Compact row in the bottom-left progressive-fade live mini-ticker.
+/// Compact row in the docked bottom live flow strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TickerItem {
     pub(crate) request_id: String,
     pub(crate) time_hms: String,
     pub(crate) agent_label: String,
+    pub(crate) provider_label: String,
     pub(crate) target_label: String,
     pub(crate) latency_label: String,
     pub(crate) is_error: bool,
 }
 
-/// Real-time telemetry metrics displayed in the top-left HUD.
+/// Real-time telemetry metrics displayed in the integrated card header.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct FlowTelemetry {
     pub(crate) tok_per_sec: f64,
@@ -56,9 +103,11 @@ pub(crate) struct FlowTelemetry {
     pub(crate) healthy_keys: usize,
     pub(crate) total_keys: usize,
     pub(crate) requests_last_min: usize,
+    pub(crate) detected_agents: usize,
+    pub(crate) configured_providers: usize,
 }
 
-/// Pure immutable snapshot fed to the flow canvas on every state sync.
+/// Pure immutable snapshot fed to the flow topology card on every frame.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FlowSnapshot {
     pub(crate) gateway_online: bool,
@@ -66,14 +115,14 @@ pub(crate) struct FlowSnapshot {
     pub(crate) providers: Vec<ProviderNode>,
     pub(crate) telemetry: FlowTelemetry,
     pub(crate) ticker: Vec<TickerItem>,
-    /// Most recent observed `(agent_key, provider_key)` pairs for hover route previews.
+    /// Most recent observed `(agent_key, provider_key)` pairs for hover route previews & standby.
     pub(crate) recent_edges: Vec<(String, String)>,
-    /// Earliest Unix timestamp (ms) when a currently visible live trace exits `LIVE_ACTIVE_WINDOW_MS`.
+    /// Earliest Unix timestamp (ms) when a currently visible retained trace exits `LIVE_RETENTION_WINDOW_MS`.
     pub(crate) next_expiry_at_ms: Option<u64>,
 }
 
 impl FlowSnapshot {
-    /// True when no real traffic has been observed yet (empty left and right orbital arcs).
+    /// True when no active or 10-second-retained flow is present.
     pub(crate) fn is_standby(&self) -> bool {
         self.agents.is_empty() && self.providers.is_empty()
     }
@@ -144,7 +193,7 @@ pub(crate) fn friendly_agent_label(raw: &str) -> String {
         "dsh" => "DSH".into(),
         "cursor" => "Cursor".into(),
         "windsurf" => "Windsurf".into(),
-        "direct" => "Local Client".into(),
+        "direct" => "直接调用".into(),
         _ => {
             let trimmed = raw.trim();
             let stripped = trimmed
@@ -153,7 +202,7 @@ pub(crate) fn friendly_agent_label(raw: &str) -> String {
                 .unwrap_or(trimmed);
             let cleaned = strip_agent_adapter_suffix(stripped);
             if cleaned.is_empty() {
-                "Local Client".into()
+                "直接调用".into()
             } else {
                 cleaned.to_string()
             }
@@ -183,6 +232,9 @@ pub(crate) fn canonical_provider_key(raw: &str) -> String {
     if lower.starts_with("minimax") {
         return "minimax".into();
     }
+    if lower.starts_with("xiaomi") || lower.contains("mimo") {
+        return "xiaomi".into();
+    }
     if lower.starts_with("anthropic") || lower.starts_with("claude") {
         return "anthropic".into();
     }
@@ -204,7 +256,7 @@ pub(crate) fn canonical_provider_key(raw: &str) -> String {
     lower
 }
 
-/// Concise, readable display label for a right-arc Provider node.
+/// Concise, readable display label for a right-lane Provider node.
 pub(crate) fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> String {
     match key {
         "anthropic" => "Anthropic".into(),
@@ -213,6 +265,7 @@ pub(crate) fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> Stri
         "deepseek" => "DeepSeek".into(),
         "glm" => "Zhipu GLM".into(),
         "minimax" => "MiniMax".into(),
+        "xiaomi" => "小米 MiMo".into(),
         "gemini" => "Gemini".into(),
         "opendesign" => "Open Design".into(),
         "mcp" => "MCP 工具".into(),
@@ -231,7 +284,7 @@ pub(crate) fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> Stri
     }
 }
 
-/// Shorten a raw model or MCP target name cleanly for right-arc sub-labels and live phase pills.
+/// Shorten a raw model or MCP target name cleanly for right-lane sub-labels and status badges.
 pub(crate) fn short_model_label(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "—" || trimmed == "-" {
@@ -252,7 +305,7 @@ pub(crate) fn short_model_label(raw: &str) -> Option<String> {
     }
 }
 
-/// Compact tabular latency formatting (`9ms`, `1.2s`, `2m10s`) for the mini-ticker.
+/// Compact tabular latency formatting (`9ms`, `1.2s`, `2m10s`) for the bottom live strip.
 pub(crate) fn format_duration_ms_compact(ms: u64) -> String {
     if ms >= 60_000 {
         format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1_000)
@@ -264,7 +317,7 @@ pub(crate) fn format_duration_ms_compact(ms: u64) -> String {
     }
 }
 
-/// Spaced tabular latency formatting (`29 ms`, `1.2 s`) for the top-left Telemetry HUD.
+/// Spaced tabular latency formatting (`29 ms`, `1.2 s`) for the header telemetry strip.
 pub(crate) fn format_duration_ms_hud(ms: u64) -> String {
     if ms >= 60_000 {
         format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1_000)
@@ -287,7 +340,7 @@ pub(crate) fn meter_fill_ratio(tok_per_sec: f64) -> f32 {
     ratio.clamp(0.0, 1.0) as f32
 }
 
-/// Convert `tok/s` into discrete lit vertical ticks (`0..=total_ticks`).
+/// Convert `tok/s` into discrete lit segments (`0..=total_ticks`).
 pub(crate) fn lit_tick_count(tok_per_sec: f64, total_ticks: usize) -> usize {
     if total_ticks == 0 || !tok_per_sec.is_finite() || tok_per_sec <= 0.0 {
         return 0;
@@ -301,6 +354,7 @@ pub(crate) fn compute_telemetry(
     traces: &[TraceRow],
     overview: Option<&LiveOverview>,
     keypools: &[PoolStatus],
+    agent_rows: &[LiveAgentRow],
     now_ms: u64,
 ) -> FlowTelemetry {
     let tps_cutoff = now_ms.saturating_sub(LIVE_TPS_WINDOW_MS);
@@ -314,7 +368,8 @@ pub(crate) fn compute_telemetry(
     let mut latency_samples: Vec<u64> = Vec::new();
 
     for (idx, tr) in traces.iter().enumerate() {
-        if tr.started_at_ms >= rpm_cutoff && tr.started_at_ms > 0 {
+        let act_ms = trace_activity_at_ms(tr);
+        if act_ms >= rpm_cutoff && tr.started_at_ms > 0 {
             requests_last_min += 1;
         }
         if idx < 24 {
@@ -325,10 +380,7 @@ pub(crate) fn compute_telemetry(
                 latency_samples.push(tr.total_ms);
             }
         }
-        if tr.kind == "mcp" {
-            continue;
-        }
-        if tr.started_at_ms >= tps_cutoff
+        if act_ms >= tps_cutoff
             && tr.started_at_ms > 0
             && let Some(out) = tr.output_tokens.filter(|&v| v > 0)
         {
@@ -369,6 +421,12 @@ pub(crate) fn compute_telemetry(
         _ => (pool_healthy, pool_total),
     };
 
+    let detected_agents = agent_rows.iter().filter(|r| r.active && r.detected).count();
+    let configured_providers = keypools
+        .iter()
+        .filter(|kp| kp.keys.iter().any(|k| k.health == "healthy"))
+        .count();
+
     FlowTelemetry {
         tok_per_sec,
         meter_ratio: meter_fill_ratio(tok_per_sec),
@@ -378,6 +436,8 @@ pub(crate) fn compute_telemetry(
         healthy_keys,
         total_keys,
         requests_last_min,
+        detected_agents,
+        configured_providers,
     }
 }
 
@@ -417,15 +477,16 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         installed_agent_labels.entry(key).or_insert(label);
     }
 
-    // Strict real-time topology: only traces within LIVE_ACTIVE_WINDOW_MS or currently animating
-    // flights keep nodes on the left/right orbital arcs.
-    let active_cutoff = now_ms.saturating_sub(LIVE_ACTIVE_WINDOW_MS);
+    // Completion-anchored 10-second retention window: traces finished within the last 10s
+    // (or still held in active_flights) remain visible on the topology stage.
+    let active_cutoff = now_ms.saturating_sub(LIVE_RETENTION_WINDOW_MS);
     let mut live_traces: Vec<&TraceRow> = Vec::new();
     let mut next_expiry_at_ms: Option<u64> = None;
     for tr in traces.iter().take(60) {
-        if tr.started_at_ms > 0 && tr.started_at_ms >= active_cutoff {
+        let activity_ms = trace_activity_at_ms(tr);
+        if tr.started_at_ms > 0 && activity_ms >= active_cutoff {
             live_traces.push(tr);
-            let expires_at = tr.started_at_ms.saturating_add(LIVE_ACTIVE_WINDOW_MS);
+            let expires_at = activity_ms.saturating_add(LIVE_RETENTION_WINDOW_MS);
             next_expiry_at_ms = Some(match next_expiry_at_ms {
                 Some(cur) => cur.min(expires_at),
                 None => expires_at,
@@ -451,7 +512,7 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         });
         entry.recent_requests += 1;
         let ts = agent_recency.entry(key).or_insert(0);
-        *ts = (*ts).max(tr.started_at_ms);
+        *ts = (*ts).max(trace_activity_at_ms(tr));
     }
     for fl in active_flights {
         let key = fl.agent_key.clone();
@@ -525,20 +586,8 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     let mut seen_edges: HashSet<(String, String)> = HashSet::new();
 
     for tr in &live_traces {
-        let pkey = if tr.kind == "mcp" {
-            "mcp".to_string()
-        } else {
-            canonical_provider_key(&tr.provider)
-        };
-        let raw_model = if tr.kind == "mcp" {
-            tr.target.as_str()
-        } else {
-            tr.actual_model
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(tr.target.as_str())
-        };
-        let model_label = short_model_label(raw_model);
+        let pkey = resolve_trace_provider_key(tr);
+        let model_label = resolve_trace_model_label(tr);
         let entry = provider_map.entry(pkey.clone()).or_insert_with(|| {
             let label = descriptor_labels
                 .get(&pkey)
@@ -558,9 +607,10 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
                 recent_requests: 0,
             }
         });
+        let act_ms = trace_activity_at_ms(tr);
         let ts = provider_recency.entry(pkey.clone()).or_insert(0);
-        if tr.started_at_ms >= *ts {
-            *ts = tr.started_at_ms;
+        if act_ms >= *ts {
+            *ts = act_ms;
             if model_label.is_some() {
                 entry.latest_model = model_label;
             }
@@ -621,27 +671,25 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     provider_nodes.truncate(MAX_PROVIDER_NODES);
     provider_nodes.sort_by(|a, b| a.label.cmp(&b.label));
 
-    let telemetry = compute_telemetry(traces, overview, keypools, now_ms);
+    let telemetry = compute_telemetry(traces, overview, keypools, agent_rows, now_ms);
 
     let ticker: Vec<TickerItem> = traces
         .iter()
-        .take(4)
+        .take(3)
         .map(|tr| {
             let time_hms =
                 format_timestamp_hms(tr.started_at_ms).unwrap_or_else(|| "--:--:--".into());
-            let target_label = if tr.kind == "mcp" {
-                tr.target.clone()
-            } else {
-                tr.actual_model
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&tr.target)
-                    .to_string()
-            };
+            let pkey = resolve_trace_provider_key(tr);
+            let provider_label = descriptor_labels
+                .get(&pkey)
+                .cloned()
+                .unwrap_or_else(|| friendly_provider_label(&pkey, Some(&tr.provider)));
+            let target_label = resolve_trace_model_label(tr).unwrap_or_else(|| tr.target.clone());
             TickerItem {
                 request_id: tr.request_id.clone(),
                 time_hms,
                 agent_label: friendly_agent_label(&tr.agent),
+                provider_label,
                 target_label,
                 latency_label: format_duration_ms_compact(tr.total_ms),
                 is_error: tr.status >= 400 || tr.error_summary.is_some(),

@@ -172,21 +172,7 @@ pub(super) fn split_csv(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// 在系统默认浏览器中打开外部链接（纯安全 Rust，跨平台）。
-pub(super) fn open_external_url(url: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
-}
+pub(super) use super::hub_drawer::open_external_url;
 
 /// Centered scrolling wrapper for Settings & Gateway pages (`max_w` centered cleanly).
 pub(super) fn centered_settings_scroll(

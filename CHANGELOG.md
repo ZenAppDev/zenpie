@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- **总览实时请求拓扑流图恢复、重构与 10 秒完成后留驻**：将 `FlowCanvasView` 重新接入「总览」指标卡下方并与「请求记录」共享实时状态（点击流向条直接跳转至对应请求详情）；以三段式纯净石墨拓扑卡片（顶部实时指标与 `tok/s` 微型表、居中 `224px` 三列 `AI 工具 ↔ ZenPie ↔ 模型供应商 / 工具` 贝塞尔流向舞台、底部最近 3 条流转状态条）替代旧星盘视图，按请求完成时间锚定精确 10 秒留驻（7 秒稳态高亮 + 3 秒缓出退场、流式尾包刷新锚点、自适应帧率并在空闲时保持 `0%` CPU 占用），同时将 `tools-media-gen` 等模型类 MCP 调用直连渲染至真实上游供应商与模型节点。
+- **媒体生成调用链遥测与 MCP / Skills 渐进式披露**：网关 `/mcp` 解析并剥离工具返回的 `_meta["zenpie/telemetry"]`，记录 `tools` 插件到上游 `provider` 的 2 跳调用链与真实 `actual_model` / `served_model` / `protocol` / `stop_reason` / token 用量，桌面端「用量」「请求记录」与详情抽屉同步支持 `OpenAI Images` / `OpenAI Image Edit` / `OpenAI Videos` / `MCP` 协议展示与 token 汇总；网关 `/mcp` 新增动态 `initialize.instructions`、列出真实按需工具/服务的 `zenpie_find_tools` 描述、中英文词干排序搜索与零命中目录回退，以及宽容参数解析；桌面端 `agent_sync` 新增按工具过滤且截断至 `<= 250` 字符的 `gateway.mcp_description` 字段，以及面向按需技能的 `dynamic_skills` 载荷与 `zenpie-skills` 路由技能保护/自动回收机制。
+
+### Changed
+
+- **「外观与字体」页重排、OS 字体探测与 CPUI `0.3.0` 实时热切**：重构外观设置页为三段均衡全屏布局（`max_w(1180.0)`，消除宽窗底部留白），新增直显双栏界面/等宽微调选择器与实时中英排版/代码预览卡；移除陈旧字体，收敛为 6 套跨平台精选字体方案并将 `系统默认` 置顶为第 1 项（对齐顶栏快捷弹窗，默认留空交由 CPUI 解析原生系统字体链），引入后台 OS 字体探测（`FontSpec::Name::check` + `~/.zenpie/data/fonts/` 扫描）；借助 CPUI `0.3.0` 预注册 8 组 `FontSet::stacks` 与根容器/浮层 `.font(...)` 继承，实现系统默认与已装/已缓存方案的单帧免重启热切（新下载或超出槽位的自定义字体诚实提示「重启应用后生效」）。
+- **核心第三方依赖升级**：工作区升级 `cpui` / `cpui-desktop` / `cpui-icons`（含 `cpui-render`）至 `0.3.0`、`wasmi` 至 `=2.0.6`、`tokio` 至 `1.54.2`、`rustls` 至 `0.23.49`（移除 `drm*` / `linux-raw-sys` / `miniz_oxide` 等 6 个冗余传递包），同步对齐 E2E guest fixture 锁文件并保持全平台零 C 守门与零 clippy 告警。
+- **全仓死代码、重复逻辑与过时注释清理**：跨 `zenpie-x`、`zenpie-host`、`zenpie-agent`、`zenpie-gateway`、`zenpie`、`zenpie-desktop`、`zenpie-decl`、`zenpie-api` 与 `tests/e2e` 清理未调用辅助函数、零调用 `Palette` 别名与废弃常量，收敛路由/矩阵/表单/外观极性等重复构建逻辑，并清理残留的旧 GPUI 注释与文档表述。
+
+### Fixed
+
+- **MCP 矩阵旧标题自愈、「插件未启用」竞态与残留条目清理**：修复 `Generation Result` / `Fetch Web Page` 等历史单工具标题覆盖插件名称的问题，通过 `Update::Snapshot` 原子下发能力与反射工具快照消除启动/刷新瞬间误显「插件未启用」的竞态，为已卸载/分离的旧条目展示告警胶囊并提供一键「移除旧条目」清理与跳转插件市场引导。
+- **未启用 `router-core` 时的裸路由泄漏与配置门禁加固**：网关与桌面端在未激活 `Slot::Router` 插件时阻止后台自动路由同步与向 AI 工具输出裸路由名（仅输出 `{provider}/{model}` 直连标识，避免触发 `503 router_plugin_required`），并同步对「路由与转发」「模型目录」「AI 工具默认模型」施加只读/禁用门禁与一键安装/启用 `router-core` 提示。
+- **本地 AI 工具密钥文件旧格式自愈**：为 `desktop-agent-keys.json` 的 `StoredAgentKey::{key_id, secret}` 补充 `#[serde(default)]` 并在保存时自动清理无密钥的历史残留条目，避免旧版本地文件触发反序列化失败。
+
 ## [0.0.5] - 2026-12-12
 
 ### Added

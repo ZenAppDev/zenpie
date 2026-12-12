@@ -1,10 +1,10 @@
 //! Cross-platform System Tray state, popover anchor math, close-to-tray policy,
 //! native right-click menu model, and lightweight background live sync.
 //!
-//! This module stays 100% safe Rust inside the `#![forbid(unsafe_code)]` `desktop`
+//! This module stays 100% safe Rust inside the `#![forbid(unsafe_code)]` `zenpie-desktop`
 //! library crate. Platform-specific Win32 cursor/monitor/DPI and borderless popup
 //! FFI lives in `crates/zenpie/src/gui.rs` and registers via [`register_anchor_probe`]
-//! and [`register_popup_window_configurator`].
+//! and [`register_popup_platform_hooks`].
 
 mod geometry;
 mod popup;
@@ -37,13 +37,12 @@ pub use self::geometry::{
 };
 pub use self::popup::{
     POPUP_OUTSIDE_CLICK_GRACE, POPUP_TOGGLE_DEBOUNCE, PhysicalRect, PopupDismissDecision,
-    PopupDismissTracker, PopupFocusSample, PopupPlatformHooks, PopupWindowConfigurator,
-    WIN32_WS_BORDER, WIN32_WS_CAPTION, WIN32_WS_DLGFRAME, WIN32_WS_EX_NOACTIVATE,
-    WIN32_WS_EX_TOOLWINDOW, WIN32_WS_EX_TOPMOST, WIN32_WS_POPUP, WIN32_WS_THICKFRAME,
-    configure_popup_hwnd_with_bounds, configure_popup_window, configure_popup_window_with_bounds,
-    hide_popup_window, is_gpui_popup_ex_style, is_gpui_window_class, popup_client_screen_rect,
-    register_popup_platform_hooks, register_popup_window_configurator, sample_popup_focus,
-    strip_popup_frame_style, strip_popup_noactivate_ex_style,
+    PopupDismissTracker, PopupFocusSample, PopupPlatformHooks, WIN32_WS_BORDER, WIN32_WS_CAPTION,
+    WIN32_WS_DLGFRAME, WIN32_WS_EX_NOACTIVATE, WIN32_WS_EX_TOOLWINDOW, WIN32_WS_EX_TOPMOST,
+    WIN32_WS_POPUP, WIN32_WS_THICKFRAME, configure_popup_hwnd_with_bounds, hide_popup_window,
+    is_gpui_popup_ex_style, is_gpui_window_class, popup_client_screen_rect,
+    register_popup_platform_hooks, sample_popup_focus, strip_popup_frame_style,
+    strip_popup_noactivate_ex_style,
 };
 pub use self::worker::{
     TraySyncHandle, spawn_tray_sync_worker, spawn_tray_sync_worker_with_callbacks,
@@ -153,12 +152,12 @@ impl QuitScope {
     }
 }
 
-/// High-level events emitted by the system tray icon, GPUI quick menu, or mini popover.
+/// High-level events emitted by the system tray icon, quick menu, or mini popover.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrayEvent {
     /// Toggle the `440px` frosted mini popover anchored near the tray icon (left-click).
     TogglePopover(Option<TrayAnchor>),
-    /// Toggle the `248px` GPUI-rendered frosted quick menu anchored near the tray icon (right-click).
+    /// Toggle the `248px` CPUI-rendered frosted quick menu anchored near the tray icon (right-click).
     ToggleQuickMenu(Option<TrayAnchor>),
     /// Open and focus the main ZenPie window (optionally targeting a page).
     OpenMainWindow(Option<PageId>),

@@ -1,4 +1,4 @@
-//! 插件市场纯数据关联、筛选、确定性排序与 `deprecated` 折叠模型（无 GPUI 渲染依赖）。
+//! 插件市场纯数据关联、筛选、确定性排序与 `deprecated` 折叠模型（无渲染框架依赖）。
 
 use serde_json::Value;
 use zenpie_api::PluginUpdateStatus;

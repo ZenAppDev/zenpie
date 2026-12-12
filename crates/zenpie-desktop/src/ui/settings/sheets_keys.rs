@@ -52,6 +52,44 @@ pub(super) struct KeysZonesSheetsState {
     pub(super) zone_profile: ZoneProfileFormState,
 }
 
+struct KeyScopeFields<'a> {
+    allow_local: &'a mut bool,
+    allow_intranet: &'a mut bool,
+    allow_external: &'a mut bool,
+    allowed_envs: &'a mut String,
+    env_placeholder: &'a str,
+    env_hint: &'a str,
+}
+
+fn render_key_scope_fields(ui: &mut Ui<'_>, p: &Palette, fields: KeyScopeFields<'_>) {
+    ui.column().w_fill().gap(6.0).children(|ui| {
+        label(
+            ui,
+            type_scale::SUB,
+            p.text_primary,
+            "允许访问的网络范围（均不勾选表示不限）",
+        );
+        ui.row().gap(14.0).items_center().children(|ui| {
+            ui.checkbox(fields.allow_local, "本机");
+            ui.checkbox(fields.allow_intranet, "局域网");
+            ui.checkbox(fields.allow_external, "公网");
+        });
+    });
+
+    ui.column().w_fill().gap(4.0).children(|ui| {
+        label(
+            ui,
+            type_scale::SUB,
+            p.text_primary,
+            "允许的环境备注（选填）",
+        );
+        ui.text_input(fields.allowed_envs)
+            .placeholder(fields.env_placeholder)
+            .w_fill();
+        label(ui, type_scale::CAPTION, p.text_secondary, fields.env_hint);
+    });
+}
+
 impl KeysZonesSheetsState {
     pub(super) fn open_api_key(&mut self, ui: &mut Ui<'_>) {
         self.api_key = ApiKeyFormState::default();
@@ -195,37 +233,18 @@ fn render_api_key_sheet(
                             });
                         }
 
-                        ui.column().w_fill().gap(6.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "允许访问的网络范围（均不勾选表示不限）",
-                            );
-                            ui.row().gap(14.0).items_center().children(|ui| {
-                                ui.checkbox(&mut state.allow_local, "本机");
-                                ui.checkbox(&mut state.allow_intranet, "局域网");
-                                ui.checkbox(&mut state.allow_external, "公网");
-                            });
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "允许的环境备注（选填）",
-                            );
-                            ui.text_input(&mut state.allowed_envs)
-                                .placeholder("选填：限制允许的环境备注，逗号分隔（如 公司, 家里）")
-                                .w_fill();
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_secondary,
-                                "创建后完整密钥仅展示一次，请及时复制保存。",
-                            );
-                        });
+                        render_key_scope_fields(
+                            ui,
+                            p,
+                            KeyScopeFields {
+                                allow_local: &mut state.allow_local,
+                                allow_intranet: &mut state.allow_intranet,
+                                allow_external: &mut state.allow_external,
+                                allowed_envs: &mut state.allowed_envs,
+                                env_placeholder: "选填：限制允许的环境备注，逗号分隔（如 公司, 家里）",
+                                env_hint: "创建后完整密钥仅展示一次，请及时复制保存。",
+                            },
+                        );
                     });
                 });
 
@@ -409,37 +428,18 @@ fn render_zone_profile_sheet(
                             drop(input);
                         });
 
-                        ui.column().w_fill().gap(6.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "允许访问的网络范围（均不勾选表示不限）",
-                            );
-                            ui.row().gap(14.0).items_center().children(|ui| {
-                                ui.checkbox(&mut state.allow_local, "本机");
-                                ui.checkbox(&mut state.allow_intranet, "局域网");
-                                ui.checkbox(&mut state.allow_external, "公网");
-                            });
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "允许的环境备注（选填）",
-                            );
-                            ui.text_input(&mut state.allowed_envs)
-                                .placeholder("选填：逗号分隔的环境备注，如 公司")
-                                .w_fill();
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_secondary,
-                                "保存后，所有绑定该规则的 AI 调用密钥将立即按新范围生效。",
-                            );
-                        });
+                        render_key_scope_fields(
+                            ui,
+                            p,
+                            KeyScopeFields {
+                                allow_local: &mut state.allow_local,
+                                allow_intranet: &mut state.allow_intranet,
+                                allow_external: &mut state.allow_external,
+                                allowed_envs: &mut state.allowed_envs,
+                                env_placeholder: "选填：逗号分隔的环境备注，如 公司",
+                                env_hint: "保存后，所有绑定该规则的 AI 调用密钥将立即按新范围生效。",
+                            },
+                        );
                     });
                 });
 

@@ -14,7 +14,9 @@ pub(super) const AGENT_KEYS_FILE: &str = "desktop-agent-keys.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredAgentKey {
+    #[serde(default)]
     key_id: String,
+    #[serde(default)]
     secret: String,
 }
 
@@ -73,6 +75,7 @@ impl AgentKeyStore {
     /// 保存指定 Agent 的 `(key_id, secret)` 到 `0600` 文件。
     pub fn save(&self, agent_id: &str, key_id: &str, secret: &str) -> Result<(), String> {
         let mut file = self.read_file().unwrap_or_default();
+        file.agents.retain(|_, rec| !rec.secret.is_empty());
         file.agents.insert(
             agent_id.to_string(),
             StoredAgentKey {
@@ -129,4 +132,45 @@ pub async fn ensure_agent_api_key(
     .map_err(|e| format!("保存本地 Agent Key 缓存任务失败：{e}"))??;
 
     Ok(created.secret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_keyring_entries_without_secret_deserialize_as_empty_and_self_heal_on_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy = serde_json::json!({
+            "schema_version": 1,
+            "agents": {
+                "pi": { "key_id": "key_old_pi", "storage": "keyring" },
+                "zed": { "key_id": "key_old_zed", "storage": "keyring" }
+            }
+        });
+        std::fs::write(
+            dir.path().join(AGENT_KEYS_FILE),
+            serde_json::to_vec_pretty(&legacy).expect("json"),
+        )
+        .expect("write legacy");
+
+        let store = AgentKeyStore::in_data_dir(dir.path());
+        assert_eq!(
+            store.get("pi").expect("legacy pi must not fail to parse"),
+            None
+        );
+        assert_eq!(
+            store.get("zed").expect("legacy zed must not fail to parse"),
+            None
+        );
+
+        store
+            .save("pi", "key_new_pi", "zp_secret_pi")
+            .expect("save new pi key");
+        assert_eq!(
+            store.get("pi").expect("read healed pi"),
+            Some(("key_new_pi".into(), "zp_secret_pi".into()))
+        );
+        assert_eq!(store.get("zed").expect("stale secretless zed pruned"), None);
+    }
 }

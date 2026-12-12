@@ -77,8 +77,10 @@ pub fn reflected_tool_plugin_id(tool: &ReflectedToolInfo) -> &str {
 /// 返回已知官方工具插件对应的历史裸工具名（用于兼容旧版 `assignments` 迁移与清理）。
 pub(crate) fn legacy_bare_tool_names(plugin_id: &str) -> &'static [&'static str] {
     match plugin_id.trim() {
-        "tools-web-search" => &["web_search", "fetch"],
-        "tools-media-gen" | "tools-media" => &["generate_image", "generate_video"],
+        "tools-web-search" => &["web_search", "fetch", "web_fetch"],
+        "tools-media-gen" | "tools-media" => {
+            &["generate_image", "generate_video", "generation_result"]
+        }
         _ => &[],
     }
 }
@@ -89,6 +91,7 @@ fn friendly_single_tool_name(tool: &ReflectedToolInfo) -> String {
         "fetch" => "网页正文抓取".to_string(),
         "generate_image" => "AI 图像生成".to_string(),
         "generate_video" => "AI 视频生成".to_string(),
+        "generation_result" => "生成结果查询".to_string(),
         other => tool
             .title
             .as_deref()
@@ -111,18 +114,21 @@ pub fn friendly_tool_plugin_label(
         return "联网搜索与网页抓取".to_string();
     }
     let cleaned_plugin = strip_detached_plugin_suffix(plugin_name);
-    if !cleaned_plugin.is_empty() && cleaned_plugin != plugin_id {
-        return cleaned_plugin.to_string();
-    }
     let has_image = tools.iter().any(|t| t.name == "generate_image");
     let has_video = tools.iter().any(|t| t.name == "generate_video");
-    if plugin_id == "tools-media-gen" || (has_image && has_video) {
+    if !cleaned_plugin.is_empty()
+        && cleaned_plugin != plugin_id
+        && !is_legacy_single_tool_label(cleaned_plugin)
+    {
+        return cleaned_plugin.to_string();
+    }
+    if plugin_id == "tools-media-gen" || plugin_id == "tools-media" || (has_image && has_video) {
         return "图像与视频生成".to_string();
     }
     if let [single] = tools {
         return friendly_single_tool_name(single);
     }
-    if !cleaned_plugin.is_empty() {
+    if !cleaned_plugin.is_empty() && !is_legacy_single_tool_label(cleaned_plugin) {
         return cleaned_plugin.to_string();
     }
     plugin_id.to_string()
@@ -130,6 +136,9 @@ pub fn friendly_tool_plugin_label(
 
 /// 生成工具插件的一句话平实中文能力摘要（MCP 矩阵行副标题与托盘小窗共用）。
 pub fn reflected_tool_summary(plugin_id: &str, tools: &[&ReflectedToolInfo]) -> String {
+    if tools.is_empty() {
+        return "所属扩展工具插件当前未启用，可在右侧详情中打开插件配置或移除旧条目".to_string();
+    }
     let has_search = tools.iter().any(|t| t.name == "web_search");
     let has_fetch = tools.iter().any(|t| t.name == "fetch");
     if plugin_id == "tools-web-search" || (has_search && has_fetch) {
@@ -138,10 +147,9 @@ pub fn reflected_tool_summary(plugin_id: &str, tools: &[&ReflectedToolInfo]) -> 
     let has_image = tools.iter().any(|t| t.name == "generate_image");
     let has_video = tools.iter().any(|t| t.name == "generate_video");
     if has_image && has_video {
-        return "包含 AI 图像生成与 AI 视频生成两项能力，一次分配同步生效".to_string();
+        return "包含 AI 图像生成、AI 视频生成与异步结果查询，一次分配同步生效".to_string();
     }
     match tools {
-        [] => "所属扩展工具插件当前未启用，可在右侧详情中打开插件配置或停用本条目".to_string(),
         [single] => {
             let desc = single.description.trim();
             if !desc.is_empty() {
@@ -172,10 +180,15 @@ pub(crate) fn is_legacy_single_tool_label(label: &str) -> bool {
             | "web_search"
             | "fetch"
             | "web fetch"
+            | "web_fetch"
+            | "fetch web page"
+            | "fetch_web_page"
             | "generate image"
             | "generate_image"
             | "generate video"
             | "generate_video"
+            | "generation result"
+            | "generation_result"
     )
 }
 
@@ -362,7 +375,7 @@ pub fn active_mcp_capabilities(
                 .find_map(|t| (!t.plugin_name.trim().is_empty()).then_some(t.plugin_name.trim()))
                 .unwrap_or("");
             let cleaned = strip_detached_plugin_suffix(&row.assignment.label);
-            let label = if cleaned.is_empty() {
+            let label = if cleaned.is_empty() || is_legacy_single_tool_label(cleaned) {
                 friendly_tool_plugin_label(t_pid, plugin_name, &plugin_tools)
             } else {
                 cleaned.to_string()
@@ -416,4 +429,271 @@ pub fn active_mcp_capabilities(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::matrix::{Targets, remove_assignment, upsert};
+
+    #[test]
+    fn reflected_tools_unify_same_plugin_search_and_fetch_and_migrate_legacy_per_tool_rows() {
+        let s = json!({
+            "assignments": [
+                {"id": "tool:tools-web-search::web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
+                {"id": "tool:tools-web-search::fetch", "enabled": false, "targets": {"mode": "specific", "agents": ["codex"]}},
+                {"id": "tool:tools-removed::legacy_tool", "enabled": true}
+            ]
+        });
+        let tools = vec![
+            ReflectedToolInfo {
+                tool_id: "tool:tools-web-search::web_search".into(),
+                plugin_id: "tools-web-search".into(),
+                plugin_name: "联网搜索".into(),
+                name: "web_search".into(),
+                title: Some("Web Search".into()),
+                description: "Search the web".into(),
+                category: Some("search".into()),
+                input_schema: None,
+                annotations: None,
+            },
+            ReflectedToolInfo {
+                tool_id: "tool:tools-web-search::fetch".into(),
+                plugin_id: "tools-web-search".into(),
+                plugin_name: "联网搜索".into(),
+                name: "fetch".into(),
+                title: Some("Web Fetch".into()),
+                description: "Fetch web page content".into(),
+                category: Some("search".into()),
+                input_schema: None,
+                annotations: None,
+            },
+            ReflectedToolInfo {
+                tool_id: "tool:tools-media::generate_image".into(),
+                plugin_id: "tools-media".into(),
+                plugin_name: "图像与视频生成".into(),
+                name: "generate_image".into(),
+                title: Some("Generate Image".into()),
+                description: "Generate images via active provider plugins".into(),
+                category: Some("media".into()),
+                input_schema: None,
+                annotations: None,
+            },
+        ];
+        let rows = rows_with_peers_and_tools(Capability::Mcp, "mcp-hub", &s, &[], &tools);
+        let ids: Vec<&str> = rows.iter().map(|r| r.assignment.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "tool:tools-web-search",
+                "tool:tools-media",
+                "tool:tools-removed::legacy_tool"
+            ]
+        );
+        assert!(
+            rows[0].assignment.enabled,
+            "已有单工具启用的插件沿用启用状态"
+        );
+        assert_eq!(rows[0].assignment.label, "联网搜索与网页抓取");
+        assert_eq!(
+            rows[0].assignment.targets,
+            Targets::Specific {
+                agents: vec!["claude".into()]
+            }
+        );
+        assert!(!rows[1].assignment.enabled, "未分配的反射工具插件默认关闭");
+        assert_eq!(rows[1].assignment.label, "图像与视频生成");
+        assert!(rows[2].assignment.label.contains("插件未启用"));
+
+        // Upserting unified `tool:tools-web-search` cleans up legacy `tool:tools-web-search::*` entries.
+        let saved = upsert(&s, &rows[0].assignment);
+        let saved_ids: Vec<String> = assignments_of(&saved).into_iter().map(|a| a.id).collect();
+        assert_eq!(
+            saved_ids,
+            ["tool:tools-removed::legacy_tool", "tool:tools-web-search"]
+        );
+
+        // Saving a detached row never persists `（插件未启用）`, and re-enabling restores clean label.
+        let saved_detached = upsert(&saved, &rows[2].assignment);
+        let detached_saved_lbl = assignments_of(&saved_detached)
+            .into_iter()
+            .find(|a| a.id == "tool:tools-removed::legacy_tool")
+            .expect("detached entry persisted")
+            .label;
+        assert!(!detached_saved_lbl.contains(DETACHED_PLUGIN_SUFFIX));
+
+        // Legacy bare `web_search` assignment is also picked up and cleaned when migrating to unified ID.
+        let bare_settings = json!({
+            "assignments": [
+                {"id": "web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["zed"]}}
+            ]
+        });
+        let bare_rows =
+            rows_with_peers_and_tools(Capability::Mcp, "mcp-hub", &bare_settings, &[], &tools);
+        assert!(bare_rows[0].assignment.enabled);
+        assert_eq!(
+            bare_rows[0].assignment.targets,
+            Targets::Specific {
+                agents: vec!["zed".into()]
+            }
+        );
+        let migrated_bare = upsert(&bare_settings, &bare_rows[0].assignment);
+        let migrated_ids: Vec<String> = assignments_of(&migrated_bare)
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(migrated_ids, ["tool:tools-web-search"]);
+
+        // Coexisting unified + legacy per-tool assignments reflect per-tool runtime precedence
+        // (matching `mcp-hub`), and `active_mcp_capabilities` stays 100% single-source with matrix.
+        let coexisting = json!({
+            "servers": [{"id": "context7", "label": "Context7"}],
+            "assignments": [
+                {"id": "tool:tools-web-search", "enabled": false, "targets": {"mode": "global"}},
+                {"id": "tool:tools-web-search::web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
+                {"id": "tool:tools-removed::legacy_tool", "enabled": true, "targets": {"mode": "global"}}
+            ]
+        });
+        let caps = active_mcp_capabilities(
+            "mcp-hub",
+            &coexisting,
+            &[zenpie_api::McpServerInfo {
+                id: "context7".into(),
+                plugin_id: "mcp-hub".into(),
+                label: "Context7".into(),
+                url: "https://mcp.context7.com/mcp".into(),
+                auth_pool: None,
+                auth_headers: Vec::new(),
+                source: None,
+            }],
+            &[],
+            &tools,
+            &["claude".into(), "codex".into()],
+        );
+        let cap_ids: Vec<&str> = caps.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            cap_ids,
+            ["context7", "tool:tools-web-search"],
+            "active_mcp_capabilities includes enabled external server + unified active tool plugin, excluding disabled tools-media and detached tools-removed"
+        );
+        assert_eq!(caps[1].label, "联网搜索与网页抓取");
+        assert!(caps[1].is_tool_plugin);
+
+        assert!(
+            rows_with_peers_and_tools(Capability::Skills, "s", &s, &[], &tools).is_empty(),
+            "技能库矩阵不包含工具插件"
+        );
+    }
+
+    #[test]
+    fn legacy_generation_result_and_fetch_web_page_labels_heal_and_detach_cleanup_works() {
+        let stale_settings = json!({
+            "servers": [{"id": "mcp-context7", "label": "Context7"}],
+            "assignments": [
+                {"id": "tool:tools-media-gen", "label": "Generation Result", "enabled": true, "targets": {"mode": "global"}, "load_mode": "dynamic"},
+                {"id": "tool:tools-web-search::web_search", "label": "Web Search", "enabled": true, "targets": {"mode": "global"}, "load_mode": "dynamic"},
+                {"id": "tool:tools-web-search::fetch", "label": "Fetch Web Page", "enabled": true, "targets": {"mode": "global"}, "load_mode": "dynamic"},
+                {"id": "generation_result", "label": "Generation Result", "enabled": true},
+                {"id": "peer:removed-node", "label": "旧节点", "enabled": true}
+            ]
+        });
+
+        let detached_rows =
+            rows_with_peers_and_tools(Capability::Mcp, "mcp-hub", &stale_settings, &[], &[]);
+        let detached_media = detached_rows
+            .iter()
+            .find(|r| r.assignment.id == "tool:tools-media-gen")
+            .expect("detached tools-media-gen row");
+        assert_eq!(
+            detached_media.assignment.label,
+            format!("图像与视频生成{DETACHED_PLUGIN_SUFFIX}")
+        );
+        let detached_search = detached_rows
+            .iter()
+            .find(|r| r.assignment.id == "tool:tools-web-search")
+            .expect("detached tools-web-search row");
+        assert_eq!(
+            detached_search.assignment.label,
+            format!("联网搜索与网页抓取{DETACHED_PLUGIN_SUFFIX}")
+        );
+        assert!(
+            reflected_tool_summary("tools-web-search", &[]).contains("未启用"),
+            "detached tools-web-search must report detached summary instead of active summary"
+        );
+        assert!(reflected_tool_summary("tools-media-gen", &[]).contains("未启用"));
+
+        let active_tools = vec![
+            ReflectedToolInfo {
+                tool_id: "tool:tools-media-gen::generate_image".into(),
+                plugin_id: "tools-media-gen".into(),
+                plugin_name: "生图与生视频工具".into(),
+                name: "generate_image".into(),
+                title: Some("Generate Image".into()),
+                description: "Generate image".into(),
+                category: Some("media".into()),
+                input_schema: None,
+                annotations: None,
+            },
+            ReflectedToolInfo {
+                tool_id: "tool:tools-media-gen::generate_video".into(),
+                plugin_id: "tools-media-gen".into(),
+                plugin_name: "生图与生视频工具".into(),
+                name: "generate_video".into(),
+                title: Some("Generate Video".into()),
+                description: "Generate video".into(),
+                category: Some("media".into()),
+                input_schema: None,
+                annotations: None,
+            },
+            ReflectedToolInfo {
+                tool_id: "tool:tools-media-gen::generation_result".into(),
+                plugin_id: "tools-media-gen".into(),
+                plugin_name: "生图与生视频工具".into(),
+                name: "generation_result".into(),
+                title: Some("Generation Result".into()),
+                description: "Poll result".into(),
+                category: Some("media".into()),
+                input_schema: None,
+                annotations: None,
+            },
+        ];
+        let active_rows = rows_with_peers_and_tools(
+            Capability::Mcp,
+            "mcp-hub",
+            &stale_settings,
+            &[],
+            &active_tools,
+        );
+        let active_media = active_rows
+            .iter()
+            .find(|r| r.assignment.id == "tool:tools-media-gen")
+            .expect("active tools-media-gen row");
+        assert_eq!(active_media.assignment.label, "生图与生视频工具");
+
+        let migrated = upsert(&stale_settings, &active_media.assignment);
+        assert!(
+            !assignments_of(&migrated)
+                .iter()
+                .any(|a| a.id == "generation_result"),
+            "bare generation_result legacy entry must be pruned on unified upsert"
+        );
+
+        let cleaned = remove_assignment(&stale_settings, "tool:tools-media-gen");
+        let cleaned = remove_assignment(&cleaned, "peer:removed-node");
+        let remaining_ids: Vec<String> =
+            assignments_of(&cleaned).into_iter().map(|a| a.id).collect();
+        assert!(
+            !remaining_ids
+                .iter()
+                .any(|id| id.contains("tools-media-gen") || id == "generation_result")
+        );
+        assert!(!remaining_ids.iter().any(|id| id == "peer:removed-node"));
+        assert!(
+            remaining_ids
+                .iter()
+                .any(|id| id == "tool:tools-web-search::web_search")
+        );
+    }
 }

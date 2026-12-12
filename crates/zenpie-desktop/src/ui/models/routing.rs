@@ -19,11 +19,75 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, padded_page, page_header_bar, pointer_on_hover, scroll_column,
-    section_heading, segmented_control, state_layer_hover, status_color, status_pill,
-    tonal_section, weight,
+    c, dot, empty_state_card, hairline_h, label, padded_page, page_header_bar, pointer_on_hover,
+    scroll_column, section_heading, segmented_control, state_layer_hover, status_color,
+    status_pill, tonal_section, weight,
 };
 use crate::ui::state::pipeline_status_to_config;
+
+/// 核心智能路由组件（`Slot::Router`，如 `router-core`）的当前可用状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui) enum RouterEngineAvailability {
+    /// 已安装且正在运行。
+    Active(String),
+    /// 首次连接网关中，尚未拿到路由状态与插件清单。
+    Loading,
+    /// 已安装但未启用或待确认权限。
+    Disabled {
+        id: String,
+        host: PluginHost,
+        needs_confirm: bool,
+    },
+    /// 尚未安装任何 `Slot::Router` 核心组件。
+    Uninstalled,
+}
+
+impl RouterEngineAvailability {
+    /// 已明确检测到核心路由插件未安装或未运行，应禁止配置模型与路线。
+    pub(in crate::ui) fn is_blocked(&self) -> bool {
+        matches!(self, Self::Disabled { .. } | Self::Uninstalled)
+    }
+}
+
+/// 根据实时 `RouterStatus` 与本地插件快照解析核心路由组件状态（供「路由与转发」「模型供应商」「AI 工具」共用）。
+pub(in crate::ui) fn resolve_router_engine_availability(
+    router_status: Option<&RouterStatus>,
+    local_plugins: Option<&LocalPluginsSnapshot>,
+) -> RouterEngineAvailability {
+    if let Some(rs) = router_status
+        && let Some(active_id) = rs
+            .plugin_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return RouterEngineAvailability::Active(active_id.to_string());
+    }
+    if router_status.is_none() && local_plugins.is_none() {
+        return RouterEngineAvailability::Loading;
+    }
+    let installed_router = local_plugins.and_then(|snap| {
+        snap.installed
+            .iter()
+            .find(|r| r.id == "router-core")
+            .or_else(|| {
+                snap.installed
+                    .iter()
+                    .find(|r| r.slots.iter().any(|s| s == "router"))
+            })
+    });
+    if let Some(row) = installed_router {
+        if router_status.is_none() && row.active {
+            return RouterEngineAvailability::Active(row.id.clone());
+        }
+        return RouterEngineAvailability::Disabled {
+            id: row.id.clone(),
+            host: row.host,
+            needs_confirm: !row.pending_reasons.is_empty(),
+        };
+    }
+    RouterEngineAvailability::Uninstalled
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RouterBannerAction {
@@ -47,22 +111,19 @@ fn resolve_router_engine_banner(
     router_status: Option<&RouterStatus>,
     local_plugins: Option<&LocalPluginsSnapshot>,
 ) -> RouterEngineBanner {
-    if let Some(rs) = router_status {
-        if let Some(active_id) = rs
-            .plugin_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+    match resolve_router_engine_availability(router_status, local_plugins) {
+        RouterEngineAvailability::Active(active_id) => {
             let mut stats_parts = Vec::new();
-            if !rs.groups.is_empty() {
-                stats_parts.push(format!("已加载 {} 组备用路线", rs.groups.len()));
-            }
-            if rs.affinity.hits > 0 || rs.affinity.entries > 0 {
-                stats_parts.push(format!(
-                    "同会话复用缓存 {} 条（命中 {} 次）",
-                    rs.affinity.entries, rs.affinity.hits
-                ));
+            if let Some(rs) = router_status {
+                if !rs.groups.is_empty() {
+                    stats_parts.push(format!("已加载 {} 组备用路线", rs.groups.len()));
+                }
+                if rs.affinity.hits > 0 || rs.affinity.entries > 0 {
+                    stats_parts.push(format!(
+                        "同会话复用缓存 {} 条（命中 {} 次）",
+                        rs.affinity.entries, rs.affinity.hits
+                    ));
+                }
             }
             let detail = if stats_parts.is_empty() {
                 "下方配置的自动备用路线、模型别名与故障转移均由当前路由引擎实时生效。".to_string()
@@ -72,83 +133,46 @@ fn resolve_router_engine_banner(
                     stats_parts.join(" · ")
                 )
             };
-            return RouterEngineBanner {
+            RouterEngineBanner {
                 status: Status::Ok,
                 pill: "运行中",
                 title: format!("智能路由引擎运行中（{active_id}）"),
                 detail,
                 primary_action: None,
-                secondary_action: Some((
-                    "插件设置",
-                    RouterBannerAction::InspectPlugin(active_id.to_string()),
-                )),
-            };
+                secondary_action: Some(("插件设置", RouterBannerAction::InspectPlugin(active_id))),
+            }
         }
-    } else if local_plugins.is_none() {
-        return RouterEngineBanner {
+        RouterEngineAvailability::Loading => RouterEngineBanner {
             status: Status::Idle,
             pill: "读取中",
             title: "正在读取智能路由引擎状态…".to_string(),
             detail: "正在连接本地网关确认路由核心组件状态。".to_string(),
             primary_action: None,
             secondary_action: None,
-        };
-    }
-
-    let installed_router = local_plugins.and_then(|snap| {
-        snap.installed
-            .iter()
-            .find(|r| r.id == "router-core")
-            .or_else(|| {
-                snap.installed
-                    .iter()
-                    .find(|r| r.slots.iter().any(|s| s == "router"))
-            })
-    });
-
-    if let Some(row) = installed_router {
-        if router_status.is_none() && row.active {
-            return RouterEngineBanner {
-                status: Status::Ok,
-                pill: "运行中",
-                title: format!("智能路由引擎运行中（{}）", row.id),
-                detail: "下方配置的自动备用路线、模型别名与故障转移均由当前路由引擎实时生效。"
-                    .to_string(),
-                primary_action: None,
-                secondary_action: Some((
-                    "插件设置",
-                    RouterBannerAction::InspectPlugin(row.id.clone()),
-                )),
-            };
-        }
-        let needs_confirm = !row.pending_reasons.is_empty();
-        return RouterEngineBanner {
+        },
+        RouterEngineAvailability::Disabled {
+            id,
+            host,
+            needs_confirm,
+        } => RouterEngineBanner {
             status: Status::Warn,
             pill: if needs_confirm { "待确认权限" } else { "已停用" },
-            title: format!("路由核心组件（{}）当前未运行", row.id),
-            detail: "已保存的自动备用路线、模型别名与故障转移暂时不会生效，当前仅支持直连「供应商/模型」调用；启用路由组件后立即恢复。"
+            title: format!("路由核心组件（{id}）当前未运行"),
+            detail: "已保存的自动备用路线、模型别名与故障转移暂时只读锁定且不会生效，当前仅支持直连「供应商/模型」调用；启用路由组件后即可恢复编辑与自动选路。"
                 .to_string(),
-            primary_action: (!needs_confirm).then(|| {
-                (
-                    "立即启用",
-                    RouterBannerAction::EnablePlugin {
-                        id: row.id.clone(),
-                        host: row.host,
-                    },
-                )
-            }),
+            primary_action: (!needs_confirm)
+                .then_some(("立即启用", RouterBannerAction::EnablePlugin { id, host })),
             secondary_action: Some(("插件管理", RouterBannerAction::OpenCorePlugins)),
-        };
-    }
-
-    RouterEngineBanner {
-        status: Status::Warn,
-        pill: "未安装",
-        title: "未安装智能路由核心组件（router-core）".to_string(),
-        detail: "下方已保存的自动备用路线与别名配置已为您保留，但当前暂时不会生效，仅支持直连「供应商/模型」调用；前往插件市场安装「智能路由」组件后即可立即恢复自动故障转移与选路。"
-            .to_string(),
-        primary_action: Some(("前往插件市场安装", RouterBannerAction::OpenMarketplace)),
-        secondary_action: None,
+        },
+        RouterEngineAvailability::Uninstalled => RouterEngineBanner {
+            status: Status::Warn,
+            pill: "未安装",
+            title: "未安装智能路由核心组件（router-core）".to_string(),
+            detail: "下方已保存的自动备用路线与别名配置已为您只读保留，但当前暂时无法编辑也不会生效；前往插件市场安装「智能路由」组件后即可立即恢复编辑与自动故障转移。"
+                .to_string(),
+            primary_action: Some(("前往插件市场安装", RouterBannerAction::OpenMarketplace)),
+            secondary_action: None,
+        },
     }
 }
 
@@ -219,16 +243,46 @@ impl ShellView {
                 ui.column().w_fill().pb(24.0).gap(16.0).children(|ui| {
                     match current_section {
                         RoutingSection::Routes => {
-                            self.router_engine_status_banner(ui);
-                            if let Some(live) = self.live.as_ref() {
-                                let caps = effective_provider_capabilities(live);
-                                let router_cfg = effective_router_config(
-                                    &live.router_config,
-                                    &live.router_settings,
-                                );
-                                let snap = RouteEditorState::build_snapshot(live, &caps, &router_cfg);
-                                let tx = live.tx.clone();
-                                self.models_ui.route_editor.render(ui, &p, &tx, &snap);
+                            let (availability, has_saved_routes) = self
+                                .live
+                                .as_ref()
+                                .map(|live| {
+                                    let avail = resolve_router_engine_availability(
+                                        live.router_status.as_ref(),
+                                        live.local_plugins.as_ref(),
+                                    );
+                                    let router_cfg = effective_router_config(
+                                        &live.router_config,
+                                        &live.router_settings,
+                                    );
+                                    let saved = !router_cfg.routes.is_empty()
+                                        || !router_cfg.aliases.is_empty()
+                                        || router_cfg.default_route.is_some();
+                                    (avail, saved)
+                                })
+                                .unwrap_or((RouterEngineAvailability::Loading, false));
+
+                            if availability.is_blocked() && !has_saved_routes {
+                                self.render_router_missing_gate(ui, &availability);
+                            } else {
+                                self.router_engine_status_banner(ui);
+                                if let Some(live) = self.live.as_ref() {
+                                    let caps = effective_provider_capabilities(live);
+                                    let router_cfg = effective_router_config(
+                                        &live.router_config,
+                                        &live.router_settings,
+                                    );
+                                    let snap =
+                                        RouteEditorState::build_snapshot(live, &caps, &router_cfg);
+                                    let tx = live.tx.clone();
+                                    self.models_ui.route_editor.render(
+                                        ui,
+                                        &p,
+                                        &tx,
+                                        &snap,
+                                        availability.is_blocked(),
+                                    );
+                                }
                             }
                         }
                         RoutingSection::ModelPolicy => {
@@ -246,6 +300,87 @@ impl ShellView {
                 });
             });
         });
+    }
+
+    fn apply_router_banner_action(&mut self, act: RouterBannerAction) {
+        match act {
+            RouterBannerAction::InspectPlugin(plugin_id) => {
+                self.open_plugins(PluginSection::Installed, PluginCategory::Core);
+                self.open_plugin_inspector(plugin_id);
+            }
+            RouterBannerAction::EnablePlugin { id, host } => {
+                if let Some(live) = &self.live {
+                    let _ = live.tx.send(Command::SwitchExclusive {
+                        id,
+                        slot: "router".to_string(),
+                        host,
+                    });
+                }
+            }
+            RouterBannerAction::OpenMarketplace => {
+                self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
+            }
+            RouterBannerAction::OpenCorePlugins => {
+                self.open_plugins(PluginSection::Installed, PluginCategory::Core);
+            }
+        }
+    }
+
+    fn render_router_missing_gate(
+        &mut self,
+        ui: &mut Ui<'_>,
+        availability: &RouterEngineAvailability,
+    ) {
+        let p = self.palette;
+        let (title, desc, primary, secondary) = match availability {
+            RouterEngineAvailability::Disabled {
+                id,
+                host,
+                needs_confirm,
+            } => {
+                let primary = if *needs_confirm {
+                    ("前往插件管理确认权限", RouterBannerAction::OpenCorePlugins)
+                } else {
+                    (
+                        "立即启用路由组件",
+                        RouterBannerAction::EnablePlugin {
+                            id: id.clone(),
+                            host: *host,
+                        },
+                    )
+                };
+                let secondary = (!*needs_confirm)
+                    .then_some(("前往插件管理", RouterBannerAction::OpenCorePlugins));
+                (
+                    format!("路由核心组件（{id}）当前未运行"),
+                    "核心路由组件未启用时无法配置默认模型、自动备用路线与模型别名。启用后即可立即配置模型路由与故障转移。".to_string(),
+                    primary,
+                    secondary,
+                )
+            }
+            _ => (
+                "尚未安装智能路由核心组件（router-core）".to_string(),
+                "在「插件管理 · 插件市场」安装并启用官方智能路由核心组件后，即可配置默认模型、自动备用路线与模型别名。".to_string(),
+                ("前往插件市场安装", RouterBannerAction::OpenMarketplace),
+                None,
+            ),
+        };
+        let mut triggered: Option<RouterBannerAction> = None;
+        empty_state_card(ui, &p, IconName::Replace, title, desc, |ui| {
+            ui.row().items_center().gap(8.0).children(|ui| {
+                if ui.button(primary.0).primary().clicked() {
+                    triggered = Some(primary.1.clone());
+                }
+                if let Some((sec_lbl, sec_act)) = &secondary
+                    && ui.button(*sec_lbl).outline().clicked()
+                {
+                    triggered = Some(sec_act.clone());
+                }
+            });
+        });
+        if let Some(act) = triggered {
+            self.apply_router_banner_action(act);
+        }
     }
 
     fn router_engine_status_banner(&mut self, ui: &mut Ui<'_>) {
@@ -291,27 +426,7 @@ impl ShellView {
             });
 
         if let Some(act) = triggered {
-            match act {
-                RouterBannerAction::InspectPlugin(plugin_id) => {
-                    self.open_plugins(PluginSection::Installed, PluginCategory::Core);
-                    self.open_plugin_inspector(plugin_id);
-                }
-                RouterBannerAction::EnablePlugin { id, host } => {
-                    if let Some(live) = &self.live {
-                        let _ = live.tx.send(Command::SwitchExclusive {
-                            id,
-                            slot: "router".to_string(),
-                            host,
-                        });
-                    }
-                }
-                RouterBannerAction::OpenMarketplace => {
-                    self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
-                }
-                RouterBannerAction::OpenCorePlugins => {
-                    self.open_plugins(PluginSection::Installed, PluginCategory::Core);
-                }
-            }
+            self.apply_router_banner_action(act);
         }
     }
 
@@ -454,140 +569,43 @@ impl ShellView {
                                     .flex_wrap()
                                     .gap(16.0)
                                     .children(|ui| {
-                                        ui.row().items_center().gap(6.0).children(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                p.text_secondary,
-                                                "生效范围：",
-                                            );
-                                            let surface_options: [(
-                                                usize,
-                                                &str,
-                                                &[PipelineSurface],
-                                            ); 3] = [
-                                                (
-                                                    0,
-                                                    "全部",
-                                                    &[
-                                                        PipelineSurface::Inference,
-                                                        PipelineSurface::Mcp,
-                                                    ],
-                                                ),
-                                                (1, "仅模型", &[PipelineSurface::Inference]),
-                                                (2, "仅工具", &[PipelineSurface::Mcp]),
-                                            ];
-                                            ui.row()
-                                                .p(2.0)
-                                                .gap(2.0)
-                                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                                .bg(c(p.surface_container_high))
-                                                .items_center()
-                                                .children(|ui| {
-                                                    for (opt_idx, lbl, surfs) in surface_options {
-                                                        let active = surface_mode == opt_idx;
-                                                        let (_, resp) = ui
-                                                            .row()
-                                                            .h(24.0)
-                                                            .px(9.0)
-                                                            .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                            .items_center()
-                                                            .when(active, |d| {
-                                                                d.bg(c(p.primary_container))
-                                                            })
-                                                            .when(!active, |d| {
-                                                                d.hover(|h| h.bg(hover_bg))
-                                                            })
-                                                            .children_with_response(|ui| {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::SUB,
-                                                                    if active {
-                                                                        p.on_primary_container
-                                                                    } else {
-                                                                        p.text_secondary
-                                                                    },
-                                                                    lbl,
-                                                                )
-                                                                .font_weight(weight(
-                                                                    if active { 600 } else { 500 },
-                                                                ));
-                                                            });
-                                                        pointer_on_hover(ui, &resp);
-                                                        if resp.clicked() {
-                                                            actions.push(
-                                                                MiddlewareAction::SetSurfaces(
-                                                                    idx,
-                                                                    surfs.to_vec(),
-                                                                ),
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                        });
+                                        let surface_options: [&str; 3] = ["全部", "仅模型", "仅工具"];
+                                        if let Some(chosen) = render_inline_option_pills(
+                                            ui,
+                                            &p,
+                                            hover_bg,
+                                            "生效范围：",
+                                            &surface_options,
+                                            surface_mode,
+                                        ) {
+                                            let surfs = match chosen {
+                                                1 => vec![PipelineSurface::Inference],
+                                                2 => vec![PipelineSurface::Mcp],
+                                                _ => vec![
+                                                    PipelineSurface::Inference,
+                                                    PipelineSurface::Mcp,
+                                                ],
+                                            };
+                                            actions.push(MiddlewareAction::SetSurfaces(idx, surfs));
+                                        }
 
-                                        ui.row().items_center().gap(6.0).children(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                p.text_secondary,
-                                                "出错时：",
-                                            );
-                                            let err_opts = [
-                                                (false, "继续放行", MiddlewareErrorPolicy::FailOpen),
-                                                (
-                                                    true,
-                                                    "拦截报错",
-                                                    MiddlewareErrorPolicy::FailClosed,
-                                                ),
-                                            ];
-                                            ui.row()
-                                                .p(2.0)
-                                                .gap(2.0)
-                                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                                .bg(c(p.surface_container_high))
-                                                .items_center()
-                                                .children(|ui| {
-                                                    for (is_closed, lbl, pol) in err_opts {
-                                                        let active = fail_closed == is_closed;
-                                                        let (_, resp) = ui
-                                                            .row()
-                                                            .h(24.0)
-                                                            .px(9.0)
-                                                            .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                            .items_center()
-                                                            .when(active, |d| {
-                                                                d.bg(c(p.primary_container))
-                                                            })
-                                                            .when(!active, |d| {
-                                                                d.hover(|h| h.bg(hover_bg))
-                                                            })
-                                                            .children_with_response(|ui| {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::SUB,
-                                                                    if active {
-                                                                        p.on_primary_container
-                                                                    } else {
-                                                                        p.text_secondary
-                                                                    },
-                                                                    lbl,
-                                                                )
-                                                                .font_weight(weight(
-                                                                    if active { 600 } else { 500 },
-                                                                ));
-                                                            });
-                                                        pointer_on_hover(ui, &resp);
-                                                        if resp.clicked() {
-                                                            actions.push(
-                                                                MiddlewareAction::SetErrorPolicy(
-                                                                    idx, pol,
-                                                                ),
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                        });
+                                        let err_opts: [&str; 2] = ["继续放行", "拦截报错"];
+                                        if let Some(chosen) = render_inline_option_pills(
+                                            ui,
+                                            &p,
+                                            hover_bg,
+                                            "出错时：",
+                                            &err_opts,
+                                            usize::from(fail_closed),
+                                        ) {
+                                            let pol = if chosen == 1 {
+                                                MiddlewareErrorPolicy::FailClosed
+                                            } else {
+                                                MiddlewareErrorPolicy::FailOpen
+                                            };
+                                            actions
+                                                .push(MiddlewareAction::SetErrorPolicy(idx, pol));
+                                        }
                                     });
                             });
                     });
@@ -650,11 +668,78 @@ impl ShellView {
     }
 }
 
+/// Single clickable segmented option pill shared by `routing.rs` and `policy_tab.rs`.
+pub(super) fn inline_option_pill(
+    ui: &mut Ui<'_>,
+    p: &crate::tokens::Palette,
+    hover_bg: cpui::Color,
+    label_text: &str,
+    active: bool,
+    dims: (f32, f32),
+) -> bool {
+    let (h, px) = dims;
+    let (_, resp) = ui
+        .row()
+        .h(h)
+        .px(px)
+        .rounded(size::COMPACT_CONTROL_RADIUS)
+        .items_center()
+        .when(active, |d| d.bg(c(p.primary_container)))
+        .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
+        .children_with_response(|ui| {
+            label(
+                ui,
+                type_scale::SUB,
+                if active {
+                    p.on_primary_container
+                } else {
+                    p.text_secondary
+                },
+                label_text,
+            )
+            .font_weight(weight(if active { 600 } else { 500 }));
+        });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
+fn render_inline_option_pills(
+    ui: &mut Ui<'_>,
+    p: &crate::tokens::Palette,
+    hover_bg: cpui::Color,
+    title: &str,
+    options: &[&str],
+    active_idx: usize,
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.row().items_center().gap(6.0).children(|ui| {
+        label(ui, type_scale::SUB, p.text_secondary, title);
+        ui.row()
+            .p(2.0)
+            .gap(2.0)
+            .rounded(size::COMPACT_TRACK_RADIUS)
+            .bg(c(p.surface_container_high))
+            .items_center()
+            .children(|ui| {
+                for (opt_idx, lbl) in options.iter().enumerate() {
+                    if inline_option_pill(ui, p, hover_bg, lbl, active_idx == opt_idx, (24.0, 9.0))
+                    {
+                        clicked = Some(opt_idx);
+                    }
+                }
+            });
+    });
+    clicked
+}
+
 #[cfg(test)]
 mod tests {
     use zenpie_api::{AffinityStats, RouterGroupStatus, RouterStatus};
 
-    use super::{RouterBannerAction, resolve_router_engine_banner};
+    use super::{
+        RouterBannerAction, RouterEngineAvailability, resolve_router_engine_availability,
+        resolve_router_engine_banner,
+    };
     use crate::pages::Status;
     use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
 
@@ -736,10 +821,43 @@ mod tests {
         );
         assert_eq!(uninstalled.status, Status::Warn);
         assert_eq!(uninstalled.pill, "未安装");
-        assert!(uninstalled.detail.contains("已为您保留"));
+        assert!(uninstalled.detail.contains("只读保留"));
         assert_eq!(
             uninstalled.primary_action,
             Some(("前往插件市场安装", RouterBannerAction::OpenMarketplace))
+        );
+
+        assert_eq!(
+            resolve_router_engine_availability(None, None),
+            RouterEngineAvailability::Loading
+        );
+        assert!(!resolve_router_engine_availability(None, None).is_blocked());
+        assert!(
+            resolve_router_engine_availability(
+                Some(&RouterStatus::default()),
+                Some(&LocalPluginsSnapshot::default()),
+            )
+            .is_blocked()
+        );
+        assert!(
+            resolve_router_engine_availability(
+                Some(&RouterStatus::default()),
+                Some(&LocalPluginsSnapshot {
+                    installed: vec![router_row("router-core", false, false)],
+                    ..LocalPluginsSnapshot::default()
+                }),
+            )
+            .is_blocked()
+        );
+        assert!(
+            !resolve_router_engine_availability(
+                Some(&RouterStatus {
+                    plugin_id: Some("router-core".into()),
+                    ..RouterStatus::default()
+                }),
+                None,
+            )
+            .is_blocked()
         );
     }
 }

@@ -159,6 +159,35 @@ pub fn merge_gateway_models(
     out
 }
 
+/// 无活跃路由插件时的回退目录：仅输出已配置供应商下已启用的 `{provider_id}/{model_id}` 直连名称，
+/// 严格排除纯透传与纯媒体模型，与网关 `/v1/models` 无路由时的真实返回保持一致。
+fn direct_provider_models(
+    provider_models: &ProviderModelsResponse,
+    keypools: Option<&[PoolStatus]>,
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for entry in &provider_models.providers {
+        if !is_provider_entry_configured(entry, keypools) {
+            continue;
+        }
+        for item in &entry.models {
+            if !item.enabled
+                || item.id.trim().is_empty()
+                || item.is_media_only_model()
+                || provider_item_is_pure_passthrough(entry, item)
+            {
+                continue;
+            }
+            let qualified = format!("{}/{}", entry.provider_id, item.id.trim());
+            if seen.insert(qualified.clone()) {
+                out.push(qualified);
+            }
+        }
+    }
+    out
+}
+
 /// 合并实时 `/v1/models` 结果（区分明确成功返回空列表 vs 网络/未鉴权回退）与过滤后的路由/供应商目录。
 pub(super) fn merge_live_or_fallback_models(
     live_models: Option<&[String]>,
@@ -178,9 +207,11 @@ pub(super) fn merge_live_or_fallback_models(
         return merge_gateway_models(&filtered_live, router_settings);
     }
     if let Some(pm) = provider_models {
-        let empty = Value::Null;
-        let (_, filtered) = available_agent_models(router_settings.unwrap_or(&empty), pm);
-        return filtered;
+        if let Some(router) = router_settings {
+            let (_, filtered) = available_agent_models(router, pm);
+            return filtered;
+        }
+        return direct_provider_models(pm, None);
     }
     merge_gateway_models(&[], router_settings)
 }
@@ -913,4 +944,36 @@ pub fn resolve_sync_reasoning_effort(
         gateway_effort,
         active_efforts,
     )
+}
+
+#[cfg(test)]
+mod inactive_router_tests {
+    use zenpie_api::{
+        ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
+    };
+
+    use super::merge_live_or_fallback_models;
+
+    #[test]
+    fn fallback_without_router_settings_emits_provider_qualified_models() {
+        let pm = ProviderModelsResponse {
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-mimo".into(),
+                provider_id: "mimo".into(),
+                label: "Xiaomi MiMo".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "mimo-v2.6-pro".into(),
+                    name: "MiMo V2.6 Pro".into(),
+                    enabled: true,
+                    protocols: vec!["openai_chat".into()],
+                    ..ProviderModelItem::default()
+                }],
+                ..ProviderModelsEntry::default()
+            }],
+            ..ProviderModelsResponse::default()
+        };
+        let models = merge_live_or_fallback_models(None, None, Some(&pm));
+        assert_eq!(models, vec!["mimo/mimo-v2.6-pro"]);
+    }
 }
