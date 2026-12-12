@@ -81,20 +81,11 @@ fn format_trace_ago(started_at_ms: u64, now_ms: u64) -> String {
 }
 
 fn friendly_agent_name(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "直接调用".into();
-    }
-    let key = trimmed.strip_prefix("agent-").unwrap_or(trimmed);
-    match key.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => "Claude Code".into(),
-        "codex" => "Codex".into(),
-        "opencode" => "OpenCode".into(),
-        "zed" => "Zed".into(),
-        "pi" => "Pi".into(),
-        "omp" | "oh-my-pi" => "Oh My Pi".into(),
-        "dsh" => "DSH".into(),
-        _ => trimmed.to_string(),
+    let resolved = crate::agent_labels::resolve_agent_label(raw);
+    if resolved.is_empty() {
+        "直接调用".into()
+    } else {
+        resolved
     }
 }
 

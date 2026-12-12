@@ -1,6 +1,6 @@
 //! 纯 Rust 零外部依赖的 YAML 块映射保格式编辑器。
 //!
-//! 专用于 Agent 本地配置文件（如 Oh My Pi 的 `~/.omp/agent/models.yml` 与 `config.yml`）：
+//! 专用于 Agent 本地 YAML 配置文件：
 //! - 保留未改动行的注释、缩进、键顺序、UTF-8 BOM、LF/CRLF 与尾换行；
 //! - 兼容 JSON 形态的 YAML（YAML 1.2 超集）、文档分隔符 `---`/`...`、流式映射 `{...}` 与块级序列/标量；
 //! - 严禁重复键、Tab 缩进、多文档流与非映射父节点类型冲突；
@@ -8,6 +8,8 @@
 
 mod format;
 mod parse;
+
+use std::collections::HashSet;
 
 use serde_json::Value;
 use thiserror::Error;
@@ -20,7 +22,7 @@ use self::parse::{
     check_no_tab_indent, flow_bracket_balance, is_blank_or_comment, is_block_scalar_header,
     is_sequence_item, parse_flow_mapping, parse_mapping_line, strip_inline_comment,
 };
-use super::edit_jsonc;
+use super::{JsoncEditError, edit_jsonc};
 
 /// YAML 保格式编辑错误。
 #[derive(Debug, Error)]
@@ -70,33 +72,36 @@ pub fn edit_yaml(
     let had_trailing_newline = without_bom.ends_with('\n');
     let normalized = without_bom.replace("\r\n", "\n");
 
-    // YAML 1.2 是 JSON 的超集：若文档根本身为 JSON 对象，直接复用 JSONC CST 编辑以保原格式。
+    // YAML 1.2 是 JSON 的超集：若文档根本身为非空 JSON 对象，直接复用 JSONC CST 编辑以保原格式。
     if is_json_object_root(&normalized) {
-        return edit_jsonc(text, keys, replacement)
-            .map_err(|err| YamlEditError::Parse(err.to_string()));
+        return edit_jsonc(text, keys, replacement).map_err(|err| match err {
+            JsoncEditError::EmptyPath => YamlEditError::EmptyPath,
+            JsoncEditError::ExpectedObject(k) => YamlEditError::Conflict(k),
+            JsoncEditError::DuplicateKey(k) => YamlEditError::DuplicateKey(k),
+            JsoncEditError::Parse(msg) => YamlEditError::Parse(msg),
+        });
     }
 
-    let mut lines: Vec<String> = if normalized.is_empty() {
+    let was_blank = normalized.trim().is_empty();
+    let mut lines: Vec<String> = if was_blank {
         Vec::new()
     } else {
         normalized.lines().map(ToString::to_string).collect()
     };
 
     let (doc_start, mut doc_end) = locate_single_document(&lines)?;
-    // 兼容含 `#` 注释的根级空流式映射（如 `# header\n{}\n`）
-    let mut non_comment = (doc_start..doc_end).filter(|&i| !is_blank_or_comment(&lines[i]));
-    if let (Some(only_idx), None) = (non_comment.next(), non_comment.next()) {
-        let stripped = strip_inline_comment(&lines[only_idx]).trim();
-        if stripped.starts_with('{')
-            && stripped.ends_with('}')
-            && stripped[1..stripped.len() - 1].trim().is_empty()
-        {
-            if replacement.is_none() {
-                return Ok(text.to_string());
-            }
-            lines.remove(only_idx);
-            doc_end -= 1;
-        }
+    // 兼容根级流式映射（如 `{}`、`{a: 1}`、`# header\n{}\n` 或跨行 `{\n  a: 1\n}`）
+    if let Some(updated_end) =
+        maybe_expand_root_flow_mapping(&mut lines, doc_start, doc_end, keys, replacement)?
+    {
+        doc_end = updated_end;
+    } else if doc_start < doc_end
+        && lines[doc_start..doc_end]
+            .iter()
+            .find(|l| !is_blank_or_comment(l))
+            .is_some_and(|l| strip_inline_comment(l).trim().starts_with('{'))
+    {
+        return Ok(text.to_string());
     }
     let indent_step = detect_indent_step(&lines[doc_start..doc_end]);
     let root = MapScope {
@@ -113,7 +118,7 @@ pub fn edit_yaml(
     }
 
     let mut rendered = lines.join("\n");
-    if !lines.is_empty() && (had_trailing_newline || normalized.is_empty()) {
+    if !lines.is_empty() && (had_trailing_newline || was_blank) {
         rendered.push('\n');
     }
     if crlf {
@@ -129,7 +134,90 @@ fn is_json_object_root(normalized: &str) -> bool {
     let trimmed = normalized.trim();
     trimmed.starts_with('{')
         && trimmed.ends_with('}')
+        && trimmed[1..trimmed.len() - 1].trim().starts_with('"')
         && serde_json::from_str::<Value>(trimmed).is_ok()
+}
+
+/// 若文档根本身为 YAML 流式映射（`{}` / `{a: 1}` / 跨行 `{...}`），展开为块映射以便就地编辑。
+/// 返回 `Ok(None)` 表示无需展开且本次删除为空操作（应保持原文不动）。
+fn maybe_expand_root_flow_mapping(
+    lines: &mut Vec<String>,
+    doc_start: usize,
+    doc_end: usize,
+    keys: &[String],
+    replacement: Option<&Value>,
+) -> Result<Option<usize>, YamlEditError> {
+    let Some(first_idx) = (doc_start..doc_end).find(|&i| !is_blank_or_comment(&lines[i])) else {
+        return Ok(Some(doc_end));
+    };
+    let first_clean = strip_inline_comment(&lines[first_idx]).trim();
+    if !first_clean.starts_with('{') {
+        return Ok(Some(doc_end));
+    }
+
+    let mut combined = first_clean.to_string();
+    let mut balance = flow_bracket_balance(first_clean);
+    if balance < 0 {
+        return Err(YamlEditError::Parse(format!(
+            "第 {} 行根级流式映射括号不匹配",
+            first_idx + 1
+        )));
+    }
+    let mut flow_end = first_idx + 1;
+    while balance > 0 && flow_end < doc_end {
+        check_no_tab_indent(&lines[flow_end], flow_end)?;
+        let clean = strip_inline_comment(&lines[flow_end]).trim();
+        if !clean.is_empty() {
+            combined.push(' ');
+            combined.push_str(clean);
+            balance += flow_bracket_balance(clean);
+            if balance < 0 {
+                return Err(YamlEditError::Parse(format!(
+                    "第 {} 行根级流式映射括号不匹配",
+                    flow_end + 1
+                )));
+            }
+        }
+        flow_end += 1;
+    }
+    if balance != 0 || !combined.ends_with('}') {
+        return Err(YamlEditError::Parse(format!(
+            "第 {} 行根级流式映射未闭合",
+            first_idx + 1
+        )));
+    }
+    for (idx, line) in lines.iter().enumerate().take(doc_end).skip(flow_end) {
+        if !is_blank_or_comment(line) {
+            return Err(YamlEditError::Parse(format!(
+                "第 {} 行根级流式映射后存在多余内容",
+                idx + 1
+            )));
+        }
+    }
+
+    let flow_entries = parse_flow_mapping(&combined, first_idx)?;
+    if replacement.is_none()
+        && (flow_entries.is_empty()
+            || (keys.len() == 1 && !flow_entries.iter().any(|(k, _)| k == &keys[0])))
+    {
+        return Ok(None);
+    }
+
+    let expanded: Vec<String> = flow_entries
+        .into_iter()
+        .map(|(k, raw_v)| {
+            let trimmed_v = raw_v.trim();
+            if trimmed_v.is_empty() {
+                format!("{}: null", format_yaml_key(&k))
+            } else {
+                format!("{}: {trimmed_v}", format_yaml_key(&k))
+            }
+        })
+        .collect();
+    let old_len = flow_end - first_idx;
+    let new_len = expanded.len();
+    lines.splice(first_idx..flow_end, expanded);
+    Ok(Some(doc_end + new_len - old_len))
 }
 
 /// 定位单文档的起止行 `[start, end)`，跳过开头的 `---` 与结尾的 `...`，拒绝多文档流。
@@ -141,7 +229,6 @@ fn locate_single_document(lines: &[String]) -> Result<(usize, usize), YamlEditEr
         if is_blank_or_comment(line) {
             continue;
         }
-        check_no_tab_indent(line, idx)?;
         if is_doc_start_marker(line) {
             if saw_doc_start {
                 return Err(YamlEditError::Parse("不支持多文档 YAML 流".into()));
@@ -158,7 +245,6 @@ fn locate_single_document(lines: &[String]) -> Result<(usize, usize), YamlEditEr
         if is_blank_or_comment(line) {
             continue;
         }
-        check_no_tab_indent(line, idx)?;
         if is_doc_start_marker(line) {
             return Err(YamlEditError::Parse("不支持多文档 YAML 流".into()));
         }
@@ -358,12 +444,20 @@ fn edit_flow_parent(
     let mut expanded = Vec::with_capacity(flow_entries.len() + 1);
     expanded.push(header);
     for (k, raw_v) in flow_entries {
-        expanded.push(format!(
-            "{}{}: {}",
-            " ".repeat(child_indent),
-            format_yaml_key(&k),
-            raw_v.trim()
-        ));
+        let trimmed_v = raw_v.trim();
+        if trimmed_v.is_empty() {
+            expanded.push(format!(
+                "{}{}: null",
+                " ".repeat(child_indent),
+                format_yaml_key(&k),
+            ));
+        } else {
+            expanded.push(format!(
+                "{}{}: {trimmed_v}",
+                " ".repeat(child_indent),
+                format_yaml_key(&k),
+            ));
+        }
     }
     let new_end = entry.start + expanded.len();
     lines.splice(entry.start..entry.end, expanded);
@@ -401,11 +495,14 @@ fn apply_leaf_edit(
                 && let Some(parent_idx) = scope.parent_line
             {
                 let parsed = parse_mapping_line(&lines[parent_idx], parent_idx)?;
-                lines[parent_idx] = format!(
-                    "{} {{}}{}",
-                    parsed.key_prefix,
+                let comment_suffix = if parsed.trailing_comment.starts_with('#')
+                    && !parsed.after_colon_ws.is_empty()
+                {
+                    format!("{}{}", parsed.after_colon_ws, parsed.trailing_comment)
+                } else {
                     format_comment_suffix(parsed.trailing_comment)
-                );
+                };
+                lines[parent_idx] = format!("{} {{}}{comment_suffix}", parsed.key_prefix);
             }
             Ok(true)
         }
@@ -413,7 +510,7 @@ fn apply_leaf_edit(
             let entry = &entries[idx];
             let parsed = parse_mapping_line(&lines[entry.start], entry.start)?;
             let new_lines = if entry.end == entry.start + 1 && is_inline_yaml_value(value) {
-                let ws = if parsed.after_colon_ws.is_empty() {
+                let ws = if parsed.inline_value.is_empty() || parsed.after_colon_ws.is_empty() {
                     " "
                 } else {
                     parsed.after_colon_ws
@@ -448,7 +545,7 @@ fn apply_leaf_edit(
     }
 }
 
-/// 扫描 `[range_start, range_end)` 内位于 `map_indent` 的全部块映射条目及其行区间。
+/// 扫描 `[range_start, range_end)` 内位于 `map_indent` 的全部块映射条目及其行区间，并拒绝同级重复键。
 fn scan_block_mapping(
     lines: &[String],
     range_start: usize,
@@ -456,6 +553,7 @@ fn scan_block_mapping(
     map_indent: usize,
 ) -> Result<Vec<EntrySpan>, YamlEditError> {
     let mut entries = Vec::new();
+    let mut seen_keys = HashSet::new();
     let mut i = range_start;
 
     while i < range_end {
@@ -486,6 +584,9 @@ fn scan_block_mapping(
         }
 
         let parsed = parse_mapping_line(&lines[i], i)?;
+        if !seen_keys.insert(parsed.key.clone()) {
+            return Err(YamlEditError::DuplicateKey(parsed.key));
+        }
         let entry_end = find_entry_end(lines, i, range_end, map_indent, parsed.inline_value)?;
         entries.push(EntrySpan {
             key: parsed.key,
@@ -508,6 +609,7 @@ fn find_entry_end(
 ) -> Result<usize, YamlEditError> {
     let mut j = start + 1;
     let is_block_scalar = is_block_scalar_header(inline_value);
+    let starts_flow = inline_value.starts_with('{') || inline_value.starts_with('[');
     let allow_same_indent_seq = inline_value.is_empty();
     let mut saw_same_indent_seq = false;
     let mut flow_balance = if !is_block_scalar {
@@ -515,6 +617,12 @@ fn find_entry_end(
     } else {
         0
     };
+    if starts_flow && flow_balance < 0 {
+        return Err(YamlEditError::Parse(format!(
+            "第 {} 行流式集合括号不匹配",
+            start + 1
+        )));
+    }
 
     while j < range_end {
         let line = &lines[j];
@@ -522,20 +630,28 @@ fn find_entry_end(
             j += 1;
             continue;
         }
+        if is_block_scalar {
+            let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+            if leading_spaces > map_indent {
+                j += 1;
+                continue;
+            }
+            check_no_tab_indent(line, j)?;
+            break;
+        }
         let indent = check_no_tab_indent(line, j)?;
         let trimmed = &line[indent..];
 
         if flow_balance > 0 {
-            flow_balance = (flow_balance + flow_bracket_balance(trimmed)).max(0);
+            flow_balance += flow_bracket_balance(trimmed);
+            if starts_flow && flow_balance < 0 {
+                return Err(YamlEditError::Parse(format!(
+                    "第 {} 行流式集合括号不匹配",
+                    j + 1
+                )));
+            }
             j += 1;
             continue;
-        }
-        if is_block_scalar {
-            if indent > map_indent {
-                j += 1;
-                continue;
-            }
-            break;
         }
         if indent > map_indent {
             j += 1;
@@ -550,6 +666,13 @@ fn find_entry_end(
             break;
         }
         break;
+    }
+
+    if starts_flow && flow_balance != 0 {
+        return Err(YamlEditError::Parse(format!(
+            "第 {} 行流式集合未闭合",
+            start + 1
+        )));
     }
 
     // 剥离尾部不属于本条目的空行和 `<= map_indent` 注释行
@@ -609,7 +732,7 @@ mod tests {
 
     #[test]
     fn updates_scalar_preserving_comments_bom_and_crlf() {
-        let source = "\u{feff}# OMP 全局配置\r\nmodelRoles:\r\n  smol: openai/gpt-4o-mini\r\n  default: openai/gpt-5  # 保留注释\r\ntheme: dark";
+        let source = "\u{feff}# Agent 全局配置\r\nmodelRoles:\r\n  smol: openai/gpt-4o-mini\r\n  default: openai/gpt-5  # 保留注释\r\ntheme: dark";
         let keys = ["modelRoles".into(), "default".into()];
         let edited = edit_yaml(source, &keys, Some(&json!("zenpie/claude-sonnet"))).expect("edit");
         assert_eq!(
@@ -758,5 +881,150 @@ mod tests {
             expanded,
             "modelRoles:\n  smol: openai/gpt-4o-mini\n  default: zenpie/gpt-5\n"
         );
+    }
+
+    #[test]
+    fn handles_empty_bom_crlf_and_whitespace_only_files() {
+        let keys = ["providers".into(), "zenpie".into(), "url".into()];
+        let val = json!("http://127.0.0.1:3625/v1");
+
+        // 空文件删除为空操作
+        assert_eq!(edit_yaml("", &keys, None).expect("delete empty"), "");
+        assert_eq!(
+            edit_yaml("\u{feff}\r\n", &keys, None).expect("delete bom crlf"),
+            "\u{feff}\r\n"
+        );
+
+        // 仅含 BOM 的空文件写入后保留 BOM
+        let from_bom = edit_yaml("\u{feff}", &keys, Some(&val)).expect("bom empty");
+        assert_eq!(
+            from_bom,
+            "\u{feff}providers:\n  zenpie:\n    url: http://127.0.0.1:3625/v1\n"
+        );
+
+        // 仅含 BOM + CRLF 空白的文件写入后保留 BOM 与 CRLF，不留多余空行
+        let from_bom_crlf = edit_yaml("\u{feff}\r\n", &keys, Some(&val)).expect("bom crlf");
+        assert_eq!(
+            from_bom_crlf,
+            "\u{feff}providers:\r\n  zenpie:\r\n    url: http://127.0.0.1:3625/v1\r\n"
+        );
+    }
+
+    #[test]
+    fn handles_root_and_nested_flow_mappings_and_url_fragments() {
+        // 根级空 `{}`
+        assert_eq!(
+            edit_yaml("{}\n", &["a".into()], Some(&json!(1))).expect("root empty flow"),
+            "a: 1\n"
+        );
+        assert_eq!(
+            edit_yaml("{}\n", &["a".into()], None).expect("delete root empty flow"),
+            "{}\n"
+        );
+
+        // 根级非 JSON 流式映射 `{a: 1}` 与跨行流式映射
+        let added = edit_yaml("{a: 1}\n", &["b".into()], Some(&json!(2))).expect("root flow add");
+        assert_eq!(added, "a: 1\nb: 2\n");
+        let updated =
+            edit_yaml("{a: 1}\n", &["a".into()], Some(&json!(9))).expect("root flow update");
+        assert_eq!(updated, "a: 9\n");
+        let multi_root = "---\n{\n  a: 1,\n  b: 2\n}\n...\n";
+        let del_b = edit_yaml(multi_root, &["b".into()], None).expect("multiline root flow del");
+        assert_eq!(del_b, "---\na: 1\n...\n");
+
+        // URL 中的 `#` 片段不得误判为行尾注释
+        let with_frag = "endpoints: { docs: https://example.com#section }\n";
+        let frag_edited = edit_yaml(
+            with_frag,
+            &["endpoints".into(), "api".into()],
+            Some(&json!("https://api.example.com")),
+        )
+        .expect("url fragment in flow");
+        assert_eq!(
+            frag_edited,
+            "endpoints:\n  docs: https://example.com#section\n  api: https://api.example.com\n"
+        );
+
+        // 嵌套流式映射删除唯一子键写回 `{}` 并保留行尾注释
+        let flow_last = "providers: { zenpie: 1 }  # keep note\n";
+        let emptied = edit_yaml(flow_last, &["providers".into(), "zenpie".into()], None)
+            .expect("delete last key in flow parent");
+        assert_eq!(emptied, "providers: {}  # keep note\n");
+    }
+
+    #[test]
+    fn rejects_sibling_and_flow_duplicates_and_malformed_flow_collections() {
+        // 同级非目标键重复也必须被拒绝
+        assert!(matches!(
+            edit_yaml(
+                "foo: 1\nfoo: 2\nbar: 3\n",
+                &["bar".into()],
+                Some(&json!(4))
+            ),
+            Err(YamlEditError::DuplicateKey(k)) if k == "foo"
+        ));
+
+        // 流式映射内重复键（根级与嵌套级）
+        assert!(matches!(
+            edit_yaml("{a: 1, a: 2}\n", &["b".into()], Some(&json!(3))),
+            Err(YamlEditError::DuplicateKey(k)) if k == "a"
+        ));
+        assert!(matches!(
+            edit_yaml(
+                "providers: { a: 1, a: 2 }\n",
+                &["providers".into(), "b".into()],
+                None
+            ),
+            Err(YamlEditError::DuplicateKey(k)) if k == "a"
+        ));
+
+        // JSON 形态 YAML 的重复键与类型冲突保持准确错误变体
+        assert!(matches!(
+            edit_yaml(r#"{"a": 1, "a": 2}"#, &["a".into()], Some(&json!(3))),
+            Err(YamlEditError::DuplicateKey(k)) if k == "a"
+        ));
+        assert!(matches!(
+            edit_yaml(
+                r#"{"a": 1}"#,
+                &["a".into(), "b".into()],
+                Some(&json!(2))
+            ),
+            Err(YamlEditError::Conflict(k)) if k == "a"
+        ));
+
+        // 未闭合流式集合、括号错配、根级流式映射后的多余内容均返回 Parse 错误
+        for bad in [
+            "{a: 1\n",
+            "{a: 1}\nextra: 2\n",
+            "providers: { a: [1, 2 }\n",
+            "providers: { a: \"unclosed }\n",
+            "list: [1, 2\nother: 3\n",
+        ] {
+            assert!(
+                matches!(
+                    edit_yaml(bad, &["providers".into(), "x".into()], Some(&json!(1))),
+                    Err(YamlEditError::Parse(_))
+                ),
+                "expected Parse error for: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_tabs_inside_block_scalar_content_while_rejecting_tab_indentation() {
+        let with_block_tab = "script: |\n  echo start\n  \techo indented\ntheme: light\n";
+        let edited = edit_yaml(with_block_tab, &["theme".into()], Some(&json!("dark")))
+            .expect("tab inside block scalar content is valid");
+        assert_eq!(edited, with_block_tab.replace("light", "dark"));
+
+        let bad_indent = "theme:\n\tmode: dark\n";
+        assert!(matches!(
+            edit_yaml(
+                bad_indent,
+                &["theme".into(), "mode".into()],
+                Some(&json!("light"))
+            ),
+            Err(YamlEditError::Parse(_))
+        ));
     }
 }

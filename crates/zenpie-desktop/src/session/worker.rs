@@ -362,6 +362,7 @@ impl WorkspaceRuntime {
                 self.emit_workspace_state(tx);
 
                 push_global_rules(&self.config_dir, tx);
+                crate::agent_labels::refresh_from_local_host_async(&self.host).await;
                 let _ = tx.send(Update::Agents(live_agent_rows(
                     &self.host,
                     &self.config_dir,
@@ -627,6 +628,7 @@ pub(super) async fn run(
     // 首帧立即推送本地状态与工作区列表
     rt.emit_workspace_state(tx);
     push_global_rules(&rt.config_dir, tx);
+    crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
     let _ = tx.send(Update::Agents(live_agent_rows(
         &rt.host,
         &rt.config_dir,
@@ -809,6 +811,7 @@ pub(super) async fn run(
                         if tx.send(update).is_err() { break; }
                         if rt.active_workspace.is_local() {
                             push_global_rules(&rt.config_dir, tx);
+                            crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
                             let _ = tx.send(Update::Agents(live_agent_rows(
                                 &rt.host,
                                 &rt.config_dir,

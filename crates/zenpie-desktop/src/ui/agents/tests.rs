@@ -66,7 +66,8 @@ fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
         friendly_tool_name("agent-custom", "My Tool adapter"),
         "My Tool"
     );
-    assert_eq!(friendly_tool_name("agent-custom", " Adapter"), "custom");
+    assert_eq!(friendly_tool_name("agent-custom", " Adapter"), "Custom");
+    assert_eq!(friendly_tool_name("agent-my-cli", ""), "My Cli");
 
     let make_row = |id: &str, name: &str, active: bool, detected: bool| LiveAgentRow {
         plugin_id: id.into(),

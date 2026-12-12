@@ -1,6 +1,6 @@
 //! 外部全局技能发现、共管纳管（MoveIntoManaged / CopyOnly）、冲突策略与悬空链接清理测试。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -52,7 +52,46 @@ fn create_dir_link(link: &Path, target: &Path) {
     }
 }
 
-fn make_sandbox() -> (TempDir, PathBuf, PathBuf, PathBuf, LocalHost) {
+fn install_agent_plugin(
+    data: &Path,
+    id: &str,
+    name: &str,
+    ui_label: Option<&str>,
+    agent_paths: &[&str],
+) {
+    let paths_toml: Vec<String> = agent_paths.iter().map(|p| format!("{p:?}")).collect();
+    let ui_block = match ui_label {
+        Some(label) => format!("\n[ui]\nnav_slot = \"none\"\nlabel = {label:?}\n"),
+        None => String::new(),
+    };
+    let manifest = format!(
+        r#"schema_version = 1
+id = {id:?}
+name = {name:?}
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/{id}"
+description = "test agent plugin"
+
+[[modules]]
+slot = "agent"
+name = "default"
+cardinality = "multi"
+{ui_block}
+[capabilities]
+agent_paths = [{paths}]
+"#,
+        paths = paths_toml.join(", ")
+    );
+    write_file(
+        &data.join("plugins").join(id).join("plugin.toml"),
+        manifest.as_bytes(),
+    );
+}
+
+fn make_empty_sandbox() -> (TempDir, PathBuf, PathBuf, PathBuf, LocalHost) {
     let tmp = TempDir::new().expect("tempdir");
     let home = tmp.path().join("home");
     let config = tmp.path().join("config");
@@ -62,6 +101,33 @@ fn make_sandbox() -> (TempDir, PathBuf, PathBuf, PathBuf, LocalHost) {
     fs::create_dir_all(&data).expect("create data");
     let probe = FsLocalProbe::new(&home).with_config_dir(&config);
     let host = LocalHost::open(&data, probe).expect("open LocalHost");
+    (tmp, home, config, data, host)
+}
+
+fn make_sandbox() -> (TempDir, PathBuf, PathBuf, PathBuf, LocalHost) {
+    let (tmp, home, config, data, host) = make_empty_sandbox();
+    install_agent_plugin(
+        &data,
+        "agent-pi",
+        "Pi",
+        Some("Pi"),
+        &["~/.pi/agent/skills/**"],
+    );
+    install_agent_plugin(
+        &data,
+        "agent-claude",
+        "Claude Code",
+        None,
+        &["~/.claude/skills/**"],
+    );
+    install_agent_plugin(&data, "agent-codex", "Codex", None, &["~/.codex/skills/**"]);
+    install_agent_plugin(
+        &data,
+        "agent-dsh",
+        "DSH",
+        None,
+        &["$CONFIG_DIR/dsh/skills/**"],
+    );
     (tmp, home, config, data, host)
 }
 
@@ -673,4 +739,148 @@ fn remove_invalid_local_skill_only_deletes_unregistered_broken_dirs_under_local_
     write_file(&outside_broken.join("notes.txt"), b"orphan\n");
     assert!(host.remove_invalid_local_skill(&outside_broken).is_err());
     assert!(outside_broken.is_dir());
+}
+
+#[test]
+fn direct_scan_external_skills_only_scans_global_non_agent_roots() {
+    let (_tmp, home, config, data, _host) = make_empty_sandbox();
+
+    create_skill(
+        &home.join(".agents/skills/global-one"),
+        "global-one",
+        "Global shared skill",
+    );
+    create_skill(
+        &data.join("skills/local/local-orphan"),
+        "local-orphan",
+        "Local pool skill",
+    );
+    // Agent 专属目录在未通过清单动态注入时不应被硬编码扫描
+    create_skill(
+        &home.join(".pi/agent/skills/uninstalled-pi"),
+        "uninstalled-pi",
+        "Should not be scanned without plugin",
+    );
+    create_skill(
+        &config.join("dsh/skills/uninstalled-dsh"),
+        "uninstalled-dsh",
+        "Should not be scanned without plugin",
+    );
+
+    let found = zenpie_agent::skills_external::scan_external_skills(
+        &home,
+        Some(&config),
+        &data,
+        &BTreeSet::new(),
+    )
+    .expect("direct scan");
+    let ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["global-one", "local-orphan"]);
+}
+
+#[tokio::test]
+async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_changes() {
+    let (_tmp, home, config, data, host) = make_empty_sandbox();
+
+    // 安装全新 Agent 插件（含 ~/$CONFIG_DIR 技能目录、$WORKSPACE 目录与重复全局目录）
+    install_agent_plugin(
+        &data,
+        "agent-nova",
+        "Nova Adapter",
+        Some("Nova CLI"),
+        &[
+            "~/.nova/skills/**",
+            "$CONFIG_DIR/nova/skills/*",
+            "$WORKSPACE/.nova/skills/**",
+            "~/.agents/skills/**",
+            "~/.nova/config.yml",
+        ],
+    );
+    // 第二个插件重复声明同一目录，验证去重与确定性排序
+    install_agent_plugin(&data, "agent-zeta", "Zeta", None, &["~/.nova/skills"]);
+    host.refresh().await.expect("refresh local host");
+
+    // 校验派生出的技能根目录（自动忽略 $WORKSPACE 与非 skills 路径）
+    let derived = host.agent_skill_roots().expect("agent_skill_roots");
+    assert!(derived.iter().any(|r| {
+        r.agent_id == "agent-nova"
+            && r.source_label == "Nova CLI"
+            && r.dir.ends_with(".nova/skills")
+    }));
+    assert!(derived.iter().any(|r| {
+        r.agent_id == "agent-nova" && r.source_label == "Nova CLI" && r.dir.ends_with("nova/skills")
+    }));
+    assert!(
+        !derived
+            .iter()
+            .any(|r| r.dir.to_string_lossy().contains("WORKSPACE"))
+    );
+
+    let nova_home_skill = home.join(".nova/skills/nova-craft");
+    create_skill(&nova_home_skill, "nova-craft", "Crafted for Nova");
+    let nova_cfg_skill = config.join("nova/skills/nova-cfg");
+    create_skill(&nova_cfg_skill, "nova-cfg", "Config-dir skill for Nova");
+    let shared_skill = home.join(".agents/skills/shared-global");
+    create_skill(&shared_skill, "shared-global", "Global shared");
+
+    // 悬空链接放在新 Agent 技能目录下
+    let doomed = home.join("nova-doomed");
+    fs::create_dir_all(&doomed).expect("mkdir doomed");
+    let broken = home.join(".nova/skills/nova-dangling");
+    create_dir_link(&broken, &doomed);
+    fs::remove_dir_all(&doomed).expect("rm doomed");
+
+    let scanned = host.scan_external_skills().expect("scan with nova plugin");
+    let craft = scanned
+        .iter()
+        .find(|s| s.id == "nova-craft")
+        .expect("nova-craft discovered");
+    assert_eq!(
+        craft.origins.len(),
+        1,
+        "overlapping root must be deduplicated"
+    );
+    assert_eq!(craft.origins[0].source_label, "Nova CLI");
+    assert_eq!(craft.origins[0].agent_id.as_deref(), Some("agent-nova"));
+
+    let cfg_item = scanned
+        .iter()
+        .find(|s| s.id == "nova-cfg")
+        .expect("nova-cfg discovered");
+    assert_eq!(cfg_item.origins[0].source_label, "Nova CLI");
+    assert_eq!(cfg_item.origins[0].agent_id.as_deref(), Some("agent-nova"));
+
+    let global_item = scanned
+        .iter()
+        .find(|s| s.id == "shared-global")
+        .expect("shared-global discovered");
+    assert_eq!(global_item.origins.len(), 1);
+    assert_eq!(global_item.origins[0].source_label, "全局 ~/.agents");
+    assert!(global_item.origins[0].agent_id.is_none());
+
+    // MoveIntoManaged 纳管新 Agent 插件目录下的技能，验证快照与原目录清理
+    let adopted = host
+        .adopt_external_skill(AdoptExternalSkillRequest {
+            source_path: nova_home_skill.clone(),
+            skill_id: None,
+            desired_id: None,
+            origins_to_migrate: vec![nova_home_skill.clone()],
+            mode: AdoptMode::MoveIntoManaged,
+            conflict_policy: AdoptConflictPolicy::Reject,
+            targets: Targets::Specific {
+                agents: vec!["agent-nova".into()],
+            },
+            load_mode: LoadMode::Dynamic,
+        })
+        .expect("adopt nova skill");
+    assert_eq!(adopted.id, "nova-craft");
+    assert_eq!(adopted.migrated_origins, vec![nova_home_skill.clone()]);
+    assert!(adopted.snapshot_id.is_some());
+    assert!(!nova_home_skill.exists());
+    assert!(data.join("skills/local/nova-craft/SKILL.md").is_file());
+
+    // 安全清理新 Agent 插件目录下的悬空链接
+    host.remove_broken_external_link(&broken)
+        .expect("remove broken link under dynamic agent root");
+    assert!(fs::symlink_metadata(&broken).is_err());
 }

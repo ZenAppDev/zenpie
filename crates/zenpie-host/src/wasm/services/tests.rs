@@ -476,6 +476,126 @@ fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
 }
 
 #[test]
+fn probe_binary_discovers_arbitrary_new_tools_by_generic_conventions() {
+    let home = tempfile::tempdir().expect("home");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+
+    let cases = [
+        (
+            "nova",
+            home.path()
+                .join(".local")
+                .join("bin")
+                .join(format!("nova{ext}")),
+        ),
+        (
+            "forge",
+            home.path()
+                .join(".bun")
+                .join("bin")
+                .join(format!("forge{ext}")),
+        ),
+        (
+            "spark",
+            home.path()
+                .join(".cargo")
+                .join("bin")
+                .join(format!("spark{ext}")),
+        ),
+        (
+            "bolt",
+            home.path()
+                .join(".bolt")
+                .join("bin")
+                .join(format!("bolt{ext}")),
+        ),
+        (
+            "orbit",
+            home.path()
+                .join(".orbit")
+                .join("agent")
+                .join("bin")
+                .join(format!("orbit{ext}")),
+        ),
+        (
+            "zephyr",
+            home.path()
+                .join(".zephyr")
+                .join("local")
+                .join(format!("zephyr{ext}")),
+        ),
+    ];
+
+    let mut probe_binaries = Vec::new();
+    for (name, path) in &cases {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, name).expect("write bin");
+        probe_binaries.push((*name).to_string());
+    }
+
+    let win_cases = if cfg!(windows) {
+        let list = vec![
+            (
+                "prism",
+                home.path()
+                    .join("AppData")
+                    .join("Local")
+                    .join("prism")
+                    .join("prism.exe"),
+            ),
+            (
+                "atlas",
+                home.path()
+                    .join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("Atlas")
+                    .join("bin")
+                    .join("Atlas.exe"),
+            ),
+            (
+                "vortex",
+                home.path()
+                    .join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("Vortex")
+                    .join("Vortex.exe"),
+            ),
+        ];
+        for (name, path) in &list {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, name).expect("write win bin");
+            probe_binaries.push((*name).to_string());
+        }
+        list
+    } else {
+        Vec::new()
+    };
+
+    // Orphan config for an uninstalled arbitrary tool must still return None
+    std::fs::create_dir_all(home.path().join(".ghost")).expect("mkdir ghost");
+    std::fs::write(home.path().join(".ghost/config.yml"), "theme: dark\n").expect("ghost cfg");
+    probe_binaries.push("ghost".into());
+
+    let caps = Capabilities {
+        probe_binaries,
+        ..Capabilities::default()
+    };
+    let probe = FsLocalProbe::new(home.path()).with_path_env(None);
+
+    for (name, expected) in cases.iter().chain(win_cases.iter()) {
+        let found = probe
+            .probe_binary(&caps, name)
+            .expect("probe")
+            .unwrap_or_else(|| panic!("expected binary `{name}` to be discovered"));
+        assert_eq!(found["name"], *name);
+        assert_eq!(found["path"], expected.display().to_string());
+    }
+    assert!(probe.probe_binary(&caps, "ghost").expect("ghost").is_none());
+}
+
+#[test]
 fn host_keypools_remove_retain_and_reset_health() {
     let pools = HostKeyPools::default();
     let clock: Arc<dyn zenpie_core::Clock> = Arc::new(zenpie_core::SystemClock);

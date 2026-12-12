@@ -1010,10 +1010,34 @@ fn build_recent_requests_filters_forwarded_hops_and_maps_tool_calls() {
     assert_eq!(items[0].tokens_label.as_deref(), Some("1.50K Token"));
 
     assert_eq!(items[1].request_id, "r2");
-    assert_eq!(items[1].agent_label, "Claude Code");
+    assert_eq!(items[1].agent_label, "Claude");
     assert_eq!(items[1].latency_label, "320 ms");
     assert!(items[1].is_error);
     assert_eq!(items[1].tool_call_count, 0);
+
+    // Dynamic registration via list-agents JSON overrides generic fallback and resolves aliases.
+    crate::agent_labels::register_list_agents_json(
+        &serde_json::json!([{
+            "id": "tray-dyn-bot",
+            "label": "Tray Dynamic Bot",
+            "short_label": "TDB",
+            "aliases": ["tray_dynamic_bot"]
+        }]),
+        Some("agent-tray-dyn-bot"),
+    );
+    let dyn_trace = vec![RequestTrace {
+        request_id: "r3".into(),
+        started_at_ms: 1_700_000_120_000,
+        kind: "inference".into(),
+        agent: Some("tray_dynamic_bot".into()),
+        model: Some("gpt-5.2".into()),
+        status: 200,
+        total_ms: 95,
+        ..RequestTrace::default()
+    }];
+    let dyn_items = super::snapshot::build_recent_requests(&dyn_trace, 10);
+    assert_eq!(dyn_items.len(), 1);
+    assert_eq!(dyn_items[0].agent_label, "Tray Dynamic Bot");
 }
 
 #[test]

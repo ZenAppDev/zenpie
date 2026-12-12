@@ -10,30 +10,11 @@ use zenpie_decl::LoadMode;
 const DEFAULT_SKILLS_HUB_ID: &str = "skills-hub";
 
 pub(super) fn friendly_tool_label(raw: &str) -> String {
-    let key = raw.trim().strip_prefix("agent-").unwrap_or(raw.trim());
-    match key.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => "Claude Code".into(),
-        "codex" => "Codex".into(),
-        "opencode" => "OpenCode".into(),
-        "zed" => "Zed".into(),
-        "pi" => "Pi".into(),
-        "omp" | "oh-my-pi" => "Oh My Pi".into(),
-        "dsh" => "Dsh".into(),
-        _ => raw.to_string(),
-    }
-}
-
-pub(super) fn short_tool_column_label(raw: &str) -> String {
-    let key = raw.trim().strip_prefix("agent-").unwrap_or(raw.trim());
-    match key.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => "Claude".into(),
-        "codex" => "Codex".into(),
-        "opencode" => "OpenCode".into(),
-        "zed" => "Zed".into(),
-        "pi" => "Pi".into(),
-        "omp" | "oh-my-pi" => "OMP".into(),
-        "dsh" => "Dsh".into(),
-        _ => friendly_tool_label(raw),
+    let resolved = crate::agent_labels::resolve_agent_label(raw);
+    if resolved.is_empty() {
+        raw.to_string()
+    } else {
+        resolved
     }
 }
 

@@ -19,8 +19,8 @@ use crate::sync::SKILL_MANIFEST;
 
 use super::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
-    ExternalSkillRoot, MAX_RETURNED_WARNINGS, err, external_skill_roots, io_err, is_link_entry,
-    normalize_skill_slug, read_bounded_file,
+    AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, err, external_skill_roots, io_err,
+    is_link_entry, normalize_skill_slug, read_bounded_file,
 };
 
 pub(crate) struct CollectedExternalSkill {
@@ -458,6 +458,7 @@ pub(crate) struct ExternalSkillDirs<'a> {
     pub(crate) home_dir: &'a Path,
     pub(crate) config_dir: Option<&'a Path>,
     pub(crate) data_dir: &'a Path,
+    pub(crate) agent_roots: &'a [AgentSkillRoot],
 }
 
 /// 纳管外部技能的核心原语（供 `LocalHost::adopt_external_skill` 调用）。
@@ -470,8 +471,9 @@ pub(crate) fn adopt_external_skill_with(
 ) -> Result<AdoptExternalSkillResult, HostError> {
     let ExternalSkillDirs {
         home_dir,
-        config_dir,
         data_dir,
+        agent_roots,
+        ..
     } = *dirs;
     let raw_id = req
         .desired_id
@@ -566,7 +568,7 @@ pub(crate) fn adopt_external_skill_with(
     let (snapshot_id, migrated_origins) = match req.mode {
         AdoptMode::CopyOnly => (None, Vec::new()),
         AdoptMode::MoveIntoManaged => {
-            let roots = external_skill_roots(home_dir, config_dir, data_dir);
+            let roots = external_skill_roots(home_dir, data_dir, agent_roots);
             let candidates = if req.origins_to_migrate.is_empty() {
                 vec![req.source_path.clone()]
             } else {

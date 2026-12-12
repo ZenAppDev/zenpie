@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_labels;
 pub mod agent_sync;
 pub mod autostart;
 pub mod client;

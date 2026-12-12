@@ -187,49 +187,12 @@ enum AgentUiAction {
     ClosePreview,
 }
 
-fn strip_adapter_suffix(raw: &str) -> &str {
-    let mut s = raw.trim();
-    loop {
-        if s.eq_ignore_ascii_case("adapter") {
-            return "";
-        }
-        let suffix_len = " adapter".len();
-        if s.len() >= suffix_len
-            && s.is_char_boundary(s.len() - suffix_len)
-            && s[s.len() - suffix_len..].eq_ignore_ascii_case(" adapter")
-        {
-            s = s[..s.len() - suffix_len].trim_end();
-            continue;
-        }
-        break;
-    }
-    s
-}
-
 pub(super) fn canonical_agent_id(plugin_id: &str) -> String {
-    plugin_id
-        .strip_prefix("agent-")
-        .unwrap_or(plugin_id)
-        .to_string()
+    crate::agent_labels::canonical_agent_key(plugin_id)
 }
 
 pub(super) fn friendly_tool_name(plugin_id: &str, fallback_name: &str) -> String {
-    match plugin_id.trim().to_ascii_lowercase().as_str() {
-        "agent-claude" => return "Claude Code".to_string(),
-        "agent-codex" => return "Codex".to_string(),
-        "agent-opencode" => return "OpenCode".to_string(),
-        "agent-zed" => return "Zed".to_string(),
-        "agent-pi" => return "Pi".to_string(),
-        "agent-omp" => return "Oh My Pi".to_string(),
-        "agent-dsh" => return "DSH".to_string(),
-        _ => {}
-    }
-    let cleaned = strip_adapter_suffix(fallback_name);
-    if cleaned.is_empty() {
-        strip_adapter_suffix(&canonical_agent_id(plugin_id)).to_string()
-    } else {
-        cleaned.to_string()
-    }
+    crate::agent_labels::resolve_agent_label_with_fallback(plugin_id, fallback_name)
 }
 
 /// Split installed agent plugins into `(detected_active_rows, undetected_or_disabled_rows)`.

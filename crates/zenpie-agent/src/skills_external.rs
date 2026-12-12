@@ -1,9 +1,8 @@
-//! 外部全局技能发现、共管纳管（移动/复制）与失效链接清理原语（ADR-0019 宿主本地能力）。
+//! 外部全局技能发现、共管纳管（移动/复制）与失效链接清理原语（ADR-0023 宿主本地能力）。
 //!
-//! 负责扫描本机各 Agent 全局技能目录（`~/.agents/skills`、`~/.pi/agent/skills`、
-//! `~/.claude/skills`、`~/.codex/skills`、`~/.config/opencode/skills`、`<config>/dsh/skills`
-//! 以及 `<data>/skills/local` 中未登记的孤立目录），提供去重合并、悬空链接识别、
-//! 静态安全扫描、受管入库、快照备份迁移与悬空链接安全清理。
+//! 本模块仅内置两个全局非 Agent 根目录（`~/.agents/skills` 与 `<data>/skills/local`）；
+//! 各 Agent 专属技能目录由 `LocalHost` 根据已安装 `Slot::Agent` 插件清单动态注入，
+//! 并提供去重合并、悬空链接识别、静态安全扫描、受管入库、快照备份迁移与悬空链接安全清理。
 
 mod adopt;
 
@@ -15,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zenpie_decl::{Assignment, LoadMode, Targets};
+use zenpie_host::{Manifest, Slot};
 
 use crate::HostError;
 use crate::skills_discovery::frontmatter::parse_frontmatter_lenient;
@@ -32,7 +32,7 @@ pub(crate) const DEFAULT_SKILLS_PLUGIN_ID: &str = "skills-hub";
 /// 外部技能的单个磁盘来源位置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalSkillOrigin {
-    /// 来源标签（如 `"全局 ~/.agents"`、`"Pi"`、`"Claude Code"`、`"Codex"`、`"OpenCode"`、`"DSH"`、`"本机目录"`）。
+    /// 来源标签（如 `"全局 ~/.agents"`、`"本机目录"` 或已安装 Agent 插件的展示名称）。
     pub source_label: String,
     /// 对应的 Agent 插件 ID；全局共享目录或本机目录为 `None`。
     pub agent_id: Option<String>,
@@ -160,70 +160,164 @@ pub struct AdoptExternalSkillResult {
     pub warnings: Vec<String>,
 }
 
+/// 动态注入的 Agent 外部技能根目录（由已安装 `Slot::Agent` 插件清单动态推导）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSkillRoot {
+    /// 来源展示标签（优先取清单 `[ui].label`，否则回退到 `manifest.name` / `manifest.id`）。
+    pub source_label: String,
+    /// 对应的 Agent 插件 ID。
+    pub agent_id: String,
+    /// 展开后的磁盘技能根目录路径。
+    pub dir: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ExternalSkillRoot {
-    source_label: &'static str,
-    agent_id: Option<&'static str>,
+    source_label: String,
+    agent_id: Option<String>,
     dir: PathBuf,
     is_local_pool: bool,
 }
 
-/// 构造全部已知外部技能扫描根目录（参数化 `home_dir` / `config_dir` / `data_dir`，便于沙箱测试）。
-pub(crate) fn external_skill_roots(
+fn canonical_or_self(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn expand_agent_skills_virtual_path(
+    raw: &str,
     home_dir: &Path,
     config_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let without_glob = trimmed
+        .strip_suffix("/**")
+        .or_else(|| trimmed.strip_suffix("/*"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+
+    let (base, rest) = if let Some(r) = without_glob.strip_prefix("~/") {
+        (home_dir, r)
+    } else if let Some(r) = without_glob.strip_prefix("$HOME/") {
+        (home_dir, r)
+    } else {
+        // 仅展开全局目录：显式跳过 `$WORKSPACE/...`、`$ZENPIE_SKILLS/...` 与非虚拟路径。
+        let r = without_glob.strip_prefix("$CONFIG_DIR/")?;
+        (config_dir?, r)
+    };
+
+    if rest.is_empty() || rest.contains('\\') {
+        return None;
+    }
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == ".." || s.contains(':'))
+    {
+        return None;
+    }
+    if segments.last().copied() != Some("skills") {
+        return None;
+    }
+
+    let mut path = base.to_path_buf();
+    for seg in segments {
+        path.push(seg);
+    }
+    Some(path)
+}
+
+/// 从单个 `Slot::Agent` 插件清单的 `capabilities.agent_paths` 中动态提取全局技能根目录。
+pub fn extract_agent_skill_roots(
+    manifest: &Manifest,
+    home_dir: &Path,
+    config_dir: Option<&Path>,
+) -> Vec<AgentSkillRoot> {
+    if !manifest.modules.iter().any(|m| m.slot == Slot::Agent) {
+        return Vec::new();
+    }
+    let label = manifest
+        .ui
+        .as_ref()
+        .and_then(|ui| ui.label.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| manifest.name.trim());
+    let source_label = if label.is_empty() {
+        manifest.id.clone()
+    } else {
+        label.to_string()
+    };
+
+    let mut seen = BTreeSet::new();
+    let mut roots = Vec::new();
+    for raw in &manifest.capabilities.agent_paths {
+        let Some(dir) = expand_agent_skills_virtual_path(raw, home_dir, config_dir) else {
+            continue;
+        };
+        if seen.insert(canonical_or_self(&dir)) {
+            roots.push(AgentSkillRoot {
+                source_label: source_label.clone(),
+                agent_id: manifest.id.clone(),
+                dir,
+            });
+        }
+    }
+    roots
+}
+
+/// 构造外部技能扫描根目录：
+/// - 仅内置两个全局非 Agent 根目录（`~/.agents/skills` 与 `<data>/skills/local`）；
+/// - 合并调用方动态注入的 Agent 技能目录，按规范路径去重并保证确定性排序。
+pub(crate) fn external_skill_roots(
+    home_dir: &Path,
     data_dir: &Path,
+    agent_roots: &[AgentSkillRoot],
 ) -> Vec<ExternalSkillRoot> {
-    let mut roots = vec![
-        ExternalSkillRoot {
-            source_label: "全局 ~/.agents",
-            agent_id: None,
-            dir: home_dir.join(".agents").join("skills"),
-            is_local_pool: false,
-        },
-        ExternalSkillRoot {
-            source_label: "Pi",
-            agent_id: Some("agent-pi"),
-            dir: home_dir.join(".pi").join("agent").join("skills"),
-            is_local_pool: false,
-        },
-        ExternalSkillRoot {
-            source_label: "Oh My Pi",
-            agent_id: Some("agent-omp"),
-            dir: home_dir.join(".omp").join("agent").join("skills"),
-            is_local_pool: false,
-        },
-        ExternalSkillRoot {
-            source_label: "Claude Code",
-            agent_id: Some("agent-claude"),
-            dir: home_dir.join(".claude").join("skills"),
-            is_local_pool: false,
-        },
-        ExternalSkillRoot {
-            source_label: "Codex",
-            agent_id: Some("agent-codex"),
-            dir: home_dir.join(".codex").join("skills"),
-            is_local_pool: false,
-        },
-        ExternalSkillRoot {
-            source_label: "OpenCode",
-            agent_id: Some("agent-opencode"),
-            dir: home_dir.join(".config").join("opencode").join("skills"),
-            is_local_pool: false,
-        },
-    ];
-    if let Some(cfg) = config_dir {
+    let global_agents_dir = home_dir.join(".agents").join("skills");
+    let local_pool_dir = data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR);
+
+    let mut seen = BTreeSet::new();
+    seen.insert(canonical_or_self(&global_agents_dir));
+    let local_pool_key = canonical_or_self(&local_pool_dir);
+
+    let mut roots = vec![ExternalSkillRoot {
+        source_label: "全局 ~/.agents".to_string(),
+        agent_id: None,
+        dir: global_agents_dir,
+        is_local_pool: false,
+    }];
+
+    let mut sorted_agents = agent_roots.to_vec();
+    sorted_agents.sort_by(|a, b| {
+        (
+            a.agent_id.to_ascii_lowercase(),
+            a.dir.as_os_str(),
+            a.source_label.to_ascii_lowercase(),
+        )
+            .cmp(&(
+                b.agent_id.to_ascii_lowercase(),
+                b.dir.as_os_str(),
+                b.source_label.to_ascii_lowercase(),
+            ))
+    });
+
+    for agent_root in sorted_agents {
+        let key = canonical_or_self(&agent_root.dir);
+        if key == local_pool_key || !seen.insert(key) {
+            continue;
+        }
         roots.push(ExternalSkillRoot {
-            source_label: "DSH",
-            agent_id: Some("agent-dsh"),
-            dir: cfg.join("dsh").join("skills"),
+            source_label: agent_root.source_label,
+            agent_id: Some(agent_root.agent_id),
+            dir: agent_root.dir,
             is_local_pool: false,
         });
     }
+
     roots.push(ExternalSkillRoot {
-        source_label: "本机目录",
+        source_label: "本机目录".to_string(),
         agent_id: None,
-        dir: data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR),
+        dir: local_pool_dir,
         is_local_pool: true,
     });
     roots
@@ -384,14 +478,24 @@ fn status_rank(status: &ExternalSkillStatus) -> u8 {
     }
 }
 
-/// 扫描全部外部全局技能目录，返回去重且确定性排序后的外部技能清单。
+/// 扫描全局外部技能目录（`~/.agents/skills` 与 `<data>/skills/local`），返回去重且确定性排序后的外部技能清单。
 pub fn scan_external_skills(
     home_dir: &Path,
-    config_dir: Option<&Path>,
+    _config_dir: Option<&Path>,
     data_dir: &Path,
     registered_ids: &BTreeSet<String>,
 ) -> Result<Vec<ExternalSkill>, HostError> {
-    let roots = external_skill_roots(home_dir, config_dir, data_dir);
+    scan_external_skills_with_roots(home_dir, data_dir, &[], registered_ids)
+}
+
+/// 扫描全局目录与动态注入的 Agent 技能目录，返回去重且确定性排序后的外部技能清单。
+pub fn scan_external_skills_with_roots(
+    home_dir: &Path,
+    data_dir: &Path,
+    agent_roots: &[AgentSkillRoot],
+    registered_ids: &BTreeSet<String>,
+) -> Result<Vec<ExternalSkill>, HostError> {
+    let roots = external_skill_roots(home_dir, data_dir, agent_roots);
     let mut merged: BTreeMap<PathBuf, ExternalSkill> = BTreeMap::new();
     let mut broken: Vec<ExternalSkill> = Vec::new();
 
@@ -414,8 +518,8 @@ pub fn scan_external_skills(
             let (is_symlink, link_target) = is_link_entry(&entry_path, &lmeta);
 
             let origin = ExternalSkillOrigin {
-                source_label: root.source_label.to_string(),
-                agent_id: root.agent_id.map(str::to_string),
+                source_label: root.source_label.clone(),
+                agent_id: root.agent_id.clone(),
                 path: entry_path.clone(),
                 is_symlink,
                 link_target: link_target.clone(),
@@ -621,16 +725,28 @@ pub fn scan_external_skills(
 use self::adopt::is_direct_child_of_any_root;
 pub(crate) use self::adopt::{ExternalSkillDirs, adopt_external_skill_with, sanitize_adopted_from};
 
-/// 安全清理位于已知外部技能根目录下的悬空符号链接或失效目录联接点。
+/// 安全清理位于全局外部技能根目录下的悬空符号链接或失效目录联接点。
 ///
 /// 严禁删除任何真实目录、有效链接或外部技能根目录以外的路径。
 pub fn remove_broken_external_link_under(
     home_dir: &Path,
-    config_dir: Option<&Path>,
+    _config_dir: Option<&Path>,
     data_dir: &Path,
     path: &Path,
 ) -> Result<(), HostError> {
-    let roots = external_skill_roots(home_dir, config_dir, data_dir);
+    remove_broken_external_link_under_roots(home_dir, data_dir, &[], path)
+}
+
+/// 安全清理位于全局目录或动态注入 Agent 技能根目录下的悬空符号链接或失效目录联接点。
+///
+/// 严禁删除任何真实目录、有效链接或外部技能根目录以外的路径。
+pub fn remove_broken_external_link_under_roots(
+    home_dir: &Path,
+    data_dir: &Path,
+    agent_roots: &[AgentSkillRoot],
+    path: &Path,
+) -> Result<(), HostError> {
+    let roots = external_skill_roots(home_dir, data_dir, agent_roots);
     if !is_direct_child_of_any_root(path, &roots) {
         return Err(err(format!(
             "路径 {} 不在已知外部技能根目录下，拒绝清理",
@@ -688,7 +804,7 @@ pub fn remove_invalid_local_skill_under(
     path: &Path,
 ) -> Result<(), HostError> {
     let local_root = ExternalSkillRoot {
-        source_label: "本机目录",
+        source_label: "本机目录".to_string(),
         agent_id: None,
         dir: data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR),
         is_local_pool: true,
