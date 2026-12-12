@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::client::AdminClient;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zenpie_agent::Preview;
 use zenpie_api::NewKeyRequest;
-use zenpie_client::AdminClient;
 
 use super::policy::{schema_v1, strip_jsonc_comments};
 use crate::federation::{

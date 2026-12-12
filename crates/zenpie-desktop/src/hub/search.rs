@@ -1,6 +1,6 @@
+use crate::client::AdminClient;
 use serde_json::{Map, Value, json};
 use zenpie_api::{SearchConfigDto, SearchSourceDto};
-use zenpie_client::AdminClient;
 
 /// Built-in WebSearch engine catalog metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +112,19 @@ pub(crate) fn default_search_pool_for(kind: &str, id: &str) -> String {
     }
 }
 
-/// 将搜索源草稿写回 `mcp-hub` 设置，完整保留 `servers`、`assignments` 等其它字段。
+/// 从 `tools-web-search` 插件设置读出搜索源：顶层 `sources` 优先，兼容旧的 `search.sources`。
+pub(crate) fn search_config_from_settings(settings: &Value) -> SearchConfigDto {
+    SearchConfigDto {
+        sources: settings
+            .get("sources")
+            .or_else(|| settings.pointer("/search/sources"))
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default(),
+    }
+}
+
+/// 将搜索源草稿写进 `tools-web-search` 插件设置顶层 `sources`，保留其它字段并去掉旧的 `search` 嵌套。
 pub(crate) fn apply_search_sources_to_settings(
     settings: &Value,
     sources: &[SearchSourceDraft],
@@ -146,15 +158,10 @@ pub(crate) fn apply_search_sources_to_settings(
             Value::Object(obj)
         })
         .collect();
-    let search_obj = next
-        .as_object_mut()
-        .expect("object")
-        .entry("search")
-        .or_insert_with(|| json!({}));
-    if !search_obj.is_object() {
-        *search_obj = json!({});
+    if let Some(obj) = next.as_object_mut() {
+        obj.remove("search");
+        obj.insert("sources".into(), Value::Array(arr));
     }
-    search_obj["sources"] = Value::Array(arr);
     next
 }
 

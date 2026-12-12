@@ -161,3 +161,30 @@ fn search_sources_to_dto_and_custom_hosts_extraction() {
         vec!["search.corp.example".to_string()]
     );
 }
+
+#[test]
+fn search_sources_live_at_top_level_of_web_search_plugin_settings() {
+    // 读取：顶层 `sources` 优先，旧的 `search.sources` 仍能读出。
+    let top = json!({"sources": [{"id": "tavily", "kind": "tavily", "enabled": true}]});
+    assert_eq!(search_config_from_settings(&top).sources[0].id, "tavily");
+    let legacy = json!({"search": {"sources": [{"id": "exa", "kind": "exa", "enabled": true}]}});
+    assert_eq!(search_config_from_settings(&legacy).sources[0].id, "exa");
+    assert!(search_config_from_settings(&json!({})).sources.is_empty());
+
+    // 写入：落到顶层 `sources`，保留其它字段，去掉旧的 `search` 嵌套。
+    let current = json!({"mix": true, "search": {"sources": []}});
+    let next = apply_search_sources_to_settings(
+        &current,
+        &[SearchSourceDraft {
+            id: "searx".into(),
+            kind: "searxng".into(),
+            base_url: "https://sx.example.com".into(),
+            pool: None,
+            enabled: true,
+        }],
+    );
+    assert_eq!(next["mix"], json!(true));
+    assert!(next.get("search").is_none());
+    assert_eq!(next["sources"][0]["id"], "searx");
+    assert_eq!(next["sources"][0]["base_url"], "https://sx.example.com");
+}

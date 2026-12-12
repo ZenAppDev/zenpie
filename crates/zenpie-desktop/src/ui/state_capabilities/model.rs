@@ -15,11 +15,14 @@ use crate::ui::components::StatusTone;
 use crate::ui::state::{DesktopModel, IntakeDraftState, IntakeTab};
 
 impl DesktopModel {
-    /// 查询某个 `mcp-hub` 搜索引擎 KeyPool 当前已配置的密钥数量。
-    pub fn mcp_hub_pool_key_count(&self, pool: &str) -> usize {
+    /// 查询联网搜索插件某个搜索引擎 KeyPool 当前已配置的密钥数量。
+    pub fn search_pool_key_count(&self, pool: &str) -> usize {
         self.keypools
             .iter()
-            .find(|kp| kp.plugin == "mcp-hub" && kp.pool.eq_ignore_ascii_case(pool))
+            .find(|kp| {
+                kp.plugin == crate::matrix::WEB_SEARCH_PLUGIN_ID
+                    && kp.pool.eq_ignore_ascii_case(pool)
+            })
             .map_or(0, |kp| kp.keys.len())
     }
 
@@ -501,11 +504,10 @@ impl DesktopModel {
     ) {
         for (pool, label, secret) in keys {
             let masked = mask_secret_preview(secret);
-            if let Some(existing) = self
-                .keypools
-                .iter_mut()
-                .find(|kp| kp.plugin == "mcp-hub" && kp.pool.eq_ignore_ascii_case(pool))
-            {
+            if let Some(existing) = self.keypools.iter_mut().find(|kp| {
+                kp.plugin == crate::matrix::WEB_SEARCH_PLUGIN_ID
+                    && kp.pool.eq_ignore_ascii_case(pool)
+            }) {
                 let next_id = existing.keys.iter().map(|k| k.id).max().unwrap_or(0) + 1;
                 existing.keys.push(PoolKeyStatus {
                     id: next_id,
@@ -518,7 +520,7 @@ impl DesktopModel {
                 });
             } else {
                 self.keypools.push(PoolStatus {
-                    plugin: "mcp-hub".into(),
+                    plugin: crate::matrix::WEB_SEARCH_PLUGIN_ID.into(),
                     pool: pool.clone(),
                     strategy: "failover".into(),
                     keys: vec![PoolKeyStatus {

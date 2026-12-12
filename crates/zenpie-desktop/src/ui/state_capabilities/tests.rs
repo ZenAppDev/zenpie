@@ -286,9 +286,10 @@ fn live_store_dispatches_expected_commands_for_intake_search_and_mcp_update(
             assert!(matches!(
                 *request,
                 hub::Request::SaveSearchSources {
+                    ref plugin_id,
                     initial_api_key: Some(_),
                     ..
-                }
+                } if plugin_id == crate::matrix::WEB_SEARCH_PLUGIN_ID
             ));
         }
         other => panic!("期望 HubRequest(SaveSearchSources)，实际 {other:?}"),

@@ -560,6 +560,7 @@ mod tests {
             hops: vec![zenpie_api::TraceHop::default()],
             cross_zone_fallback: false,
             linked: true,
+            ..TraceRow::default()
         }
     }
 

@@ -295,6 +295,7 @@ fn manual_ota_check_feedback_emits_conclusive_notice_or_error() {
         checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.4.1/zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip.sha256".into(),
         notes_url: None,
         is_zip: true,
+        is_prerelease: false,
     };
     let available = manual_ota_check_feedback(&UpdateState::Available(offer.clone()), false);
     assert!(

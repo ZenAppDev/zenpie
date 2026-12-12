@@ -4,7 +4,7 @@ use zenpie_api::McpServerInfo;
 use zenpie_decl::LoadMode;
 
 use crate::demo::{DemoAgent, DemoSkillMeta, EligibilityResult};
-use crate::matrix::{Capability, MatrixRow, PEER_PREFIX, SEARCH_TOOLS};
+use crate::matrix::{Capability, MatrixRow, PEER_PREFIX, is_web_search_tool_id, split_tool_id};
 use crate::ui::state::DesktopModel;
 use crate::ui::state_navigation::GLOBAL_RULES_CAPABILITY_ID;
 
@@ -13,7 +13,7 @@ use super::{CapListItem, DrawerSnapshot};
 
 /// 判断一行能力是否属于内置联网搜索分组（与天体仪及矩阵判定保持一致）。
 pub fn is_search_capability(row: &MatrixRow) -> bool {
-    row.capability == Capability::Mcp && SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id)
+    row.capability == Capability::Mcp && is_web_search_tool_id(&row.assignment.id)
 }
 
 /// 将矩阵行归类到 `MCP` / `联网搜索` / `Skills` 分组。
@@ -330,7 +330,8 @@ pub fn capability_row_subtitle(row: &MatrixRow, model: &DesktopModel) -> String 
     match row.capability {
         Capability::Mcp => {
             if is_search_capability(row) {
-                if row.assignment.id == "web_search" {
+                let tool_name = split_tool_id(&row.assignment.id).map(|(_, name)| name);
+                if tool_name == Some("web_search") {
                     let sources: Vec<&str> = model
                         .mcp_search()
                         .sources
@@ -342,7 +343,9 @@ pub fn capability_row_subtitle(row: &MatrixRow, model: &DesktopModel) -> String 
                         return sources.join("、");
                     }
                 }
-                row.assignment.id.clone()
+                tool_name.unwrap_or(&row.assignment.id).to_string()
+            } else if let Some((_, name)) = split_tool_id(&row.assignment.id) {
+                name.to_string()
             } else if let Some(peer) = row.assignment.id.strip_prefix(PEER_PREFIX) {
                 format!("peer:{peer}")
             } else if let Some(server) = find_mcp_server(model, &row.assignment.id) {
@@ -367,8 +370,8 @@ pub fn capability_row_subtitle(row: &MatrixRow, model: &DesktopModel) -> String 
 pub(super) fn capability_drawer_subtitle(row: &MatrixRow, model: &DesktopModel) -> String {
     match row.capability {
         Capability::Mcp => {
-            if is_search_capability(row) {
-                format!("{}/{}", row.plugin_id, row.assignment.id)
+            if let Some((plugin, name)) = split_tool_id(&row.assignment.id) {
+                format!("{plugin}/{name}")
             } else if let Some(peer) = row.assignment.id.strip_prefix(PEER_PREFIX) {
                 format!("peer:{peer}")
             } else if let Some(server) = find_mcp_server(model, &row.assignment.id) {

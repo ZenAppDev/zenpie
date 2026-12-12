@@ -201,7 +201,7 @@ impl CapabilitiesView {
                 .required_or_effective_pool()
                 .unwrap_or(&row.source.id);
             let pool_label = search_pool_display_label(row.display_name);
-            let configured_keys = model.mcp_hub_pool_key_count(pool_name);
+            let configured_keys = model.search_pool_key_count(pool_name);
             let url_val = self
                 .search_url_inputs
                 .get(&id)

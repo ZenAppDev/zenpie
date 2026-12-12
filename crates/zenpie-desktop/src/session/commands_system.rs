@@ -272,40 +272,41 @@ impl SessionState {
         }
     }
 
+    /// 联网搜索源写进独立的 `tools-web-search` 插件设置顶层 `sources`（上游 0.0.3 起不再放在 `mcp-hub`）。
     pub(super) async fn cmd_save_mcp_search(
         &self,
         cfg: SearchConfigDto,
         tx: &UnboundedSender<Update>,
     ) {
-        let mcp_id = self
-            .admin
-            .plugins()
-            .await
-            .ok()
-            .and_then(|list| {
-                list.into_iter()
-                    .find(|p| {
-                        matches!(p.state, PluginState::Active { .. })
-                            && p.slots.iter().any(|s| s.slot == "mcp")
-                    })
-                    .map(|p| p.id)
-            })
-            .unwrap_or_else(|| BUILTIN_MCP_HUB_ID.to_string());
+        let plugin_id = crate::matrix::WEB_SEARCH_PLUGIN_ID;
+        let active = self.admin.plugins().await.ok().is_some_and(|list| {
+            list.iter()
+                .any(|p| p.id == plugin_id && matches!(p.state, PluginState::Active { .. }))
+        });
+        if !active {
+            let _ = tx.send(Update::Error(
+                "联网搜索插件未启用，请先在「插件」页安装并启用后再配置搜索源".into(),
+            ));
+            return;
+        }
         let custom_hosts = crate::hub::custom_search_dto_hosts(&cfg);
-        match crate::hub::ensure_hosts_granted(&self.admin, &mcp_id, &custom_hosts).await {
+        match crate::hub::ensure_hosts_granted(&self.admin, plugin_id, &custom_hosts).await {
             Ok(()) => {
                 let mut next = self
                     .admin
-                    .settings(&mcp_id, "default")
+                    .settings(plugin_id, "default")
                     .await
                     .unwrap_or_else(|_| serde_json::json!({}));
                 if !next.is_object() {
                     next = serde_json::json!({});
                 }
-                if let Ok(search_val) = serde_json::to_value(&cfg) {
-                    next["search"] = search_val;
+                if let Ok(sources) = serde_json::to_value(&cfg.sources) {
+                    next["sources"] = sources;
                 }
-                match self.admin.put_settings(&mcp_id, "default", &next).await {
+                if let Some(obj) = next.as_object_mut() {
+                    obj.remove("search");
+                }
+                match self.admin.put_settings(plugin_id, "default", &next).await {
                     Ok(_) => {
                         let _ = tx.send(Update::McpSearch(cfg));
                         push_runtime_views(&self.admin, &self.host, tx).await;

@@ -7,6 +7,10 @@ use zenpie_api::{
 };
 
 use super::policy::{AgentModelDetail, AgentSyncPolicy};
+use super::protocols::{
+    collect_known_pure_passthrough_ids, extract_json_protocols, is_provider_entry_configured,
+    is_pure_passthrough_protocols, provider_item_is_pure_passthrough,
+};
 
 /// 从 `skills-hub.list-index` 结果中筛选静态落盘技能，并归一化为 `{"name": <id>, "files": {...}}`。
 ///
@@ -43,32 +47,6 @@ pub fn extract_static_skills(index: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// 判断某条 `ProviderModelsEntry` 是否属于当前已配置凭据的供应商。
-///
-/// - `ProviderModelFetchStatus::Unconfigured` 一律视为未配置；
-/// - 若传入了实时 `keypools` 快照，则必须存在至少一把密钥的非空 KeyPool。
-pub(crate) fn is_provider_entry_configured(
-    entry: &ProviderModelsEntry,
-    keypools: Option<&[PoolStatus]>,
-) -> bool {
-    if entry.status == ProviderModelFetchStatus::Unconfigured {
-        return false;
-    }
-    let Some(pools) = keypools else {
-        return true;
-    };
-    let eff_pool = if entry.pool.trim().is_empty() {
-        entry.provider_id.as_str()
-    } else {
-        entry.pool.trim()
-    };
-    pools.iter().any(|kp| {
-        kp.plugin == entry.plugin_id
-            && (kp.pool == eff_pool || kp.pool == entry.provider_id)
-            && !kp.keys.is_empty()
-    })
-}
-
 /// 合并运行中网关 `/v1/models` 列表与活跃路由设置，输出去重且确定有序的 `gateway.models`。
 ///
 /// - 若 `router_settings` 声明了 `default_route`，仅当其仍存在于活跃模型列表（或离线回退列表）时将其置顶
@@ -89,11 +67,13 @@ pub fn merge_gateway_models(
         }
     };
 
+    let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, None);
+
     let default_route = router_settings
         .and_then(|s| s.get("default_route"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty() && !passthrough_ids.contains(*s));
 
     let mut route_names = BTreeSet::new();
     let mut redundant_aliases = BTreeSet::new();
@@ -112,7 +92,9 @@ pub fn merge_gateway_models(
                 .filter(|s| !s.is_empty())
             {
                 route_names.insert(name.to_string());
-                fallback.push(name.to_string());
+                if !passthrough_ids.contains(name) {
+                    fallback.push(name.to_string());
+                }
             }
         }
         if let Some(aliases) = settings.get("aliases").and_then(Value::as_object) {
@@ -125,6 +107,12 @@ pub fn merge_gateway_models(
                 .collect();
             alias_pairs.sort_unstable_by_key(|(k, _)| *k);
             for (alias, target) in alias_pairs {
+                if passthrough_ids.contains(alias)
+                    || target.is_some_and(|t| passthrough_ids.contains(t))
+                {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
                 let points_to_existing_route = target.is_some_and(|t| route_names.contains(t));
                 if points_to_existing_route && default_route != Some(alias) {
                     redundant_aliases.insert(alias.to_string());
@@ -139,7 +127,11 @@ pub fn merge_gateway_models(
             .into_iter()
             .flatten()
         {
-            if let Some(id) = model.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(id) = model
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !passthrough_ids.contains(*s))
+            {
                 fallback.push(id.to_string());
             }
         }
@@ -147,7 +139,9 @@ pub fn merge_gateway_models(
 
     if let Some(def) = default_route
         && ((live_models.is_empty() && (fallback.is_empty() || fallback.iter().any(|m| m == def)))
-            || live_models.iter().any(|m| m.trim() == def))
+            || live_models
+                .iter()
+                .any(|m| m.trim() == def && !passthrough_ids.contains(m.trim())))
     {
         push(def);
     }
@@ -155,14 +149,16 @@ pub fn merge_gateway_models(
     if !live_models.is_empty() {
         for m in live_models {
             let trimmed = m.trim();
-            if redundant_aliases.contains(trimmed) {
+            if redundant_aliases.contains(trimmed) || passthrough_ids.contains(trimmed) {
                 continue;
             }
             push(trimmed);
         }
     } else {
         for m in &fallback {
-            push(m);
+            if !passthrough_ids.contains(m.as_str()) {
+                push(m);
+            }
         }
     }
 
@@ -176,10 +172,16 @@ pub(crate) fn merge_live_or_fallback_models(
     provider_models: Option<&ProviderModelsResponse>,
 ) -> Vec<String> {
     if let Some(live) = live_models {
-        if live.is_empty() {
+        let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
+        let filtered_live: Vec<String> = live
+            .iter()
+            .filter(|id| !passthrough_ids.contains(id.trim()))
+            .cloned()
+            .collect();
+        if filtered_live.is_empty() {
             return Vec::new();
         }
-        return merge_gateway_models(live, router_settings);
+        return merge_gateway_models(&filtered_live, router_settings);
     }
     if let Some(pm) = provider_models {
         let empty = Value::Null;
@@ -254,7 +256,8 @@ pub(crate) fn available_agent_models_with_keypools(
             if id.is_empty() {
                 continue;
             }
-            let active = configured && item.enabled;
+            let active =
+                configured && item.enabled && !provider_item_is_pure_passthrough(entry, item);
             let slot = known_model_enabled.entry(id).or_insert(false);
             if active {
                 *slot = true;
@@ -263,6 +266,10 @@ pub(crate) fn available_agent_models_with_keypools(
     }
 
     let candidate_is_active = |cand: &Value, route_name: &str, auto_discovered: bool| -> bool {
+        let explicit_protos = extract_json_protocols(cand);
+        if is_pure_passthrough_protocols(&explicit_protos) {
+            return false;
+        }
         let is_peer = cand.get("target").and_then(Value::as_str) == Some("peer")
             || cand.get("plugin").and_then(Value::as_str) == Some("peer");
         if is_peer {
@@ -301,7 +308,13 @@ pub(crate) fn available_agent_models_with_keypools(
                 return false;
             }
             if let Some(item) = entry.models.iter().find(|m| m.id.trim() == up_model) {
-                return item.enabled;
+                if !item.enabled {
+                    return false;
+                }
+                if explicit_protos.is_empty() && provider_item_is_pure_passthrough(entry, item) {
+                    return false;
+                }
+                return true;
             }
             if entry.selection_mode.eq_ignore_ascii_case("allowlist") {
                 return false;
@@ -310,6 +323,9 @@ pub(crate) fn available_agent_models_with_keypools(
                 && entry.status == ProviderModelFetchStatus::Ok
                 && !entry.models.is_empty()
             {
+                return false;
+            }
+            if explicit_protos.is_empty() && is_pure_passthrough_protocols(&entry.protocols) {
                 return false;
             }
             return true;
@@ -412,10 +428,11 @@ pub(crate) fn available_agent_models_with_keypools(
         {
             return entries.iter().any(|entry| {
                 is_provider_entry_configured(entry, keypools)
-                    && entry
-                        .models
-                        .iter()
-                        .any(|m| m.id.trim() == rest && m.enabled)
+                    && entry.models.iter().any(|m| {
+                        m.id.trim() == rest
+                            && m.enabled
+                            && !provider_item_is_pure_passthrough(entry, m)
+                    })
             });
         }
         !has_catalog || active_aliases.iter().any(|a| a == def)

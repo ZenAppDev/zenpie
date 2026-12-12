@@ -528,6 +528,7 @@ fn two_click_revocations_pipeline_order_and_exclusive_slots_work(
                     checksum_url: "https://example.com/zenpie.zip.sha256".into(),
                     notes_url: None,
                     is_zip: true,
+                    is_prerelease: false,
                 },
                 cx,
             );

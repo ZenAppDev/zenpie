@@ -132,7 +132,7 @@ pub(super) fn build_normal_dataset() -> DemoDataset {
             load_mode: LoadMode::Static,
         },
         Assignment {
-            id: "web_search".into(),
+            id: "tool:tools-web-search::web_search".into(),
             label: "Web Search".into(),
             enabled: true,
             targets: Targets::Specific {
@@ -141,7 +141,7 @@ pub(super) fn build_normal_dataset() -> DemoDataset {
             load_mode: LoadMode::Dynamic,
         },
         Assignment {
-            id: "fetch".into(),
+            id: "tool:tools-web-search::fetch".into(),
             label: "Fetch".into(),
             enabled: true,
             targets: Targets::Specific {

@@ -13,6 +13,7 @@ mod credentials;
 mod models;
 mod planner;
 mod policy;
+mod protocols;
 
 pub use credentials::{
     AgentKeyStore, AgentKeyring, GlobalRulesSnapshot, ZedCredentialSync,
@@ -40,6 +41,10 @@ pub use policy::{
     AgentSyncPolicy, collect_private_skill_prune_files, inspect_agent_private_state,
     inspect_agent_private_state_in_dirs, load_agent_sync_policies, rules_support_from_manifest,
     save_agent_sync_policy,
+};
+pub use protocols::{
+    CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, is_chat_protocol, is_inference_model_pure_passthrough,
+    is_passthrough_only_protocol, is_pure_passthrough_protocols, normalize_protocol,
 };
 
 #[cfg(test)]

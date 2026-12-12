@@ -96,8 +96,15 @@ fn pure_helpers_handle_policy_mutations_filtering_and_mode_mapping() {
     assert!(!mcp.is_empty());
     assert!(!search.is_empty());
     assert!(!skills.is_empty());
-    assert!(search.iter().any(|r| r.assignment.id == "web_search"));
-    assert!(!mcp.iter().any(|r| r.assignment.id == "web_search"));
+    assert!(
+        search
+            .iter()
+            .any(|r| r.assignment.id == "tool:tools-web-search::web_search")
+    );
+    assert!(
+        !mcp.iter()
+            .any(|r| r.assignment.id == "tool:tools-web-search::web_search")
+    );
 
     let matched = filter_tool_rows(model.matrix_rows(), ToolCategoryFilter::All, "github");
     assert!(matched.iter().any(|r| r.assignment.id == "github"));

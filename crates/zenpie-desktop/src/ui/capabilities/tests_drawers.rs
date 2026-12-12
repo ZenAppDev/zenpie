@@ -274,7 +274,7 @@ fn capabilities_five_engine_websearch_drawer_reorder_validate_and_save(
 
         let model = store.read(cx).model();
         assert_eq!(model.mcp_search().sources[0].id, "tavily");
-        assert_eq!(model.mcp_hub_pool_key_count("tavily"), 1);
+        assert_eq!(model.search_pool_key_count("tavily"), 1);
         assert!(model.mcp_search().sources.iter().any(|s| s.id == "searxng"
             && s.enabled
             && s.base_url.as_deref() == Some("https://searx.corp.example.com")));
@@ -346,7 +346,11 @@ async fn capabilities_mcp_writable_loop_hub_toggles_and_monochrome_remote_node(
             window.try_find("cap-group-config-search").is_some(),
             "联网搜索分组头应保留唯一「配置搜索源」入口"
         );
-        window.click_at("cap-row-mcp-web_search", point(px(80.0), px(28.0)), cx);
+        window.click_at(
+            "cap-row-mcp-tool:tools-web-search::web_search",
+            point(px(80.0), px(28.0)),
+            cx,
+        );
         assert!(
             store.read(cx).model().is_search_drawer_open(),
             "点击 Web Search 行应直接打开联网搜索配置抽屉"

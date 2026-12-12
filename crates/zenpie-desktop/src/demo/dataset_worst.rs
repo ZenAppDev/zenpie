@@ -491,7 +491,7 @@ pub(super) fn build_worst_case_dataset() -> DemoDataset {
         });
     }
     mcp_assignments.push(Assignment {
-        id: "web_search".into(),
+        id: "tool:tools-web-search::web_search".into(),
         label: "Web Search".into(),
         enabled: true,
         targets: Targets::Specific {
@@ -500,7 +500,7 @@ pub(super) fn build_worst_case_dataset() -> DemoDataset {
         load_mode: LoadMode::Dynamic,
     });
     mcp_assignments.push(Assignment {
-        id: "fetch".into(),
+        id: "tool:tools-web-search::fetch".into(),
         label: "Fetch".into(),
         enabled: false,
         targets: Targets::Specific { agents: Vec::new() },

@@ -611,7 +611,7 @@ impl SessionState {
         // 若未附带推理调用密钥，自动签发一把本机转发专用调用密钥，随后接入本机远程节点列表。
         if let Some(ref adm_key) = parsed.admin_key {
             let remote_client =
-                match zenpie_client::AdminClient::new(parsed.admin_url.clone(), adm_key.clone()) {
+                match crate::client::AdminClient::new(parsed.admin_url.clone(), adm_key.clone()) {
                     Ok(c) => c,
                     Err(e) => {
                         let _ = tx.send(Update::Error(format!("初始化远程管理客户端失败：{e}")));

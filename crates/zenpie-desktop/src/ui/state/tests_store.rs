@@ -370,7 +370,7 @@ fn dual_entry_context_bus_single_drawer_exclusion_and_live_p0_5_contract() {
     assert!(!model.take_focus_intake_for(NavTab::Models));
 
     // 2. open_pending_sync_diff 从任意页签就地弹出（优先 intake_origin_agent，不强切页签）
-    let _ = model.toggle_tool_assignment("claude", Capability::Mcp, "fetch");
+    let _ = model.toggle_tool_assignment("claude", Capability::Mcp, "tool:tools-web-search::fetch");
     assert!(model.open_pending_sync_diff(None).is_some());
     assert_eq!(model.active_tab, NavTab::Models);
     assert_eq!(

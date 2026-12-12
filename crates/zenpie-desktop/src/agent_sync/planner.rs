@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::client::AdminClient;
 use serde_json::{Map, Value, json};
 use zenpie_agent::{DriftPolicy, LocalHost, Preview};
-use zenpie_api::PluginState;
-use zenpie_client::AdminClient;
+use zenpie_api::{InferenceModelItem, PluginState};
 
 use super::credentials::{AgentKeyStore, ensure_agent_api_key, read_global_rules};
 use super::models::{
@@ -15,6 +15,10 @@ use super::policy::{
     AgentModelDetail, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy,
     collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,
     inspect_agent_private_state_in_dirs,
+};
+use super::protocols::{
+    collect_known_pure_passthrough_ids, filter_chat_live_models,
+    is_inference_model_pure_passthrough,
 };
 
 /// 构造符合全部官方 `agent-*` 插件（`zenpie_plugins_kit::agent::plan`）的 `plan-sync` 输入 JSON（合并共管全维度默认）。
@@ -301,13 +305,11 @@ fn format_host_plan_error(err: zenpie_agent::HostError) -> String {
     match err {
         zenpie_agent::HostError::NotReady { id, state } => {
             if state == "Inactive" {
-                format!("插件 {id} 未启用，请先在「系统与诊断 → 插件」中启用后再预览变更")
+                format!("插件 {id} 尚未启用，请先在「插件」页启用后再预览变更")
             } else if state.starts_with("PendingConfirmation") {
-                format!("插件 {id} 待确认信任，请先在「系统与诊断 → 插件」中确认信任后再预览变更")
+                format!("插件 {id} 待确认信任，请先在「插件」页确认信任后再预览变更")
             } else {
-                format!(
-                    "插件 {id} 未就绪（{state}），请在「系统与诊断 → 插件」中检查状态或重新安装"
-                )
+                format!("插件 {id} 未就绪（{state}），请在「插件」页检查状态或重新安装")
             }
         }
         other => other.to_string(),
@@ -531,7 +533,20 @@ async fn plan_agent_sync_with_store_policy_outcome(
                 .ok(),
             None => None,
         };
-        let live_ids: Option<Vec<String>> = live_detailed_res
+        // 嵌入 / 重排这类纯透传模型不能给编程 Agent 当对话模型用，实时列表与离线回退都要剔除。
+        let passthrough_ids =
+            collect_known_pure_passthrough_ids(router_settings.as_ref(), provider_models.as_ref());
+        let live_passthrough_ids: BTreeSet<String> = live_detailed_res
+            .iter()
+            .flatten()
+            .filter(|item| is_inference_model_pure_passthrough(item, &passthrough_ids))
+            .map(|item| item.id.trim().to_string())
+            .collect();
+        let filtered_live_detailed: Option<Vec<InferenceModelItem>> =
+            live_detailed_res.as_deref().map(|items| {
+                filter_chat_live_models(items, router_settings.as_ref(), provider_models.as_ref())
+            });
+        let live_ids: Option<Vec<String>> = filtered_live_detailed
             .as_ref()
             .map(|items| items.iter().map(|m| m.id.clone()).collect());
         let merged = merge_live_or_fallback_models(
@@ -539,8 +554,20 @@ async fn plan_agent_sync_with_store_policy_outcome(
             router_settings.as_ref(),
             provider_models.as_ref(),
         );
-        let (ordered, managed_route) = resolve_agent_sync_models(merged, &agent_id, policy);
-        let live_detailed = live_detailed_res.unwrap_or_default();
+        let is_passthrough = |m: &Option<String>| {
+            m.as_deref()
+                .map(str::trim)
+                .is_some_and(|id| passthrough_ids.contains(id) || live_passthrough_ids.contains(id))
+        };
+        let mut chat_policy = policy.clone();
+        if is_passthrough(&chat_policy.default_model) {
+            chat_policy.default_model = None;
+        }
+        if is_passthrough(&chat_policy.backup_model) {
+            chat_policy.backup_model = None;
+        }
+        let (ordered, managed_route) = resolve_agent_sync_models(merged, &agent_id, &chat_policy);
+        let live_detailed = filtered_live_detailed.unwrap_or_default();
         let mut details = build_agent_model_details(
             &ordered,
             &live_detailed,

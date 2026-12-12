@@ -8,7 +8,7 @@ use crate::demo::{
     AssignmentSyncState, DEFAULT_TPS_WINDOW_MS, EligibilityResult, PendingChangeKind,
     compute_agent_rolling_tps, compute_agent_ttft_ms, compute_rolling_tps, normalize_agent_id,
 };
-use crate::matrix::{Capability, MatrixRow, SEARCH_TOOLS};
+use crate::matrix::{Capability, MatrixRow, is_web_search_tool_id};
 use crate::orrery::math::{
     AgentTakeoverMode, NodeStatus, OrreryAgentInput, OrreryKeyInput, OrreryPoolInput,
     OrrerySceneInput, OrreryToolInput, RouteRequest, ToolKind,
@@ -389,7 +389,7 @@ impl DesktopModel {
             .map(|row| {
                 let kind = match row.capability {
                     Capability::Mcp => {
-                        if SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id) {
+                        if is_web_search_tool_id(&row.assignment.id) {
                             ToolKind::WebSearch
                         } else {
                             ToolKind::Mcp

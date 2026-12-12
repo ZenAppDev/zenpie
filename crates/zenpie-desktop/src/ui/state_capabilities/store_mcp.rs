@@ -53,7 +53,7 @@ impl DesktopStore {
             self.send_hub_request(
                 "search:save",
                 hub::Request::SaveSearchSources {
-                    plugin_id: "mcp-hub".to_string(),
+                    plugin_id: crate::matrix::WEB_SEARCH_PLUGIN_ID.to_string(),
                     sources,
                     initial_api_key: Some(first.clone()),
                 },
@@ -62,7 +62,7 @@ impl DesktopStore {
                 self.send_hub_request(
                     "search:add_key",
                     hub::Request::AddPoolKey {
-                        plugin: "mcp-hub".to_string(),
+                        plugin: crate::matrix::WEB_SEARCH_PLUGIN_ID.to_string(),
                         pool: pool.clone(),
                         req: AddPoolKeyRequest {
                             label: label.clone(),

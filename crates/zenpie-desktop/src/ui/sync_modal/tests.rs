@@ -163,7 +163,8 @@ fn pure_helpers_format_labels_summary_and_semantic_changes() {
     );
 
     // OpenCode 默认处于 Merge 模式，切换已分配的 fetch 产生待移除变更
-    let _ = model.toggle_tool_assignment("opencode", Capability::Mcp, "fetch");
+    let _ =
+        model.toggle_tool_assignment("opencode", Capability::Mcp, "tool:tools-web-search::fetch");
     let _ = model.begin_plan_agent_sync("opencode", false);
     let oc_session = model
         .sync_diff_modal

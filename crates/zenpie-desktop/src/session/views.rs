@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::client::{AdminClient, InstanceConfig, InstanceManager};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     LogFileInfo, McpConfigDto, ModelPolicyDto, PluginState, PluginUiDescribe,
-    ProviderDescriptorInfo, ProviderModelsResponse, SearchConfigDto, StatusView,
+    ProviderDescriptorInfo, ProviderModelsResponse, StatusView,
 };
-use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_x::ota::UpdateState;
 
 use super::models::{
@@ -466,11 +466,11 @@ pub(super) async fn push_runtime_views(
         .settings(active_mcp, "default")
         .await
         .unwrap_or_else(|_| serde_json::json!({}));
-    let mcp_search: SearchConfigDto = mcp_settings
-        .get("search")
-        .cloned()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
+    let search_settings = admin
+        .settings(crate::matrix::WEB_SEARCH_PLUGIN_ID, "default")
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let mcp_search = crate::hub::search_config_from_settings(&search_settings);
     let _ = tx.send(Update::McpSearch(mcp_search.clone()));
     let _ = tx.send(Update::McpConfig(McpConfigDto {
         enabled: mcp_enabled_flag,

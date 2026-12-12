@@ -15,7 +15,10 @@ fn eligibility_engine_is_consistent_across_short_and_plugin_ids() {
 
     // Zed 支持 MCP
     assert!(check_tool_eligibility("zed", Capability::Mcp, "context7").is_eligible());
-    assert!(check_tool_eligibility("agent-zed", Capability::Mcp, "fetch").is_eligible());
+    assert!(
+        check_tool_eligibility("agent-zed", Capability::Mcp, "tool:tools-web-search::fetch")
+            .is_eligible()
+    );
 
     // Dsh 不支持 Skills
     assert!(!check_tool_eligibility("dsh", Capability::Skills, "verify-test").is_eligible());

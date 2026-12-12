@@ -529,6 +529,18 @@ mod tests {
             ("brave", false, true, "icons/brave.svg"),
             ("web_search", false, true, "icons/search.svg"),
             ("fetch", false, false, "icons/globe.svg"),
+            (
+                "tool:tools-web-search::web_search",
+                false,
+                true,
+                "icons/search.svg",
+            ),
+            (
+                "tool:tools-web-search::fetch",
+                false,
+                false,
+                "icons/globe.svg",
+            ),
             ("custom-search-engine", false, true, "icons/search.svg"),
             ("rust-review", true, false, "icons/book-open.svg"),
             ("github-skill", true, false, "icons/book-open.svg"),

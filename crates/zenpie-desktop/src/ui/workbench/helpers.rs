@@ -5,7 +5,7 @@ use zenpie_api::{LoadMode, ModelPolicyDto, PoolStatus};
 
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::demo::DemoAgent;
-use crate::matrix::{Capability, MatrixRow, SEARCH_TOOLS};
+use crate::matrix::{Capability, MatrixRow, is_web_search_tool_id};
 use crate::orrery::math::NodeStatus;
 use crate::ui::components::compact_latency_ms;
 use crate::ui::state::DesktopModel;
@@ -52,7 +52,7 @@ pub fn is_search_row(row: &MatrixRow) -> bool {
     if row.capability != Capability::Mcp {
         return false;
     }
-    if SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id) {
+    if is_web_search_tool_id(&row.assignment.id) {
         return true;
     }
     let norm = row.assignment.id.trim().to_ascii_lowercase();

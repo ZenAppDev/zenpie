@@ -526,7 +526,7 @@ fn orrery_scene_projection_filters_unmanaged_agents_and_unused_resources() {
         active
             .tools
             .iter()
-            .any(|t| t.id == "web_search" && t.kind == ToolKind::WebSearch)
+            .any(|t| t.id == "tool:tools-web-search::web_search" && t.kind == ToolKind::WebSearch)
     );
     assert!(
         active

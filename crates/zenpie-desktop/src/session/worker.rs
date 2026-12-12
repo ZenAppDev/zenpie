@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::client::AdminClient;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::LocalHost;
-use zenpie_client::AdminClient;
 use zenpie_x::autostart;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::UpdateState;

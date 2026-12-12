@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::client::AdminClient;
 use zenpie_agent::LocalHost;
 use zenpie_api::{
     InferenceModelItem, KeySummary, ModelPolicyDto, ModelProviderOrigin, PeerInfo, PluginState,
     ProviderModelFetchStatus, ProviderModelLimit, ProviderModelsResponse,
 };
-use zenpie_client::AdminClient;
 use zenpie_decl::PageLayout;
 
 use super::types::Update;
