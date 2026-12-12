@@ -17,13 +17,16 @@ pub(crate) mod ipc;
 pub(crate) mod logs;
 mod mcp_registry;
 mod mcp_servers;
+pub(crate) mod media;
 pub(crate) mod pipeline;
 pub(crate) mod protocol;
 pub(crate) mod protocol_codec;
 pub(crate) mod provider_models;
+pub(crate) mod remote_agent;
 pub(crate) mod routing;
 mod state;
 pub(crate) mod sync;
+pub(crate) mod tools_reflect;
 pub(crate) mod trace;
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use zenpie_api::{AddPoolKeyRequest, NewKeyRequest};
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::official::install_official;
 use zenpie_e2e::upstream::{Reply, Upstream};
@@ -423,29 +423,29 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
     let url = format!("{}/v1/chat/completions", d.inference_url());
     let body = json!({"model": "m"});
 
-    // 1. a 的主 Key 被 429（Retry-After 60）→ 本次跨源回退到 b
+    // 1. a 的主 Key 确认额度耗尽 429（Retry-After 60）→ 冷却并当场同池轮换到备用 Key 成功
     up.once(
         "POST",
         "/a/v1/chat/completions",
-        Reply::json(429, &json!({"error": "rate"})).header("retry-after", "60"),
+        Reply::json(
+            429,
+            &json!({"error": {"code": "insufficient_quota", "message": "quota exceeded"}}),
+        )
+        .header("retry-after", "60"),
     );
-    up.once(
-        "POST",
-        "/b/v1/chat/completions",
-        Reply::json(200, &json!({"src": "b"})),
-    );
-    let r = post(&url, &key, &body).await;
-    assert_eq!(r.status(), 200);
-    assert_eq!(r.json_bytes().await["src"], "b", "跨源回退");
-
-    // 2. 主 Key 冷却中：a 改用备用 Key
     up.once(
         "POST",
         "/a/v1/chat/completions",
         Reply::json(200, &json!({"src": "a"})),
     );
     let r = post(&url, &key, &body).await;
-    assert_eq!(r.json_bytes().await["src"], "a");
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.json_bytes().await["src"],
+        "a",
+        "主 Key 额度耗尽时即时同池轮换"
+    );
+
     let a_hits = up.hits("/a/v1/chat/completions");
     assert_eq!(
         a_hits[0].header("authorization").as_deref(),
@@ -457,7 +457,7 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
         "冷却期间切到同源下一把 Key"
     );
 
-    // 3. 备用 Key 401 → 立即摘除；b 成功
+    // 2. 备用 Key 401 → 立即摘除，池 a 耗尽后跨源回退到 b 成功
     up.once(
         "POST",
         "/a/v1/chat/completions",
@@ -486,14 +486,22 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
         a.keys[0]
     );
 
-    // 4. a 池无可用 Key、b 也 429 → 客户端收到 429
-    up.once(
-        "POST",
-        "/b/v1/chat/completions",
-        Reply::json(429, &json!({"error": "rate"})).header("retry-after", "30"),
-    );
+    // 4. a 池无可用 Key、b 持续瞬态 429（覆盖单次重试）→ 客户端如实收到 429，且 b 的健康 Key 不被误拉黑
+    for _ in 0..2 {
+        up.once(
+            "POST",
+            "/b/v1/chat/completions",
+            Reply::json(429, &json!({"error": "rate"})).header("retry-after", "1"),
+        );
+    }
     let r = post(&url, &key, &body).await;
     assert_eq!(r.status(), 429, "全部候选限流时如实返回 429");
+    let pools_after = admin.keypools().await.expect("pools after transient 429");
+    let b = pools_after.iter().find(|p| p.pool == "b").expect("pool b");
+    assert_eq!(
+        b.keys[0].health, "healthy",
+        "瞬态 RPM/TPM 429 不得将健康密钥拉入冷却"
+    );
 }
 
 fn mcp_fake(up: &Upstream, prefix: &str, tools: Value) {
@@ -540,37 +548,47 @@ fn tool_names(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// E2E-GATEWAY-004 / E2E-WEBSEARCH-001·002·005：联网搜索反射为 `mcp-hub` 的 MCP 工具（07-websearch.md）。
-/// 只装 `mcp-hub`：多源搜索与 Key 池轮换、`fetch` 经 Tavily extract 代抓、按 Agent 可见性过滤、
+/// E2E-GATEWAY-004 / E2E-WEBSEARCH-001·002·005：独立 `Slot::Tools` 插件 `tools-web-search` 经 `mcp-hub` 动态反射为 MCP 工具（07-websearch.md）。
+/// 多源搜索与 Key 池轮换、`fetch` 经 Tavily extract 代抓、按 Agent 可见性过滤、
 /// 私网目标拒绝、非可重试 4xx 不回退、全源失败聚合报错。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_gateway_004_websearch_as_mcp_tools() {
     let up = Upstream::start().await;
     let home = tempfile::tempdir().expect("home");
-    let d = start(home.path(), &["core/mcp-hub"]);
+    let d = start(home.path(), &["core/mcp-hub", "tools/web-search"]);
     let admin = d.admin_client();
     activate(&admin, "mcp-hub").await;
-    grant_local(&admin, "mcp-hub").await;
+    activate(&admin, "tools-web-search").await;
+    grant_local(&admin, "tools-web-search").await;
     let base = up.base_url();
+    admin
+        .put_settings(
+            "tools-web-search",
+            "default",
+            &json!({
+                "sources": [
+                    {"id": "tavily", "kind": "tavily", "base_url": format!("{base}/tv")},
+                    {"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")}
+                ]
+            }),
+        )
+        .await
+        .expect("tools-web-search settings");
     admin
         .put_settings(
             "mcp-hub",
             "default",
             &json!({
-                "search": {"sources": [
-                    {"id": "tavily", "kind": "tavily", "base_url": format!("{base}/tv")},
-                    {"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")}
-                ]},
                 "assignments": [
-                    {"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
-                    {"id": "fetch", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
+                    {"id": "tool:tools-web-search::web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
+                    {"id": "tool:tools-web-search::fetch", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
                 ]
             }),
         )
         .await
-        .expect("settings");
-    pool_key(&admin, "mcp-hub", "tavily", "tvly-111", 0).await;
-    pool_key(&admin, "mcp-hub", "tavily", "tvly-222", 0).await;
+        .expect("mcp-hub settings");
+    pool_key(&admin, "tools-web-search", "tavily", "tvly-111", 0).await;
+    pool_key(&admin, "tools-web-search", "tavily", "tvly-222", 0).await;
     let claude = api_key(&admin, Some("claude")).await;
     let codex = api_key(&admin, Some("codex")).await;
     let global = api_key(&admin, None).await;
@@ -628,11 +646,15 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
         }
     };
 
-    // 搜索：Tavily 第一把 Key 429 → 换源到 SearXNG；下一次 Tavily 轮询到第二把 Key
+    // 搜索：Tavily 第一把 Key 确认额度耗尽 429 → 换源到 SearXNG；下一次 Tavily 轮询到第二把 Key
     up.once(
         "POST",
         "/tv/search",
-        Reply::json(429, &json!({})).header("retry-after", "30"),
+        Reply::json(
+            429,
+            &json!({"error": {"code": "insufficient_quota", "message": "quota exceeded"}}),
+        )
+        .header("retry-after", "30"),
     );
     up.once(
         "GET",

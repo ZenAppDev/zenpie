@@ -10,12 +10,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::client::AdminClient;
 use serde_json::Value;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     ApplyUpdateResult, PluginState, PluginSyncRequest, PluginUpdateStatus, SourceInfo,
 };
-use zenpie_client::AdminClient;
 
 mod types;
 pub use types::*;

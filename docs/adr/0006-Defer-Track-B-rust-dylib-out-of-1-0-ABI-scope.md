@@ -1,5 +1,5 @@
 ---
-sources: ["crates/zenpie-abi/**", "crates/zenpie-host/**", "crates/zenpie-plugin/**", "crates/zenpie-plugin-test/**", docs/architecture/03-plugin-abi.md]
+sources: ["crates/zenpie-abi/**", "crates/zenpie-host/**", "crates/zenpie-plugin/**", docs/architecture/03-plugin-abi.md]
 recheck-when: a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
 created: 2026-12-08
 ---

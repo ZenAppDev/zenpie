@@ -16,7 +16,7 @@ use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable};
 use zenpie_x::ota::{
     AssetFamily, HttpClient, OtaConfig, OtaError, PendingUpdate, PreparedUpdate, ReleaseOffer,
-    UpdateState, check_latest, check_latest_cached, cleanup_previous_binaries,
+    UpdateChannel, UpdateState, check_latest, check_latest_cached, cleanup_previous_binaries,
     cleanup_stale_stages, download_and_stage, http_client_with_network_config, is_update_disabled,
     reconcile_pending_update,
 };
@@ -40,6 +40,7 @@ enum SharedOtaState {
 struct SharedOtaEntry {
     api_base: String,
     current_version: String,
+    channel: UpdateChannel,
     checked_at: u64,
     state: SharedOtaState,
 }
@@ -50,28 +51,51 @@ fn shared_ota_slot() -> &'static Mutex<Option<SharedOtaEntry>> {
     SHARED_OTA_CHECK.get_or_init(|| Mutex::new(None))
 }
 
-fn record_shared_ota(api_base: &str, current_version: &str, state: SharedOtaState) {
+fn record_shared_ota(
+    api_base: &str,
+    current_version: &str,
+    channel: UpdateChannel,
+    state: SharedOtaState,
+) {
     let mut guard = shared_ota_slot()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     *guard = Some(SharedOtaEntry {
         api_base: api_base.to_string(),
         current_version: current_version.to_string(),
+        channel,
         checked_at: zenpie_x::now_unix_secs(),
         state,
     });
 }
 
-fn read_shared_ota(api_base: &str, current_version: &str) -> Option<SharedOtaState> {
+fn clear_shared_ota() {
+    let mut guard = shared_ota_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *guard = None;
+}
+
+fn read_shared_ota(
+    api_base: &str,
+    current_version: &str,
+    channel: UpdateChannel,
+) -> Option<SharedOtaState> {
     let guard = shared_ota_slot()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let entry = guard.as_ref()?;
-    if entry.api_base != api_base || entry.current_version != current_version {
+    if entry.api_base != api_base
+        || entry.current_version != current_version
+        || entry.channel != channel
+    {
         return None;
     }
     match &entry.state {
         SharedOtaState::Available(offer) => {
+            if offer.is_prerelease && !channel.allows_prereleases() {
+                return None;
+            }
             let cur = zenpie_x::ota::SemVer::parse(current_version)?;
             let target = zenpie_x::ota::SemVer::parse(&offer.version)?;
             (target > cur).then(|| SharedOtaState::Available(offer.clone()))
@@ -95,6 +119,9 @@ pub struct UpdatePreferences {
     /// 自动更新未锁定且无需新增权限的常规插件（默认关闭；遵循 ADR-0013，涉及新增权限或切换本地原生插件时绝不自动应用）。
     #[serde(default)]
     pub auto_update_plugins: bool,
+    /// 软件更新通道（默认稳定版；显式开启后接收 `-rc.N` 预发布候选版）。
+    #[serde(default)]
+    pub channel: UpdateChannel,
 }
 
 fn yes() -> bool {
@@ -107,6 +134,7 @@ impl Default for UpdatePreferences {
             auto_check: true,
             auto_download: false,
             auto_update_plugins: false,
+            channel: UpdateChannel::Stable,
         }
     }
 }
@@ -177,11 +205,12 @@ impl DesktopUpdater {
 
     /// 使用完整 `~/.zenpie/` 目录布局构建控制器（偏好写 `config/`，缓存写 `cache/`，暂存写 `data/update/`）。
     pub fn new_with_dirs(
-        config: OtaConfig,
+        mut config: OtaConfig,
         dirs: Dirs,
         current_exe: PathBuf,
     ) -> Result<Self, OtaError> {
         let prefs = UpdatePreferences::load_from_dirs(&dirs);
+        config.channel = prefs.channel;
         let client = Self::build_http_client(&dirs).or_else(|err| {
             tracing::warn!("初始化 OTA HTTP 客户端读取 network.toml 失败，回退默认系统代理：{err}");
             http_client_with_network_config(&[], &NetworkConfig::default())
@@ -278,6 +307,7 @@ impl DesktopUpdater {
                 record_shared_ota(
                     &self.config.api_base,
                     &self.config.current_version,
+                    self.config.channel,
                     SharedOtaState::Available(offer.clone()),
                 );
                 self.state = UpdateState::Available(offer);
@@ -286,6 +316,7 @@ impl DesktopUpdater {
                 record_shared_ota(
                     &self.config.api_base,
                     &self.config.current_version,
+                    self.config.channel,
                     SharedOtaState::UpToDate,
                 );
                 self.state = UpdateState::UpToDate;
@@ -312,9 +343,13 @@ impl DesktopUpdater {
         if target <= cur {
             return false;
         }
+        if offer.is_prerelease && !self.config.channel.allows_prereleases() {
+            return false;
+        }
         record_shared_ota(
             &self.config.api_base,
             &self.config.current_version,
+            self.config.channel,
             SharedOtaState::Available(offer.clone()),
         );
         self.state = UpdateState::Available(offer);
@@ -356,7 +391,11 @@ impl DesktopUpdater {
             self.state = UpdateState::Ready(prepared);
             return true;
         }
-        match read_shared_ota(&self.config.api_base, &self.config.current_version) {
+        match read_shared_ota(
+            &self.config.api_base,
+            &self.config.current_version,
+            self.config.channel,
+        ) {
             Some(SharedOtaState::Available(offer)) => {
                 self.state = UpdateState::Available(offer);
                 true
@@ -454,8 +493,19 @@ impl DesktopUpdater {
 
     /// 修改并持久化偏好设置至 `<config>/update-prefs.json`。
     pub fn set_prefs(&mut self, prefs: UpdatePreferences) -> Result<(), OtaError> {
+        let channel_changed = self.prefs.channel != prefs.channel;
         prefs.save(&self.dirs.config)?;
         self.prefs = prefs;
+        self.config.channel = self.prefs.channel;
+        if channel_changed {
+            clear_shared_ota();
+            if matches!(
+                self.state,
+                UpdateState::Available(_) | UpdateState::UpToDate | UpdateState::Failed(_)
+            ) {
+                self.state = UpdateState::Idle;
+            }
+        }
         Ok(())
     }
 
@@ -475,7 +525,11 @@ impl DesktopUpdater {
             return Some(format!("已更新到 v{ver}"));
         }
         match &self.state {
-            UpdateState::Available(offer) => Some(format!("更新可用 v{}", offer.version)),
+            UpdateState::Available(offer) => Some(if offer.is_prerelease {
+                format!("预发布可用 v{}", offer.version)
+            } else {
+                format!("更新可用 v{}", offer.version)
+            }),
             UpdateState::Downloading { version } => Some(format!("正在下载 v{version}…")),
             UpdateState::Ready(_) => Some("重启以更新".into()),
             UpdateState::Idle

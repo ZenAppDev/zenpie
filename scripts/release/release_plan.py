@@ -31,10 +31,14 @@ from releaselib import (  # noqa: E402
     ReleaseError,
     Version,
     changelog_section,
+    choose_rc_version,
     choose_version,
+    fmt_release_version,
     fmt_version,
     git,
     has_real_entries,
+    is_release_tag,
+    parse_release_version,
     parse_version,
     promote_changelog,
     rewrite_cargo_lock,
@@ -87,10 +91,14 @@ def github_release_tags(repo: str) -> List[str]:
     return tags
 
 
-def already_released(head: str, tags: dict, cwd: str) -> Optional[str]:
+def already_released(head: str, tags: dict, cwd: str, prerelease: bool = False) -> Optional[str]:
     for name, sha in tags.items():
-        if not stable_tag_versions([name]):
-            continue
+        if prerelease:
+            if not is_release_tag(name):
+                continue
+        else:
+            if not stable_tag_versions([name]):
+                continue
         if sha == head:
             return f"source already released as {name}"
         if git(["cat-file", "-t", sha], cwd=cwd, check=False) != "commit":
@@ -99,6 +107,25 @@ def already_released(head: str, tags: dict, cwd: str) -> Optional[str]:
         parents = git(["log", "-1", "--format=%P", sha], cwd=cwd).split()
         if BUMP_SUBJECT_RE.match(subject) and parents == [head]:
             return f"source already released as {name}"
+    return None
+
+
+def detect_release_mode(subjects: List[str], mode: str, force: bool) -> Optional[bool]:
+    """返回 `None`（不发版）、`False`（正式版）或 `True`（`-rc.N` 预发布）。"""
+    if mode == "stable":
+        return False
+    if mode == "rc":
+        return True
+    if mode != "auto":
+        raise ReleaseError(f"未知发版模式 {mode!r}（仅支持 auto / stable / rc）")
+    has_stable = any("[release]" in s for s in subjects)
+    has_rc = any("[release:rc]" in s for s in subjects)
+    if has_stable and has_rc:
+        raise ReleaseError("同一次推送不能同时包含 [release] 与 [release:rc] 标记")
+    if has_rc:
+        return True
+    if has_stable or force:
+        return False
     return None
 
 
@@ -111,25 +138,29 @@ def plan(
     extra_tags: Iterable[str] = (),
     push: bool = True,
     force: bool = False,
+    mode: str = "auto",
     today: Optional[str] = None,
 ) -> dict:
     subjects = release_subjects(before, head, cwd)
-    if not force and not any("[release]" in s for s in subjects):
-        return {"release": "false", "reason": "no [release] marker"}
+    prerelease = detect_release_mode(subjects, mode, force)
+    if prerelease is None:
+        return {"release": "false", "prerelease": "false", "reason": "no [release] marker"}
 
     tags = remote_tags(remote, cwd)
     if tags:
         git(["fetch", "--quiet", remote, "--tags"], cwd=cwd, check=False)
-    reason = already_released(head, tags, cwd)
+    reason = already_released(head, tags, cwd, prerelease=prerelease)
     if reason:
-        return {"release": "false", "reason": reason}
+        return {"release": "false", "prerelease": "false", "reason": reason}
 
-    occupied: Set[Version] = set(stable_tag_versions(list(tags) + list(extra_tags)))
+    all_tags = list(tags) + list(extra_tags)
+    occupied: Set[Version] = set(stable_tag_versions(all_tags))
     highest = max(occupied) if occupied else None
-    prev = fmt_version(highest) if highest else ""
+    prev_stable = fmt_version(highest) if highest else ""
 
     cargo_toml = git(["show", f"{head}:Cargo.toml"], cwd=cwd)
-    ws = parse_version(workspace_version(cargo_toml))
+    ws_raw = workspace_version(cargo_toml)
+    ws_base, ws_rc = parse_release_version(ws_raw)
     head_subject = git(["log", "-1", "--format=%s", head], cwd=cwd)
     manual = BUMP_SUBJECT_RE.match(head_subject)
     try:
@@ -137,28 +168,66 @@ def plan(
     except ReleaseError:
         raise ReleaseError("仓库根目录缺少 CHANGELOG.md（§3.3）") from None
 
-    if manual and parse_version(manual.group(1)) == ws and ws not in occupied and (highest is None or ws >= highest):
-        version = fmt_version(ws)
-        section = changelog_section(changelog, version)
-        if not has_real_entries(section):
-            raise ReleaseError(f"手工 bump 提交的 CHANGELOG.md 缺少 {version} 的真实条目")
-        return {
-            "release": "true",
-            "reason": "manual bump commit",
-            "version": version,
-            "tag": f"v{version}",
-            "sha": head,
-            "prev_tag": f"v{prev}" if prev else "",
-            "cleanup_ref": "",
-            "notes": section or "",
-        }
+    if not prerelease:
+        if (
+            manual
+            and ws_rc is None
+            and manual.group(1) == fmt_version(ws_base)
+            and ws_base not in occupied
+            and (highest is None or ws_base >= highest)
+        ):
+            version = fmt_version(ws_base)
+            section = changelog_section(changelog, version)
+            if not has_real_entries(section):
+                raise ReleaseError(f"手工 bump 提交的 CHANGELOG.md 缺少 {version} 的真实条目")
+            return {
+                "release": "true",
+                "prerelease": "false",
+                "reason": "manual bump commit",
+                "version": version,
+                "tag": f"v{version}",
+                "sha": head,
+                "prev_tag": f"v{prev_stable}" if prev_stable else "",
+                "cleanup_ref": "",
+                "notes": section or "",
+            }
 
-    version = fmt_version(choose_version(ws, occupied))
+        target_base = choose_version(ws_base, occupied)
+        version = fmt_version(target_base)
+        prev = prev_stable
+    else:
+        target_base = choose_version(ws_base, occupied)
+        next_rc, prev_rc = choose_rc_version(target_base, all_tags)
+        prev = f"{fmt_version(target_base)}-rc.{prev_rc}" if prev_rc is not None else prev_stable
+        if (
+            manual
+            and ws_rc is not None
+            and manual.group(1) == fmt_release_version(ws_base, ws_rc)
+            and f"v{manual.group(1)}" not in set(all_tags)
+            and ws_base >= target_base
+        ):
+            version = manual.group(1)
+            section = changelog_section(changelog, version)
+            if not has_real_entries(section):
+                raise ReleaseError(f"手工 bump 提交的 CHANGELOG.md 缺少 {version} 的真实条目")
+            return {
+                "release": "true",
+                "prerelease": "true",
+                "reason": "manual rc bump commit",
+                "version": version,
+                "tag": f"v{version}",
+                "sha": head,
+                "prev_tag": f"v{prev}" if prev else "",
+                "cleanup_ref": "",
+                "notes": section or "",
+            }
+        version = fmt_release_version(target_base, next_rc)
+
     date = today or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     # 先在内存里完成三份改写与校验，全部通过才落盘（§3.2.3）
     new_changelog = promote_changelog(changelog, version, date, prev or None)
     new_toml = rewrite_cargo_toml(cargo_toml, version)
-    new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version, fmt_version(ws))
+    new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version, ws_raw)
 
     git(["checkout", "--quiet", "--detach", head], cwd=cwd)
     for name, text in (("Cargo.toml", new_toml), ("Cargo.lock", new_lock), ("CHANGELOG.md", new_changelog)):
@@ -176,7 +245,8 @@ def plan(
         git(["push", "--quiet", remote, f"{sha}:refs/heads/{cleanup_ref}"], cwd=cwd)
     return {
         "release": "true",
-        "reason": "planned",
+        "prerelease": "true" if prerelease else "false",
+        "reason": "planned rc" if prerelease else "planned",
         "version": version,
         "tag": f"v{version}",
         "sha": sha,
@@ -276,9 +346,9 @@ def self_test() -> None:
         assert git(["rev-parse", "refs/heads/main"], cwd=bare) == head, "main 绝不能被改动"
         lock = git(["show", f"{r['sha']}:Cargo.lock"], cwd=work)
         assert 'name = "serde"\nversion = "1.0.200"' in lock, "第三方依赖版本不得改动"
-        assert 'name = "contract"\nversion = "1.0.0"' in lock, "独立发版的契约 crate 不跟随宿主版本"
+        assert 'name = "contract"\nversion = "0.1.0"' in lock, "全部工作区 crate 统一跟随宿主版本"
         toml = git(["show", f"{r['sha']}:Cargo.toml"], cwd=work)
-        assert 'contract = { version = "1.0.0", path = "contract" }' in toml, toml
+        assert 'contract = { version = "0.1.0", path = "contract" }' in toml, toml
         changelog = git(["show", f"{r['sha']}:CHANGELOG.md"], cwd=work)
         assert "## [Unreleased]\n\n## [0.1.0] - 2026-01-02" in changelog, changelog
         assert "[0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0" in changelog, changelog
@@ -346,11 +416,55 @@ def self_test() -> None:
 
         # 9. PATCH 满 9 进位 MINOR（0.4.9 → 0.5.0；MINOR 不自动越过 1.0.0）
         case("PATCH 满 9 进位 MINOR 且不自动跨主版本")
+        assert choose_version((0, 0, 3), [(0, 0, 1), (0, 0, 2)]) == (0, 0, 3)
         assert choose_version((0, 4, 0), [(0, 4, 0)]) == (0, 4, 1)
         assert choose_version((0, 4, 8), [(0, 4, 8)]) == (0, 4, 9)
         assert choose_version((0, 4, 9), [(0, 4, 9)]) == (0, 5, 0)
         assert choose_version((0, 4, 0), [(0, 4, 9), (0, 5, 0)]) == (0, 5, 1)
         assert choose_version((0, 9, 9), [(0, 9, 9)]) == (0, 10, 0)
+
+        # 10. [release:rc] 预发布规划、递增、防重跑与同提交转正
+        case("[release:rc] 预发布递增、不改 main，且允许同提交转正发布正式版")
+        bare, work = make_fixture(os.path.join(tmp, "c10"), "0.1.0")
+        git(["tag", "v0.1.0", "HEAD"], cwd=work)
+        git(["push", "--quiet", "origin", "v0.1.0"], cwd=work)
+        _write(work, "CHANGELOG.md", CHANGELOG_TMPL.format(entries="- RC feature"))
+        git(["commit", "--quiet", "-am", "feat: ✨ preview [release:rc]"], cwd=work)
+        git(["push", "--quiet", "origin", "main"], cwd=work)
+        head1 = git(["rev-parse", "HEAD"], cwd=work)
+        r_rc1 = plan(work, head1, git(["rev-parse", "HEAD~1"], cwd=work), "101", today="2026-03-01")
+        assert r_rc1["release"] == "true" and r_rc1["prerelease"] == "true", r_rc1
+        assert r_rc1["version"] == "0.1.1-rc.1" and r_rc1["tag"] == "v0.1.1-rc.1", r_rc1
+        assert r_rc1["prev_tag"] == "v0.1.0" and r_rc1["cleanup_ref"] == "ci/release-0.1.1-rc.1-101", r_rc1
+        assert git(["rev-parse", "refs/heads/main"], cwd=bare) == head1
+        git(["push", "--quiet", "origin", f"{r_rc1['sha']}:refs/tags/v0.1.1-rc.1"], cwd=work)
+
+        # 同一提交重复 [release:rc] 必须拦截
+        r_rc1_dup = plan(work, head1, ZERO, "102", mode="rc", push=False)
+        assert r_rc1_dup["release"] == "false" and "already released" in r_rc1_dup["reason"], r_rc1_dup
+
+        # 修复提交继续 [release:rc] → rc.2，prev_tag 指向 rc.1；extra_tags 含 rc.2 时跳到 rc.3
+        git(["checkout", "--quiet", "main"], cwd=work)
+        _write(work, "CHANGELOG.md", CHANGELOG_TMPL.format(entries="- RC feature\n- RC fix"))
+        git(["commit", "--quiet", "-am", "fix: 🐛 rc fix [release:rc]"], cwd=work)
+        head2 = git(["rev-parse", "HEAD"], cwd=work)
+        r_rc2 = plan(work, head2, head1, "103", push=False, today="2026-03-02")
+        assert r_rc2["version"] == "0.1.1-rc.2" and r_rc2["prev_tag"] == "v0.1.1-rc.1", r_rc2
+        r_rc3 = plan(work, head2, head1, "104", extra_tags=["v0.1.1-rc.2"], push=False)
+        assert r_rc3["version"] == "0.1.1-rc.3" and r_rc3["prev_tag"] == "v0.1.1-rc.2", r_rc3
+
+        # 同一 head1 虽已发 rc.1，仍可通过 mode=stable 直接转正发布正式版 0.1.1
+        r_stable = plan(work, head1, ZERO, "105", mode="stable", push=False, today="2026-03-03")
+        assert r_stable["release"] == "true" and r_stable["prerelease"] == "false", r_stable
+        assert r_stable["version"] == "0.1.1" and r_stable["prev_tag"] == "v0.1.0", r_stable
+
+        # 11. 同时包含 [release] 与 [release:rc] 时报错
+        case("同时包含 [release] 与 [release:rc] 时报错中止")
+        try:
+            detect_release_mode(["feat: a [release]", "fix: b [release:rc]"], "auto", False)
+            raise AssertionError("冲突标记必须报错")
+        except ReleaseError as e:
+            assert "不能同时包含" in str(e), e
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("release_plan self-test: ok")
@@ -364,6 +478,7 @@ def main() -> int:
     ap.add_argument("--before", default="")
     ap.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "0"))
     ap.add_argument("--github-repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    ap.add_argument("--mode", choices=("auto", "stable", "rc"), default="auto", help="发版模式：auto / stable / rc")
     ap.add_argument("--force", action="store_true", help="不要求 [release] 标记（workflow_dispatch 干跑）")
     ap.add_argument("--no-push", action="store_true")
     a = ap.parse_args()
@@ -380,6 +495,7 @@ def main() -> int:
             extra_tags=github_release_tags(a.github_repo),
             push=not a.no_push,
             force=a.force,
+            mode=a.mode,
         )
     except ReleaseError as e:
         print(f"::error::release-plan: {e}")

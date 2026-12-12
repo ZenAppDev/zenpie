@@ -33,6 +33,17 @@ fn default_proxy() -> String {
     "inherit".into()
 }
 
+/// 冲突自动裁决策略（13 规范 §6.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncConflictPolicy {
+    /// 按文件最近变更时间戳自动裁决：较新的一方胜出（默认）。
+    #[default]
+    LatestWins,
+    /// 暂停同步并交由用户逐项手工裁决。
+    Manual,
+}
+
 /// `~/.zenpie/config/sync.toml`（13 规范 §8.1）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfig {
@@ -63,9 +74,15 @@ pub struct SyncConfig {
     /// 是否同步受管 `AGENTS.md` 全局与模板指令规则（默认开；落盘原生 Agent 仍走 `Plan-Only` 审批）。
     #[serde(default = "default_true")]
     pub sync_agents_md: bool,
-    /// 后台只读 `git fetch` 提示周期（分钟，默认 15；0 表示关闭定时检查）。
+    /// 后台定时同步周期（分钟，默认 15；0 表示关闭定时轮询）。
     #[serde(default = "default_auto_fetch_mins")]
     pub auto_fetch_interval_mins: u32,
+    /// 达到检查周期时是否自动执行双向同步（默认开；关闭时仅做只读 `fetch`）。
+    #[serde(default = "default_true")]
+    pub auto_sync: bool,
+    /// 冲突裁决策略（默认 `LatestWins` 较新优先）。
+    #[serde(default)]
+    pub conflict_policy: SyncConflictPolicy,
     /// 代理策略：`inherit` / `direct` / 显式代理 URL。
     #[serde(default = "default_proxy")]
     pub proxy: String,
@@ -84,6 +101,8 @@ impl Default for SyncConfig {
             sync_desktop_prefs: true,
             sync_agents_md: true,
             auto_fetch_interval_mins: default_auto_fetch_mins(),
+            auto_sync: true,
+            conflict_policy: SyncConflictPolicy::LatestWins,
             proxy: default_proxy(),
         }
     }
@@ -167,6 +186,9 @@ pub struct SyncManifest {
     /// 最近推送时间（Unix 秒）。
     #[serde(default)]
     pub updated_at: u64,
+    /// 各受管相对路径最近一次内容实质变化时的 Unix 秒时间戳（仅内容哈希变化时刷新）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_updated_at: BTreeMap<String, u64>,
 }
 
 fn default_manifest_format() -> String {
@@ -181,6 +203,7 @@ impl Default for SyncManifest {
             sync_key_fingerprint: None,
             last_device: String::new(),
             updated_at: 0,
+            file_updated_at: BTreeMap::new(),
         }
     }
 }
@@ -251,6 +274,12 @@ pub struct SyncState {
     /// 上次同步完成时各受管相对路径的规范内容 SHA-256。
     #[serde(default)]
     pub base_hashes: BTreeMap<String, String>,
+    /// 最近一次在本机观测到的各受管相对路径规范内容 SHA-256（用于判定内容是否实质变更）。
+    #[serde(default)]
+    pub local_file_hashes: BTreeMap<String, String>,
+    /// 各受管相对路径最近一次在本机发生内容变化时的 Unix 秒时间戳。
+    #[serde(default)]
+    pub local_file_updated_at: BTreeMap<String, u64>,
     /// 当前尚未人工裁决的冲突列表。
     #[serde(default)]
     pub pending_conflicts: Vec<ConflictEntry>,
@@ -263,6 +292,9 @@ pub struct SyncState {
     /// 同步导入后待用户在「插件中心」走 Stage 2 确认的新插件清单（13 规范 §6.2）。
     #[serde(default)]
     pub pending_install_plugins: Vec<String>,
+    /// 同步导入时远端期望启用但本机尚未安装/信任的 `agent-active` 插件 ID（防止未确认前反向推送抹除远端配置）。
+    #[serde(default)]
+    pub pending_agent_active: Vec<String>,
     /// 同步导入后影响原生 Agent 的待同步列表（`PendingSync`，须走 `SyncPlan` Diff 审核，13 规范 §6.2）。
     #[serde(default)]
     pub pending_sync_agents: Vec<String>,
@@ -276,10 +308,13 @@ impl Default for SyncState {
             last_synced_at: None,
             last_remote_commit: None,
             base_hashes: BTreeMap::new(),
+            local_file_hashes: BTreeMap::new(),
+            local_file_updated_at: BTreeMap::new(),
             pending_conflicts: Vec::new(),
             resolutions: BTreeMap::new(),
             local_path_overrides: BTreeMap::new(),
             pending_install_plugins: Vec::new(),
+            pending_agent_active: Vec::new(),
             pending_sync_agents: Vec::new(),
         }
     }
@@ -457,5 +492,13 @@ mod tests {
             ..SyncConfig::default()
         };
         assert!(ok_ssh.validate().is_ok());
+        assert!(ok_ssh.auto_sync);
+        assert_eq!(ok_ssh.conflict_policy, SyncConflictPolicy::LatestWins);
+
+        // 兼容旧版未含 auto_sync / conflict_policy 的 sync.toml
+        let legacy: SyncConfig =
+            toml_edit::de::from_str("schema_version = 1\nenabled = true\n").expect("legacy toml");
+        assert!(legacy.auto_sync);
+        assert_eq!(legacy.conflict_policy, SyncConflictPolicy::LatestWins);
     }
 }

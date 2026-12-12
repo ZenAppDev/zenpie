@@ -110,6 +110,8 @@ pub mod paths {
     pub const NETWORK_TEST: &str = "/api/v1/network/test";
     /// 已接入的远程 MCP 服务列表与手动新增入口。
     pub const MCP_SERVERS: &str = "/api/v1/mcp/servers";
+    /// 当前所有活跃 `Slot::Tools` 插件反射为 MCP 的工具列表（只读）。
+    pub const MCP_TOOLS: &str = "/api/v1/mcp/tools";
     /// Built-in MCP Hub configuration (retired; use standalone `Slot::Mcp` plugin settings).
     #[deprecated(note = "Built-in MCP Hub was retired; use standalone Slot::Mcp plugin settings.")]
     pub const MCP_CONFIG: &str = "/api/v1/mcp/config";
@@ -187,8 +189,23 @@ pub mod paths {
     pub const SYNC_PUSH: &str = "/api/v1/sync/push";
     /// 逐项解决三方并发冲突（13 规范 §8.2）。
     pub const SYNC_RESOLVE: &str = "/api/v1/sync/resolve";
+    /// 远程管理面受管全局指令规则读写（`<config>/AGENTS.md`）。
+    pub const AGENT_RULES: &str = "/api/v1/agent-rules";
+    /// 远程管理面 Agent 同步策略表读写（`<config>/agent-sync-policies.json`）。
+    pub const AGENT_POLICIES: &str = "/api/v1/agent-policies";
+    /// 远程管理面受管技能列表。
+    pub const SKILLS: &str = "/api/v1/skills";
+    /// 远程管理面技能分配矩阵更新。
+    pub const SKILLS_ASSIGNMENTS: &str = "/api/v1/skills/assignments";
+    /// 远程管理面技能包安装落盘。
+    pub const SKILLS_INSTALL: &str = "/api/v1/skills/install";
     /// 独占路由插件的实时决策指标、熔断状态与会话亲和统计（只读）。
     pub const ROUTER_STATUS: &str = "/api/v1/router/status";
+
+    /// `/api/v1/skills/{id}`。
+    pub fn skill(id: &str) -> String {
+        format!("/api/v1/skills/{id}")
+    }
 
     /// `/api/v1/observers/{id}/flush`（12 规范 §5.2）。
     pub fn observer_flush(id: &str) -> String {
@@ -319,47 +336,23 @@ impl NetworkZone {
         }
     }
 
-    /// 从节点 URL 推断默认安全域（08 规范 §4.3 推断规则）。
-    pub fn infer_from_url(url: &str) -> Self {
-        let host = url
-            .split_once("://")
-            .map_or(url, |(_, rest)| rest)
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or_default();
-        let host = if host.starts_with('[') {
-            host.trim_start_matches('[')
-                .split(']')
-                .next()
-                .unwrap_or_default()
-        } else {
-            host.split(':').next().unwrap_or_default()
+    /// 从主机名或 IP 字面量分类默认安全域（08 规范 §4.3：兼容 `*.localhost`、`.home.arpa`、`.ts.net`、单标签内网主机名与 IPv4-mapped IPv6）。
+    pub fn classify_host(host: &str) -> Self {
+        let lower = host.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return Self::External;
         }
-        .to_ascii_lowercase();
-        if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+        if lower == "localhost" || lower.ends_with(".localhost") {
             return Self::Local;
         }
-        if host.ends_with(".local") || host.ends_with(".internal") || host.ends_with(".lan") {
-            return Self::Intranet;
-        }
-        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
             return match ip {
-                std::net::IpAddr::V4(v4) => {
-                    let o = v4.octets();
-                    if v4.is_loopback() {
-                        Self::Local
-                    } else if v4.is_private()
-                        || v4.is_link_local()
-                        || (o[0] == 100 && (64..=127).contains(&o[1]))
-                    {
-                        Self::Intranet
-                    } else {
-                        Self::External
-                    }
-                }
+                std::net::IpAddr::V4(v4) => classify_ipv4_zone(v4),
                 std::net::IpAddr::V6(v6) => {
                     if v6.is_loopback() {
                         Self::Local
+                    } else if let Some(mapped) = v6.to_ipv4_mapped() {
+                        classify_ipv4_zone(mapped)
                     } else if (v6.segments()[0] & 0xfe00) == 0xfc00
                         || (v6.segments()[0] & 0xffc0) == 0xfe80
                     {
@@ -370,7 +363,49 @@ impl NetworkZone {
                 }
             };
         }
+        if lower.ends_with(".local")
+            || lower.ends_with(".internal")
+            || lower.ends_with(".lan")
+            || lower.ends_with(".home.arpa")
+            || lower.ends_with(".ts.net")
+            || !lower.contains('.')
+        {
+            return Self::Intranet;
+        }
         Self::External
+    }
+
+    /// 从节点 URL 推断默认安全域（08 规范 §4.3 推断规则）。
+    pub fn infer_from_url(url: &str) -> Self {
+        let authority = url
+            .trim()
+            .split_once("://")
+            .map_or(url.trim(), |(_, rest)| rest)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let host = if host_port.starts_with('[') {
+            host_port
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or_default()
+        } else {
+            host_port.split(':').next().unwrap_or_default()
+        };
+        Self::classify_host(host)
+    }
+}
+
+fn classify_ipv4_zone(v4: std::net::Ipv4Addr) -> NetworkZone {
+    let o = v4.octets();
+    if v4.is_loopback() {
+        NetworkZone::Local
+    } else if v4.is_private() || v4.is_link_local() || (o[0] == 100 && (64..=127).contains(&o[1])) {
+        NetworkZone::Intranet
+    } else {
+        NetworkZone::External
     }
 }
 

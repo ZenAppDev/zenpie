@@ -1,16 +1,14 @@
 //! 插件一致性测试套件：`FakeHost`、越权与基数冲突检测、`BodyHandle` 零泄漏验证、
 //! Trap/Panic 围栏与 `dump_decl` 声明式快照一致性（03-plugin-abi.md §9，06-e2e-testing.md `E2E-PLUGIN-001`）。
 
-#![forbid(unsafe_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::PluginError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zenpie_abi::core as abi;
 use zenpie_decl::{DeclNode, MAX_DEPTH, MAX_NODES, PageLayout, validate_layout, validate_tree};
-use zenpie_plugin::PluginError;
 
 /// 独占槽位列表（01-architecture.md §2、14-protocol-translation.md：全系统最多 1 个激活实例）。
 pub const EXCLUSIVE_SLOTS: &[&str] = &["router", "protocol", "mcp", "skills"];

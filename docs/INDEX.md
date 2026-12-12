@@ -13,7 +13,7 @@
 - [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
 - [ADR-0008](adr/0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
 - [ADR-0010](adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md) Add exclusive protocol slot with ABI 1.1 for MxN translation · 重查：wasmi streaming SSE translation hits a throughput or fuel ceiling in Phase 0 spike, or the host ships ABI 2.0
-- [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, ABI introduces a 1.1 minor generation, or a contract crate must release in lockstep with the host
+- [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, or contract crates split out into an independent repository
 - [ADR-0012](adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
 - [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0014](adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
@@ -56,18 +56,17 @@
   - `package.rs`：ADR-0013
   - `slot.rs`：ADR-0010
 - `crates/zenpie-host/src/wasm/**`：ADR-0011
-- `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
 - `docs/architecture/`
   - `01-architecture.md`：ADR-0014
-  - `03-plugin-abi.md`：ADR-0002、ADR-0006
+  - `03-plugin-abi.md`：ADR-0002、ADR-0006、ADR-0011
   - `04-cicd-ota.md`：ADR-0014
   - `11-persistence-and-caching.md`：ADR-0007
   - `12-middleware-and-observer.md`：ADR-0015
   - `13-cross-device-sync.md`：ADR-0007
   - `14-protocol-translation.md`：ADR-0010
-- `docs/specs/core-wasm-abi.md`：ADR-0003、ADR-0011
+- `docs/specs/core-wasm-abi.md`：ADR-0003
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008
   - `package.py`：ADR-0008

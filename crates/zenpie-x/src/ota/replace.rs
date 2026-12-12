@@ -13,8 +13,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use crate::{suffixed, unique_stamp};
 
 use super::archive::sha256_file;
 use super::{APPLY_ARG, OtaError, PendingManifest};
@@ -24,16 +25,6 @@ const REPLACE_MAX_RETRIES: u32 = 30;
 const CLEANUP_MAX_RETRIES: u32 = 10;
 const COPY_MAX_RETRIES: u32 = 10;
 const BRIEF_CLEANUP_RETRIES: u32 = 5;
-
-/// 同进程内单调序号，避免 Windows 系统时钟粒度较粗时同纳秒构造出重复临时文件名。
-static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn unique_stamp() -> String {
-    let pid = std::process::id();
-    let ns = now_nanos();
-    let seq = UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{pid}-{ns}-{seq}")
-}
 
 /// `--zenpie-apply-update` 辅助模式解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,15 +134,7 @@ fn record_apply_diagnostic(manifest_path: &Path, res: &Result<(), OtaError>) {
 
 /// 持久化更新锁路径（永不 unlink，确保并发兄弟替换器锁住同一内核对象）。
 pub fn lock_path_for(target: &Path) -> PathBuf {
-    let mut os = target.as_os_str().to_os_string();
-    os.push(".zenpie-update-lock");
-    PathBuf::from(os)
-}
-
-fn suffixed(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
+    suffixed(target, ".zenpie-update-lock")
 }
 
 /// 检查目标目录是否可写（只读挂载 `.dmg` 或系统目录 `/usr/bin` 提前返回清晰错误）。
@@ -667,12 +650,6 @@ fn arm_windows_helper(
     })
 }
 
-fn now_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos())
-}
-
 fn copy_file_synced(src: &Path, dst: &Path) -> Result<(), OtaError> {
     for attempt in 0..=COPY_MAX_RETRIES {
         let res = (|| -> io::Result<()> {
@@ -860,7 +837,24 @@ fn wait_for_pid_exit(pid: u32) {
     }
 }
 
+#[cfg(unix)]
+fn is_unix_zombie_state(state: &str) -> bool {
+    matches!(
+        state.trim().as_bytes().first().copied(),
+        Some(b'Z' | b'z' | b'X' | b'x')
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_proc_stat_state(stat: &str) -> Option<&str> {
+    let rparen = stat.rfind(')')?;
+    stat.get(rparen + 1..)?.split_whitespace().next()
+}
+
 /// 探活指定 PID（纯安全实现，零 unsafe）。
+///
+/// 在 Unix 上显式排除尚未被父进程 `wait` 回收的僵尸进程（`Z` 状态），
+/// 避免同进程拉起的子进程已优雅退出却被 `kill -0` 误判为存活。
 pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -868,10 +862,36 @@ pub fn is_pid_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
+    #[cfg(target_os = "linux")]
+    {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                return parse_linux_proc_stat_state(&stat)
+                    .is_some_and(|state| !is_unix_zombie_state(state));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && Path::new("/proc/self").exists() => {
+                return false;
+            }
+            Err(_) => {}
+        }
+    }
     #[cfg(unix)]
     {
+        let pid_str = pid.to_string();
+        if let Ok(out) = Command::new("ps")
+            .args(["-o", "state=", "-p", &pid_str])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if !out.status.success() {
+                return false;
+            }
+            let state = String::from_utf8_lossy(&out.stdout);
+            return !state.trim().is_empty() && !is_unix_zombie_state(&state);
+        }
         Command::new("kill")
-            .args(["-0", &pid.to_string()])
+            .args(["-0", &pid_str])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -914,10 +934,13 @@ fn update_macos_info_plist(exe: &Path, version: &str) -> io::Result<()> {
         return Ok(());
     }
     let text = fs::read_to_string(&plist_path)?;
+    let bundle_version = super::SemVer::parse(version)
+        .map(|v| v.macos_bundle_version())
+        .unwrap_or_else(|| version.to_string());
     let updated = replace_plist_key(
         &replace_plist_key(&text, "CFBundleShortVersionString", version),
         "CFBundleVersion",
-        version,
+        &bundle_version,
     );
     if updated != text {
         crate::atomic_write(&plist_path, updated.as_bytes())?;

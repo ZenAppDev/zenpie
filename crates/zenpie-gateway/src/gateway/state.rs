@@ -209,6 +209,8 @@ pub struct Shared {
     pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
     /// 供应商模型目录 SWR 缓存与刷新去重器（30m TTL + 手动强刷）。
     pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
+    /// 临时签名媒体缓存（`<cache>/media/` 1h TTL / 256 MiB LRU）与零拷贝视频流代理表。
+    pub(crate) media: Arc<super::media::MediaStore>,
     /// KeyPool 健康态变更通知（驱动 1s 防抖落盘至 `state/keypool-health.json`）。
     pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
     /// 已暂存、等待用户确认的安装 / 更新预览：`id → 暂存包`。
@@ -378,6 +380,7 @@ impl Shared {
             provider_models: Arc::new(super::provider_models::ProviderModelsStore::open(
                 &dirs.cache,
             )),
+            media: Arc::new(super::media::MediaStore::open(&dirs.cache)),
             dirs,
             instance_id,
             key,
@@ -445,6 +448,9 @@ impl Shared {
                     KeyOutcome::Ok => ("ok", None),
                     KeyOutcome::RateLimited(d) => {
                         ("rate_limited", d.map(|dur| dur.as_millis() as u64))
+                    }
+                    KeyOutcome::QuotaExhausted(d) => {
+                        ("quota_exhausted", d.map(|dur| dur.as_millis() as u64))
                     }
                     KeyOutcome::TransientError => ("transient_error", None),
                     KeyOutcome::Unauthorized => ("unauthorized", None),

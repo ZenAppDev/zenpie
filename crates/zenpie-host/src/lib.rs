@@ -27,7 +27,6 @@ mod manifest;
 pub mod package;
 pub mod probe;
 mod scan;
-mod single_flight;
 mod slot;
 pub mod wasm;
 

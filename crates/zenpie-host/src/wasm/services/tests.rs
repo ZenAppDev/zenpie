@@ -165,6 +165,10 @@ fn key_outcome_parsing() {
         KeyOutcome::Ok
     );
     assert_eq!(
+        KeyOutcome::from_wire(&json!({"outcome":"quota-exhausted","retry-after-ms":3000})),
+        KeyOutcome::QuotaExhausted(Some(Duration::from_millis(3000)))
+    );
+    assert_eq!(
         KeyOutcome::from_wire(&json!({"outcome":"rate-limited","retry-after-ms":1500})),
         KeyOutcome::RateLimited(Some(Duration::from_millis(1500)))
     );
@@ -175,6 +179,63 @@ fn key_outcome_parsing() {
     assert_eq!(
         KeyOutcome::from_wire(&json!({})),
         KeyOutcome::TransientError
+    );
+}
+
+#[test]
+fn only_confirmed_quota_exhausted_cools_keypool_slot() {
+    let pools = HostKeyPools::default();
+    let clock: Arc<dyn zenpie_core::Clock> = Arc::new(zenpie_core::SystemClock);
+    pools.insert(
+        "provider-std",
+        "openai",
+        zenpie_core::PoolConfig::default(),
+        vec![(
+            zenpie_core::KeySlot::new(zenpie_core::KeyId(1)),
+            "sk-1".into(),
+        )],
+        clock,
+    );
+    let lease = pools.acquire("provider-std", "openai").expect("acquire");
+    assert_eq!(lease.key_id, "1");
+
+    // 502 / transient-error must NEVER cool down / blacklist the key
+    pools.report("provider-std", "openai", "1", KeyOutcome::TransientError);
+    assert!(pools.acquire("provider-std", "openai").is_ok());
+    assert_eq!(
+        pools.snapshot("provider-std", "openai")[0].health(),
+        zenpie_core::Health::Healthy
+    );
+
+    // Unconfirmed transient 429 rate-limited must NEVER blacklist the only key
+    pools.report(
+        "provider-std",
+        "openai",
+        "1",
+        KeyOutcome::RateLimited(Some(Duration::from_secs(30))),
+    );
+    assert!(pools.acquire("provider-std", "openai").is_ok());
+    assert_eq!(
+        pools.snapshot("provider-std", "openai")[0].health(),
+        zenpie_core::Health::Healthy
+    );
+
+    // Confirmed quota exhaustion DOES cool down the key
+    assert!(pools.report_last_quota_exhausted(
+        "provider-std",
+        "openai",
+        Some(Duration::from_secs(60))
+    ));
+    assert_eq!(
+        pools.snapshot("provider-std", "openai")[0].health(),
+        zenpie_core::Health::Cooldown
+    );
+    assert_eq!(
+        pools
+            .acquire("provider-std", "openai")
+            .expect_err("exhausted")
+            .code,
+        ErrorCode::QuotaExhausted
     );
 }
 

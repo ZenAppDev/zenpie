@@ -7,6 +7,7 @@
 )]
 
 pub mod agent_sync;
+pub mod client;
 pub mod daemonctl;
 pub mod demo;
 pub mod diff_util;

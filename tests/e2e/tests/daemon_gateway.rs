@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use zenpie_api::{AddPoolKeyRequest, NewKeyRequest};
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_ADMIN_KEY, spawn_raw};
 
 fn http() -> reqwest::Client {

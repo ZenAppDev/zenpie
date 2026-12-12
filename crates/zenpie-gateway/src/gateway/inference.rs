@@ -35,6 +35,8 @@ mod tests_decision;
 mod tests_passthrough;
 #[cfg(test)]
 mod tests_reasoning;
+#[cfg(test)]
+mod tests_tools_limits;
 mod web_search;
 
 use std::sync::Arc;
@@ -49,6 +51,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::paths;
 
+pub(crate) use self::auth::Caller;
 use self::auth::{attach_request_id, authenticate_for, check_federation_headers_for, error_for};
 use self::catalog::{federation_catalog, gemini_models, models};
 use self::dispatch::proxy;
@@ -58,7 +61,7 @@ use super::Shared;
 /// 单次模型请求的宿主侧总预算。
 pub(crate) const REQUEST_BUDGET: Duration = Duration::from_secs(600);
 /// 控制面（路由、目录、工具调用）预算。
-const CONTROL_BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const CONTROL_BUDGET: Duration = Duration::from_secs(60);
 
 /// 推理面支持的原生模型协议（对话生成协议支持经独占 `protocol` 槽位按需互转；非对话透传协议严格同协议直通）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +292,8 @@ async fn inference_root() -> Json<Value> {
             "/v1/systemone",
             "/v1beta/models/{model}:generateContent",
             "/v1beta/models/{model}:streamGenerateContent",
+            "/v1/media/{id}",
+            "/v1/videos/{id}/content",
             "/mcp"
         ],
     }))
@@ -318,6 +323,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             post(gemini_publisher_action),
         )
         .route("/mcp", post(mcp))
+        .merge(super::media::routes())
         .layer(DefaultBodyLimit::max(16 << 20))
         .with_state(shared)
 }

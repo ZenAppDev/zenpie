@@ -2,7 +2,7 @@
 //!
 //! 统一供 `zenpie serve`（`zenpie-gateway.YYYY-MM-DD.log`）与 `zenpie --gui`（`zenpie-gui.YYYY-MM-DD.log`）使用：
 //! - 通过纯 `std::sync::mpsc::sync_channel` 有界后台线程异步非阻塞写入 `~/.zenpie/logs/<prefix>.YYYY-MM-DD.log`，
-//!   按 UTC 日期跨天自动轮转并保留最近 7 个同前缀 `.log` 文件；
+//!   按本机时区日期跨天自动轮转并保留最近 7 个同前缀 `.log` 文件；
 //! - 落盘文本禁用 ANSI 转义序列，通过 `ZENPIE_LOG`（默认 `info`，基于零正则 `filter::Targets`）控制过滤级别；
 //! - 内置轻量 [`RuntimeLogBridgeLayer`]，可将网关运行期 `INFO` / `WARN` / `ERROR` 事件实时转发至结构化日志汇；
 //! - 借助 `tracing-subscriber` 启用的 `tracing-log` 桥接，自动捕获 `gpui` / `keyring` 等 `log::*` 事件；
@@ -24,16 +24,28 @@ use tracing::field::{Field, Visit};
 use tracing::subscriber::Interest;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::layer::{Context, Filter, Layer};
 use tracing_subscriber::prelude::*;
+
+/// 使用本机时区的 RFC 3339 毫秒时间戳格式化器（`YYYY-MM-DDTHH:MM:SS.mmm+HH:MM`）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocalRfc3339Timer;
+
+impl FormatTime for LocalRfc3339Timer {
+    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
+        w.write_str(&crate::local_time::format_local_rfc3339_millis(
+            crate::now_unix_ms(),
+        ))
+    }
+}
 
 /// 默认保留的每日滚动日志文件数量（7 天）。
 pub const DEFAULT_MAX_LOG_FILES: usize = 7;
 
 /// 有界后台日志队列容量（超出时丢弃新行，绝不阻塞业务或 UI 线程）。
 const LOG_CHANNEL_CAP: usize = 4096;
-/// 每日秒数（UTC 日期换算）。
-const SECS_PER_DAY: u64 = 86_400;
 /// 尾部读取的单次字节硬上限（4 MiB），防止读取超大日志文件耗尽内存。
 const MAX_TAIL_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// 尾部读取的最小窗口（64 KiB）。
@@ -291,32 +303,12 @@ where
     }
 }
 
-/// 将自 `1970-01-01` 起的 UTC 天数换算为公历 `(year, month, day)`（Howard Hinnant 算法）。
-fn utc_ymd_from_days(days: u64) -> (u32, u32, u32) {
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-    (year as u32, month as u32, day as u32)
+fn current_local_date() -> String {
+    crate::local_time::local_ymd_string(crate::now_unix_secs())
 }
 
-fn format_utc_date(days: u64) -> String {
-    let (year, month, day) = utc_ymd_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-fn current_utc_day() -> u64 {
-    crate::now_unix_secs() / SECS_PER_DAY
-}
-
-fn log_filename(prefix: &str, utc_day: u64) -> String {
-    format!("{prefix}.{}.log", format_utc_date(utc_day))
+fn log_filename(prefix: &str, local_date: &str) -> String {
+    format!("{prefix}.{local_date}.log")
 }
 
 fn is_dated_log_for_prefix(file_name: &str, prefix: &str) -> bool {
@@ -372,45 +364,45 @@ struct RollingWriter {
     logs_dir: PathBuf,
     prefix: String,
     max_files: usize,
-    current_day: u64,
+    current_date: String,
     writer: BufWriter<File>,
 }
 
 impl RollingWriter {
-    fn open(logs_dir: &Path, prefix: &str, max_files: usize, day: u64) -> io::Result<Self> {
+    fn open(logs_dir: &Path, prefix: &str, max_files: usize, date: &str) -> io::Result<Self> {
         fs::create_dir_all(logs_dir)?;
         let _ = crate::dirs::restrict_dir(logs_dir);
-        let path = logs_dir.join(log_filename(prefix, day));
+        let path = logs_dir.join(log_filename(prefix, date));
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         prune_old_log_files(logs_dir, prefix, max_files);
         Ok(Self {
             logs_dir: logs_dir.to_path_buf(),
             prefix: prefix.to_string(),
             max_files,
-            current_day: day,
+            current_date: date.to_string(),
             writer: BufWriter::new(file),
         })
     }
 
-    fn rotate_to_day(&mut self, day: u64) {
-        if day == self.current_day {
+    fn rotate_to_date(&mut self, date: &str) {
+        if date == self.current_date {
             return;
         }
         let _ = self.writer.flush();
-        let next_path = self.logs_dir.join(log_filename(&self.prefix, day));
+        let next_path = self.logs_dir.join(log_filename(&self.prefix, date));
         if let Ok(file) = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&next_path)
         {
             self.writer = BufWriter::new(file);
-            self.current_day = day;
+            self.current_date = date.to_string();
             prune_old_log_files(&self.logs_dir, &self.prefix, self.max_files);
         }
     }
 
-    fn write_entry(&mut self, day: u64, bytes: &[u8]) {
-        self.rotate_to_day(day);
+    fn write_entry(&mut self, date: &str, bytes: &[u8]) {
+        self.rotate_to_date(date);
         let _ = self.writer.write_all(bytes);
     }
 
@@ -466,7 +458,7 @@ fn spawn_rolling_writer(
     prefix: &str,
     max_files: usize,
 ) -> io::Result<(NonBlockingMakeWriter, WorkerGuard)> {
-    let mut state = RollingWriter::open(logs_dir, prefix, max_files, current_utc_day())?;
+    let mut state = RollingWriter::open(logs_dir, prefix, max_files, &current_local_date())?;
     let (tx, rx) = sync_channel::<LogCommand>(LOG_CHANNEL_CAP);
     let handle = thread::Builder::new()
         .name(format!("zenpie-log-{prefix}"))
@@ -474,11 +466,11 @@ fn spawn_rolling_writer(
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     LogCommand::Write(bytes) => {
-                        state.write_entry(current_utc_day(), &bytes);
+                        state.write_entry(&current_local_date(), &bytes);
                         while let Ok(next) = rx.try_recv() {
                             match next {
                                 LogCommand::Write(more) => {
-                                    state.write_entry(current_utc_day(), &more);
+                                    state.write_entry(&current_local_date(), &more);
                                 }
                                 LogCommand::Shutdown => {
                                     state.flush();
@@ -663,12 +655,14 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
     match spawn_rolling_writer(logs_dir, prefix, DEFAULT_MAX_LOG_FILES) {
         Ok((non_blocking, guard)) => {
             let file_layer = tracing_subscriber::fmt::layer()
+                .with_timer(LocalRfc3339Timer)
                 .with_writer(non_blocking)
                 .with_ansi(false)
                 .with_target(true)
                 .with_filter(BenignLogFilter::new(filter.clone()));
             let stderr_layer = also_stderr.then(|| {
                 tracing_subscriber::fmt::layer()
+                    .with_timer(LocalRfc3339Timer)
                     .with_writer(std::io::stderr)
                     .with_ansi(false)
                     .with_target(true)
@@ -693,6 +687,7 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
         Err(_) => {
             let stderr_layer = also_stderr.then(|| {
                 tracing_subscriber::fmt::layer()
+                    .with_timer(LocalRfc3339Timer)
                     .with_writer(std::io::stderr)
                     .with_ansi(false)
                     .with_target(true)

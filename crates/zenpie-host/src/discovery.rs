@@ -36,9 +36,10 @@ pub use cache::{
     package_cache_get, package_cache_put, read_cached_index, remove_source_cache,
 };
 pub use catalog::{
-    Discovered, InstallState, UpdateStatus, check_update, compatibility, current_target, discover,
-    find_installed_plugin_dir, find_installed_plugins, find_replacement_entry,
-    matching_registry_source_for_local, rebind_installed_to_registry, resolve_installed_source_id,
+    Discovered, InstallState, UpdateStatus, check_update, check_update_with_enabled_sources,
+    compatibility, current_target, discover, find_installed_plugin_dir, find_installed_plugins,
+    find_replacement_entry, matching_registry_source_for_local, rebind_installed_to_registry,
+    resolve_installed_source_id,
 };
 pub use staging::{
     Staged, UpdateDiff, apply, download, load_valid_staged, remove_staged_meta,
@@ -48,6 +49,8 @@ pub use staging::{
 
 /// 官方索引源 id。
 pub const OFFICIAL_SOURCE_ID: &str = "official";
+/// 官方索引源展示名称。
+pub const OFFICIAL_SOURCE_NAME: &str = "ZenPie Official Plugins @ ZenAppDev";
 /// 官方插件仓。
 pub const OFFICIAL_REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugins";
 /// 官方索引地址。
@@ -183,7 +186,7 @@ impl Default for Sources {
             schema_version: 1,
             sources: vec![Source {
                 id: OFFICIAL_SOURCE_ID.into(),
-                name: "ZenPie Official Plugins".into(),
+                name: OFFICIAL_SOURCE_NAME.into(),
                 repository: OFFICIAL_REPOSITORY.into(),
                 index_url: OFFICIAL_INDEX_URL.into(),
                 enabled: true,
@@ -332,5 +335,25 @@ impl RegistryIndex {
     /// 按 id 查找。
     pub fn get(&self, id: &str) -> Option<&RegistryEntry> {
         self.plugins.iter().find(|p| p.id == id)
+    }
+}
+
+/// 从插件目录读取并解析 `plugin.toml` 清单（缺失或格式非法返回 `None`）。
+pub fn read_manifest(dir: &Path) -> Option<crate::Manifest> {
+    crate::Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
+}
+
+/// 清理 `<plugins_dir>/.staging/` 中属于指定插件 `id` 的遗留暂存目录（安全递归清只读 + 退避重试）。
+pub fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
+    let staging_root = plugins_dir.join(".staging");
+    for entry in std::fs::read_dir(&staging_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
+            let _ = zenpie_x::remove_dir_all_resilient(&path);
+        }
     }
 }

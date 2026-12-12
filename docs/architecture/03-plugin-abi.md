@@ -252,7 +252,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 
 ### 8.2 插件一致性测试套件（`zenpie-plugin-test`）
 
-独立发布的 [`crates/zenpie-plugin-test/src/lib.rs`](../../crates/zenpie-plugin-test/src/lib.rs) 提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规套件，供官方与社区插件仓库在 CI 中复用：
+[`crates/zenpie-plugin/src/testing.rs`](../../crates/zenpie-plugin/src/testing.rs)（经 `zenpie-plugin` 的 `testing` 特性启用）提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规套件，供官方与社区插件仓库在 CI 中复用：
 
 1. **清单与导出一致性校验**：验证 `plugin.toml` 的 `[[modules]]`、`slot`、`cardinality`、`[ui].nav_slot` 与插件实际注册模块一致。
 2. **越权能力拦截测试**：在 `FakeHost` 中关闭某项能力（如移除 `http_allow_hosts` 域名或 `use_slots` 槽位），断言插件正确处理 `CapabilityDenied` 而不 panic 或死循环。

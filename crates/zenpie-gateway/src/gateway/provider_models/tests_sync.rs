@@ -11,15 +11,18 @@ use zenpie_api::{
 };
 use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelection};
 
-use super::models_dev::ensure_item_reasoning_efforts;
+use zenpie_x::SingleFlight;
+
+use super::models_dev::{
+    enrich_item_limit, enrich_item_reasoning, ensure_item_reasoning_efforts,
+    parse_models_dev_catalog,
+};
 use super::reasoning::clamp_effort;
 use super::routes_sync::{
     merge_discovered_models_into_router_settings, normalize_provider_models,
     prune_unconfigured_pool_routes, sync_routes_with_config, sync_routes_with_config_for_plugins,
 };
-use super::store::{
-    CACHE_FILENAME, ProviderMeta, ProviderModelsStore, ROUTER_CORE_ID, SingleFlight,
-};
+use super::store::{CACHE_FILENAME, ProviderMeta, ProviderModelsStore, ROUTER_CORE_ID};
 
 pub(super) fn item(id: &str, protocols: &[&str]) -> ProviderModelItem {
     ProviderModelItem {
@@ -184,12 +187,12 @@ async fn single_flight_deduplicates_concurrent_refreshes() {
     let c1 = Arc::clone(&calls);
     let c2 = Arc::clone(&calls);
     let (r1, r2) = tokio::join!(
-        f1.run("provider-std/openai", async move {
+        f1.run_str("provider-std/openai", async move {
             c1.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(40)).await;
             Ok(42)
         }),
-        f2.run("provider-std/openai", async move {
+        f2.run_str("provider-std/openai", async move {
             c2.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(40)).await;
             Ok(42)
@@ -746,4 +749,98 @@ fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing()
         .find_model("provider-zenmux", "zenmux", "zenmux-gpt-5")
         .expect("found model");
     assert_eq!(found.protocols, vec!["openai", "openai_responses"]);
+}
+
+#[test]
+fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardcoding() {
+    // 1. Models without plugin-declared web_search stay None (zero hardcoded vendor table in Core)
+    let raw = json!([
+        {
+            "id": "deepseek-v4.1-flash",
+            "protocols": ["openai", "anthropic", "openai_responses"],
+            "limit": {"context": 262144, "output": 328000},
+            "web_search": {
+                "protocols": ["anthropic", "openai_responses"],
+                "with_function_tools": true,
+                "quirks": ["deepseek_native_web_tools"]
+            }
+        },
+        {
+            "id": "plain-chat-model",
+            "protocols": ["openai"]
+        },
+        {
+            "id": "gpt-image-1",
+            "protocols": ["images"],
+            "supported_apis": ["images"],
+            "capabilities": {
+                "output_modalities": ["image"],
+                "output": {"text": false, "image": true, "video": false}
+            },
+            "web_search": {"protocols": [], "with_function_tools": false, "quirks": []}
+        }
+    ]);
+    let normalized = normalize_provider_models(&raw, &["openai".into()]);
+    assert_eq!(normalized.len(), 3);
+
+    let ds = &normalized[0];
+    let ds_ws = ds.web_search.as_ref().expect("plugin-declared web_search");
+    assert_eq!(ds_ws.protocols, vec!["anthropic", "openai_responses"]);
+    assert!(ds_ws.with_function_tools);
+    assert_eq!(ds_ws.quirks, vec!["deepseek_native_web_tools"]);
+    assert_eq!(ds.limit.as_ref().and_then(|l| l.context), Some(262_144));
+    assert_eq!(
+        ds.limit.as_ref().and_then(|l| l.output),
+        Some(262_144),
+        "inflated output > context must clamp to context"
+    );
+
+    let plain = &normalized[1];
+    assert!(
+        plain.web_search.is_none(),
+        "Core must not fabricate hardcoded vendor web_search metadata"
+    );
+
+    let img = &normalized[2];
+    assert!(img.is_media_only_model());
+
+    // 2. Media-only models must NOT generate automatic chat routes
+    let mut router_settings = json!({"routes": []});
+    let added = merge_discovered_models_into_router_settings(
+        &mut router_settings,
+        "provider-std",
+        "openai",
+        "openai",
+        &["openai".into()],
+        &normalized,
+    );
+    assert!(added.iter().any(|i| i == "deepseek-v4.1-flash"));
+    assert!(added.iter().any(|i| i == "plain-chat-model"));
+    assert!(
+        !added.iter().any(|i| i == "gpt-image-1"),
+        "media-only models must be excluded from auto-discovered chat routes"
+    );
+
+    // 3. models.dev fills missing limits and clamps output <= context without inflating smaller caps
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProviderModelsStore::open(dir.path());
+    store.models_dev.save_catalog(
+        parse_models_dev_catalog(&json!({
+            "meta": {
+                "models": {
+                    "muse-ember-1.1": {
+                        "id": "muse-ember-1.1",
+                        "reasoning": true,
+                        "limit": {"context": 262144, "output": 524288}
+                    }
+                }
+            }
+        })),
+        1_000,
+    );
+    let mut m = item("meta/muse-ember-1.1", &["openai"]);
+    enrich_item_limit(&mut m, "zenmux", Some(&store.models_dev));
+    assert_eq!(m.limit.as_ref().and_then(|l| l.context), Some(262_144));
+    assert_eq!(m.limit.as_ref().and_then(|l| l.output), Some(262_144));
+    let _ = enrich_item_reasoning;
 }

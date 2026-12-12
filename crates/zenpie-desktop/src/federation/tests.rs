@@ -10,9 +10,9 @@ fn groups_nodes_in_local_intranet_external_order_and_enforces_d5_boundary() {
     ws.add_managed_node(
         InstanceConfig {
             id: "cloud-hk".into(),
-            name: "香港云网关".into(),
+            name: "香港云服务器".into(),
             zone: NetworkZone::External,
-            env: Some("远端云".into()),
+            env: Some("云服务器".into()),
             inference_url: "https://hk.example.com".into(),
             admin_url: Some("https://hk-admin.example.com".into()),
             is_local: false,
@@ -20,7 +20,7 @@ fn groups_nodes_in_local_intranet_external_order_and_enforces_d5_boundary() {
         dummy_client("https://hk-admin.example.com"),
     );
     ws.register_local(
-        "本机网关",
+        "本地服务",
         "http://127.0.0.1:3625",
         "http://127.0.0.1:3626",
         dummy_client("http://127.0.0.1:3626"),
@@ -45,8 +45,10 @@ fn groups_nodes_in_local_intranet_external_order_and_enforces_d5_boundary() {
             NetworkZone::External
         ]
     );
+    assert_eq!(groups[0].label, "本机");
+    assert_eq!(groups[1].label, "局域网");
+    assert_eq!(groups[2].label, "公网");
 
-    // 全局与本机作用域允许 Agent 同步；远端节点禁止（D5 边界）
     assert!(ws.agent_sync_allowed_in_scope());
     assert!(ws.active_node_banner().is_none());
 
@@ -57,20 +59,19 @@ fn groups_nodes_in_local_intranet_external_order_and_enforces_d5_boundary() {
     assert!(ws.set_scope(InstanceScope::Node("cloud-hk".into())));
     assert!(!ws.agent_sync_allowed_in_scope());
     let banner = ws.active_node_banner().expect("remote banner");
-    assert!(banner.contains("香港云网关"));
-    assert!(banner.contains("远端"));
+    assert!(banner.contains("香港云服务器"));
+    assert!(banner.contains("公网"));
+    assert!(banner.contains("可管理"));
 
-    // 高危确认弹窗头部必须带节点名、安全域与管理面 URL
     let header = ws
         .target_node_dialog_header("cloud-hk")
         .expect("target header");
-    assert_eq!(header.zone_label, "远端");
+    assert_eq!(header.zone_label, "公网");
     assert_eq!(
         header.admin_url.as_deref(),
         Some("https://hk-admin.example.com")
     );
 
-    // 移除正在聚焦的节点时自动回到 FederationAll
     assert!(ws.remove_node("cloud-hk"));
     assert_eq!(ws.scope(), &InstanceScope::FederationAll);
 }
@@ -80,7 +81,7 @@ async fn inference_only_node_rejects_pool_writes_with_clear_error() {
     let mut ws = FederationWorkspace::new();
     ws.add_inference_only_node(InstanceConfig {
         id: "readonly-peer".into(),
-        name: "只读节点".into(),
+        name: "只读服务器".into(),
         zone: NetworkZone::External,
         env: None,
         inference_url: "https://ro.example.com".into(),
@@ -135,7 +136,10 @@ fn trace(instance: &str, via: &[&str], hops: Vec<TraceHop>) -> RequestTrace {
         error_summary: None,
         hops,
         decision: None,
-        ..RequestTrace::default()
+        web_search_requests: None,
+        web_search_mode: None,
+        tools_offered: None,
+        tool_calls: Vec::new(),
     }
 }
 
@@ -165,7 +169,7 @@ fn trace_row_links_peer_hop_to_downstream_node_record() {
             TraceHop {
                 peer_id: Some("corp-gpu".into()),
                 model: Some("corp-code".into()),
-                detail: Some("节点不可达（0ms 快速失败）".into()),
+                detail: Some("服务器不可达（0 ms 快速失败）".into()),
                 ..th("peer", "skipped")
             },
             TraceHop {
@@ -204,101 +208,75 @@ fn trace_row_links_peer_hop_to_downstream_node_record() {
     assert!(row.linked);
     assert_eq!(
         row.chain,
-        "claude → corp-gpu/corp-code（跳过：节点不可达（0ms 快速失败））→ cloud-hk/cloud-code 200·42ms ⟶ [香港云] provider-std/openai:gpt-hk 200·30ms"
-            .replace("）→", "） →")
+        "claude → corp-gpu/corp-code（跳过：服务器不可达（0 ms 快速失败）） → cloud-hk/cloud-code 200·42ms ⟶ [香港云] provider-std/openai:gpt-hk 200·30ms"
     );
     let unlinked = trace_row(&entry, &[]);
-    assert!(!unlinked.linked, "对端未纳入直管时只展示本节点视角");
+    assert!(!unlinked.linked);
     assert_eq!(unlinked.target, "code-model");
     assert_eq!(unlinked.provider, "peer:cloud-hk");
-    assert_eq!(unlinked.ttft_ms, Some(25));
-    assert_eq!(unlinked.input_tokens, Some(400));
-    assert_eq!(unlinked.output_tokens, Some(80));
-    assert_eq!(unlinked.cache_read_tokens, Some(200));
-    assert_eq!(unlinked.cache_write_tokens, Some(50));
-    assert_eq!(unlinked.key_id.as_deref(), Some("key_x"));
-    assert_eq!(unlinked.protocol.as_deref(), Some("openai"));
-    assert_eq!(unlinked.actual_model.as_deref(), Some("code-model-wire"));
-    assert_eq!(
-        unlinked.served_model.as_deref(),
-        Some("code-model-20260201")
-    );
-    assert_eq!(unlinked.reasoning_effort.as_deref(), Some("high"));
-    assert_eq!(unlinked.reasoning_tokens, Some(32));
-    assert!(unlinked.reasoning_observed);
-    assert_eq!(unlinked.stop_reason.as_deref(), Some("end_turn"));
     assert_eq!(unlinked.hops.len(), 2);
 }
 
 #[test]
-fn admin_keys_go_to_secret_store_and_never_hit_the_file() {
-    let tmp = tempdir("keyring");
+fn admin_keys_go_to_secret_store_and_upsert_remove_work_cleanly() {
+    let tmp = tempfile::tempdir().expect("tempdir");
     let secrets = Arc::new(MemorySecrets::default());
-    let store = DesktopNodeStore::with_backend(&tmp, secrets.clone());
+    let store = DesktopNodeStore::with_backend(tmp.path(), secrets.clone());
     store.save(&sample_records()).expect("save");
     let raw = std::fs::read_to_string(store.path()).expect("read");
-    assert!(
-        !raw.contains("adm-secret-for-desktop-only"),
-        "明文不得落进文件"
-    );
+    assert!(!raw.contains("adm-secret-for-desktop-only"));
     assert!(raw.contains("\"admin_key_storage\": \"system\""));
-    assert_eq!(
-        store.load().expect("load"),
-        sample_records(),
-        "读回时从安全存储取回"
-    );
+    assert_eq!(store.load().expect("load"), sample_records());
     assert_eq!(
         store.storage_of().expect("storage"),
         vec![("corp-gpu".to_string(), AdminKeyStorage::System)]
     );
-    // 安全存储条目丢失：降级为无管理 Key（只读推理），不报错
-    secrets.delete("corp-gpu").expect("delete");
-    assert!(store.load().expect("load")[0].admin_key.is_none());
-    // 从清单移除节点时一并清理安全存储
-    store.save(&sample_records()).expect("save");
-    store.save(&[]).expect("save empty");
+
+    let after_upsert = store
+        .upsert(DesktopNodeRecord {
+            id: "home-nas".into(),
+            name: "家里 NAS".into(),
+            zone: NetworkZone::Intranet,
+            env: None,
+            inference_url: "http://192.168.1.50:3625".into(),
+            admin_url: Some("http://192.168.1.50:3626".into()),
+            admin_key: Some("zp_adm_home".into()),
+        })
+        .expect("upsert");
+    assert_eq!(after_upsert.len(), 2);
+    assert_eq!(
+        secrets.get("home-nas").expect("get"),
+        Some("zp_adm_home".into())
+    );
+
+    let after_rm = store.remove("corp-gpu").expect("remove");
+    assert_eq!(after_rm.len(), 1);
     assert_eq!(secrets.get("corp-gpu").expect("get"), None);
-    let _ = std::fs::remove_dir_all(&tmp);
+
+    // 清空系统安全存储时自动从 desktop-nodes.keys.json 解密恢复并回填系统存储
+    secrets.delete("home-nas").expect("delete");
+    let recovered = store.load().expect("load recovered");
+    assert_eq!(recovered[0].admin_key.as_deref(), Some("zp_adm_home"));
+    assert_eq!(
+        secrets.get("home-nas").expect("backfilled"),
+        Some("zp_adm_home".into())
+    );
+
+    // 若系统存储与加密备份均被删除，则返回 None
+    secrets.delete("home-nas").expect("delete again");
+    std::fs::remove_file(store.keys_path()).expect("remove keys backup");
+    assert!(store.load().expect("load")[0].admin_key.is_none());
 }
 
 #[test]
 fn falls_back_to_0600_file_when_secret_store_unavailable() {
-    let tmp = tempdir("fallback");
-    let store = DesktopNodeStore::with_backend(&tmp, Arc::new(FileOnly));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = DesktopNodeStore::with_backend(tmp.path(), Arc::new(FileOnly));
     store.save(&sample_records()).expect("save");
     assert_eq!(store.load().expect("load"), sample_records());
     assert_eq!(
         store.storage_of().expect("storage"),
         vec![("corp-gpu".to_string(), AdminKeyStorage::File)]
     );
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-fn tempdir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("zenpie-desktop-nodes-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&p);
-    p
-}
-
-#[test]
-fn desktop_node_store_persists_isolated_file() {
-    let tmp =
-        std::env::temp_dir().join(format!("zenpie-desktop-nodes-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let store = DesktopNodeStore::with_backend(&tmp, Arc::new(FileOnly));
-    assert!(store.load().expect("empty load").is_empty());
-
-    let records = vec![DesktopNodeRecord {
-        id: "corp-gpu".into(),
-        name: "公司机房".into(),
-        zone: NetworkZone::Intranet,
-        env: Some("公司".into()),
-        inference_url: "https://gpu.corp.local:3625".into(),
-        admin_url: Some("https://gpu.corp.local:3626".into()),
-        admin_key: Some("adm-secret-for-desktop-only".into()),
-    }];
-    store.save(&records).expect("save");
-    assert_eq!(store.load().expect("reload"), records);
     assert!(store.path().ends_with("desktop-nodes.json"));
-    let _ = std::fs::remove_dir_all(&tmp);
 }

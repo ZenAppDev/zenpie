@@ -23,7 +23,7 @@ trap cleanup EXIT
 self_test=false
 if [[ ${1:-} == --self-test ]]; then
   self_test=true
-  version=0.0.1
+  version=${2:-0.0.1}
   bins="$work/test binaries"
   out="$work/output"
   mkdir "$bins"
@@ -33,7 +33,7 @@ else
   bins=${2:?binary directory required}
   out=${3:?output directory required}
 fi
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 name="zenpie-v${version}-aarch64-apple-darwin.dmg"
@@ -43,13 +43,17 @@ install -m 755 "$bins/zenpie" "$app/Contents/MacOS/zenpie"
 install -m 644 "$brand_icns" "$app/Contents/Resources/icon.icns"
 python3 - "$app/Contents/Info.plist" "$version" <<'PY'
 import plistlib
+import re
 import sys
+ver = sys.argv[2]
+m = re.fullmatch(r'(\d+\.\d+\.\d+)-rc\.([1-9]\d*)', ver)
+bundle_version = f'{m.group(1)}.{m.group(2)}' if m else ver
 with open(sys.argv[1], 'wb') as f:
     plistlib.dump(dict(CFBundleName='ZenPie', CFBundleDisplayName='ZenPie',
                        CFBundleIdentifier='com.zenappdev.zenpie',
                        CFBundleExecutable='zenpie', CFBundlePackageType='APPL',
-                       CFBundleIconFile='icon.icns', CFBundleVersion=sys.argv[2],
-                       CFBundleShortVersionString=sys.argv[2], NSHighResolutionCapable=True,
+                       CFBundleIconFile='icon.icns', CFBundleVersion=bundle_version,
+                       CFBundleShortVersionString=ver, NSHighResolutionCapable=True,
                        LSMinimumSystemVersion='11.0',
                        LSEnvironment=dict(ZENPIE_GUI='1')), f)
 PY
@@ -93,11 +97,16 @@ if $self_test; then
   codesign --verify --strict --deep "$mountpoint/ZenPie.app"
   [[ $(readlink "$mountpoint/Applications") == /Applications ]]
   python3 "$scripts/configure_dmg.py" "$mountpoint" --verify
-  python3 - "$mountpoint/ZenPie.app/Contents/Info.plist" <<'PY'
-import plistlib, sys
+  python3 - "$mountpoint/ZenPie.app/Contents/Info.plist" "$version" <<'PY'
+import plistlib, re, sys
 with open(sys.argv[1], 'rb') as f:
     info = plistlib.load(f)
+ver = sys.argv[2]
+m = re.fullmatch(r'(\d+\.\d+\.\d+)-rc\.([1-9]\d*)', ver)
+expected_bundle_ver = f'{m.group(1)}.{m.group(2)}' if m else ver
 assert info['CFBundleExecutable'] == 'zenpie', info
+assert info['CFBundleShortVersionString'] == ver, info
+assert info['CFBundleVersion'] == expected_bundle_ver, info
 assert info['LSEnvironment'] == {'ZENPIE_GUI': '1'}, info
 PY
   "$mountpoint/ZenPie.app/Contents/MacOS/zenpie"

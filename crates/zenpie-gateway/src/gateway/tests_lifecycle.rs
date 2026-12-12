@@ -1,3 +1,4 @@
+use super::tests_api::{read_json, with_json};
 use super::*;
 
 #[tokio::test]
@@ -8,19 +9,6 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
         ProviderModelsResponse, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
         UpdateProviderModelsSelectionRequest, paths,
     };
-
-    async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
-        let bytes = resp.bytes().await.expect("resp bytes");
-        serde_json::from_slice(&bytes).expect("resp json")
-    }
-
-    fn with_json<T: serde::Serialize>(
-        req: reqwest::RequestBuilder,
-        body: &T,
-    ) -> reqwest::RequestBuilder {
-        req.header("content-type", "application/json")
-            .body(serde_json::to_vec(body).expect("ser json"))
-    }
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(tmp.path());
@@ -343,19 +331,6 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
 
     const ADMIN: &str = "zpa_test_images_admin";
 
-    async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
-        let bytes = resp.bytes().await.expect("resp bytes");
-        serde_json::from_slice(&bytes).expect("resp json")
-    }
-
-    fn with_json<T: serde::Serialize>(
-        req: reqwest::RequestBuilder,
-        body: &T,
-    ) -> reqwest::RequestBuilder {
-        req.header("content-type", "application/json")
-            .body(serde_json::to_vec(body).expect("ser json"))
-    }
-
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut opts = GatewayOptions::local(Dirs::under(tmp.path()));
     opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -445,19 +420,6 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
 #[tokio::test]
 async fn external_mcp_plugin_enable_and_disable_flips_status_mcp_enabled() {
     use zenpie_api::{ADMIN_HEADER, Status, paths};
-
-    async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
-        let bytes = resp.bytes().await.expect("resp bytes");
-        serde_json::from_slice(&bytes).expect("resp json")
-    }
-
-    fn with_json<T: serde::Serialize>(
-        req: reqwest::RequestBuilder,
-        body: &T,
-    ) -> reqwest::RequestBuilder {
-        req.header("content-type", "application/json")
-            .body(serde_json::to_vec(body).expect("ser json"))
-    }
 
     let dir = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(dir.path());

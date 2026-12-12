@@ -13,7 +13,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use serde::Serialize;
 
 pub(crate) use serve_ota::drain_daemon_for_manifest;
@@ -360,6 +360,23 @@ pub(crate) enum PeersCommand {
     },
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum CliUpdateChannel {
+    /// 仅接收正式版本（默认）。
+    Stable,
+    /// 同时接收正式版本与 `-rc.N` 预发布候选版。
+    Prerelease,
+}
+
+impl From<CliUpdateChannel> for zenpie_x::ota::UpdateChannel {
+    fn from(value: CliUpdateChannel) -> Self {
+        match value {
+            CliUpdateChannel::Stable => Self::Stable,
+            CliUpdateChannel::Prerelease => Self::Prerelease,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum UpdateCommand {
     /// 检查是否有新版本可用。
@@ -367,6 +384,12 @@ pub(crate) enum UpdateCommand {
         /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
+        /// 指定更新通道（省略时读取 `<config>/update-prefs.json`，默认 `stable`）。
+        #[arg(long, value_enum)]
+        channel: Option<CliUpdateChannel>,
+        /// 临时开启预发布通道（等价于 `--channel prerelease`）。
+        #[arg(long, conflicts_with = "channel")]
+        prerelease: bool,
         /// 覆盖 Releases API 地址（仅调试/测试）。
         #[arg(long, hide = true)]
         api_base: Option<String>,
@@ -382,6 +405,12 @@ pub(crate) enum UpdateCommand {
         /// 更新完成后不自动重启服务（适合容器或系统服务管理器托管）。
         #[arg(long)]
         no_relaunch: bool,
+        /// 指定更新通道（省略时读取 `<config>/update-prefs.json`，默认 `stable`）。
+        #[arg(long, value_enum)]
+        channel: Option<CliUpdateChannel>,
+        /// 临时开启预发布通道（等价于 `--channel prerelease`）。
+        #[arg(long, conflicts_with = "channel")]
+        prerelease: bool,
         /// 覆盖 Releases API 地址（仅调试/测试）。
         #[arg(long, hide = true)]
         api_base: Option<String>,

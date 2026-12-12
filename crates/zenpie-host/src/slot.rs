@@ -1,6 +1,6 @@
 //! 9 类槽位与基数约束（01-architecture.md §1.1、14-protocol-translation.md）。
 //!
-//! 联网搜索不单设槽位：`web_search` / `fetch` 反射为 MCP 工具，由独占 `mcp` 槽位统一承载（07-websearch.md）。
+//! 联网搜索、生图/生视频等工具以 `tools` 多例插件实现，经网关反射为标准 `/mcp` 工具（07-websearch.md、09-mcp-hub.md）。
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,7 @@ pub enum Slot {
     Middleware,
     /// 只读账本与指标（可多例）。
     Observer,
-    /// 独立工具插件（清理、迁移与维护等，可多例，与 MCP 无关）。
+    /// 独立工具插件（联网搜索、生图生视频、维护工具等，可多例，经宿主反射为标准 MCP 工具）。
     Tools,
 }
 

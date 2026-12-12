@@ -320,6 +320,20 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     ) {
                         continue;
                     }
+                    if let Some(meta) =
+                        model_meta.get(&(eff_plugin.clone(), provider.clone(), up_model.clone()))
+                    {
+                        if meta.is_media_only_model() {
+                            continue;
+                        }
+                        if merged_limit.is_none() && meta.limit.is_some() {
+                            merged_limit = meta.limit.clone();
+                        }
+                        merged_efforts.extend(meta.reasoning_efforts.iter().cloned());
+                        if default_effort.is_none() && meta.default_reasoning_effort.is_some() {
+                            default_effort = meta.default_reasoning_effort.clone();
+                        }
+                    }
                     let label = provider_labels
                         .get(&(eff_plugin.clone(), provider.clone()))
                         .or_else(|| provider_only_labels.get(provider))
@@ -337,28 +351,19 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         .entry(up_model.clone())
                         .or_default()
                         .insert((eff_plugin.clone(), provider.clone()));
-                    if let Some(meta) =
-                        model_meta.get(&(eff_plugin.clone(), provider.clone(), up_model.clone()))
-                    {
-                        if merged_limit.is_none() && meta.limit.is_some() {
-                            merged_limit = meta.limit.clone();
-                        }
-                        merged_efforts.extend(meta.reasoning_efforts.iter().cloned());
-                        if default_effort.is_none() && meta.default_reasoning_effort.is_some() {
-                            default_effort = meta.default_reasoning_effort.clone();
-                        }
-                    }
                 }
                 if enabled_providers.is_empty() && !has_peer_candidates {
                     continue;
                 }
             } else if let Some(matches) = model_id_index.get(id) {
-                let any_enabled = matches.iter().any(|(_, _, _, item)| item.enabled);
+                let any_enabled = matches
+                    .iter()
+                    .any(|(_, _, _, item)| item.enabled && !item.is_media_only_model());
                 if !any_enabled && !has_peer_candidates {
                     continue;
                 }
                 for (plugin, provider, label, item) in matches {
-                    if !item.enabled {
+                    if !item.enabled || item.is_media_only_model() {
                         continue;
                     }
                     let origin = ModelProviderOrigin {
@@ -410,7 +415,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             continue;
         }
         for item in &entry.models {
-            if item.enabled && !item.id.trim().is_empty() {
+            if item.enabled && !item.id.trim().is_empty() && !item.is_media_only_model() {
                 *enabled_provider_count.entry(item.id.clone()).or_insert(0) += 1;
             }
         }
@@ -425,7 +430,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             entry.label.clone()
         };
         for item in &entry.models {
-            if !item.enabled || item.id.trim().is_empty() {
+            if !item.enabled || item.id.trim().is_empty() || item.is_media_only_model() {
                 continue;
             }
             let collides = enabled_provider_count.get(&item.id).copied().unwrap_or(0) >= 2;
@@ -547,20 +552,21 @@ pub(super) async fn federation_catalog(
         .collect();
 
     // 只导出自有工具：不向 mcp 插件下发任何 Peer（非传递单跳，§3.1），并防御性丢弃带 peer 标记的条目
-    let local_tools = match local_mcp_catalog(&s, effective_agent, false, json!([])).await {
-        Ok(entries) => entries
-            .into_iter()
-            .filter(|e| !e.placeholder && e.peer.is_none())
-            .map(|e| FederationMcpTool {
-                id: e.id,
-                name: e.name,
-                description: e.description,
-                suggested_load_mode: e.load_mode,
-                input_schema: e.schema,
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let local_tools =
+        match local_mcp_catalog(&s, Some(&caller), effective_agent, false, json!([])).await {
+            Ok(entries) => entries
+                .into_iter()
+                .filter(|e| !e.placeholder && e.peer.is_none())
+                .map(|e| FederationMcpTool {
+                    id: e.id,
+                    name: e.name,
+                    description: e.description,
+                    suggested_load_mode: e.load_mode,
+                    input_schema: e.schema,
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
 
     let cat = FederationCatalog {
         protocol_version: FEDERATION_PROTOCOL_VERSION,
@@ -637,13 +643,25 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
                 item["default_reasoning_effort"] = json!(def);
             }
             if let Some(lim) = &m.limit {
+                let effective_cap = cfg.model_policy.effective_context_cap(effective_agent);
                 let capped_ctx = cfg.model_policy.cap_context(effective_agent, lim.context);
-                if capped_ctx.is_some() || lim.output.is_some() {
+                let out_ceiling = match (capped_ctx, effective_cap) {
+                    (Some(c), Some(cap)) => Some(c.min(cap)),
+                    (Some(c), None) => Some(c),
+                    (None, Some(cap)) => Some(cap),
+                    (None, None) => None,
+                };
+                let capped_out = match (lim.output, out_ceiling) {
+                    (Some(o), Some(ceil)) => Some(o.min(ceil)),
+                    (Some(o), None) => Some(o),
+                    (None, _) => None,
+                };
+                if capped_ctx.is_some() || capped_out.is_some() {
                     let mut lim_obj = serde_json::Map::new();
                     if let Some(ctx) = capped_ctx {
                         lim_obj.insert("context".into(), json!(ctx));
                     }
-                    if let Some(out_tok) = lim.output {
+                    if let Some(out_tok) = capped_out {
                         lim_obj.insert("output".into(), json!(out_tok));
                     }
                     item["limit"] = Value::Object(lim_obj);

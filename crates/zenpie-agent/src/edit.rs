@@ -1,7 +1,5 @@
 //! 本地 Agent 配置的保格式编辑。所有变换先在内存中生成预览。
 
-#![forbid(unsafe_code)]
-
 mod jsonc;
 mod markdown;
 mod toml;

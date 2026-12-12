@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use zenpie_api::{
     ModelPolicyDto, NewKeyRequest, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
 };
-use zenpie_client::AdminClient;
+use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};

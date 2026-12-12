@@ -497,6 +497,25 @@ pub fn check_update(
     host_version: Version,
     policy: &HostPolicy,
 ) -> UpdateStatus {
+    check_update_with_enabled_sources(
+        manifest,
+        state,
+        indexes,
+        &BTreeSet::new(),
+        host_version,
+        policy,
+    )
+}
+
+/// 比对一个已安装插件，并在缺少本地索引缓存时依据 `enabled_sources` 区分「尚未同步冷缓存」与「源已停用/删除」。
+pub fn check_update_with_enabled_sources(
+    manifest: &Manifest,
+    state: Option<&InstallState>,
+    indexes: &BTreeMap<String, RegistryIndex>,
+    enabled_sources: &BTreeSet<String>,
+    host_version: Version,
+    policy: &HostPolicy,
+) -> UpdateStatus {
     let id = manifest.id.clone();
     let entry = match state {
         Some(st) => {
@@ -527,7 +546,19 @@ pub fn check_update(
                         installed: manifest.version.clone(),
                     };
                 }
-                let Some(index) = st.source_id.as_ref().and_then(|s| indexes.get(s)) else {
+                let Some(source_id) = st.source_id.as_deref() else {
+                    return UpdateStatus::SourceUnavailable {
+                        id,
+                        reason: "来源订阅源不可用".into(),
+                    };
+                };
+                let Some(index) = indexes.get(source_id) else {
+                    if enabled_sources.contains(source_id) {
+                        return UpdateStatus::UpToDate {
+                            id,
+                            installed: manifest.version.clone(),
+                        };
+                    }
                     return UpdateStatus::SourceUnavailable {
                         id,
                         reason: "来源订阅源不可用".into(),

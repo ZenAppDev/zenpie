@@ -827,3 +827,51 @@ cardinality = "multi"
 
     server.abort();
 }
+
+#[tokio::test]
+async fn check_updates_from_cache_json_cold_cache_enabled_official_source_is_up_to_date() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dirs = Dirs::under(tmp.path());
+    dirs.ensure().expect("dirs");
+    Sources::default()
+        .save(&dirs.plugin_sources_path())
+        .expect("save default official source");
+
+    let agent_dir = dirs.plugins().join("agent-pi");
+    std::fs::create_dir_all(&agent_dir).expect("mkdir agent-pi");
+    std::fs::write(
+        agent_dir.join("plugin.toml"),
+        decl_agent_manifest("agent-pi", "1.0.0", OFFICIAL_REPOSITORY),
+    )
+    .expect("write plugin.toml");
+    InstallState {
+        source_id: Some(OFFICIAL_SOURCE_ID.into()),
+        repository: OFFICIAL_REPOSITORY.into(),
+        installed_version: "1.0.0".into(),
+        installed_tag: None,
+        package_sha256: None,
+        combined_sha256: "c".repeat(64),
+        pinned: false,
+        origin_kind: "registry".into(),
+    }
+    .save(&dirs.data, "agent-pi")
+    .expect("save install state");
+
+    let host = LocalHost::open_with_dirs(
+        dirs.clone(),
+        FsLocalProbe::new(tmp.path()).with_path_env(None),
+    )
+    .expect("open LocalHost");
+    host.refresh().await.expect("refresh");
+
+    let updates = host
+        .check_updates_from_cache_json(&dirs.cache)
+        .expect("check_updates_from_cache_json");
+    let list = updates.as_array().expect("array");
+    let pi = list
+        .iter()
+        .find(|u| u["id"] == "agent-pi")
+        .expect("agent-pi entry");
+    assert_eq!(pi["status"], "up_to_date");
+    assert_eq!(pi["installed"], "1.0.0");
+}

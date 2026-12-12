@@ -574,21 +574,30 @@ impl LocalHost {
     /// 用户确认后落盘，返回快照 id，并原子更新 `state/agent-sync-state.json`（11 规范 §3.2）。
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, HostError> {
         let snap_id = self.executor.apply(preview, confirmed_digest)?;
-        let mut managed_files_sha256 = BTreeMap::new();
-        for ch in &preview.changes {
-            if let Some(after) = &ch.after {
-                let hash = sha256_hex(after.as_bytes());
-                managed_files_sha256.insert(ch.path.clone(), hash);
-            }
-        }
-        let rec = AgentSyncRecord {
-            last_snapshot_id: snap_id.clone(),
-            last_synced_at: zenpie_x::now_unix_secs(),
-            managed_files_sha256,
-            drift_detected: false,
-        };
         let bytes = {
             let mut state = lock(&self.sync_state);
+            let mut managed_files_sha256 = state
+                .agents
+                .get(&preview.agent)
+                .map(|prev| prev.managed_files_sha256.clone())
+                .unwrap_or_default();
+            for ch in &preview.changes {
+                match &ch.after {
+                    Some(after) => {
+                        let hash = sha256_hex(after.as_bytes());
+                        managed_files_sha256.insert(ch.path.clone(), hash);
+                    }
+                    None => {
+                        managed_files_sha256.remove(&ch.path);
+                    }
+                }
+            }
+            let rec = AgentSyncRecord {
+                last_snapshot_id: snap_id.clone(),
+                last_synced_at: zenpie_x::now_unix_secs(),
+                managed_files_sha256,
+                drift_detected: false,
+            };
             state.agents.insert(preview.agent.clone(), rec);
             serde_json::to_vec_pretty(&*state).map_err(io)?
         };

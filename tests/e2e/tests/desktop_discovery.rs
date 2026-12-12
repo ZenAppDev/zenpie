@@ -572,7 +572,7 @@ fn exclusive_slots_stay_in_sync_across_host_desktop_and_plugin_test() {
         .iter()
         .copied()
         .collect();
-    let test_kit_exclusive: BTreeSet<&str> = zenpie_plugin_test::EXCLUSIVE_SLOTS
+    let test_kit_exclusive: BTreeSet<&str> = zenpie_plugin::testing::EXCLUSIVE_SLOTS
         .iter()
         .copied()
         .collect();
@@ -583,7 +583,7 @@ fn exclusive_slots_stay_in_sync_across_host_desktop_and_plugin_test() {
     );
     assert_eq!(
         test_kit_exclusive, host_exclusive,
-        "zenpie_plugin_test::EXCLUSIVE_SLOTS 与 zenpie_host::Slot 独占槽位定义漂移"
+        "zenpie_plugin::testing::EXCLUSIVE_SLOTS 与 zenpie_host::Slot 独占槽位定义漂移"
     );
     for slot in Slot::ALL {
         let expected_host = if slot.runs_in_gateway() {

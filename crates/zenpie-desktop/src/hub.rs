@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::client::AdminClient;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{
@@ -16,7 +17,6 @@ use zenpie_api::{
     ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
     mcp_registry as mcp,
 };
-use zenpie_client::AdminClient;
 
 mod search;
 pub(crate) use search::*;

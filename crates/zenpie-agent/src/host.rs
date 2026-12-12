@@ -228,10 +228,6 @@ pub(super) fn host_version() -> Version {
         .unwrap_or(Version::new(0, 0, 0))
 }
 
-pub(super) fn read_manifest(dir: &Path) -> Option<Manifest> {
-    Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
-}
-
 /// 本机插件宿主。
 pub struct LocalHost {
     pub(super) dirs: Dirs,
@@ -615,6 +611,13 @@ impl LocalHost {
             &self.data_dir,
             path,
         )
+    }
+
+    /// 安全删除 `<data>/skills/local` 下未登记且缺少有效 `SKILL.md` 的无效目录。
+    pub fn remove_invalid_local_skill(&self, path: &Path) -> Result<(), HostError> {
+        let plugin_id = self.effective_skills_plugin_id();
+        let registered = self.settings.registered_ids(&plugin_id)?;
+        skills_external::remove_invalid_local_skill_under(&self.data_dir, &registered, path)
     }
 
     /// Whether any external `skills` slot plugin is installed on disk.

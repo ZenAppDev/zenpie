@@ -71,6 +71,8 @@ pub struct RuntimeConfig {
     /// 非流式推理要等上游生成完整个回复才拿到响应头，`provider.call` 在这之前一直挂在 `http-send` 上，
     /// 所以按单次推理请求的预算给，不用通用的 `default_call_timeout`；调用方 `CallContext` 的预算仍会再收窄。
     pub provider_call_timeout: Duration,
+    /// `tools` 插件的默认单次调用超时（如生图/生视频同步与 20s 混合轮询，默认 60s，受 `max_call_timeout` 钳制）。
+    pub tools_call_timeout: Duration,
     /// 提前返回后的无进展超时（§5.6 第 4 条）。
     pub stream_idle_timeout: Duration,
     /// 默认线性内存上限（MiB，§3 默认 64）。
@@ -93,6 +95,7 @@ impl Default for RuntimeConfig {
             default_call_timeout: Duration::from_secs(15),
             max_call_timeout: Duration::from_secs(120),
             provider_call_timeout: Duration::from_secs(600),
+            tools_call_timeout: Duration::from_secs(60),
             stream_idle_timeout: Duration::from_secs(60),
             default_memory_mb: 64,
             max_memory_mb: 256,
@@ -200,7 +203,8 @@ impl WasmRuntime {
         let limits = &manifest.limits;
         let slots: Vec<Slot> = manifest.modules.iter().map(|m| m.slot).collect();
         let is_provider = slots.contains(&Slot::Provider);
-        let timeout = call_timeout(&self.config, limits.call_timeout_ms, is_provider);
+        let is_tools = slots.contains(&Slot::Tools);
+        let timeout = call_timeout(&self.config, limits.call_timeout_ms, is_provider, is_tools);
         let idle = limits
             .idle_reclaim_secs
             .map_or(self.config.default_idle_reclaim, |s| {
@@ -242,13 +246,24 @@ impl WasmRuntime {
 
 /// 解析插件的单次调用超时：`[limits].call_timeout_ms` 只是期望值，由宿主钳制。
 ///
-/// `provider` 插件缺省即用 `provider_call_timeout`，硬上限取它与通用上限中较大的一个；
-/// 其他插件缺省用 `default_call_timeout`，硬上限是 `max_call_timeout`。
-fn call_timeout(config: &RuntimeConfig, declared_ms: Option<u32>, is_provider: bool) -> Duration {
+/// - `provider` 插件缺省用 `provider_call_timeout`，硬上限取它与通用上限中较大的一个；
+/// - `tools` 插件缺省用 `tools_call_timeout`（默认 60 s），硬上限是 `max_call_timeout`（120 s）；
+/// - 其他插件缺省用 `default_call_timeout`，硬上限是 `max_call_timeout`。
+fn call_timeout(
+    config: &RuntimeConfig,
+    declared_ms: Option<u32>,
+    is_provider: bool,
+    is_tools: bool,
+) -> Duration {
     let (default, cap) = if is_provider {
         (
             config.provider_call_timeout,
             config.provider_call_timeout.max(config.max_call_timeout),
+        )
+    } else if is_tools {
+        (
+            config.tools_call_timeout.min(config.max_call_timeout),
+            config.max_call_timeout,
         )
     } else {
         (config.default_call_timeout, config.max_call_timeout)
@@ -401,9 +416,7 @@ pub fn unwrap_result(value: Value) -> Result<Value, PluginError> {
 }
 
 fn epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    zenpie_x::now_unix_ms()
 }
 
 impl WasmPlugin {
@@ -666,6 +679,9 @@ impl SlotHandler for WasmSlotHandler {
                     format!("接口 `{}` 没有方法 `{method}`", self.interface.name),
                 )));
             }
+            if self.interface.name == core::PROVIDER.name && method == "call" {
+                return invoke_provider_call_over_bus(&self.plugin, ctx, payload).await;
+            }
             let args = if payload.is_empty() {
                 b"{}".to_vec()
             } else {
@@ -686,29 +702,140 @@ impl SlotHandler for WasmSlotHandler {
     }
 }
 
+/// 跨插件总线调用 `provider::call` 的 `BodyHandle` 桥接：
+///
+/// Wasm 插件不能跨实例传递 `BodyHandle`，因此入参中的 `req.body`（JSON 值/字符串）或 `req.body_b64`
+/// 由宿主转为本次调用的 `Body::from_bytes` 句柄；返回体中的响应句柄由宿主按 `MAX_MESSAGE_BYTES` 上限
+/// 排空并还原为 JSON `body`（或二进制 `body_b64`），同时严防超大流式响应（如视频）挤爆线性内存。
+async fn invoke_provider_call_over_bus(
+    plugin: &Arc<WasmPlugin>,
+    ctx: &CallContext,
+    payload: &[u8],
+) -> Result<Vec<u8>, BusError> {
+    use base64::Engine as _;
+
+    let mut parsed: Value = if payload.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_slice(payload).map_err(|e| {
+            BusError::Plugin(PluginError::invalid_input(format!(
+                "provider.call 载荷不是合法 JSON：{e}"
+            )))
+        })?
+    };
+    let mut inputs = Vec::new();
+    let mut has_body = false;
+    if let Some(req_obj) = parsed.get_mut("req").and_then(Value::as_object_mut) {
+        if let Some(b64) = req_obj
+            .remove("body_b64")
+            .and_then(|v| v.as_str().map(str::to_string))
+        {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|e| {
+                    BusError::Plugin(PluginError::invalid_input(format!(
+                        "req.body_b64 Base64 解码失败：{e}"
+                    )))
+                })?;
+            inputs.push(Body::from_bytes(bytes));
+            has_body = true;
+        } else if let Some(body_val) = req_obj.get("body")
+            && !body_val.is_null()
+        {
+            let bytes = match body_val {
+                Value::String(s) => s.as_bytes().to_vec(),
+                other => serde_json::to_vec(other).unwrap_or_default(),
+            };
+            inputs.push(Body::from_bytes(bytes));
+            has_body = true;
+        }
+    }
+    let out = plugin
+        .call_with_bodies(ctx, core::PROVIDER.name, "call", inputs, move |handles| {
+            if has_body
+                && let Some(&handle) = handles.first()
+                && let Some(req_obj) = parsed.get_mut("req").and_then(Value::as_object_mut)
+            {
+                req_obj.insert("body".into(), Value::from(handle));
+            }
+            serde_json::to_vec(&parsed).unwrap_or_default()
+        })
+        .await
+        .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
+
+    let mut value =
+        unwrap_result(out.value.clone().unwrap_or(Value::Null)).map_err(BusError::Plugin)?;
+    if let Some(map) = value.as_object_mut()
+        && let Some(handle) = map.get("body").and_then(Value::as_u64)
+    {
+        if let Some(mut body) = out.take_body(handle as u32) {
+            let mut raw = Vec::new();
+            while let Some(chunk) = body.next_chunk().await {
+                let chunk = chunk.map_err(BusError::Plugin)?;
+                if raw.len().saturating_add(chunk.len()) > core::MAX_MESSAGE_BYTES {
+                    return Err(BusError::Plugin(PluginError::new(
+                        ErrorCode::QuotaExhausted,
+                        format!(
+                            "provider.call 响应体超过总线消息上限 {} 字节",
+                            core::MAX_MESSAGE_BYTES
+                        ),
+                    )));
+                }
+                raw.extend_from_slice(&chunk);
+            }
+            if raw.is_empty() {
+                map.insert("body".into(), Value::Null);
+            } else if let Ok(json_body) = serde_json::from_slice::<Value>(&raw) {
+                map.insert("body".into(), json_body);
+            } else if let Ok(text) = String::from_utf8(raw.clone()) {
+                map.insert("body".into(), Value::String(text));
+            } else {
+                map.remove("body");
+                map.insert(
+                    "body_b64".into(),
+                    Value::String(base64::engine::general_purpose::STANDARD.encode(raw)),
+                );
+            }
+        } else {
+            map.insert("body".into(), Value::Null);
+        }
+    }
+    Ok(serde_json::to_vec(&value).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{RuntimeConfig, call_timeout};
     use std::time::Duration;
 
     #[test]
-    fn provider_calls_default_to_the_request_budget() {
+    fn provider_and_tools_calls_default_to_their_slot_budgets() {
         let cfg = RuntimeConfig {
             provider_call_timeout: Duration::from_secs(600),
             ..RuntimeConfig::default()
         };
         let s = Duration::from_secs;
         // 未声明 call_timeout_ms 的 provider 插件不再落到通用的 15 s
-        assert_eq!(call_timeout(&cfg, None, true), s(600));
+        assert_eq!(call_timeout(&cfg, None, true, false), s(600));
         // 声明 600 s 的 provider 插件能用满预算，而不是被通用上限 120 s 钳住
-        assert_eq!(call_timeout(&cfg, Some(600_000), true), s(600));
-        assert_eq!(call_timeout(&cfg, Some(3_600_000), true), s(600));
+        assert_eq!(call_timeout(&cfg, Some(600_000), true, false), s(600));
+        assert_eq!(call_timeout(&cfg, Some(3_600_000), true, false), s(600));
         // 插件自己收窄的期望照样生效
-        assert_eq!(call_timeout(&cfg, Some(5_000), true), s(5));
-        // 其他槽位不变
-        assert_eq!(call_timeout(&cfg, None, false), cfg.default_call_timeout);
+        assert_eq!(call_timeout(&cfg, Some(5_000), true, false), s(5));
+        // Slot::Tools 插件默认 60 s，受 max_call_timeout (120 s) 钳制
+        assert_eq!(call_timeout(&cfg, None, false, true), s(60));
+        assert_eq!(call_timeout(&cfg, Some(90_000), false, true), s(90));
         assert_eq!(
-            call_timeout(&cfg, Some(600_000), false),
+            call_timeout(&cfg, Some(600_000), false, true),
+            cfg.max_call_timeout
+        );
+        // 其他槽位不变
+        assert_eq!(
+            call_timeout(&cfg, None, false, false),
+            cfg.default_call_timeout
+        );
+        assert_eq!(
+            call_timeout(&cfg, Some(600_000), false, false),
             cfg.max_call_timeout
         );
     }

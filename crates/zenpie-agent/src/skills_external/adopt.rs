@@ -2,9 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use zenpie_decl::Assignment;
@@ -44,7 +43,76 @@ fn is_executable_file(meta: &fs::Metadata) -> bool {
     }
 }
 
-/// 递归安全收集外部技能目录中的所有普通文件并运行静态安全审计。
+struct CollectState<'a> {
+    files: &'a mut BTreeMap<String, Vec<u8>>,
+    lower_paths: &'a mut BTreeSet<String>,
+    findings: &'a mut Vec<Finding>,
+    total_bytes: &'a mut usize,
+}
+
+fn collect_external_skill_dir(
+    dir: &Path,
+    prefix: &str,
+    visited: &mut BTreeSet<PathBuf>,
+    state: &mut CollectState<'_>,
+) -> Result<(), HostError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| err(format!("读取目录 {} 失败: {e}", dir.display())))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| err(format!("遍历目录 {} 失败: {e}", dir.display())))?;
+    entries.sort_by_key(|e| e.file_name());
+
+    for entry in entries {
+        let raw_name = entry.file_name().to_string_lossy().into_owned();
+        if raw_name == ".git" || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST) {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            raw_name.clone()
+        } else {
+            format!("{prefix}/{raw_name}")
+        };
+        let norm_rel = normalize_inner_rel_path(&rel)?;
+        let path = entry.path();
+        let meta = fs::metadata(&path)
+            .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
+        if meta.is_dir() {
+            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !visited.insert(canon.clone()) {
+                continue;
+            }
+            let res = collect_external_skill_dir(&path, &norm_rel, visited, state);
+            visited.remove(&canon);
+            res?;
+            continue;
+        }
+        if !meta.is_file() {
+            return Err(err(format!(
+                "外部技能包含非普通文件 `{norm_rel}`，拒绝纳管"
+            )));
+        }
+        if state.files.len() >= MAX_FILES {
+            return Err(err(format!("外部技能文件数量超过上限（{MAX_FILES} 个）")));
+        }
+        if !state.lower_paths.insert(norm_rel.to_ascii_lowercase()) {
+            return Err(err(format!(
+                "外部技能包含跨平台大小写冲突的路径 `{norm_rel}`"
+            )));
+        }
+        let remaining = MAX_BYTES.saturating_sub(*state.total_bytes);
+        let bytes = read_bounded_file(&path, remaining)
+            .map_err(|_| err("外部技能总大小超过 16 MiB 上限"))?;
+        *state.total_bytes = state.total_bytes.saturating_add(bytes.len());
+
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            skills_discovery::audit(&norm_rel, text, is_executable_file(&meta), state.findings);
+        }
+        state.files.insert(norm_rel, bytes);
+    }
+    Ok(())
+}
+
+/// 递归安全收集外部技能目录中的所有普通文件并运行静态安全审计（安全跟随有效软链与目录联接点并防环）。
 pub(crate) fn collect_external_skill_files(
     source_dir: &Path,
     fallback_id: &str,
@@ -66,62 +134,17 @@ pub(crate) fn collect_external_skill_files(
     let mut lower_paths: BTreeSet<String> = BTreeSet::new();
     let mut findings: Vec<Finding> = Vec::new();
     let mut total_bytes = 0usize;
-
-    let mut stack: Vec<(PathBuf, String)> = vec![(source_dir.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let mut entries: Vec<_> = fs::read_dir(&dir)
-            .map_err(|e| err(format!("读取目录 {} 失败: {e}", dir.display())))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| err(format!("遍历目录 {} 失败: {e}", dir.display())))?;
-        entries.sort_by_key(|e| e.file_name());
-
-        for entry in entries {
-            let raw_name = entry.file_name().to_string_lossy().into_owned();
-            if raw_name == ".git" || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST) {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                raw_name.clone()
-            } else {
-                format!("{prefix}/{raw_name}")
-            };
-            let norm_rel = normalize_inner_rel_path(&rel)?;
-            let path = entry.path();
-            let lmeta = fs::symlink_metadata(&path)
-                .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
-            if lmeta.file_type().is_symlink() || fs::read_link(&path).is_ok() {
-                return Err(err(format!(
-                    "外部技能包含符号链接或联接点 `{norm_rel}`，出于安全原因拒绝纳管"
-                )));
-            }
-            if lmeta.is_dir() {
-                stack.push((path, norm_rel));
-                continue;
-            }
-            if !lmeta.is_file() {
-                return Err(err(format!(
-                    "外部技能包含非普通文件 `{norm_rel}`，拒绝纳管"
-                )));
-            }
-            if files.len() >= MAX_FILES {
-                return Err(err(format!("外部技能文件数量超过上限（{MAX_FILES} 个）")));
-            }
-            if !lower_paths.insert(norm_rel.to_ascii_lowercase()) {
-                return Err(err(format!(
-                    "外部技能包含跨平台大小写冲突的路径 `{norm_rel}`"
-                )));
-            }
-            let remaining = MAX_BYTES.saturating_sub(total_bytes);
-            let bytes = read_bounded_file(&path, remaining)
-                .map_err(|_| err("外部技能总大小超过 16 MiB 上限"))?;
-            total_bytes = total_bytes.saturating_add(bytes.len());
-
-            if let Ok(text) = std::str::from_utf8(&bytes) {
-                skills_discovery::audit(&norm_rel, text, is_executable_file(&lmeta), &mut findings);
-            }
-            files.insert(norm_rel, bytes);
-        }
+    let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
+    if let Ok(canon_root) = fs::canonicalize(source_dir) {
+        visited.insert(canon_root);
     }
+    let mut state = CollectState {
+        files: &mut files,
+        lower_paths: &mut lower_paths,
+        findings: &mut findings,
+        total_bytes: &mut total_bytes,
+    };
+    collect_external_skill_dir(source_dir, "", &mut visited, &mut state)?;
 
     let skill_md_bytes = files
         .get("SKILL.md")
@@ -163,69 +186,6 @@ pub(crate) fn collect_external_skill_files(
         files,
         warnings,
     })
-}
-
-fn clear_readonly_flag(path: &Path, meta: &fs::Metadata) {
-    let mut perms = meta.permissions();
-    if !perms.readonly() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(perms.mode() | 0o200);
-    }
-    #[cfg(windows)]
-    {
-        #[expect(
-            clippy::permissions_set_readonly_false,
-            reason = "Windows-only FILE_ATTRIBUTE_READONLY clear; Unix uses PermissionsExt 0o200"
-        )]
-        perms.set_readonly(false);
-    }
-    let _ = fs::set_permissions(path, perms);
-}
-
-fn clear_readonly_recursive(path: &Path) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || fs::read_link(path).is_ok() {
-        return;
-    }
-    clear_readonly_flag(path, &meta);
-    if meta.is_dir() {
-        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-            clear_readonly_recursive(&entry.path());
-        }
-    }
-}
-
-fn remove_dir_all_resilient(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path).is_err() {
-        return Ok(());
-    }
-    clear_readonly_recursive(path);
-    let mut attempt = 0u32;
-    loop {
-        match fs::remove_dir_all(path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if attempt < 5 => {
-                let retryable = matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::DirectoryNotEmpty
-                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
-                if !retryable {
-                    return Err(e);
-                }
-                attempt += 1;
-                clear_readonly_recursive(path);
-                std::thread::sleep(Duration::from_millis(20u64 << (attempt - 1)));
-            }
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 pub(super) fn is_direct_child_of_any_root(path: &Path, roots: &[ExternalSkillRoot]) -> bool {
@@ -327,9 +287,7 @@ fn backup_and_remove_origins(
 
     let snapshots_root = data_dir.join(SNAPSHOT_DIR);
     fs::create_dir_all(&snapshots_root).map_err(io_err)?;
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
+    let millis = zenpie_x::now_unix_ms();
     let mut seq = 0u32;
     let (snapshot_id, snap_dir) = loop {
         let candidate_id = format!("{millis:013}-{seq:03}-adopt-{skill_id}");
@@ -376,7 +334,7 @@ fn backup_and_remove_origins(
                 .or_else(|_| fs::remove_file(&orig_path))
                 .map_err(|e| err(format!("清理原链接 {} 失败: {e}", orig_path.display())))?;
         } else {
-            remove_dir_all_resilient(&orig_path)
+            zenpie_x::remove_dir_all_resilient(&orig_path)
                 .map_err(|e| err(format!("清理原目录 {} 失败: {e}", orig_path.display())))?;
         }
         migrated.push(orig_path);
@@ -435,7 +393,7 @@ fn write_staged_skill_dir(
     let _ = staged.keep();
     if let Some((holder, _prev)) = old_backup {
         let backup_root = holder.keep();
-        let _ = remove_dir_all_resilient(&backup_root);
+        let _ = zenpie_x::remove_dir_all_resilient(&backup_root);
     }
     Ok(())
 }

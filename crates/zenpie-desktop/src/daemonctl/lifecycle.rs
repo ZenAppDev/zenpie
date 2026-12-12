@@ -4,12 +4,11 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
+use crate::client::AdminClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zenpie_client::AdminClient;
 use zenpie_x::ipc::Endpoint;
 
 use super::{ADMIN_KEY_FILE, DaemonError, io};
@@ -216,43 +215,7 @@ pub(super) async fn try_http_admin_shutdown(runtime_dir: &Path, admin_addr: Opti
 ///
 /// Refuses `pid == 0` and `pid == std::process::id()` so the desktop process can never kill itself.
 pub(super) fn force_terminate_daemon_pid(pid: u32) -> bool {
-    if pid == 0 || pid == std::process::id() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        let mut cmd = std::process::Command::new("taskkill");
-        zenpie_x::process::configure_no_window(&mut cmd);
-        cmd.args(["/PID", &pid.to_string(), "/F", "/T"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd.status().is_ok_and(|s| s.success())
-    }
-    #[cfg(not(windows))]
-    {
-        let pid_str = pid.to_string();
-        let term_ok = std::process::Command::new("kill")
-            .args(["-TERM", &pid_str])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if term_ok {
-            std::thread::sleep(Duration::from_millis(300));
-            if !zenpie_x::ota::replace::is_pid_alive(pid) {
-                return true;
-            }
-        }
-        std::process::Command::new("kill")
-            .args(["-KILL", &pid_str])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
+    zenpie_x::process::force_terminate_pid(pid)
 }
 
 async fn is_daemon_pid_still_alive(pid: Option<u32>) -> bool {
@@ -562,6 +525,22 @@ pub(super) async fn wait_for_ports_or_daemon_before_spawn(
     }
 }
 
+/// Poll briefly after IPC `stop` until the daemon transitions out of `Ready`, returning `true`
+/// if shutdown took effect within `budget` (avoiding a fixed 350ms sleep on prompt exits).
+async fn confirm_ipc_stop_took_effect(endpoint: &Endpoint, budget: Duration) -> bool {
+    let started = tokio::time::Instant::now();
+    loop {
+        if !matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)) {
+            return true;
+        }
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50).min(remaining)).await;
+    }
+}
+
 /// Gracefully stop any local `zenpie serve` listening on `runtime_dir`'s IPC endpoint and wait
 /// until IPC, loopback TCP ports, and the daemon process exit cleanly.
 ///
@@ -582,8 +561,7 @@ pub async fn stop_running_daemon(
             let need_http_fallback = if !ipc_ok {
                 true
             } else {
-                tokio::time::sleep(IPC_STOP_CONFIRM_WAIT.min(deadline)).await;
-                matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_))
+                !confirm_ipc_stop_took_effect(&endpoint, IPC_STOP_CONFIRM_WAIT.min(deadline)).await
             };
             if need_http_fallback {
                 let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;

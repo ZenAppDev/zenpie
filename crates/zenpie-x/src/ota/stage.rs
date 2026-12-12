@@ -5,7 +5,6 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
 use crate::crypto::Sha256Hasher;
@@ -187,7 +186,7 @@ async fn stream_download_to_file(
     dest: &Path,
     max_bytes: u64,
 ) -> Result<String, OtaError> {
-    let resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
+    let mut resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
         .await
         .map_err(|_| OtaError::Http("下载响应头超时".into()))?
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
@@ -196,7 +195,7 @@ async fn stream_download_to_file(
         return Err(OtaError::Http(format!("下载更新归档返回 HTTP {status}")));
     }
 
-    let (tx, mut rx) = mpsc::channel::<bytes::Bytes>(DOWNLOAD_CHANNEL_CAP);
+    let (tx, mut rx) = mpsc::channel(DOWNLOAD_CHANNEL_CAP);
     let dest_owned = dest.to_path_buf();
     let writer_task = tokio::task::spawn_blocking(move || -> Result<String, OtaError> {
         let file = File::create(&dest_owned)
@@ -205,16 +204,17 @@ async fn stream_download_to_file(
         let mut hasher = Sha256Hasher::new();
         let mut total: u64 = 0;
         while let Some(chunk) = rx.blocking_recv() {
-            total = total.saturating_add(chunk.len() as u64);
+            let slice: &[u8] = AsRef::<[u8]>::as_ref(&chunk);
+            total = total.saturating_add(slice.len() as u64);
             if total > max_bytes {
                 return Err(OtaError::SizeLimitExceeded {
                     what: "更新归档".into(),
                     limit: max_bytes,
                 });
             }
-            hasher.update(&chunk);
+            hasher.update(slice);
             writer
-                .write_all(&chunk)
+                .write_all(slice)
                 .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
         }
         writer
@@ -228,20 +228,19 @@ async fn stream_download_to_file(
         Ok(hasher.finalize_hex())
     });
 
-    let mut stream = resp.bytes_stream();
     let mut stream_err: Option<OtaError> = None;
     loop {
-        match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, stream.next()).await {
+        match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, resp.chunk()).await {
             Err(_) => {
                 stream_err = Some(OtaError::Http("下载空闲超过 30 秒超时".into()));
                 break;
             }
-            Ok(None) => break,
-            Ok(Some(Err(e))) => {
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
                 stream_err = Some(OtaError::Http(brief(&e.to_string())));
                 break;
             }
-            Ok(Some(Ok(chunk))) => {
+            Ok(Ok(Some(chunk))) => {
                 if tx.send(chunk).await.is_err() {
                     break;
                 }

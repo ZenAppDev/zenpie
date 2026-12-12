@@ -11,6 +11,7 @@
 //! - [`logging`]：按日轮转持久化诊断日志与设置页日志列表/尾部读取；
 //! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）；
 //! - [`proxy`]：统一单机代理配置（`config/network.toml`）、跨平台系统代理探测与连通性测试；
+//! - [`single_flight`]：基于 `tokio::sync::watch` 的同键并发请求去重器；
 //! - [`tls`]：纯 Rust `rustls-graviola` 客户端 TLS 配置原语。
 
 #![forbid(unsafe_code)]
@@ -20,19 +21,27 @@ pub mod autostart;
 pub mod crypto;
 pub mod dirs;
 pub mod ipc;
+pub mod local_time;
 pub mod logging;
 pub mod ota;
 pub mod process;
 pub mod proxy;
+pub mod single_flight;
 pub mod sync;
 pub mod tls;
+
+pub use single_flight::SingleFlight;
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
+
+/// 同进程内单调序号，避免 Windows 系统时钟粒度较粗时同纳秒构造出重复临时文件名。
+static UNIQUE_STAMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 当前 Unix 时间戳（秒）。
 pub fn now_unix_secs() -> u64 {
@@ -46,6 +55,144 @@ pub fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// 生成进程内单调唯一的临时后缀戳（`<pid>-<unix_ns>-<seq>`）。
+pub fn unique_stamp() -> String {
+    let pid = std::process::id();
+    let ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let seq = UNIQUE_STAMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{pid}-{ns}-{seq}")
+}
+
+/// 在不破坏原始扩展名与编码的前提下为路径追加字符串后缀。
+pub fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+/// 去除 Windows 扩展长度原样前缀（`\\?\`、`\\?\UNC\` 与 `//?/`）。
+///
+/// Windows 上优先委托 [`dunce::simplified`] 保留超长/保留设备名等必须使用原样前缀的合法路径；
+/// 非 Windows 上按词法剥离，便于跨平台同步路径测试与规范化。
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    if let Some(raw) = path.to_str() {
+        if let Some(rest) = raw
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+        {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix("//?/") {
+            return PathBuf::from(rest);
+        }
+        #[cfg(not(windows))]
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    #[cfg(windows)]
+    {
+        dunce::simplified(path).to_path_buf()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+/// RFC 3986 百分号编码（仅原样保留 `A-Za-z0-9-._~`）。
+pub fn percent_encode(input: &str) -> String {
+    percent_encode_with_allowed(input, b"")
+}
+
+/// RFC 3986 百分号编码（保留非保留字符与 `extra_allowed` 中指定的 ASCII 字节）。
+pub fn percent_encode_with_allowed(input: &str, extra_allowed: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+        if unreserved || extra_allowed.contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0x0f) as usize]));
+        }
+    }
+    out
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || fs::read_link(path).is_ok() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows-only FILE_ATTRIBUTE_READONLY clear; Unix uses PermissionsExt below"
+            )]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = meta.permissions();
+        let mode = perms.mode();
+        let writable = if meta.is_dir() {
+            mode | 0o700
+        } else {
+            mode | 0o600
+        };
+        if writable != mode {
+            perms.set_mode(writable);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
+/// 跨平台清理目录：删除前递归清除只读属性（不跟随符号链接），Windows 遇到短暂文件占用时按指数退避重试。
+pub fn remove_dir_all_resilient(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    clear_readonly_recursive(path);
+    let mut attempt = 0u32;
+    loop {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt < 5 => {
+                let retryable = matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::DirectoryNotEmpty
+                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
+                if !retryable {
+                    return Err(e);
+                }
+                attempt += 1;
+                clear_readonly_recursive(path);
+                std::thread::sleep(Duration::from_millis(20u64 << (attempt - 1)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// 原子写入文件：同目录临时文件 → 写入 → `fsync` → `rename` 覆盖 → 目录 `fsync`（Unix）。
@@ -323,5 +470,42 @@ mod tests {
         assert!(d.config.join("desktop.json").is_file());
         assert!(d.data.join("gateway.json").is_file());
         assert!(d.state.join("discovery-seen.json").is_file());
+    }
+
+    #[test]
+    fn shared_path_encoding_and_resilient_remove_helpers_work() {
+        let s1 = unique_stamp();
+        let s2 = unique_stamp();
+        assert_ne!(s1, s2);
+        assert_eq!(
+            suffixed(Path::new("zenpie.exe"), ".bak"),
+            PathBuf::from("zenpie.exe.bak")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\Alice\app")),
+            PathBuf::from(r"C:\Users\Alice\app")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("//?/C:/Users/Alice/app")),
+            PathBuf::from("C:/Users/Alice/app")
+        );
+        assert_eq!(percent_encode("a b/c:d"), "a%20b%2Fc%3Ad");
+        assert_eq!(
+            percent_encode_with_allowed("http://[::1]:3626/a b", b":/[]"),
+            "http://[::1]:3626/a%20b"
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("readonly-tree");
+        fs::create_dir_all(dir.join("sub")).expect("mkdir");
+        let file = dir.join("sub/file.txt");
+        fs::write(&file, b"hello").expect("write");
+        let mut perms = fs::metadata(&file).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&file, perms).expect("set readonly");
+        remove_dir_all_resilient(&dir).expect("remove readonly tree");
+        assert!(!dir.exists());
+        // Missing path is a no-op
+        remove_dir_all_resilient(&dir).expect("missing ok");
     }
 }

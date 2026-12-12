@@ -12,7 +12,6 @@ mod tests;
 pub(crate) use self::stage::admin_routes;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -22,9 +21,10 @@ use zenpie_api::{
 use zenpie_host::Manifest;
 use zenpie_host::discovery::{
     self, DEFAULT_FRESH_TTL_SECS, Discovered, FetchOutcome, InstallState, RegistryIndex, Source,
-    Sources, UpdateStatus, UpdateSummaryCache,
+    Sources, UpdateStatus, UpdateSummaryCache, cleanup_staging_dirs, read_manifest,
 };
 use zenpie_x::dirs::Dirs;
+use zenpie_x::remove_dir_all_resilient;
 
 use super::state::host_version;
 use super::{GatewayError, Shared};
@@ -101,93 +101,6 @@ fn outcome_label(o: FetchOutcome) -> &'static str {
     }
 }
 
-fn read_manifest(dir: &Path) -> Option<Manifest> {
-    Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
-}
-
-fn clear_readonly_recursive(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    #[cfg(windows)]
-    {
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[expect(
-                clippy::permissions_set_readonly_false,
-                reason = "Windows Permissions lacks Unix mode bits; Unix uses PermissionsExt below"
-            )]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = meta.permissions();
-        let mode = perms.mode();
-        let writable = if meta.is_dir() {
-            mode | 0o700
-        } else {
-            mode | 0o600
-        };
-        if writable != mode {
-            perms.set_mode(writable);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            clear_readonly_recursive(&entry.path());
-        }
-    }
-}
-
-/// 跨平台清理目录：删除前清除只读属性，Windows 上遇到短暂文件占用（错误 5/32/145）按指数退避重试。
-fn remove_dir_all_resilient(path: &Path) -> std::io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    clear_readonly_recursive(path);
-    let mut attempt = 0u32;
-    loop {
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if attempt < 5 => {
-                let retryable = matches!(
-                    e.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
-                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
-                if !retryable {
-                    return Err(e);
-                }
-                attempt += 1;
-                clear_readonly_recursive(path);
-                std::thread::sleep(std::time::Duration::from_millis(20u64 << (attempt - 1)));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
-    let staging_root = plugins_dir.join(".staging");
-    for entry in std::fs::read_dir(&staging_root)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
-            let _ = remove_dir_all_resilient(&path);
-        }
-    }
-}
-
 impl Shared {
     /// 订阅源清单（优先读 `config/plugin-sources.toml`，兼容旧 `data/plugin-sources.toml`）。
     pub fn sources(&self) -> Result<Sources, GatewayError> {
@@ -228,9 +141,16 @@ impl Shared {
         if all.get(id).is_some() {
             return Err(GatewayError::Invalid(format!("插件来源 {id} 已存在")));
         }
+        let is_official_repo = repository
+            .trim_end_matches(".git")
+            .eq_ignore_ascii_case(discovery::OFFICIAL_REPOSITORY);
         let src = Source {
             id: id.to_string(),
-            name: id.to_string(),
+            name: if is_official_repo {
+                discovery::OFFICIAL_SOURCE_NAME.to_string()
+            } else {
+                id.to_string()
+            },
             repository,
             index_url,
             enabled: true,
@@ -424,17 +344,20 @@ impl Shared {
         let now = zenpie_x::now_unix_secs();
         let ttl = fresh_ttl_secs();
         let mut indexes = BTreeMap::new();
+        let mut enabled_sources = BTreeSet::new();
         for src in self.sources()?.sources.into_iter().filter(|s| s.enabled) {
+            enabled_sources.insert(src.id.clone());
             if let Some(c) = discovery::read_cached_index(&src, &self.dirs.cache, now, ttl) {
                 indexes.insert(src.id.clone(), c.index);
             }
         }
-        self.compute_updates_from_indexes(&indexes)
+        self.compute_updates_from_indexes(&indexes, &enabled_sources)
     }
 
     fn compute_updates_from_indexes(
         &self,
         indexes: &BTreeMap<String, RegistryIndex>,
+        enabled_sources: &BTreeSet<String>,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
         let mut installed = Vec::new();
         for (_id, (_dir, m)) in discovery::find_installed_plugins(&self.dirs.plugins()) {
@@ -444,28 +367,41 @@ impl Shared {
         let inputs: Vec<(&Manifest, Option<&InstallState>)> =
             installed.iter().map(|(m, st)| (m, st.as_ref())).collect();
         let host_ver = host_version();
+        let all_enabled_cached = enabled_sources.iter().all(|sid| indexes.contains_key(sid));
         let fp =
             UpdateSummaryCache::fingerprint_inputs(&inputs, indexes, host_ver, &self.host_policy);
-        if let Some(cached) = UpdateSummaryCache::load_matching(&self.dirs.cache, &fp) {
+        if all_enabled_cached
+            && let Some(cached) = UpdateSummaryCache::load_matching(&self.dirs.cache, &fp)
+            && !cached
+                .updates
+                .iter()
+                .any(|u| matches!(u, UpdateStatus::SourceUnavailable { .. }))
+        {
             return Ok(cached.updates);
         }
         let mut out = Vec::new();
         for (m, state) in &installed {
-            out.push(discovery::check_update(
+            out.push(discovery::check_update_with_enabled_sources(
                 m,
                 state.as_ref(),
                 indexes,
+                enabled_sources,
                 host_ver,
                 &self.host_policy,
             ));
         }
-        let summary = UpdateSummaryCache {
-            schema_version: UpdateSummaryCache::SCHEMA_VERSION,
-            fingerprint: fp,
-            computed_at: zenpie_x::now_unix_secs(),
-            updates: out.clone(),
-        };
-        let _ = summary.save(&self.dirs.cache);
+        let has_source_unavailable = out
+            .iter()
+            .any(|u| matches!(u, UpdateStatus::SourceUnavailable { .. }));
+        if all_enabled_cached && !has_source_unavailable {
+            let summary = UpdateSummaryCache {
+                schema_version: UpdateSummaryCache::SCHEMA_VERSION,
+                fingerprint: fp,
+                computed_at: zenpie_x::now_unix_secs(),
+                updates: out.clone(),
+            };
+            let _ = summary.save(&self.dirs.cache);
+        }
         Ok(out)
     }
 
@@ -511,7 +447,14 @@ impl Shared {
 
         // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（11 规范 §4.1）
         if any_changed {
-            let _ = self.compute_updates_from_indexes(&indexes);
+            let enabled_sources: BTreeSet<String> = self
+                .sources()?
+                .sources
+                .into_iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id)
+                .collect();
+            let _ = self.compute_updates_from_indexes(&indexes, &enabled_sources);
             self.emit(
                 "plugin.catalog_updated",
                 json!({"new": new, "last_synced_at": last_synced_at, "sources": &sources}),
@@ -576,8 +519,15 @@ impl Shared {
         &self,
         mode: CacheMode,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
+        let enabled_sources: BTreeSet<String> = self
+            .sources()?
+            .sources
+            .into_iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id)
+            .collect();
         let (indexes, _) = self.indexes_with_mode(None, mode).await?;
-        let out = self.compute_updates_from_indexes(&indexes)?;
+        let out = self.compute_updates_from_indexes(&indexes, &enabled_sources)?;
         if mode != CacheMode::CacheOnly {
             let available = out
                 .iter()

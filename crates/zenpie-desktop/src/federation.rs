@@ -1,122 +1,127 @@
-//! 桌面端远程节点工作区、清单持久化、密钥存储与跨节点追踪拼装。
+//! 桌面端远程服务器工作区与独立密钥存储（`ADR-0005`，`<data-dir>/desktop-nodes.json` + OS Keyring）。
 //!
 //! 职责边界：
-//! - 维护当前视图作用域 [`InstanceScope`]（全部远程节点汇总 vs 单一受管节点）；
-//! - 封装 [`InstanceManager`]，支持对本机与任意远端/内网受管节点执行平等的 `KeyPool` 读写与状态刷新；
-//! - 将桌面端自己的远程节点清单独立落盘于 `<data-dir>/desktop-nodes.json`（`0600` 权限），
-//!   与 `gateway.json` 彻底隔离，确保远端管理 Key 绝不污染网关推理配置；
-//!   各节点管理 Key 优先存系统安全存储（macOS Keychain / Windows Credential Manager /
-//!   Linux Secret Service），不可用时才回退写进这份 `0600` 文件（ADR-0005，见 [`SecretBackend`]）；
-//! - 强制执行 D5 边界：切到远端无头节点作用域时禁止「同步本机 Agent 配置」，仅作只读说明；
-//! - 提供 [`TraceRow`] 与 [`trace_row`]，将入口请求与远程节点记录关联为完整调用链。
+//! - 维护当前视图工作区 [`InstanceScope`]（本机服务 vs 单台远程服务器）；
+//! - 封装 [`InstanceManager`]，支持对本机与受管远程服务器执行密钥读写与状态刷新；
+//! - 将桌面端远程服务器清单独立落盘于 `<data-dir>/desktop-nodes.json`（`0600` 权限），
+//!   与 `gateway.json` 彻底隔离，确保远程服务器管理密钥绝不混入本地服务配置；
+//!   管理密钥优先存操作系统安全存储（macOS Keychain / Windows Credential Manager /
+//!   Linux Secret Service），不可用时才回退写进这份 `0600` 文件（`ADR-0005`）；
+//! - 强制执行本机文件边界：聚焦远程服务器时禁止直接改写本机电脑上的 AI 编程工具配置文件。
+
+pub mod uri;
+
+pub use uri::{
+    ParsedRemoteConnect, RemoteUriError, derive_endpoints, extract_pairing_uri_token,
+    infer_network_zone, looks_like_pairing_uri, mask_secret_preview, parse_connect_input,
+    parse_pairing_uri, percent_decode, sanitize_server_id,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub mod uri;
-
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
-use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
-use zenpie_client::{
+use crate::client::{
     AdminClient, ClientError, DiscoveredPeerHint, InstanceConfig, InstanceManager,
     InstanceSnapshot, NodeAccessMode, NodeTrace,
 };
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
 
-/// 桌面端远程节点工作区错误。
+/// 桌面端远程服务器工作区错误。
 #[derive(Debug, Error)]
 pub enum FederationError {
-    /// 目标节点不存在。
-    #[error("节点 {0} 不存在")]
+    /// 目标远程服务器不存在。
+    #[error("未找到远程服务器 {0}")]
     UnknownNode(String),
-    /// 目标节点为仅推理只读接入，不支持管理面写操作（08 规范 §6.3）。
-    #[error("节点 {0} 未配置管理 Key（仅推理只读模式），无法修改其管理面配置")]
+    /// 目标服务器未配置管理密钥（仅只读调用模式），无法修改其管理设置。
+    #[error("远程服务器 {0} 未填写管理密钥（当前为只读调用模式），无法修改该服务器设置")]
     ReadOnlyNode(String),
-    /// 管理面 API 调用失败。
-    #[error("管理面请求失败：{0}")]
+    /// 服务器管理接口调用失败。
+    #[error("服务器管理接口请求失败：{0}")]
     Client(#[from] ClientError),
-    /// 本地节点清单持久化失败。
-    #[error("节点清单读写失败：{0}")]
+    /// 远程服务器列表持久化失败。
+    #[error("远程服务器列表读写失败：{0}")]
     Io(#[from] std::io::Error),
-    /// 本地节点清单 JSON 编解码失败。
-    #[error("节点清单解析失败：{0}")]
+    /// 远程服务器列表 JSON 编解码失败。
+    #[error("远程服务器列表解析失败：{0}")]
     Json(#[from] serde_json::Error),
 }
 
-/// 节点视图的当前作用域范围。
+/// 顶栏工作区切换器的当前作用范围。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum InstanceScope {
-    /// 全部节点（远程节点汇总视角）。
+    /// 本机工作区（默认）。
     #[default]
     FederationAll,
-    /// 聚焦到单个受管或只读节点（按节点 ID）。
+    /// 聚焦到单台已保存的远程服务器（按服务器 ID）。
     Node(String),
 }
 
-/// 按安全域分组后的节点视图。
+/// 按网络范围分组后的服务器视图。
 #[derive(Debug, Clone)]
 pub struct ZoneGroup {
-    /// 安全域。
+    /// 网络范围。
     pub zone: NetworkZone,
-    /// 中文分组标题（`本机` / `内网` / `远端`）。
+    /// 中文分组标题（`本机` / `局域网` / `公网`）。
     pub label: &'static str,
-    /// 该分组下的节点快照列表。
+    /// 该分组下的服务器快照列表。
     pub nodes: Vec<InstanceSnapshot>,
 }
 
-/// 带所属节点归属标注的 `KeyPool` 视图（用于全局汇总或单节点编辑）。
+/// 带所属服务器归属标注的密钥状态视图。
 #[derive(Debug, Clone)]
 pub struct ScopedPoolView {
-    /// 所属节点 ID。
+    /// 所属服务器 ID。
     pub node_id: String,
-    /// 所属节点显示名。
+    /// 所属服务器显示名。
     pub node_name: String,
-    /// 所属节点安全域。
+    /// 所属服务器网络范围。
     pub zone: NetworkZone,
-    /// 所属节点的控制面访问模式。
+    /// 所属服务器的管理访问模式。
     pub access: NodeAccessMode,
-    /// 该节点上的 `KeyPool` 状态（含每把 Key 的掩码、健康态与冷却倒计时）。
+    /// 该服务器上的密钥状态。
     pub pool: PoolStatus,
 }
 
-/// 高危确认弹窗顶部必须展示的目标节点头部信息（08 规范 §6.4）。
+/// 高风险确认弹窗顶部展示的目标服务器头部信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetNodeHeader {
-    /// 节点 ID。
+    /// 服务器 ID。
     pub node_id: String,
-    /// 节点展示名。
+    /// 服务器展示名。
     pub node_name: String,
-    /// 安全域中文标签。
+    /// 网络范围中文标签。
     pub zone_label: &'static str,
-    /// 节点不可变 `instance_id`（离线尚未拉取时为 `None`）。
+    /// 服务器不可变 `instance_id`（离线尚未拉取时为 `None`）。
     pub instance_id: Option<String>,
-    /// 节点管理面 URL（仅推理只读节点为 `None`）。
+    /// 服务器管理接口 URL（只读模式为 `None`）。
     pub admin_url: Option<String>,
 }
 
-/// 持久化于 `<data-dir>/desktop-nodes.json` 的受管节点记录（与 `gateway.json` 严格隔离）。
+/// 持久化于 `<data-dir>/desktop-nodes.json` 的远程服务器记录（与 `gateway.json` 严格隔离）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopNodeRecord {
-    /// 本地索引 ID。
+    /// 本地服务器标识。
     pub id: String,
-    /// 展示名。
+    /// 展示名称。
     pub name: String,
-    /// 安全域。
+    /// 网络范围。
     pub zone: NetworkZone,
-    /// 可选环境标签。
+    /// 可选环境备注。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
-    /// 推理面地址。
+    /// AI 接口地址。
     pub inference_url: String,
-    /// 管理面地址（配置后允许直连管理面）。
+    /// 管理接口地址（配置后可在桌面端直接管理该服务器）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_url: Option<String>,
-    /// 该节点管理 Key 明文（内存形态；落盘时优先进系统安全存储，绝不写入 `gateway.json`）。
+    /// 该服务器管理密钥明文（内存形态；落盘时优先进系统钥匙串，绝不写入 `gateway.json`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key: Option<String>,
 }
 
-/// 管理 Key 的实际存放位置（ADR-0005）。
+/// 管理密钥的实际存放位置（`ADR-0005`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdminKeyStorage {
@@ -126,7 +131,7 @@ pub enum AdminKeyStorage {
     File,
 }
 
-/// 系统安全存储后端：按节点 ID 存取管理 Key（阻塞调用，勿在异步任务里直接调用）。
+/// 系统安全存储后端：按服务器 ID 存取管理密钥（阻塞调用，勿在异步任务里直接调用）。
 pub trait SecretBackend: Send + Sync + std::fmt::Debug {
     /// 写入；返回 `Err` 时调用方回退到 `0600` 文件。
     fn set(&self, node_id: &str, secret: &str) -> Result<(), String>;
@@ -136,14 +141,14 @@ pub trait SecretBackend: Send + Sync + std::fmt::Debug {
     fn delete(&self, node_id: &str) -> Result<(), String>;
 }
 
-/// 系统安全存储服务名（与 macOS Bundle ID 一致，01-architecture.md §11）。
+/// 系统安全存储服务名（与 macOS Bundle ID 一致）。
 pub const KEYRING_SERVICE: &str = "com.zenappdev.zenpie";
 
-/// 强制只用 `0600` 文件（无头 CI、没有 Secret Service 的 Linux 发行版或用户显式选择）的环境变量：`ZENPIE_SECRET_STORE=file`。
+/// 强制只用 `0600` 文件存储的环境变量：`ZENPIE_SECRET_STORE=file`。
 pub const SECRET_STORE_ENV: &str = "ZENPIE_SECRET_STORE";
 
 /// 操作系统安全存储（`keyring` v4）：macOS Keychain、Windows Credential Manager、
-/// Linux 经纯 Rust `zbus` 访问 Secret Service（`crypto-rust`，零 C 编译，ADR-0005）。
+/// Linux 经纯 Rust `zbus` 访问 Secret Service（`ADR-0005`）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemKeyring;
 
@@ -175,7 +180,7 @@ impl SecretBackend for SystemKeyring {
     }
 }
 
-/// 永远不可用的后端：所有管理 Key 都走 `0600` 文件（`ZENPIE_SECRET_STORE=file`）。
+/// 永远不可用的后端：所有管理密钥都走 `0600` 文件（`ZENPIE_SECRET_STORE=file`）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FileOnly;
 
@@ -225,7 +230,6 @@ pub fn default_secret_backend() -> Arc<dyn SecretBackend> {
     }
 }
 
-/// 落盘形态：管理 Key 进了系统安全存储时文件里只留存放位置标记。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredNode {
     #[serde(flatten)]
@@ -234,7 +238,14 @@ struct StoredNode {
     admin_key_storage: Option<AdminKeyStorage>,
 }
 
-/// 桌面端独立节点清单存储（`<data-dir>/desktop-nodes.json` + 系统安全存储）。
+const DESKTOP_NODES_FILE: &str = "desktop-nodes.json";
+const DESKTOP_NODE_KEYS_FILE: &str = "desktop-nodes.keys.json";
+
+fn node_key_context(node_id: &str) -> String {
+    format!("desktop_nodes/{node_id}/admin_key")
+}
+
+/// 桌面端远程服务器列表存储（`<data-dir>/desktop-nodes.json` + 系统安全存储 + `desktop-nodes.keys.json` 加密备份）。
 #[derive(Debug, Clone)]
 pub struct DesktopNodeStore {
     path: PathBuf,
@@ -242,15 +253,15 @@ pub struct DesktopNodeStore {
 }
 
 impl DesktopNodeStore {
-    /// 构造指向 `<data-dir>/desktop-nodes.json` 的存储对象，管理 Key 用 [`default_secret_backend`]。
+    /// 构造指向 `<data-dir>/desktop-nodes.json` 的存储对象，管理密钥用 [`default_secret_backend`]。
     pub fn in_data_dir(data_dir: impl AsRef<Path>) -> Self {
         Self::with_backend(data_dir, default_secret_backend())
     }
 
-    /// 指定管理 Key 存储后端。
+    /// 指定管理密钥存储后端。
     pub fn with_backend(data_dir: impl AsRef<Path>, secrets: Arc<dyn SecretBackend>) -> Self {
         Self {
-            path: data_dir.as_ref().join("desktop-nodes.json"),
+            path: data_dir.as_ref().join(DESKTOP_NODES_FILE),
             secrets,
         }
     }
@@ -258,6 +269,21 @@ impl DesktopNodeStore {
     /// 返回清单文件路径。
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 返回加密密钥备份文件路径（`<data-dir>/desktop-nodes.keys.json`）。
+    pub fn keys_path(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(DESKTOP_NODE_KEYS_FILE)
+    }
+
+    fn master_key_path(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("master.key")
     }
 
     fn load_stored(&self) -> Result<Vec<StoredNode>, FederationError> {
@@ -268,25 +294,107 @@ impl DesktopNodeStore {
         Ok(serde_json::from_slice(&raw)?)
     }
 
-    /// 读取节点清单；文件尚不存在时返回空列表。
-    ///
-    /// 存在系统安全存储里的管理 Key 读不到（被用户在钥匙串里删除、换了机器）时该节点 `admin_key = None`，
-    /// 桌面端按只读推理节点降级，提示用户重新填写，不阻断其他节点。
+    fn load_encrypted_keys(&self) -> std::collections::BTreeMap<String, String> {
+        let kp = self.keys_path();
+        if !kp.is_file() {
+            return std::collections::BTreeMap::new();
+        }
+        std::fs::read(&kp)
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_encrypted_keys(
+        &self,
+        keys: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), FederationError> {
+        let kp = self.keys_path();
+        if keys.is_empty() && !kp.exists() {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec_pretty(keys)?;
+        zenpie_x::atomic_write_restricted(&kp, &bytes)?;
+        Ok(())
+    }
+
+    /// 读取远程服务器列表；优先读系统安全存储并同步补齐加密备份，缺失时从 `desktop-nodes.keys.json` 解密恢复并回填。
     pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
-        Ok(self
-            .load_stored()?
+        let stored = self.load_stored()?;
+        let mut enc_keys = self.load_encrypted_keys();
+        let mut enc_dirty = false;
+        let mut master_key =
+            zenpie_x::crypto::load_master_key_bytes_if_present(&self.master_key_path())
+                .ok()
+                .flatten();
+
+        let records = stored
             .into_iter()
             .map(|n| {
                 let mut r = n.record;
-                if n.admin_key_storage == Some(AdminKeyStorage::System) {
-                    r.admin_key = self.secrets.get(&r.id).ok().flatten();
+                if let Some(plain) = r.admin_key.clone() {
+                    if !enc_keys.contains_key(&r.id) {
+                        if master_key.is_none() {
+                            master_key = zenpie_x::crypto::load_or_create_master_key_bytes(
+                                &self.master_key_path(),
+                            )
+                            .ok();
+                        }
+                        if let Some(mk) = master_key
+                            && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
+                                &mk,
+                                &node_key_context(&r.id),
+                                plain.as_bytes(),
+                            )
+                        {
+                            enc_keys.insert(r.id.clone(), sealed);
+                            enc_dirty = true;
+                        }
+                    }
+                    return r;
+                }
+                if matches!(n.admin_key_storage, Some(AdminKeyStorage::System) | None) {
+                    if let Some(secret) = self.secrets.get(&r.id).ok().flatten() {
+                        if !enc_keys.contains_key(&r.id) {
+                            if master_key.is_none() {
+                                master_key = zenpie_x::crypto::load_or_create_master_key_bytes(
+                                    &self.master_key_path(),
+                                )
+                                .ok();
+                            }
+                            if let Some(mk) = master_key
+                                && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
+                                    &mk,
+                                    &node_key_context(&r.id),
+                                    secret.as_bytes(),
+                                )
+                            {
+                                enc_keys.insert(r.id.clone(), sealed);
+                                enc_dirty = true;
+                            }
+                        }
+                        r.admin_key = Some(secret);
+                    } else if let Some(sealed) = enc_keys.get(&r.id)
+                        && let Some(mk) = master_key
+                        && let Ok(plain_bytes) =
+                            zenpie_x::crypto::open_enc_v1(&mk, &node_key_context(&r.id), sealed)
+                        && let Ok(plain) = String::from_utf8(plain_bytes)
+                    {
+                        let _ = self.secrets.set(&r.id, &plain);
+                        r.admin_key = Some(plain);
+                    }
                 }
                 r
             })
-            .collect())
+            .collect();
+
+        if enc_dirty {
+            let _ = self.save_encrypted_keys(&enc_keys);
+        }
+        Ok(records)
     }
 
-    /// 每个节点管理 Key 的实际存放位置（没有管理 Key 的节点不出现）。
+    /// 每台服务器管理密钥的实际存放位置。
     pub fn storage_of(&self) -> Result<Vec<(String, AdminKeyStorage)>, FederationError> {
         Ok(self
             .load_stored()?
@@ -302,15 +410,22 @@ impl DesktopNodeStore {
             .collect())
     }
 
-    /// 原子保存节点清单，并收紧文件权限为仅当前用户可读写（`0600`）。
-    ///
-    /// 管理 Key 先尝试写系统安全存储，成功则文件里不留明文；失败时回退写进本文件并标记 `file`（ADR-0005）。
-    /// 已从清单移除的节点，其系统安全存储条目一并清理。
+    /// 原子保存远程服务器列表与加密密钥备份，并收紧文件权限为仅当前用户可读写（`0600`）。
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let previous = self.load_stored().unwrap_or_default();
+        let has_any_secret = records.iter().any(|r| r.admin_key.is_some());
+        let master_key = if has_any_secret {
+            Some(
+                zenpie_x::crypto::load_or_create_master_key_bytes(&self.master_key_path())
+                    .map_err(|e| FederationError::Io(std::io::Error::other(e.to_string())))?,
+            )
+        } else {
+            None
+        };
+        let mut enc_keys = std::collections::BTreeMap::new();
         let stored: Vec<StoredNode> = records
             .iter()
             .map(|r| {
@@ -320,13 +435,24 @@ impl DesktopNodeStore {
                         let _ = self.secrets.delete(&record.id);
                         None
                     }
-                    Some(secret) => match self.secrets.set(&record.id, secret) {
-                        Ok(()) => {
-                            record.admin_key = None;
-                            Some(AdminKeyStorage::System)
+                    Some(secret) => {
+                        if let Some(mk) = master_key
+                            && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
+                                &mk,
+                                &node_key_context(&record.id),
+                                secret.as_bytes(),
+                            )
+                        {
+                            enc_keys.insert(record.id.clone(), sealed);
                         }
-                        Err(_) => Some(AdminKeyStorage::File),
-                    },
+                        match self.secrets.set(&record.id, secret) {
+                            Ok(()) => {
+                                record.admin_key = None;
+                                Some(AdminKeyStorage::System)
+                            }
+                            Err(_) => Some(AdminKeyStorage::File),
+                        }
+                    }
                 };
                 StoredNode {
                     record,
@@ -337,6 +463,7 @@ impl DesktopNodeStore {
         let bytes = serde_json::to_vec_pretty(&stored)?;
         zenpie_x::atomic_write(&self.path, &bytes)?;
         zenpie_x::dirs::restrict_file(&self.path)?;
+        self.save_encrypted_keys(&enc_keys)?;
         for old in previous {
             if old.admin_key_storage == Some(AdminKeyStorage::System)
                 && !records.iter().any(|r| r.id == old.record.id)
@@ -347,70 +474,78 @@ impl DesktopNodeStore {
         Ok(())
     }
 
-    /// 新增或按 `id` 原地更新一条远程节点记录并安全落盘（ADR-0005）。
+    /// 新增或更新单台远程服务器记录并返回最新全量列表。
     pub fn upsert(
         &self,
         record: DesktopNodeRecord,
     ) -> Result<Vec<DesktopNodeRecord>, FederationError> {
-        let mut list = self.load()?;
+        let mut list = self.load().unwrap_or_default();
         if let Some(existing) = list.iter_mut().find(|r| r.id == record.id) {
             *existing = record;
         } else {
             list.push(record);
         }
         self.save(&list)?;
-        Ok(list)
+        self.load()
+    }
+
+    /// 按 ID 移除单台远程服务器记录（同时清理系统安全存储中的管理密钥）并返回最新全量列表。
+    pub fn remove(&self, id: &str) -> Result<Vec<DesktopNodeRecord>, FederationError> {
+        let mut list = self.load().unwrap_or_default();
+        list.retain(|r| r.id != id);
+        self.save(&list)?;
+        self.load()
     }
 }
 
-/// 安全域对应的中文标签。
+/// 网络范围对应的平实中文标签（`本机` / `局域网` / `公网`）。
 pub fn zone_label(zone: NetworkZone) -> &'static str {
     match zone {
         NetworkZone::Local => "本机",
-        NetworkZone::Intranet => "内网",
-        NetworkZone::External => "远端",
+        NetworkZone::Intranet => "局域网",
+        NetworkZone::External => "公网",
         _ => "未知",
     }
 }
 
-/// 跨节点调用链追踪展示行：一次请求从入口节点到远程节点的完整调用链。
+/// 请求记录视图的一行：一次请求从本机到远程服务器的完整调用链。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TraceRow {
-    /// 跨节点共享追踪 ID。
+    /// 跨服务器共享追踪 ID。
     pub request_id: String,
     /// 开始时间（Unix 毫秒）。
     pub started_at_ms: u64,
     /// `inference` / `mcp`。
     pub kind: String,
-    /// 调用方 Agent。
+    /// 调用方 AI 工具。
     pub agent: String,
-    /// 调用方 API Key id。
+    /// 调用方密钥 ID。
     pub key_id: Option<String>,
     /// 请求的模型或工具。
     pub target: String,
-    /// 入站协议（`openai_chat` / `openai_responses` / `anthropic` / `gemini`；MCP 为空）。
+    /// 入站格式（`openai_chat` / `openai_responses` / `anthropic` / `gemini`；MCP 为空）。
     pub protocol: Option<String>,
-    /// 上游目标协议（跨协议转换时有值）。
+    /// 上游目标格式（跨格式转换时有值）。
     pub upstream_protocol: Option<String>,
-    /// 是否触发跨协议转换。
+    /// 是否触发接口格式转换。
     pub translated: bool,
-    /// 跨协议转换告警摘要。
+    /// 格式转换告警摘要。
     pub translation_warnings: Vec<String>,
-    /// 实际路由发往上游的模型 ID。
+    /// 实际发往上游的模型 ID。
     pub actual_model: Option<String>,
-    /// 上游响应载荷回传的实际服务模型 ID。
+    /// 上游响应回传的实际模型 ID。
     pub served_model: Option<String>,
-    /// 生效的思考强度（入站解析或网关注入）。
+    /// 生效的思考强度。
     pub reasoning_effort: Option<String>,
-    /// 最终承接本次请求的供应商 / 节点标签（如 `zenmux`、`peer:corp-gpu`、`MCP`）。
+    /// 最终承接本次请求的供应商 / 远程服务器标签。
     pub provider: String,
     /// 返回给调用方的 HTTP 状态。
     pub status: u16,
-    /// 入口节点总耗时（毫秒）。
+    /// 总耗时（毫秒）。
     pub total_ms: u64,
     /// 首字耗时 TTFT（毫秒）。
     pub ttft_ms: Option<u64>,
-    /// 输入 Token 总数（统一含缓存读取与写入）。
+    /// 输入 Token 总数。
     pub input_tokens: Option<u64>,
     /// 输出 Token 总数。
     pub output_tokens: Option<u64>,
@@ -424,15 +559,23 @@ pub struct TraceRow {
     pub cache_write_tokens: Option<u64>,
     /// 上游结束原因。
     pub stop_reason: Option<String>,
+    /// 本次请求声明可供模型调用的工具数量。
+    pub tools_offered: Option<u32>,
+    /// 本次请求实际触发的工具调用列表。
+    pub tool_calls: Vec<zenpie_api::TraceToolCall>,
+    /// 本次请求触发的联网搜索次数。
+    pub web_search_requests: Option<u32>,
+    /// 本次请求生效的联网搜索模式。
+    pub web_search_mode: Option<String>,
     /// 已脱敏错误摘要。
     pub error_summary: Option<String>,
-    /// 调用链（每跳带状态与延迟），如 `claude → 本机 → corp-gpu 200·42ms ⟶ [公司机房] provider-std/openai:qwen 200·38ms`。
+    /// 完整调用链摘要。
     pub chain: String,
     /// 完整路由跳数链。
     pub hops: Vec<TraceHop>,
-    /// 是否触发了用户显式放行的跨安全域回退。
+    /// 是否触发了切换到远程服务器备用。
     pub cross_zone_fallback: bool,
-    /// 对端节点记录是否已关联上（对端未纳入桌面端直管时为 `false`）。
+    /// 远程服务器记录是否已关联上。
     pub linked: bool,
 }
 
@@ -490,9 +633,7 @@ fn hop_label(h: &TraceHop) -> String {
     }
 }
 
-/// 把入口节点的一条追踪与远程节点上同 `request_id` 的记录拼成一行调用链（纯函数）。
-///
-/// `linked` 为各远程节点按 `request_id` 关联查询返回的结果；远程节点记录按 `via` 含入口节点 `instance_id` 关联到对应的 Peer 跳。
+/// 把入口服务的一条追踪与远程服务器上同 `request_id` 的记录拼成一行调用链（纯函数）。
 pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
     let downstream: Vec<&NodeTrace> = linked
         .iter()
@@ -506,20 +647,20 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         entry
             .agent
             .clone()
-            .unwrap_or_else(|| "（未绑定 Agent）".into()),
+            .unwrap_or_else(|| "（未识别工具）".into()),
     ];
     let mut used = vec![false; downstream.len()];
     let mut any_linked = false;
     for h in &entry.hops {
         let mut seg = hop_label(h);
-        if h.target == "peer" && h.status.is_some() {
-            // 同一请求可能先后转发到多个 Peer：按顺序取第一条尚未使用的对端记录
-            if let Some((i, remote)) = downstream.iter().enumerate().find(|(i, _)| !used[*i]) {
-                used[i] = true;
-                any_linked = true;
-                let inner: Vec<String> = remote.trace.hops.iter().map(hop_label).collect();
-                seg.push_str(&format!(" ⟶ [{}] {}", remote.node_name, inner.join(" → ")));
-            }
+        if h.target == "peer"
+            && h.status.is_some()
+            && let Some((i, remote)) = downstream.iter().enumerate().find(|(i, _)| !used[*i])
+        {
+            used[i] = true;
+            any_linked = true;
+            let inner: Vec<String> = remote.trace.hops.iter().map(hop_label).collect();
+            seg.push_str(&format!(" ⟶ [{}] {}", remote.node_name, inner.join(" → ")));
         }
         parts.push(seg);
     }
@@ -596,6 +737,23 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
             .stop_reason
             .clone()
             .or_else(|| downstream_tel.and_then(|d| d.stop_reason.clone())),
+        tools_offered: entry
+            .tools_offered
+            .or_else(|| downstream_tel.and_then(|d| d.tools_offered)),
+        tool_calls: if !entry.tool_calls.is_empty() {
+            entry.tool_calls.clone()
+        } else {
+            downstream_tel
+                .map(|d| d.tool_calls.clone())
+                .unwrap_or_default()
+        },
+        web_search_requests: entry
+            .web_search_requests
+            .or_else(|| downstream_tel.and_then(|d| d.web_search_requests)),
+        web_search_mode: entry
+            .web_search_mode
+            .clone()
+            .or_else(|| downstream_tel.and_then(|d| d.web_search_mode.clone())),
         error_summary: entry
             .error_summary
             .clone()
@@ -607,7 +765,7 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
     }
 }
 
-/// 多实例远程节点零黑盒工作区控制器。
+/// 远程服务器工作区控制器。
 #[derive(Debug, Default)]
 pub struct FederationWorkspace {
     manager: InstanceManager,
@@ -615,12 +773,12 @@ pub struct FederationWorkspace {
 }
 
 impl FederationWorkspace {
-    /// 创建空工作区（默认视角为 `FederationAll`）。
+    /// 创建空工作区（默认视角为本机）。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 登记本机托管节点（固定 `id = "local"`, `zone = Local`, `is_local = true`）。
+    /// 登记本机服务（固定 `id = "local"`, `zone = Local`, `is_local = true`）。
     pub fn register_local(
         &mut self,
         name: impl Into<String>,
@@ -642,17 +800,17 @@ impl FederationWorkspace {
         );
     }
 
-    /// 登记任意远端或内网受管节点（拥有管理 Key，零黑盒直连）。
+    /// 登记拥有管理密钥的远程服务器。
     pub fn add_managed_node(&mut self, config: InstanceConfig, client: AdminClient) {
         self.manager.register_managed(config, client);
     }
 
-    /// 登记仅推理节点（无管理 Key，只读优雅降级）。
+    /// 登记仅调用的远程服务器（无管理密钥，只读模式）。
     pub fn add_inference_only_node(&mut self, config: InstanceConfig) {
         self.manager.register_inference_only(config);
     }
 
-    /// 移除节点；若当前作用域正聚焦在该节点，则自动回到 `FederationAll`。
+    /// 移除服务器；若当前作用域正聚焦在该服务器，则自动切回本机。
     pub fn remove_node(&mut self, id: &str) -> bool {
         let removed = self.manager.unregister(id);
         if removed && matches!(&self.scope, InstanceScope::Node(cur) if cur == id) {
@@ -661,22 +819,22 @@ impl FederationWorkspace {
         removed
     }
 
-    /// 刷新全部已登记节点。
+    /// 刷新全部已登记服务器。
     pub async fn refresh_all(&mut self) -> Vec<InstanceSnapshot> {
         self.manager.refresh_all().await
     }
 
-    /// 刷新指定节点。
+    /// 刷新指定服务器。
     pub async fn refresh_node(&mut self, id: &str) -> Result<InstanceSnapshot, FederationError> {
         Ok(self.manager.refresh_node(id).await?)
     }
 
-    /// 当前作用域。
+    /// 当前工作区范围。
     pub fn scope(&self) -> &InstanceScope {
         &self.scope
     }
 
-    /// 切换作用域（若目标节点未登记则保持原作用域并返回 `false`）。
+    /// 切换工作区范围（若目标服务器未登记则保持不变并返回 `false`）。
     pub fn set_scope(&mut self, scope: InstanceScope) -> bool {
         match &scope {
             InstanceScope::FederationAll => {
@@ -694,24 +852,24 @@ impl FederationWorkspace {
         }
     }
 
-    /// 返回指定节点最新快照。
+    /// 返回指定服务器最新快照。
     pub fn snapshot(&self, id: &str) -> Option<&InstanceSnapshot> {
         self.manager.snapshot(id)
     }
 
-    /// 返回全部节点快照。
+    /// 返回全部服务器快照。
     pub fn snapshots(&self) -> Vec<InstanceSnapshot> {
         self.manager.snapshots()
     }
 
-    /// 返回 `(在线节点数, 离线或受限节点数)` 汇总。
+    /// 返回 `(在线数, 离线或受限数)` 汇总。
     pub fn online_summary(&self) -> (usize, usize) {
         let snaps = self.manager.snapshots();
         let online = snaps.iter().filter(|s| s.online).count();
         (online, snaps.len().saturating_sub(online))
     }
 
-    /// 按 `本机 → 内网 → 远端` 顺序分组返回全部节点。
+    /// 按 `本机 → 局域网 → 公网` 顺序分组返回全部服务器。
     pub fn grouped_nodes(&self) -> Vec<ZoneGroup> {
         let snaps = self.manager.snapshots();
         let order = [
@@ -740,7 +898,7 @@ impl FederationWorkspace {
             .collect()
     }
 
-    /// 当前处于远端/非本机单节点作用域时，返回顶部提示条文案。
+    /// 当前聚焦远程服务器时，返回顶部提示横幅文案。
     pub fn active_node_banner(&self) -> Option<String> {
         let InstanceScope::Node(id) = &self.scope else {
             return None;
@@ -750,18 +908,18 @@ impl FederationWorkspace {
             return None;
         }
         let access_hint = match snap.access {
-            NodeAccessMode::Managed => "管理面直连",
-            NodeAccessMode::InferenceOnly => "仅推理只读",
+            NodeAccessMode::Managed => "可管理",
+            NodeAccessMode::InferenceOnly => "仅调用（只读）",
         };
         Some(format!(
-            "正在管理远程节点 {}（{}，{}），修改会直接作用于该节点",
+            "当前正在操作远程服务器：{}（{} · {}）—— 修改将直接在该服务器生效",
             snap.config.name,
             zone_label(snap.config.zone),
             access_hint
         ))
     }
 
-    /// 构造高危操作确认弹窗头部的目标节点标识（08 规范 §6.4）。
+    /// 构造高风险操作确认弹窗头部的目标服务器标识。
     pub fn target_node_dialog_header(&self, node_id: &str) -> Option<TargetNodeHeader> {
         let snap = self.manager.snapshot(node_id)?;
         Some(TargetNodeHeader {
@@ -773,9 +931,7 @@ impl FederationWorkspace {
         })
     }
 
-    /// D5 边界检查：是否允许在当前作用域下执行本机 Agent 配置同步（08 规范 §6.2）。
-    ///
-    /// 远端无头服务器没有本机桌面端 IDE 配置文件，因此切换到任意非本机节点时返回 `false`。
+    /// 本机文件边界检查：是否允许在当前工作区下直接改写本机电脑的 AI 编程工具配置。
     pub fn agent_sync_allowed_in_scope(&self) -> bool {
         match &self.scope {
             InstanceScope::FederationAll => true,
@@ -783,7 +939,7 @@ impl FederationWorkspace {
         }
     }
 
-    /// 汇总当前作用域与可选安全域筛选下的全部 `KeyPool`（零黑盒查看各节点 Key 明细）。
+    /// 汇总当前工作区与可选网络范围筛选下的全部已保存密钥状态。
     pub fn aggregated_keypools(&self, zone_filter: Option<NetworkZone>) -> Vec<ScopedPoolView> {
         let snaps: Vec<InstanceSnapshot> = match &self.scope {
             InstanceScope::FederationAll => self.manager.snapshots(),
@@ -809,7 +965,7 @@ impl FederationWorkspace {
         out
     }
 
-    /// 直连目标节点修改指定 `KeyPool` 的调度策略，并即时刷新该节点快照。
+    /// 直连目标服务器修改指定密钥轮换策略，并即时刷新快照。
     pub async fn edit_node_pool_strategy(
         &mut self,
         node_id: &str,
@@ -823,7 +979,7 @@ impl FederationWorkspace {
         Ok(updated)
     }
 
-    /// 直连目标节点向指定 `KeyPool` 添加一把 Key，并即时刷新该节点快照。
+    /// 直连目标服务器添加一把密钥，并即时刷新快照。
     pub async fn add_node_pool_key(
         &mut self,
         node_id: &str,
@@ -837,7 +993,7 @@ impl FederationWorkspace {
         Ok(updated)
     }
 
-    /// 直连目标节点移除指定 `KeyPool` 中的一把 Key，并即时刷新该节点快照。
+    /// 直连目标服务器移除一把密钥，并即时刷新快照。
     pub async fn remove_node_pool_key(
         &mut self,
         node_id: &str,
@@ -851,12 +1007,12 @@ impl FederationWorkspace {
         Ok(updated)
     }
 
-    /// 列出已连接节点上报但尚未纳入桌面端控制面直管的关联远程节点提示（仅提示，不自动直连）。
+    /// 列出已连接服务器上报但尚未纳入桌面端直接管理的其他远程服务器提示。
     pub fn discovered_hints(&self) -> Vec<DiscoveredPeerHint> {
         self.manager.discovered_unmanaged_peers()
     }
 
-    /// 在全部受管节点上按 `X-Zenpie-Request-Id` 串起一次请求的完整调用链（08 规范 §6.2）。
+    /// 在全部受管服务器上按 `X-Zenpie-Request-Id` 串起一次请求的完整调用链。
     pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
         self.manager.trace_request(request_id).await
     }

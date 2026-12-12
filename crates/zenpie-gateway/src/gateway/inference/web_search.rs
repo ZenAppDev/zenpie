@@ -16,6 +16,8 @@ pub(super) use self::emitter::{EmulateDispatchError, EmulateParams};
 #[cfg(test)]
 pub(super) use self::emitter::{EmulatedClientEmitter, SearchHit};
 pub(super) use self::execute::execute_emulated_web_search;
+#[cfg(test)]
+pub(super) use self::round::{parse_mcp_search_hits, run_mcp_web_search};
 use super::InferenceProtocol;
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 
@@ -55,16 +57,6 @@ fn mint_synthetic_search_id() -> String {
     let hi = (now as u64) ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let lo = ((now >> 64) as u32) ^ (seq as u32);
     format!("{SYNTHETIC_ID_PREFIX}{hi:016x}{lo:08x}")
-}
-
-fn is_image_generation_model(model_id: &str) -> bool {
-    let lower = model_id.trim().to_ascii_lowercase();
-    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
-    bare.contains("-image")
-        || bare.contains("imagen")
-        || bare.contains("dall-e")
-        || bare.contains("gpt-image")
-        || bare.contains("-tts")
 }
 
 fn is_deepseek_flash_model(model_id: &str) -> bool {
@@ -378,32 +370,31 @@ impl ResolvedWebSearchAction {
     }
 }
 
-/// Resolve whether this candidate should execute WebSearch natively, emulate via `Slot::Mcp`,
-/// or strip the unsupported search tool cleanly.
+/// Resolve whether this candidate should execute WebSearch natively, emulate via reflected
+/// `web_search` tool (`Slot::Tools` / `Slot::Mcp`), or strip the unsupported search tool cleanly.
 pub(super) fn resolve_web_search_action(
     policy: WebSearchMode,
     target_protocol: &str,
-    model_id: &str,
+    is_media_only: bool,
     model_ws: Option<&ModelWebSearchCapability>,
     inbound: &InboundWebSearchInfo,
     can_emulate: bool,
 ) -> ResolvedWebSearchAction {
     let target_norm = normalize_protocol(target_protocol);
-    let native_supported = model_ws.is_some_and(|cap| {
-        let proto_ok = cap.protocols.iter().any(|p| same_protocol(p, &target_norm));
-        if !proto_ok {
-            return false;
-        }
-        if target_norm == "gemini"
-            && (inbound.has_function_tools || is_image_generation_model(model_id))
-        {
-            return false;
-        }
-        if inbound.has_function_tools && !cap.with_function_tools {
-            return false;
-        }
-        true
-    });
+    let native_supported = !is_media_only
+        && model_ws.is_some_and(|cap| {
+            let proto_ok = cap.protocols.iter().any(|p| same_protocol(p, &target_norm));
+            if !proto_ok {
+                return false;
+            }
+            if target_norm == "gemini" && inbound.has_function_tools {
+                return false;
+            }
+            if inbound.has_function_tools && !cap.with_function_tools {
+                return false;
+            }
+            true
+        });
     let quirks = model_ws.map(|c| c.quirks.clone()).unwrap_or_default();
 
     match policy {

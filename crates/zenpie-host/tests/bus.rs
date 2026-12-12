@@ -771,3 +771,172 @@ async fn exclusive_lease_blocks_retired_drain_until_dropped() {
     assert_eq!(retired.inflight(), 0);
     drop(lease_v2);
 }
+
+// ---------- 多例槽位寻址（provider:<plugin_id>） ----------
+
+fn forward_raw(bus: Arc<SlotBus>, target: &'static str) -> Arc<dyn SlotHandler> {
+    handler(move |ctx, method, payload| {
+        let bus = Arc::clone(&bus);
+        async move { bus.invoke_raw(&ctx, target, &method, &payload).await }
+    })
+}
+
+#[tokio::test]
+async fn multi_slot_addressing_enforces_grants_routing_and_cycles() {
+    let bus = Arc::new(SlotBus::new());
+    let hits_std = counter();
+    let hits_volc = counter();
+    bus.activate_multi(
+        Slot::Provider,
+        "provider-std",
+        echo("std", hits_std.clone()),
+    )
+    .expect("activate provider-std");
+    bus.activate_multi(
+        Slot::Provider,
+        "provider-volcengine",
+        echo("volc", hits_volc.clone()),
+    )
+    .expect("activate provider-volcengine");
+
+    // 1. 裸多例槽位名仍然返回 MultiSlotNotRoutable
+    let bare = bus
+        .invoke_raw(&CallContext::host(), "provider", "call", b"{}")
+        .await
+        .expect_err("bare multi slot not routable");
+    assert_eq!(bare, BusError::MultiSlotNotRoutable(Slot::Provider));
+
+    // 2. 未在 use_slots 声明 provider 的插件被拒绝（且在探测目标是否存在之前拦截）
+    bus.activate_multi(
+        Slot::Tools,
+        "tools-untrusted",
+        forward_raw(Arc::clone(&bus), "provider:nonexistent"),
+    )
+    .expect("activate untrusted tools");
+    let denied = bus
+        .invoke_raw(&CallContext::host(), "tools:tools-untrusted", "call", b"{}")
+        .await
+        .expect_err("capability denied before existence check");
+    assert_eq!(
+        denied,
+        BusError::CapabilityDenied {
+            caller: "tools-untrusted".to_string(),
+            slot: Slot::Provider,
+        }
+    );
+
+    // 3. 授权 use_slots = [Slot::Provider] 的 tools 插件可定向调用指定 provider:<id>
+    bus.grant("tools-media-gen", &[Slot::Provider]);
+    bus.activate_multi(
+        Slot::Tools,
+        "tools-media-gen",
+        handler({
+            let bus = Arc::clone(&bus);
+            move |ctx, method, payload| {
+                let bus = Arc::clone(&bus);
+                async move {
+                    let target = String::from_utf8_lossy(&payload).to_string();
+                    bus.invoke_raw(&ctx, &target, &method, b"req").await
+                }
+            }
+        }),
+    )
+    .expect("activate tools-media-gen");
+
+    let out_std = bus
+        .invoke_raw(
+            &CallContext::host(),
+            "tools:tools-media-gen",
+            "call",
+            b"provider:provider-std",
+        )
+        .await;
+    assert_eq!(text(out_std), "std:call:req");
+    let out_volc = bus
+        .invoke_raw(
+            &CallContext::host(),
+            "tools:tools-media-gen",
+            "call",
+            b"provider:provider-volcengine",
+        )
+        .await;
+    assert_eq!(text(out_volc), "volc:call:req");
+    assert_eq!(hits_std.load(Ordering::SeqCst), 1);
+    assert_eq!(hits_volc.load(Ordering::SeqCst), 1);
+
+    // 4. 目标插件不存在时返回 PluginNotActive（映射到 unsupported）
+    let missing = bus
+        .invoke_raw(
+            &CallContext::host(),
+            "tools:tools-media-gen",
+            "call",
+            b"provider:provider-missing",
+        )
+        .await
+        .expect_err("missing provider");
+    assert_eq!(
+        missing,
+        BusError::PluginNotActive {
+            slot: Slot::Provider,
+            plugin_id: "provider-missing".to_string(),
+        }
+    );
+    assert_eq!(missing.code(), ErrorCode::Unsupported);
+
+    // 5. 防环检测对多例插件同样生效
+    bus.activate_multi(
+        Slot::Provider,
+        "provider-loop",
+        forward_raw(Arc::clone(&bus), "provider:provider-loop"),
+    )
+    .expect("activate loop provider");
+    let no_grant = bus
+        .invoke_raw(
+            &CallContext::host(),
+            "provider:provider-loop",
+            "call",
+            b"{}",
+        )
+        .await;
+    assert!(matches!(no_grant, Err(BusError::CapabilityDenied { .. })));
+    bus.grant("provider-loop", &[Slot::Provider]);
+    let cycle = bus
+        .invoke_raw(
+            &CallContext::host(),
+            "provider:provider-loop",
+            "call",
+            b"{}",
+        )
+        .await
+        .expect_err("self cycle");
+    assert!(matches!(cycle, BusError::CycleDetected { .. }));
+
+    // 6. 独占槽位不允许冒号寻址，空 plugin_id 同样拒绝
+    assert!(matches!(
+        bus.invoke_raw(&CallContext::host(), "mcp:mcp-hub", "call-tool", b"{}")
+            .await,
+        Err(BusError::UnknownSlot(_))
+    ));
+    assert!(matches!(
+        bus.invoke_raw(&CallContext::host(), "provider:", "call", b"{}")
+            .await,
+        Err(BusError::UnknownSlot(_))
+    ));
+
+    // 7. 停用后立即不可调用
+    let retired = bus
+        .deactivate_multi(Slot::Provider, "provider-std")
+        .expect("deactivate")
+        .expect("was active");
+    assert!(retired.drain(Duration::from_secs(1)).await);
+    assert!(matches!(
+        bus.invoke_raw(
+            &CallContext::host(),
+            "tools:tools-media-gen",
+            "call",
+            b"provider:provider-std",
+        )
+        .await,
+        Err(BusError::PluginNotActive { .. })
+    ));
+}

@@ -488,3 +488,90 @@ probe_binaries = ["{binary}"]
     assert_eq!(after_remove.get("agent-opencode"), Some(&(false, None)));
     assert_eq!(host.detected_agent_ids(), vec!["pi"]);
 }
+
+#[test]
+fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previews() {
+    use crate::sync::{FileChange, Preview};
+
+    let root = tempfile::tempdir().expect("root");
+    let sandbox = tempfile::tempdir().expect("sandbox");
+    let dirs = Dirs::under(root.path());
+    dirs.ensure().expect("ensure dirs");
+
+    let host =
+        LocalHost::open_with_dirs(dirs, FsLocalProbe::new(sandbox.path()).with_path_env(None))
+            .expect("open LocalHost");
+
+    let file_a = sandbox.path().join(".pi/agent/models.json");
+    let file_b = sandbox.path().join(".pi/agent/settings.json");
+
+    let preview_full = Preview {
+        agent: "agent-pi".into(),
+        changes: vec![
+            FileChange {
+                path: "~/.pi/agent/models.json".into(),
+                real: file_a.clone(),
+                before: None,
+                after: Some(r#"{"v":1}"#.into()),
+            },
+            FileChange {
+                path: "~/.pi/agent/settings.json".into(),
+                real: file_b.clone(),
+                before: None,
+                after: Some(r#"{"defaultModel":"m1"}"#.into()),
+            },
+        ],
+        digest: "d1".into(),
+    };
+    let real_digest_full = zenpie_x::crypto::sha256_hex(
+        &serde_json::to_vec(&preview_full.changes).expect("serialize full"),
+    );
+    let preview_full = Preview {
+        digest: real_digest_full.clone(),
+        ..preview_full
+    };
+    host.apply(&preview_full, &real_digest_full)
+        .expect("apply full");
+    let st1 = host.agent_sync_state("agent-pi").expect("state 1");
+    assert_eq!(st1.managed_files_sha256.len(), 2);
+
+    // Partial update touching only models.json MUST keep settings.json tracked.
+    let partial_changes = vec![FileChange {
+        path: "~/.pi/agent/models.json".into(),
+        real: file_a,
+        before: Some(r#"{"v":1}"#.into()),
+        after: Some(r#"{"v":2}"#.into()),
+    }];
+    let partial_digest =
+        zenpie_x::crypto::sha256_hex(&serde_json::to_vec(&partial_changes).expect("ser partial"));
+    let preview_partial = Preview {
+        agent: "agent-pi".into(),
+        changes: partial_changes,
+        digest: partial_digest.clone(),
+    };
+    host.apply(&preview_partial, &partial_digest)
+        .expect("apply partial");
+    let st2 = host.agent_sync_state("agent-pi").expect("state 2");
+    assert_eq!(st2.managed_files_sha256.len(), 2);
+    assert_eq!(
+        st2.managed_files_sha256.get("~/.pi/agent/settings.json"),
+        st1.managed_files_sha256.get("~/.pi/agent/settings.json")
+    );
+    assert_ne!(
+        st2.managed_files_sha256.get("~/.pi/agent/models.json"),
+        st1.managed_files_sha256.get("~/.pi/agent/models.json")
+    );
+
+    // Empty preview MUST NOT wipe tracked hashes to `{}`.
+    let empty_digest =
+        zenpie_x::crypto::sha256_hex(&serde_json::to_vec(&Vec::<FileChange>::new()).expect("ser"));
+    let preview_empty = Preview {
+        agent: "agent-pi".into(),
+        changes: Vec::new(),
+        digest: empty_digest.clone(),
+    };
+    host.apply(&preview_empty, &empty_digest)
+        .expect("apply empty");
+    let st3 = host.agent_sync_state("agent-pi").expect("state 3");
+    assert_eq!(st3.managed_files_sha256, st2.managed_files_sha256);
+}

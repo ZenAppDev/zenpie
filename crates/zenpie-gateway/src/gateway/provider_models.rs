@@ -48,7 +48,7 @@ pub(crate) use self::reasoning::{
     normalize_effort_list,
 };
 pub(crate) use self::routes_sync::{
-    active_provider_plugins, has_configured_key, normalize_provider_models,
+    active_provider_plugins, effective_entry_pool, has_configured_key, normalize_provider_models,
     prune_unconfigured_pool_routes,
 };
 use self::routes_sync::{
@@ -147,7 +147,7 @@ pub(crate) async fn refresh_models(
                 let flight_key = format!("{plugin_id}/{}", desc.id);
                 let _ = store
                     .flights
-                    .run(&flight_key, async {
+                    .run_str(&flight_key, async {
                         let args = serde_json::to_vec(&json!({
                             "provider-id": desc.id,
                             "cred": { "pool": desc.pool },

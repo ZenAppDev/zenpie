@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 use zenpie_host::bus::PluginError;
-use zenpie_host::package::sha256_hex;
 use zenpie_host::wasm::{MemorySettings, SettingsProvider};
+use zenpie_x::crypto::sha256_hex;
 
 use crate::HostError;
 use crate::skills_discovery::{MAX_BYTES, Metadata, Review, directory_digest, portable_part};

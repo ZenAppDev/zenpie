@@ -19,22 +19,26 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use zenpie_api::{
-    SyncConfigDto, SyncConfigUpdateResponse, SyncConflictItem, SyncGatewaySnapshot,
-    SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult,
-    SyncResolutionChoice, SyncResolveRequest, SyncStatus, paths,
+    SyncConfigDto, SyncConfigUpdateResponse, SyncConflictItem,
+    SyncConflictPolicy as ApiSyncConflictPolicy, SyncGatewaySnapshot, SyncImportResult,
+    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
+    SyncResolveRequest, SyncStatus, paths,
 };
 use zenpie_x::now_unix_secs;
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, GitRunner, PathContext, SecretsEnvelope, SyncConfig,
-    SyncError, SyncKey, SyncLock, SyncManifest, SyncState, canonical_json_bytes, compute_three_way,
-    is_hard_excluded, normalize_lf, sha256_hex,
+    SyncConflictPolicy as CoreSyncConflictPolicy, SyncError, SyncKey, SyncLock, SyncManifest,
+    SyncState, canonical_json_bytes, compute_three_way, is_hard_excluded, normalize_lf, sha256_hex,
 };
 
 use self::local::{
-    effective_base_hashes, export_local_files, filter_remote_for_scope, has_local_domain_data,
-    import_local_files, remote_has_enabled_local_domain,
+    effective_base_hashes, export_local_files, extract_pending_agent_active,
+    filter_remote_for_scope, has_local_domain_data, import_local_files, parse_remote_manifest,
+    refresh_local_timestamps, remote_has_enabled_local_domain, resolve_latest_wins,
 };
-pub(crate) use self::snapshot::{export_gateway_snapshot, import_gateway_snapshot};
+pub(crate) use self::snapshot::{
+    export_gateway_snapshot, export_gateway_snapshot_with_pending, import_gateway_snapshot,
+};
 use super::Shared;
 use super::admin::AdminError;
 
@@ -96,6 +100,20 @@ fn sync_err_to_admin(err: SyncError) -> AdminError {
     }
 }
 
+fn api_conflict_policy(p: CoreSyncConflictPolicy) -> ApiSyncConflictPolicy {
+    match p {
+        CoreSyncConflictPolicy::LatestWins => ApiSyncConflictPolicy::LatestWins,
+        CoreSyncConflictPolicy::Manual => ApiSyncConflictPolicy::Manual,
+    }
+}
+
+fn core_conflict_policy(p: ApiSyncConflictPolicy) -> CoreSyncConflictPolicy {
+    match p {
+        ApiSyncConflictPolicy::Manual => CoreSyncConflictPolicy::Manual,
+        ApiSyncConflictPolicy::LatestWins | _ => CoreSyncConflictPolicy::LatestWins,
+    }
+}
+
 fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>) -> SyncConfigDto {
     SyncConfigDto {
         enabled: cfg.enabled,
@@ -107,6 +125,8 @@ fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>) -> SyncConfigDto {
         sync_desktop_prefs: cfg.sync_desktop_prefs,
         sync_agents_md: cfg.sync_agents_md,
         auto_fetch_interval_mins: cfg.auto_fetch_interval_mins,
+        auto_sync: cfg.auto_sync,
+        conflict_policy: api_conflict_policy(cfg.conflict_policy),
         proxy: cfg.proxy.clone(),
         sync_key_phrase: None,
         generate_sync_key: false,
@@ -149,9 +169,15 @@ fn build_local_tree(
     sync_key: Option<&SyncKey>,
     existing_remote_secrets: Option<&SecretsEnvelope>,
     include_local_domain: bool,
+    pending_agent_active: &[String],
 ) -> Result<BTreeMap<String, Vec<u8>>, SyncError> {
     let path_ctx = PathContext::current(&s.dirs, None);
-    let gw = export_gateway_snapshot(s, sync_cfg, sync_cfg.sync_secrets)?;
+    let gw = export_gateway_snapshot_with_pending(
+        s,
+        sync_cfg,
+        sync_cfg.sync_secrets,
+        pending_agent_active,
+    )?;
     let mut tree: BTreeMap<String, Vec<u8>> = gw
         .files
         .into_iter()
@@ -240,6 +266,7 @@ pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
             key.as_ref(),
             existing_secrets.as_ref(),
             include_local,
+            &state.pending_agent_active,
         )
         .unwrap_or_default();
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
@@ -303,6 +330,8 @@ pub(crate) fn update_sync_config(
     cfg.sync_desktop_prefs = req.sync_desktop_prefs;
     cfg.sync_agents_md = req.sync_agents_md;
     cfg.auto_fetch_interval_mins = req.auto_fetch_interval_mins;
+    cfg.auto_sync = req.auto_sync;
+    cfg.conflict_policy = core_conflict_policy(req.conflict_policy);
     let proxy = req.proxy.trim();
     cfg.proxy = if proxy.is_empty() {
         "inherit".into()
@@ -336,8 +365,11 @@ pub(crate) fn update_sync_config(
         state.last_synced_at = None;
         state.last_remote_commit = None;
         state.base_hashes.clear();
+        state.local_file_hashes.clear();
+        state.local_file_updated_at.clear();
         state.pending_conflicts.clear();
         state.resolutions.clear();
+        state.pending_agent_active.clear();
         let _ = state.save(&s.dirs.sync_state_path());
     }
     s.emit("sync.status_changed", json!({"what": "config.updated"}));
@@ -377,8 +409,10 @@ pub(crate) fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
         key.as_ref(),
         existing_secrets.as_ref(),
         include_local,
+        &state.pending_agent_active,
     )?;
     let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
+    refresh_local_timestamps(&mut state, &local_files, now_unix_secs());
     let eff_base = effective_base_hashes(&state, &local_files);
     let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
     state.pending_conflicts = plan.conflicts;
@@ -405,6 +439,9 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         None => BTreeMap::new(),
     };
 
+    let mut state = SyncState::load(&s.dirs.sync_state_path());
+    state.last_remote_commit = remote_commit.clone();
+
     let key = load_sync_key(s)?;
     let include_local =
         has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
@@ -415,11 +452,13 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         key.as_ref(),
         existing_secrets.as_ref(),
         include_local,
+        &state.pending_agent_active,
     )?;
     let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
 
-    let mut state = SyncState::load(&s.dirs.sync_state_path());
-    state.last_remote_commit = remote_commit.clone();
+    let now = now_unix_secs();
+    let remote_manifest = parse_remote_manifest(&remote_full);
+    refresh_local_timestamps(&mut state, &local_files, now);
 
     // 在应用任何变更前优先校验 SyncKey 指纹与密文完整性（严格 fail-closed，13 规范 §4.2）
     let decrypted_secrets = if apply {
@@ -429,7 +468,10 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     };
 
     let eff_base = effective_base_hashes(&state, &local_files);
-    let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
+    let mut plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
+    if cfg.conflict_policy == CoreSyncConflictPolicy::LatestWins {
+        resolve_latest_wins(&mut plan, &mut state, remote_manifest.as_ref(), apply);
+    }
     if !plan.conflicts.is_empty() {
         state.pending_conflicts = plan.conflicts.clone();
         state.save(&s.dirs.sync_state_path())?;
@@ -472,17 +514,23 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
 
     let mut applied_files = Vec::new();
     let mut pending_install_plugins = Vec::new();
+    let mut next_pending_agent_active = state.pending_agent_active.clone();
     if !gw_files.is_empty() || !decrypted_secrets.is_empty() {
+        let had_desired = gw_files.contains_key("gateway/plugins-desired.json");
         let imp = import_gateway_snapshot(
             s,
             &SyncGatewaySnapshot {
-                files: gw_files,
+                files: gw_files.clone(),
                 secrets: decrypted_secrets,
             },
         )
         .await?;
         applied_files.extend(imp.applied_files);
         pending_install_plugins = imp.pending_install_plugins;
+        if had_desired {
+            next_pending_agent_active =
+                extract_pending_agent_active(&gw_files, &pending_install_plugins);
+        }
     }
 
     let path_ctx = PathContext::current(&s.dirs, None);
@@ -497,19 +545,30 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         applied_files.push("secrets/secrets.enc.json".into());
     }
 
-    // 更新基线哈希：被采纳的 remote_ahead 与已收敛的 converged 推进到远端哈希
+    // 更新基线哈希与文件时间戳：被采纳的 remote_ahead 与已收敛的 converged 推进到远端
     for path in plan.remote_ahead.iter().chain(plan.converged.iter()) {
         if let Some(bytes) = remote_scoped.get(path) {
-            state.base_hashes.insert(path.clone(), sha256_hex(bytes));
+            let h = sha256_hex(bytes);
+            state.base_hashes.insert(path.clone(), h.clone());
+            state.local_file_hashes.insert(path.clone(), h);
+            let rts = remote_manifest
+                .as_ref()
+                .and_then(|m| m.file_updated_at.get(path).copied())
+                .or_else(|| remote_manifest.as_ref().map(|m| m.updated_at))
+                .unwrap_or(now);
+            state.local_file_updated_at.insert(path.clone(), rts);
         } else {
             state.base_hashes.remove(path);
+            state.local_file_hashes.remove(path);
+            state.local_file_updated_at.remove(path);
         }
         state.resolutions.remove(path);
     }
     state.pending_conflicts.clear();
     state.last_synced_commit = remote_commit.clone();
-    state.last_synced_at = Some(now_unix_secs());
+    state.last_synced_at = Some(now);
     state.pending_install_plugins = pending_install_plugins.clone();
+    state.pending_agent_active = next_pending_agent_active;
     if !pending_sync_agents.is_empty() {
         let mut merged: BTreeSet<String> = state.pending_sync_agents.into_iter().collect();
         merged.extend(pending_sync_agents.clone());
@@ -529,43 +588,77 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     })
 }
 
-/// 规范导出并推送本地变更至远端仓库；遇非快进并发修改不同文件时自动无冲突合并，同文件冲突立即暂停。
+/// 规范导出并推送本地变更至远端仓库；遇非快进并发修改不同文件时自动无冲突合并，同文件冲突依策略裁决或暂停。
 pub(crate) async fn sync_push(
     s: &Arc<Shared>,
     message: Option<&str>,
 ) -> Result<SyncPushResult, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
+    let key = load_sync_key(s)?;
+    sync_push_with_cfg(s, &cfg, key.as_ref(), message, false).await
+}
+
+/// 后台周期双向自动同步：未配置/锁定 `SyncKey` 时优雅跳过密文变更，保留远端加密信封并同步其余配置。
+pub(crate) async fn sync_auto_cycle(s: &Arc<Shared>) -> Result<SyncPushResult, SyncError> {
+    let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
+    let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
+    let key = load_sync_key(s).ok().flatten();
+    let mut effective_cfg = cfg;
+    let mut preserve_remote_fp = false;
+    if effective_cfg.sync_secrets && key.is_none() {
+        effective_cfg.sync_secrets = false;
+        preserve_remote_fp = true;
+        tracing::debug!("SyncKey 未解锁，后台自动同步本次跳过凭据变更，仅同步非敏感配置");
+    }
+    sync_push_with_cfg(s, &effective_cfg, key.as_ref(), None, preserve_remote_fp).await
+}
+
+async fn sync_push_with_cfg(
+    s: &Arc<Shared>,
+    cfg: &SyncConfig,
+    key: Option<&SyncKey>,
+    message: Option<&str>,
+    preserve_remote_fp: bool,
+) -> Result<SyncPushResult, SyncError> {
     if !cfg.enabled || cfg.remote_url.trim().is_empty() {
         return Err(SyncError::NotConfigured);
     }
-    let runner = build_git_runner(s, &cfg)?;
+    let runner = build_git_runner(s, cfg)?;
     let _ = runner.check_available()?;
     let repo_dir = s.dirs.sync_repo_dir();
     runner.ensure_worktree(&repo_dir, &cfg.remote_url, &cfg.branch)?;
 
-    let key = load_sync_key(s)?;
-    let include_local = has_local_domain_data(s, &cfg);
     let mut state = SyncState::load(&s.dirs.sync_state_path());
 
     for _attempt in 0..3 {
+        let now = now_unix_secs();
         let remote_commit = runner.fetch(&repo_dir, &cfg.branch)?;
         state.last_remote_commit = remote_commit.clone();
         let remote_full = match &remote_commit {
             Some(c) => runner.read_tree(&repo_dir, c)?,
             None => BTreeMap::new(),
         };
+        let remote_manifest = parse_remote_manifest(&remote_full);
+        let include_local =
+            has_local_domain_data(s, cfg) || remote_has_enabled_local_domain(&remote_full, cfg);
         let existing_secrets = parse_remote_secrets(&remote_full)?;
         let local_files = build_local_tree(
             s,
-            &cfg,
-            key.as_ref(),
+            cfg,
+            key,
             existing_secrets.as_ref(),
             include_local,
+            &state.pending_agent_active,
         )?;
-        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
+        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg);
+        refresh_local_timestamps(&mut state, &local_files, now);
         let eff_base = effective_base_hashes(&state, &local_files);
-        let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
+        let mut plan =
+            compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
+        if cfg.conflict_policy == CoreSyncConflictPolicy::LatestWins {
+            resolve_latest_wins(&mut plan, &mut state, remote_manifest.as_ref(), false);
+        }
 
         if !plan.conflicts.is_empty() {
             state.pending_conflicts = plan.conflicts.clone();
@@ -582,7 +675,7 @@ pub(crate) async fn sync_push(
         // 若远端在其他互不冲突的文件上领先，先安全合并导入本机，再合并进本次提交（13 规范 §6.2）
         let mut auto_merged = Vec::new();
         if !plan.remote_ahead.is_empty() {
-            let decrypted = verify_and_open_remote_secrets(&remote_full, &cfg, key.as_ref())?;
+            let decrypted = verify_and_open_remote_secrets(&remote_full, cfg, key)?;
             let mut gw_in = BTreeMap::new();
             let mut local_in = BTreeMap::new();
             for p in &plan.remote_ahead {
@@ -595,18 +688,30 @@ pub(crate) async fn sync_push(
                 }
             }
             if !gw_in.is_empty() || !decrypted.is_empty() {
-                let _ = import_gateway_snapshot(
+                let had_desired = gw_in.contains_key("gateway/plugins-desired.json");
+                let imp = import_gateway_snapshot(
                     s,
                     &SyncGatewaySnapshot {
-                        files: gw_in,
+                        files: gw_in.clone(),
                         secrets: decrypted,
                     },
                 )
                 .await?;
+                state.pending_install_plugins = imp.pending_install_plugins;
+                if had_desired {
+                    state.pending_agent_active =
+                        extract_pending_agent_active(&gw_in, &state.pending_install_plugins);
+                }
             }
             if !local_in.is_empty() {
                 let path_ctx = PathContext::current(&s.dirs, None);
-                let _ = import_local_files(s, &local_in, &path_ctx)?;
+                let (_, pending_agents) = import_local_files(s, &local_in, &path_ctx)?;
+                if !pending_agents.is_empty() {
+                    let mut merged: BTreeSet<String> =
+                        state.pending_sync_agents.into_iter().collect();
+                    merged.extend(pending_agents);
+                    state.pending_sync_agents = merged.into_iter().collect();
+                }
             }
             auto_merged = plan.remote_ahead.clone();
         }
@@ -632,13 +737,31 @@ pub(crate) async fn sync_push(
         // 只有在有本机领先文件或首次初始化仓时才写 manifest 并提交推送
         if plan.local_ahead.is_empty() && remote_commit.is_some() {
             for (k, v) in &remote_scoped {
-                state.base_hashes.insert(k.clone(), sha256_hex(v));
+                let h = sha256_hex(v);
+                state.base_hashes.insert(k.clone(), h.clone());
+                state.local_file_hashes.insert(k.clone(), h);
+                let rts = remote_manifest
+                    .as_ref()
+                    .and_then(|m| m.file_updated_at.get(k).copied())
+                    .or_else(|| remote_manifest.as_ref().map(|m| m.updated_at))
+                    .unwrap_or(now);
+                state.local_file_updated_at.insert(k.clone(), rts);
+            }
+            for path in &plan.remote_ahead {
+                if !remote_scoped.contains_key(path) {
+                    state.base_hashes.remove(path);
+                    state.local_file_hashes.remove(path);
+                    state.local_file_updated_at.remove(path);
+                }
             }
             state.pending_conflicts.clear();
             state.resolutions.clear();
             state.last_synced_commit = remote_commit.clone();
-            state.last_synced_at = Some(now_unix_secs());
+            state.last_synced_at = Some(now);
             state.save(&s.dirs.sync_state_path())?;
+            if !auto_merged.is_empty() {
+                s.emit("sync.status_changed", json!({"what": "pulled"}));
+            }
             return Ok(SyncPushResult {
                 pushed: false,
                 commit: remote_commit,
@@ -648,15 +771,46 @@ pub(crate) async fn sync_push(
             });
         }
 
+        let prev_ts_map = remote_manifest.as_ref().map(|m| &m.file_updated_at);
+        let prev_updated_at = remote_manifest.as_ref().map_or(0, |m| m.updated_at);
+        let local_ahead_set: BTreeSet<&str> = plan.local_ahead.iter().map(String::as_str).collect();
+        let mut next_file_updated_at = BTreeMap::new();
+        for path in merged_files.keys() {
+            if path == "manifest.json" {
+                continue;
+            }
+            let ts = if local_ahead_set.contains(path.as_str()) || remote_commit.is_none() {
+                state
+                    .local_file_updated_at
+                    .get(path)
+                    .copied()
+                    .filter(|&t| t > 0)
+                    .unwrap_or(now)
+            } else {
+                prev_ts_map
+                    .and_then(|m| m.get(path).copied())
+                    .unwrap_or(prev_updated_at)
+            };
+            next_file_updated_at.insert(path.clone(), ts);
+        }
+
+        let sync_key_fingerprint = if cfg.sync_secrets {
+            key.map(SyncKey::fingerprint)
+        } else if preserve_remote_fp {
+            remote_manifest
+                .as_ref()
+                .and_then(|m| m.sync_key_fingerprint.clone())
+        } else {
+            None
+        };
+
         let manifest = SyncManifest {
             schema_version: 1,
             format: "zenpie-sync".into(),
-            sync_key_fingerprint: cfg
-                .sync_secrets
-                .then(|| key.as_ref().map(SyncKey::fingerprint))
-                .flatten(),
+            sync_key_fingerprint,
             last_device: cfg.device_name.clone(),
-            updated_at: now_unix_secs(),
+            updated_at: now,
+            file_updated_at: next_file_updated_at.clone(),
         };
         let manifest_val =
             serde_json::to_value(&manifest).map_err(|e| SyncError::Invalid(e.to_string()))?;
@@ -676,17 +830,22 @@ pub(crate) async fn sync_push(
             &commit_msg,
         ) {
             Ok(new_commit) => {
-                // 更新基线哈希（只记录受管域）
-                let final_scoped = filter_remote_for_scope(&merged_files, include_local, &cfg);
+                // 更新基线哈希与本地文件时间戳（只记录受管域）
+                let final_scoped = filter_remote_for_scope(&merged_files, include_local, cfg);
                 state.base_hashes = final_scoped
                     .iter()
                     .map(|(k, v)| (k.clone(), sha256_hex(v)))
+                    .collect();
+                state.local_file_hashes = state.base_hashes.clone();
+                state.local_file_updated_at = final_scoped
+                    .keys()
+                    .filter_map(|k| next_file_updated_at.get(k).map(|&ts| (k.clone(), ts)))
                     .collect();
                 state.pending_conflicts.clear();
                 state.resolutions.clear();
                 state.last_synced_commit = Some(new_commit.clone());
                 state.last_remote_commit = Some(new_commit.clone());
-                state.last_synced_at = Some(now_unix_secs());
+                state.last_synced_at = Some(now);
                 state.save(&s.dirs.sync_state_path())?;
                 s.emit(
                     "sync.status_changed",
@@ -817,7 +976,7 @@ async fn api_resolve(
         .map_err(sync_err_to_admin)
 }
 
-/// 后台周期性只读 `git fetch` 轮询（仅提示，绝不静默改写本地配置，13 规范 §1.2 红线 6）。
+/// 后台周期性检查与自动双向同步轮询（`auto_sync = true` 执行双向同步，否则只读 `git fetch`）。
 pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
     let stop = super::shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
@@ -838,8 +997,12 @@ pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
                 elapsed_mins = elapsed_mins.saturating_add(1);
                 if elapsed_mins >= cfg.auto_fetch_interval_mins {
                     elapsed_mins = 0;
-                    let shared = Arc::clone(&s);
-                    let _ = tokio::task::spawn_blocking(move || sync_fetch(&shared)).await;
+                    if cfg.auto_sync {
+                        let _ = sync_auto_cycle(&s).await;
+                    } else {
+                        let shared = Arc::clone(&s);
+                        let _ = tokio::task::spawn_blocking(move || sync_fetch(&shared)).await;
+                    }
                 }
             }
         }

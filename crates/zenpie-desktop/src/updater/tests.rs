@@ -9,6 +9,7 @@ fn sample_offer() -> ReleaseOffer {
         checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v99.0.0/zenpie-v99.0.0-x86_64-pc-windows-msvc.zip.sha256".into(),
         notes_url: None,
         is_zip: true,
+        is_prerelease: false,
     }
 }
 
@@ -296,10 +297,63 @@ fn update_preferences_serde_roundtrip() {
         auto_check: false,
         auto_download: true,
         auto_update_plugins: true,
+        channel: UpdateChannel::Prerelease,
     };
     custom.save(&dirs.config).expect("save prefs");
     let reloaded = UpdatePreferences::load_from_dirs(&dirs);
     assert_eq!(reloaded, custom);
+}
+
+#[test]
+fn switching_channel_updates_config_clears_stale_offer_and_formats_prerelease_hint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(dir.path());
+    dirs.ensure().expect("dirs");
+    let exe = dir.path().join("bin/zenpie.exe");
+
+    let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
+    cfg.api_base = "https://channel-switch-test.invalid/repos/zenpie".into();
+    let mut updater = DesktopUpdater::new_with_dirs(cfg, dirs, exe).expect("updater");
+    assert_eq!(updater.prefs().channel, UpdateChannel::Stable);
+
+    let rc_offer = ReleaseOffer {
+        version: "0.0.2-rc.1".into(),
+        tag: "v0.0.2-rc.1".into(),
+        asset_name: "zenpie-v0.0.2-rc.1-x86_64-pc-windows-msvc.zip".into(),
+        download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.2-rc.1/zenpie-v0.0.2-rc.1-x86_64-pc-windows-msvc.zip".into(),
+        checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.2-rc.1/zenpie-v0.0.2-rc.1-x86_64-pc-windows-msvc.zip.sha256".into(),
+        notes_url: None,
+        is_zip: true,
+        is_prerelease: true,
+    };
+
+    // Stable 通道拒绝注入预发布 offer
+    assert!(!updater.seed_offer(rc_offer.clone()));
+
+    // 切换至 Prerelease 通道后允许注入并展示预发布顶栏提示
+    let mut pre_prefs = updater.prefs().clone();
+    pre_prefs.channel = UpdateChannel::Prerelease;
+    updater.set_prefs(pre_prefs).expect("enable prerelease");
+    assert_eq!(
+        updater.background_check_params().1.channel,
+        UpdateChannel::Prerelease
+    );
+    assert!(updater.seed_offer(rc_offer));
+    assert_eq!(
+        updater.topbar_hint().as_deref(),
+        Some("预发布可用 v0.0.2-rc.1")
+    );
+
+    // 切回 Stable 通道：立即清空旧的预发布 Available 状态
+    let mut stable_prefs = updater.prefs().clone();
+    stable_prefs.channel = UpdateChannel::Stable;
+    updater.set_prefs(stable_prefs).expect("restore stable");
+    assert_eq!(
+        updater.background_check_params().1.channel,
+        UpdateChannel::Stable
+    );
+    assert_eq!(updater.state(), &UpdateState::Idle);
+    assert_eq!(updater.topbar_hint(), None);
 }
 
 #[test]

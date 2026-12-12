@@ -2,7 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use zenpie_api::{AddPeerRequest, NetworkZone, federation_headers};
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
@@ -270,7 +269,7 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     let key = issue_api_key(&admin, "proto-006").await;
 
     // 1. 发起长 SSE 流，并在收到首块后立即把独占 protocol 插件热切换为 e2e-protocol-v2
-    let resp = send_protocol_request(
+    let mut resp = send_protocol_request(
         &d.inference_url(),
         &key,
         "openai_chat",
@@ -280,14 +279,12 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     )
     .await;
     assert_eq!(resp.status(), 200);
-    let mut stream = resp.bytes_stream();
     let mut full = String::new();
     let mut switched = false;
     let switch_admin = d.admin_client();
     let mut switch_handle = None;
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.expect("chunk");
+    while let Some(bytes) = resp.chunk().await.expect("chunk") {
         full.push_str(&String::from_utf8_lossy(&bytes));
         if !switched && full.contains("PART1_") {
             switched = true;
@@ -436,19 +433,17 @@ async fn e2e_proto_007_concurrent_sse_streams_cancellation_and_handle_leak_check
         let k = key.clone();
         let cancel_early = i < 4;
         tasks.push(tokio::spawn(async move {
-            let resp =
+            let mut resp =
                 send_protocol_request(&inf, &k, "openai_chat", "claude-conc", true, json!({}))
                     .await;
             assert_eq!(resp.status(), 200);
-            let mut stream = resp.bytes_stream();
             if cancel_early {
-                let _ = stream.next().await;
-                drop(stream);
+                let _ = resp.chunk().await;
+                drop(resp);
                 return;
             }
             let mut body = String::new();
-            while let Some(item) = stream.next().await {
-                let bytes = item.expect("chunk");
+            while let Some(bytes) = resp.chunk().await.expect("chunk") {
                 body.push_str(&String::from_utf8_lossy(&bytes));
             }
             assert!(

@@ -1,9 +1,97 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{ModelWebSearchCapability, default_true};
+
+/// Canonical reasoning effort ladder ordered from lowest to highest intensity.
+pub const EFFORT_ORDER: &[&str] = &[
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+/// Whether `raw` is a valid canonical reasoning effort level (case-insensitive).
+pub fn is_canonical_effort(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase();
+    EFFORT_ORDER.contains(&norm.as_str())
+}
+
+/// Rank of a canonical reasoning effort level in [`EFFORT_ORDER`] (lowercase exact match).
+pub fn effort_rank(level: &str) -> Option<usize> {
+    EFFORT_ORDER.iter().position(|&e| e == level)
+}
+
+/// Normalize, deduplicate, and sort a reasoning effort list according to [`EFFORT_ORDER`].
+/// Strips empty values and `"default"` (which represents unset/provider default).
+pub fn normalize_effort_list(raw: &[String]) -> Vec<String> {
+    let mut canonical: Vec<(usize, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if norm.is_empty() || norm == "default" {
+            continue;
+        }
+        if let Some(rank) = effort_rank(&norm)
+            && seen.insert(norm.clone())
+        {
+            canonical.push((rank, norm));
+        }
+    }
+    canonical.sort_by_key(|(rank, _)| *rank);
+    canonical.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Clamp `desired` effort onto the closest level supported in `supported`.
+/// On ties, prefers the lower (safer) effort level.
+pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
+    if supported.is_empty() {
+        return None;
+    }
+    let norm = desired.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "default" {
+        return None;
+    }
+    if let Some(matched) = supported
+        .iter()
+        .find(|s| s.trim().eq_ignore_ascii_case(&norm))
+    {
+        return Some(matched.trim().to_string());
+    }
+    if norm == "off"
+        && let Some(matched) = supported
+            .iter()
+            .find(|s| s.trim().eq_ignore_ascii_case("none"))
+    {
+        return Some(matched.trim().to_string());
+    }
+    if norm == "none"
+        && let Some(matched) = supported
+            .iter()
+            .find(|s| s.trim().eq_ignore_ascii_case("off"))
+    {
+        return Some(matched.trim().to_string());
+    }
+    let want_rank = effort_rank(&norm)?;
+    let mut best: Option<(usize, usize, &str)> = None;
+    for candidate in supported {
+        let trimmed = candidate.trim();
+        let cand_lower = trimmed.to_ascii_lowercase();
+        let Some(rank) = effort_rank(&cand_lower) else {
+            continue;
+        };
+        let dist = want_rank.abs_diff(rank);
+        match best {
+            None => best = Some((dist, rank, trimmed)),
+            Some((best_dist, best_rank, _))
+                if dist < best_dist || (dist == best_dist && rank < best_rank) =>
+            {
+                best = Some((dist, rank, trimmed));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, _, s)| s.to_string())
+}
 
 /// 单个供应商配额查询状态（`GET /api/v1/providers/quota`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -229,6 +317,86 @@ impl Default for ProviderModelItem {
             default_reasoning_effort: None,
             web_search: None,
         }
+    }
+}
+
+impl ProviderModelItem {
+    /// 归一化后的输出模态列表（如 `["text"]`、`["image"]`、`["video"]`），来源包括：
+    /// `capabilities.output_modalities`、`capabilities.output` 与显式媒体 `supported_apis`/`protocols`。
+    pub fn output_modalities(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push = |raw: &str| {
+            let norm = raw.trim().to_ascii_lowercase();
+            if !norm.is_empty() && !out.contains(&norm) {
+                out.push(norm);
+            }
+        };
+        if let Some(caps) = &self.capabilities {
+            if let Some(arr) = caps.get("output_modalities").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push(s);
+                    }
+                }
+            }
+            match caps.get("output") {
+                Some(Value::Array(arr)) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            push(s);
+                        }
+                    }
+                }
+                Some(Value::Object(map)) => {
+                    for (k, v) in map {
+                        if v.as_bool() == Some(true) {
+                            push(k);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for api in self.supported_apis.iter().chain(self.protocols.iter()) {
+            match api.trim().to_ascii_lowercase().as_str() {
+                "images" | "image" | "images/generations" | "/v1/images/generations" => {
+                    push("image");
+                }
+                "videos" | "video" | "/v1/videos" => {
+                    push("video");
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// 模型是否声明支持指定输出模态（大小写不敏感，如 `"image"` / `"video"`）。
+    pub fn supports_output_modality(&self, modality: &str) -> bool {
+        let want = modality.trim().to_ascii_lowercase();
+        !want.is_empty() && self.output_modalities().iter().any(|m| m == &want)
+    }
+
+    /// 是否为非对话纯媒体模型（仅声明 `image`/`video` 输出且不含 `text`，或协议/接口全为 `images`/`videos`）。
+    ///
+    /// 这类模型应排除在自动对话路由生成之外，仅通过 `Slot::Tools`（如 `tools-media-gen`）反射的 MCP 工具调用。
+    pub fn is_media_only_model(&self) -> bool {
+        let mods = self.output_modalities();
+        let has_media = mods.iter().any(|m| m == "image" || m == "video");
+        let has_text = mods.iter().any(|m| m == "text");
+        if has_media && !has_text {
+            return true;
+        }
+        let is_media_tag = |s: &str| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "images" | "image" | "videos" | "video"
+            )
+        };
+        if !self.protocols.is_empty() && self.protocols.iter().all(|p| is_media_tag(p)) {
+            return true;
+        }
+        !self.supported_apis.is_empty() && self.supported_apis.iter().all(|a| is_media_tag(a))
     }
 }
 

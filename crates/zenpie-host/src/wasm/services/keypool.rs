@@ -21,9 +21,11 @@ pub struct KeyLease {
 pub enum KeyOutcome {
     /// 成功。
     Ok,
-    /// `429` / 额度耗尽，带上游建议的等待。
+    /// 明确确认的额度/余额耗尽（触发 Key 冷却与池内切换）。
+    QuotaExhausted(Option<Duration>),
+    /// 瞬态 `429` 速率限制（RPM/TPM/并发限流；未确认额度耗尽，不将 Key 拉黑进冷却）。
     RateLimited(Option<Duration>),
-    /// `5xx` / 超时等暂时性错误。
+    /// `5xx`（含 502/503/504）或网络超时等暂时性错误（可重试，不将 Key 拉黑进冷却）。
     TransientError,
     /// `401` / `403` 凭证失效。
     Unauthorized,
@@ -38,7 +40,8 @@ impl KeyOutcome {
             .map(Duration::from_millis);
         match value.get("outcome").and_then(Value::as_str) {
             Some("ok") => KeyOutcome::Ok,
-            Some("rate-limited" | "quota-exhausted") => KeyOutcome::RateLimited(retry),
+            Some("quota-exhausted") => KeyOutcome::QuotaExhausted(retry),
+            Some("rate-limited") => KeyOutcome::RateLimited(retry),
             Some("unauthorized") => KeyOutcome::Unauthorized,
             _ => KeyOutcome::TransientError,
         }
@@ -60,6 +63,7 @@ pub trait KeyPoolRegistry: Send + Sync + 'static {
 struct PoolEntry {
     pool: zenpie_core::KeyPool,
     secrets: BTreeMap<u64, String>,
+    last_leased: Mutex<Option<zenpie_core::KeyId>>,
 }
 
 /// KeyPool 上报事件回调：参数依次为 `(plugin_id, pool_id, key_id, outcome)`。
@@ -140,6 +144,7 @@ impl HostKeyPools {
         let entry = PoolEntry {
             pool: zenpie_core::KeyPool::new(config, slots, clock),
             secrets,
+            last_leased: Mutex::new(None),
         };
         self.pools
             .lock()
@@ -186,6 +191,39 @@ impl HostKeyPools {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&(plugin_id.to_string(), pool_id.to_string()))
             .cloned()
+    }
+
+    /// 网关在确认上游 `429` 响应体属于真实额度/余额耗尽时，冷却该池最近领出的 Key。
+    /// 返回是否成功触发冷却（多 Key 池内存在其他健康 Key 时调用方可立即重试）。
+    pub fn report_last_quota_exhausted(
+        &self,
+        plugin_id: &str,
+        pool_id: &str,
+        retry_after: Option<Duration>,
+    ) -> bool {
+        let Some(entry) = self.entry(plugin_id, pool_id) else {
+            return false;
+        };
+        let last = *entry
+            .last_leased
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(id) = last else {
+            return false;
+        };
+        self.report(
+            plugin_id,
+            pool_id,
+            &id.0.to_string(),
+            KeyOutcome::QuotaExhausted(retry_after),
+        );
+        true
+    }
+
+    /// 池内当前是否还有处于 `Healthy` / `HalfOpen` 状态的可用 Key。
+    pub fn has_available_key(&self, plugin_id: &str, pool_id: &str) -> bool {
+        self.entry(plugin_id, pool_id)
+            .is_some_and(|e| e.pool.acquire().is_ok())
     }
 
     /// 某个池的健康快照。
@@ -289,6 +327,10 @@ impl KeyPoolRegistry for HostKeyPools {
             .get(&id.0)
             .cloned()
             .ok_or_else(|| PluginError::internal("KeyPool 缺少明文"))?;
+        *entry
+            .last_leased
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(id);
         Ok(KeyLease {
             key_id: id.0.to_string(),
             secret,
@@ -300,12 +342,18 @@ impl KeyPoolRegistry for HostKeyPools {
             return;
         };
         let report = match outcome {
-            KeyOutcome::Ok => zenpie_core::Report::Success,
-            KeyOutcome::RateLimited(retry_after) => zenpie_core::Report::Cooling { retry_after },
-            KeyOutcome::TransientError => zenpie_core::Report::Cooling { retry_after: None },
-            KeyOutcome::Unauthorized => zenpie_core::Report::InvalidCredential,
+            KeyOutcome::Ok => Some(zenpie_core::Report::Success),
+            // 仅确认额度耗尽（quota-exhausted）才进入池冷却；瞬态 429 与 5xx/502 绝不将 Key 拉黑
+            KeyOutcome::QuotaExhausted(retry_after) => {
+                Some(zenpie_core::Report::Cooling { retry_after })
+            }
+            KeyOutcome::RateLimited(_) | KeyOutcome::TransientError => None,
+            KeyOutcome::Unauthorized => Some(zenpie_core::Report::InvalidCredential),
         };
-        entry.pool.report(zenpie_core::KeyId(id), report);
+        if let Some(report) = report {
+            entry.pool.report(zenpie_core::KeyId(id), report);
+            self.notify_change();
+        }
         let hook = self
             .on_report
             .lock()
@@ -314,7 +362,6 @@ impl KeyPoolRegistry for HostKeyPools {
         if let Some(cb) = hook {
             cb(plugin_id, pool_id, key_id, outcome);
         }
-        self.notify_change();
     }
 
     fn redact(&self, text: &str) -> String {

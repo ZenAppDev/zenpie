@@ -341,8 +341,20 @@ async fn tools_slot_wasm_enforces_and_executes_ui_decl_exports() {
     let mut m_ui = manifest("tools");
     m_ui.decl_version = Some("1.0".into());
 
-    let missing_ui_wat = r#"(module
+    let missing_world_wat = r#"(module
   (@custom "zenpie:abi" "{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@1.0.0\",\"worlds\":[]}")
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+)"#;
+    let missing_world_bytes = wat::parse_str(missing_world_wat).expect("parse missing world wat");
+    let err = WasmRuntime::default()
+        .compile(&missing_world_bytes, &m_ui)
+        .expect_err("未声明 tools-plugin world 的 tools 插件必须被拒");
+    assert_eq!(err.code(), "abi_world_missing");
+
+    let missing_ui_wat = r#"(module
+  (@custom "zenpie:abi" "{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@1.0.0\",\"worlds\":[\"tools-plugin\"]}")
   (memory (export "memory") 1)
   (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
   (func (export "zenpie_free") (param i32 i32 i32))
@@ -350,18 +362,21 @@ async fn tools_slot_wasm_enforces_and_executes_ui_decl_exports() {
     let missing_ui_bytes = wat::parse_str(missing_ui_wat).expect("parse missing ui wat");
     let err = WasmRuntime::default()
         .compile(&missing_ui_bytes, &m_ui)
-        .expect_err("decl_version=1.0 的 tools 插件缺 ui-decl 导出必须被拒");
+        .expect_err("decl_version=1.0 的 tools 插件缺导出必须被拒");
     assert_eq!(err.code(), "abi_export_missing");
 
     let payload = r#"{"ok":{"title":"Plugin Cleaner"}}"#;
     let packed = pack_ptr_len(64, payload.len() as u32);
     let valid_ui_wat = format!(
         r#"(module
-  (@custom "zenpie:abi" "{{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@1.0.0\",\"worlds\":[]}}")
+  (@custom "zenpie:abi" "{{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@1.0.0\",\"worlds\":[\"tools-plugin\"]}}")
   (memory (export "memory") 1)
   (data (i32.const 64) "{escaped}")
   (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
   (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/tools@1.0.0#discover-tools") (param i32 i32) (result i64) i64.const {packed})
+  (func (export "zenpie:plugin/tools@1.0.0#load-tool-schema") (param i32 i32) (result i64) i64.const {packed})
+  (func (export "zenpie:plugin/tools@1.0.0#call-tool") (param i32 i32) (result i64) i64.const {packed})
   (func (export "zenpie:plugin/ui-decl@1.0.0#describe") (param i32 i32) (result i64) i64.const {packed})
   (func (export "zenpie:plugin/ui-decl@1.0.0#render-view") (param i32 i32) (result i64) i64.const {packed})
   (func (export "zenpie:plugin/ui-decl@1.0.0#invoke-action") (param i32 i32) (result i64) i64.const {packed})
@@ -372,11 +387,21 @@ async fn tools_slot_wasm_enforces_and_executes_ui_decl_exports() {
     let rt = WasmRuntime::default();
     let compiled = rt
         .compile(&valid_ui_bytes, &m_ui)
-        .expect("tools 插件导出 ui-decl 应通过 Stage 4 校验");
+        .expect("tools 插件导出 tools + ui-decl 应通过 Stage 4 校验");
     let plugin = rt.plugin(compiled, &m_ui, HostServices::default());
     let out = plugin
         .call(&CallContext::host(), "ui-decl", "describe", b"{}".to_vec())
         .await
         .expect("call ui-decl#describe");
     assert_eq!(out.value.expect("json")["ok"]["title"], "Plugin Cleaner");
+    let disc = plugin
+        .call(
+            &CallContext::host(),
+            "tools",
+            "discover-tools",
+            b"{}".to_vec(),
+        )
+        .await
+        .expect("call tools#discover-tools");
+    assert_eq!(disc.value.expect("json")["ok"]["title"], "Plugin Cleaner");
 }

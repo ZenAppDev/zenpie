@@ -19,8 +19,10 @@ pub fn plugins_repo() -> PathBuf {
 }
 
 fn patches() -> Vec<String> {
-    // Windows 上 std 的 canonicalize 返回 `\\?\D:\...`，cargo 不认这种 patch 路径；dunce 会还原成普通路径
-    let root = dunce::canonicalize(workspace_root()).unwrap_or_else(|_| workspace_root());
+    // Windows 上 std 的 canonicalize 返回 `\\?\D:\...`，cargo 不认这种 patch 路径；strip_verbatim_prefix 会还原成普通路径
+    let root = std::fs::canonicalize(workspace_root())
+        .map(|p| zenpie_x::strip_verbatim_prefix(&p))
+        .unwrap_or_else(|_| workspace_root());
     [
         "zenpie-plugin",
         "zenpie-decl",

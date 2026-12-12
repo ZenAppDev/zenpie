@@ -12,10 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::edit::{BlockError, edit_jsonc, edit_managed_markdown_with_options, edit_toml};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
-use zenpie_edit::{BlockError, edit_jsonc, edit_managed_markdown_with_options, edit_toml};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
 use zenpie_x::crypto::sha256_hex;
@@ -510,9 +510,7 @@ impl SyncExecutor {
                 p = d.parent();
             }
         }
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
+        let millis = zenpie_x::now_unix_ms();
         // 同一毫秒内连续落盘（如同步后立即解绑）时加序号，绝不覆盖已有快照
         let mut seq = 0u32;
         let (id, snap_dir) = loop {
