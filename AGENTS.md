@@ -5,20 +5,8 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - 设计新功能或判断某项能力是否属于 Core 时，先读 [PRODUCT.md](PRODUCT.md)。
 - 提 PR、走共识流程时，按 [CONTRIBUTING.md](CONTRIBUTING.md) 操作。
 - 修改某个文件前，在 [docs/INDEX.md](docs/INDEX.md) 的“按代码位置”一节查找相关的 ADR。
-- 设计或修改桌面端 UI/UX（`crates/zenpie-desktop/`）前，先读 [docs/guides/desktop-ui-workflow.md](docs/guides/desktop-ui-workflow.md) 获取规范优先级与按需 skill 索引。
-
-## 已由检查保证的规则
-
-下列规则由 CI 或仓库设置强制执行，违反时会直接报错：
-
-| 规则 | 执行位置 |
-| --- | --- |
-| 改动只能通过 PR 合入 `main`，只允许 Squash merge | GitHub ruleset `protect-main` 和仓库合并设置 |
-| PR 标题使用 Conventional Commits 英文前缀 | `.github/workflows/harness.yml` |
-| `zenpie-host` 和 `zenpie-core` 不依赖 C 编译器 | `.github/workflows/ci.yml` 中的 `gateway-zero-c`、`tests/deps/tests/workspace.rs`、`deny.toml` |
-| crate 分层和依赖方向 | `tests/deps/tests/workspace.rs` |
-| `docs/` 目录、英文文件名、ADR 格式和失效链接 | `npm run context:check` 中的 `docstrata check` |
-| 常驻上下文大小、失效的路径引用、文档抄写源码、skill 按需加载 | `npm run context:check` 中的 `scripts/context-lint.mjs` |
+- 设计或修改桌面端 UI/UX（`crates/zenpie-desktop/`）前，先读 [docs/guides/desktop-ui-workflow.md](docs/guides/desktop-ui-workflow.md) 与 [DESIGN.md](DESIGN.md)。
+- 提交前运行 `npm run context:check` 与 `cargo test -p zenpie-deps-guard`；其余合入与零 C 规则由 CI 和 GitHub ruleset 自动守门。
 
 ## 检查覆盖不到的约定
 

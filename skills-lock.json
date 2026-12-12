@@ -7,27 +7,6 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
-    "animation-performance": {
-      "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
-      "computedHash": "a5ceb2080871f4cb04045a2cef98dc88c5260cb6655f80c9893be5649257e676",
-      "skillPath": "skills/animation-performance/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "animation-vocabulary": {
-      "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
-      "computedHash": "e2b4820e1396c44f4cce0cf7d1776130e626f395282bb6ad3349343913c866ca",
-      "skillPath": "skills/animation-vocabulary/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "apple-design": {
-      "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
-      "computedHash": "431b1fa8b7046af942eaaaaf4875ba635c0376b576e526e6f64721a1fbd2f9e0",
-      "skillPath": "skills/apple-design/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
     "ask-emil": {
       "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
       "computedHash": "01d7a63e33d35a54022d48bc59b6b8eab297cf5d84c0024c450e6ae851968695",
@@ -53,27 +32,6 @@
       "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
       "computedHash": "e66673cbf9a0bb6e215828f31f5e090a1e98ba61ae9bb69adfdaf1e4a3c0b859",
       "skillPath": "skills/emil-design-eng/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "find-animation-opportunities": {
-      "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
-      "computedHash": "50901d9885675052f436aa187d32d7ec6492531c3d68d6a6a94fb4787ec0abe8",
-      "skillPath": "skills/find-animation-opportunities/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "fix-layout-shift": {
-      "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
-      "computedHash": "821d803a78c04c3da7faf59e7292a2bd4200de3986b1b6e95b9b8c4ee0158b1e",
-      "skillPath": "skills/fix-layout-shift/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "gestures": {
-      "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
-      "computedHash": "fcf2c3e744a191683ce0d47697e248ad0f7e4a36d35f640d6c1dc5c72dc7eb16",
-      "skillPath": "skills/gestures/SKILL.md",
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
