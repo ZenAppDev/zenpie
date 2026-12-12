@@ -28,7 +28,8 @@ use sheets::{
 use super::ShellView;
 use super::components::{
     c, dot, empty_state_card, hairline_h, label, mono_text, padded_page, page_header_bar,
-    pointer_on_hover, scroll_column, section_divider, state_layer_hover, tonal_section,
+    page_header_bar_with_title_slot, pointer_on_hover, scroll_column, section_divider,
+    state_layer_hover, tonal_section,
 };
 use super::state::format_bytes;
 use crate::agent_sync::{AgentSyncPolicy, available_agent_models_with_keypools};
@@ -383,7 +384,7 @@ impl ShellView {
         ui.row().fill().children(|ui| {
             ui.column().fill().children(|ui| {
                 padded_page(ui).gap(16.0).children(|ui| {
-                    page_header_bar(
+                    page_header_bar_with_title_slot(
                         ui,
                         &p,
                         "AI 工具",
@@ -397,13 +398,15 @@ impl ShellView {
                                 && ui
                                     .button("重新检测")
                                     .icon(IconName::Refresh)
-                                    .outline()
-                                    .small()
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("重新检测本机 AI 工具")
                                     .clicked()
                             {
                                 actions.push(AgentUiAction::Redetect);
                             }
                         },
+                        |_| {},
                     );
 
                     scroll_column(ui).gap(16.0).children(|ui| {
@@ -416,7 +419,7 @@ impl ShellView {
                             } else {
                                 (
                                     "本机暂未检测到已启用的 AI 工具",
-                                    "已安装的接入插件未在本机找到对应程序或处于停用状态；安装后可点击右上角「重新检测」。",
+                                    "已安装的接入插件未在本机找到对应程序或处于停用状态；安装后可点击标题旁的刷新按钮重新检测。",
                                 )
                             };
                             empty_state_card(ui, &p, IconName::Cpu, empty_title, empty_desc, |ui| {
@@ -746,7 +749,7 @@ fn render_inactive_agents_section(
                                 .justify_end()
                                 .children(|ui| {
                                     if !row.active {
-                                        if ui.button("启用").outline().small().clicked() {
+                                        if ui.button("启用").outline().clicked() {
                                             actions.push(AgentUiAction::EnablePlugin(
                                                 row.plugin_id.clone(),
                                             ));
@@ -837,7 +840,7 @@ fn render_global_rules_section(
                     label(ui, type_scale::SUB, p.text_secondary, &status_summary);
                 });
                 ui.row().items_center().gap(8.0).children(|ui| {
-                    if ui.button("多设备同步").ghost().small().clicked() {
+                    if ui.button("多设备同步").ghost().clicked() {
                         actions.push(AgentUiAction::GotoSyncSettings);
                     }
                     if ui
@@ -847,7 +850,6 @@ fn render_global_rules_section(
                             "创建规则"
                         })
                         .outline()
-                        .small()
                         .clicked()
                     {
                         actions.push(AgentUiAction::OpenAgentsMd {

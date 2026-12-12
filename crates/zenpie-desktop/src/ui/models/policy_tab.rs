@@ -130,13 +130,12 @@ impl ModelPolicyPanelState {
 
         ui.column().w_fill().gap(16.0).children(|ui| {
             section_heading(ui, p, IconName::Settings, "上下文长度与默认思考深度", |ui| {
-                if dirty && ui.button("还原修改").ghost().small().clicked() {
+                if dirty && ui.button("还原修改").ghost().clicked() {
                     reset_clicked = true;
                 }
                 if ui
                     .button(if dirty { "保存设置" } else { "已保存" })
                     .primary()
-                    .small()
                     .disabled(!dirty)
                     .clicked()
                 {
@@ -213,7 +212,6 @@ impl ModelPolicyPanelState {
                     let g_resp = ui
                         .text_input(&mut self.global_ctx_text)
                         .placeholder("自定义，如 200K / 524288")
-                        .small()
                         .w(196.0);
                     if g_resp.changed() {
                         match parse_context_tokens_input(&self.global_ctx_text) {
@@ -550,10 +548,9 @@ impl ModelPolicyPanelState {
                                                     let t_resp = ui
                                                         .text_input(&mut self.tool_ctx_text)
                                                         .placeholder("如 200K / 300000")
-                                                        .small()
                                                         .w(196.0);
                                                     if t_resp.submitted()
-                                                        || ui.button("确定").outline().small().clicked()
+                                                        || ui.button("确定").outline().clicked()
                                                     {
                                                         apply_tool_custom = Some(tool.id.clone());
                                                     }

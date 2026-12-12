@@ -312,7 +312,6 @@ pub(super) fn render_agent_stacked_row(
                                 if ui
                                     .button("解除同步")
                                     .outline()
-                                    .small()
                                     .disabled(!is_local)
                                     .clicked()
                                 {
@@ -325,7 +324,6 @@ pub(super) fn render_agent_stacked_row(
                                 if ui
                                     .button(if synced { "预览变更" } else { "一键同步" })
                                     .primary()
-                                    .small()
                                     .disabled(!is_local)
                                     .clicked()
                                 {
@@ -339,7 +337,6 @@ pub(super) fn render_agent_stacked_row(
                                 if ui
                                     .button("预览变更")
                                     .danger()
-                                    .small()
                                     .disabled(!is_local)
                                     .clicked()
                                 {
@@ -452,7 +449,6 @@ pub(super) fn render_agent_stacked_row(
                         .icon_only()
                         .tooltip("关闭")
                         .ghost()
-                        .small()
                         .clicked()
                     {
                         with_agents_ui(|s| s.effort_picker_agent = None);
@@ -524,7 +520,7 @@ pub(super) fn render_agent_stacked_row(
                         });
 
                     ui.row().items_center().gap(6.0).children(|ui| {
-                        if ui.button("全局策略 →").ghost().small().clicked() {
+                        if ui.button("全局策略 →").ghost().clicked() {
                             with_agents_ui(|s| s.context_picker_agent = None);
                             actions.push(AgentUiAction::GotoRoutingPolicy);
                         }
@@ -534,7 +530,6 @@ pub(super) fn render_agent_stacked_row(
                             .icon_only()
                             .tooltip("关闭")
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             with_agents_ui(|s| s.context_picker_agent = None);
@@ -565,7 +560,7 @@ pub(super) fn render_agent_stacked_row(
                     )
                     .w_fill();
                     ui.row().items_center().gap(6.0).children(|ui| {
-                        if ui.button("预览变更").outline().small().clicked() {
+                        if ui.button("预览变更").outline().clicked() {
                             with_agents_ui(|s| s.context_resync_hint_agent = None);
                             actions.push(AgentUiAction::PlanSync {
                                 plugin_id: pid.clone(),
@@ -578,7 +573,6 @@ pub(super) fn render_agent_stacked_row(
                             .icon_only()
                             .tooltip("关闭提示")
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             with_agents_ui(|s| s.context_resync_hint_agent = None);

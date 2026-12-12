@@ -309,7 +309,7 @@ impl ShellView {
                     .gap(12.0)
                     .children(|ui| {
                         ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("保存并立即生效").primary().small().clicked() {
+                            if ui.button("保存并立即生效").primary().clicked() {
                                 state.save_requested_at_seq = Some(state.seen_config_seq);
                                 save_cmd = Some(state.build_draft_config());
                             }
@@ -321,7 +321,6 @@ impl ShellView {
                                 })
                                 .icon(IconName::Refresh)
                                 .outline()
-                                .small()
                                 .disabled(state.testing)
                                 .clicked()
                             {
@@ -329,7 +328,7 @@ impl ShellView {
                                 test_cmd =
                                     Some((state.build_draft_config(), state.current_test_url()));
                             }
-                            if state.dirty && ui.button("重置").ghost().small().clicked() {
+                            if state.dirty && ui.button("重置").ghost().clicked() {
                                 state.reset_to_saved();
                             }
                         });

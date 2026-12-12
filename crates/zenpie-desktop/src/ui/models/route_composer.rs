@@ -295,7 +295,6 @@ impl RouteEditorState {
                                                     if ui
                                                         .button(&provider_label)
                                                         .outline()
-                                                        .small()
                                                         .clicked()
                                                     {
                                                         if self.composer_open_provider_picker
@@ -316,7 +315,6 @@ impl RouteEditorState {
                                                                 .model,
                                                         )
                                                         .placeholder("选择或输入模型 ID…")
-                                                        .small()
                                                         .w_fill();
                                                     });
                                                     if !provider_models.is_empty()
@@ -326,7 +324,6 @@ impl RouteEditorState {
                                                                 provider_models.len()
                                                             ))
                                                             .ghost()
-                                                            .small()
                                                             .clicked()
                                                     {
                                                         if self.composer_open_model_picker
@@ -354,7 +351,6 @@ impl RouteEditorState {
                                                 if ui
                                                     .button("↑")
                                                     .ghost()
-                                                    .small()
                                                     .disabled(idx == 0)
                                                     .clicked()
                                                 {
@@ -363,7 +359,6 @@ impl RouteEditorState {
                                                 if ui
                                                     .button("↓")
                                                     .ghost()
-                                                    .small()
                                                     .disabled(idx + 1 >= total_cands)
                                                     .clicked()
                                                 {
@@ -376,7 +371,6 @@ impl RouteEditorState {
                                                     .tooltip("移除此候选节点")
                                                     .danger()
                                                     .ghost()
-                                                    .small()
                                                     .disabled(total_cands <= 1)
                                                     .clicked()
                                                 {
@@ -389,8 +383,7 @@ impl RouteEditorState {
                                     if prov_open {
                                         ui.flow().w_fill().pt(4.0).gap(6.0).children(|ui| {
                                             for opt in &snap.catalog.providers {
-                                                if ui.button(&opt.name).outline().small().clicked()
-                                                {
+                                                if ui.button(&opt.name).outline().clicked() {
                                                     let first_m = opt.models.first();
                                                     let protos = first_m
                                                         .filter(|m| !m.protocols.is_empty())
@@ -423,8 +416,7 @@ impl RouteEditorState {
                                             }
                                             for peer in &snap.catalog.peers {
                                                 let peer_lbl = format!("远程服务器：{}", peer.name);
-                                                if ui.button(&peer_lbl).outline().small().clicked()
-                                                {
+                                                if ui.button(&peer_lbl).outline().clicked() {
                                                     let cand = &mut self.composer_candidates[idx];
                                                     cand.dto.target = Some("peer".into());
                                                     cand.dto.peer_id = Some(peer.id.clone());
@@ -445,7 +437,6 @@ impl RouteEditorState {
                                                 .placeholder("筛选该供应商的可用模型…")
                                                 .icon(IconName::Search)
                                                 .clearable()
-                                                .small()
                                                 .w_fill();
                                             let q = self
                                                 .composer_model_filter
@@ -511,12 +502,7 @@ impl RouteEditorState {
                     .flex_wrap()
                     .gap(10.0)
                     .children(|ui| {
-                        if ui
-                            .button("+ 添加备用供应商节点")
-                            .outline()
-                            .small()
-                            .clicked()
-                        {
+                        if ui.button("+ 添加备用供应商节点").outline().clicked() {
                             add_cand_clicked = true;
                         }
                         ui.row().items_center().gap(8.0).children(|ui| {
@@ -539,10 +525,10 @@ impl RouteEditorState {
                     .justify_end()
                     .gap(8.0)
                     .children(|ui| {
-                        if ui.button("取消").ghost().small().clicked() {
+                        if ui.button("取消").ghost().clicked() {
                             cancel_clicked = true;
                         }
-                        if ui.button("保存路线").primary().small().clicked() {
+                        if ui.button("保存路线").primary().clicked() {
                             save_clicked = true;
                         }
                     });

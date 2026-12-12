@@ -392,7 +392,7 @@ impl MatrixWorkbenchState {
                             self.set_active_tab(cap, next);
                         }
                     });
-                    if ui.button("+ 手动添加 / 粘贴导入").primary().small().clicked() {
+                    if ui.button("+ 手动添加 / 粘贴导入").primary().clicked() {
                         open_paste_empty = true;
                     }
                 });
@@ -425,7 +425,7 @@ impl MatrixWorkbenchState {
                             )
                             .w_fill();
                         });
-                        if ui.button("切回本机").outline().small().clicked() {
+                        if ui.button("切回本机").outline().clicked() {
                             let _ = props
                                 .tx
                                 .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));

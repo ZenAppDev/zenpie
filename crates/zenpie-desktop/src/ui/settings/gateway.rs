@@ -92,7 +92,6 @@ impl ShellView {
                         .button("创建 AI 调用密钥")
                         .icon(IconName::Plus)
                         .primary()
-                        .small()
                         .clicked()
                     {
                         open_api_key = true;
@@ -138,11 +137,11 @@ impl ShellView {
                     .items_center()
                     .gap(8.0)
                     .children(|ui| {
-                        if ui.button("前往路由与转发").outline().small().clicked() {
+                        if ui.button("前往路由与转发").outline().clicked() {
                             goto_routing = true;
                             close_protocol = true;
                         }
-                        if ui.button("关闭").ghost().small().clicked() {
+                        if ui.button("关闭").ghost().clicked() {
                             close_protocol = true;
                         }
                     });
@@ -226,14 +225,13 @@ impl ShellView {
                     });
                     ui.row().items_center().gap(8.0).children(|ui| {
                         mono_chip(ui, &p, &inf_addr);
-                        if ui.button("格式转换详情").ghost().small().clicked() {
+                        if ui.button("格式转换详情").ghost().clicked() {
                             open_protocol_details = true;
                         }
                         if ui
                             .button("复制")
                             .icon(IconName::Copy)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             copy_action = Some((inf_addr.clone(), "已复制 AI 接口地址"));
@@ -264,7 +262,6 @@ impl ShellView {
                             .button("复制")
                             .icon(IconName::Copy)
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             copy_action = Some((admin_addr.clone(), "已复制管理接口地址"));
@@ -292,12 +289,11 @@ impl ShellView {
                             .button("重启本地服务")
                             .icon(IconName::Refresh)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             restart_clicked = true;
                         }
-                        if ui.button("停止本地服务").danger().small().clicked() {
+                        if ui.button("停止本地服务").danger().clicked() {
                             stop_clicked = true;
                         }
                     });
@@ -337,7 +333,6 @@ impl ShellView {
                     .button("复制代码")
                     .icon(IconName::Copy)
                     .outline()
-                    .small()
                     .clicked()
                 {
                     copy_clicked = true;
@@ -467,7 +462,6 @@ impl ShellView {
                                     .button("上移")
                                     .icon(IconName::ArrowUp)
                                     .ghost()
-                                    .small()
                                     .disabled(idx == 0)
                                     .clicked()
                                 {
@@ -481,7 +475,6 @@ impl ShellView {
                                     .button("下移")
                                     .icon(IconName::ArrowDown)
                                     .ghost()
-                                    .small()
                                     .disabled(idx + 1 >= mw_len)
                                     .clicked()
                                 {
@@ -549,7 +542,7 @@ impl ShellView {
                             });
 
                             ui.row().items_center().gap(6.0).children(|ui| {
-                                if ui.button("立即刷盘").outline().small().clicked() {
+                                if ui.button("立即刷盘").outline().clicked() {
                                     flush_obs_id = Some(obs.plugin_id.clone());
                                 }
                                 if ui.switch(&mut enabled, "").changed() {

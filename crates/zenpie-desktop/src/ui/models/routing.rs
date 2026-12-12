@@ -132,7 +132,6 @@ impl ShellView {
                     if ui
                         .button("在插件管理中查看处理插件")
                         .ghost()
-                        .small()
                         .clicked()
                     {
                         actions.push(MiddlewareAction::OpenMiddlewarePlugins);
@@ -226,12 +225,12 @@ impl ShellView {
 
                                         ui.row().items_center().gap(6.0).children(|ui| {
                                             if idx > 0
-                                                && ui.button("上移").ghost().small().clicked()
+                                                && ui.button("上移").ghost().clicked()
                                             {
                                                 actions.push(MiddlewareAction::MoveUp(idx));
                                             }
                                             if idx + 1 < total
-                                                && ui.button("下移").ghost().small().clicked()
+                                                && ui.button("下移").ghost().clicked()
                                             {
                                                 actions.push(MiddlewareAction::MoveDown(idx));
                                             }

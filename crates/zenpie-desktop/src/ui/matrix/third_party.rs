@@ -116,7 +116,7 @@ impl ShellView {
 
         padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(ui, &p, &title, None, |ui| {
-                if ui.button("刷新").outline().small().clicked() {
+                if ui.button("刷新").outline().clicked() {
                     refresh_clicked = true;
                 }
             });
@@ -213,7 +213,7 @@ impl ShellView {
                                 } else {
                                     act.label.as_str()
                                 };
-                                let btn = ui.button(act_label).small();
+                                let btn = ui.button(act_label);
                                 let clicked = match act.style {
                                     ActionStyle::Primary => btn.primary().clicked(),
                                     ActionStyle::Danger => btn.danger().clicked(),
@@ -381,10 +381,10 @@ fn render_third_party_confirm_panel(
             }
 
             ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                if ui.button("取消").ghost().small().clicked() {
+                if ui.button("取消").ghost().clicked() {
                     cancelled = true;
                 }
-                if ui.button("确认执行").primary().small().clicked() {
+                if ui.button("确认执行").primary().clicked() {
                     confirmed = true;
                 }
             });

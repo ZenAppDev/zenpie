@@ -51,7 +51,6 @@ impl PasteImportState {
                             if ui
                                 .button("安全审阅")
                                 .outline()
-                                .small()
                                 .disabled(self.busy)
                                 .clicked()
                             {
@@ -130,7 +129,7 @@ impl PasteImportState {
             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                 for path in review.paths() {
                     let active = self.active_file == path;
-                    let btn = ui.button(path).small();
+                    let btn = ui.button(path);
                     let clicked = if active {
                         btn.primary().clicked()
                     } else {

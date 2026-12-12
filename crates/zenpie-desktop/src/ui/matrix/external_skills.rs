@@ -89,7 +89,6 @@ impl MatrixWorkbenchState {
                                 .button(if loading { "扫描中…" } else { "重新扫描" })
                                 .icon(IconName::Refresh)
                                 .ghost()
-                                .small()
                                 .disabled(loading)
                                 .clicked()
                             {
@@ -98,7 +97,6 @@ impl MatrixWorkbenchState {
                             if ui
                                 .button(if collapsed { "展开" } else { "收起" })
                                 .ghost()
-                                .small()
                                 .clicked()
                             {
                                 self.external_skills_collapsed = !self.external_skills_collapsed;
@@ -285,7 +283,6 @@ impl MatrixWorkbenchState {
                                                         if ui
                                                             .button("改名挪入")
                                                             .primary()
-                                                            .small()
                                                             .clicked()
                                                         {
                                                             let req = build_adopt_request(
@@ -300,7 +297,6 @@ impl MatrixWorkbenchState {
                                                         if ui
                                                             .button("覆盖本地")
                                                             .outline()
-                                                            .small()
                                                             .clicked()
                                                         {
                                                             let req = build_adopt_request(
@@ -315,7 +311,6 @@ impl MatrixWorkbenchState {
                                                         if ui
                                                             .button("改名复制")
                                                             .ghost()
-                                                            .small()
                                                             .clicked()
                                                         {
                                                             let req = build_adopt_request(
@@ -331,7 +326,6 @@ impl MatrixWorkbenchState {
                                                         if ui
                                                             .button("挪入共管（推荐）")
                                                             .primary()
-                                                            .small()
                                                             .clicked()
                                                         {
                                                             let req = build_adopt_request(
@@ -346,7 +340,6 @@ impl MatrixWorkbenchState {
                                                         if ui
                                                             .button("仅复制")
                                                             .outline()
-                                                            .small()
                                                             .clicked()
                                                         {
                                                             let req = build_adopt_request(
@@ -371,7 +364,6 @@ impl MatrixWorkbenchState {
                                                     if ui
                                                         .button("清理失效链接")
                                                         .danger()
-                                                        .small()
                                                         .clicked()
                                                     {
                                                         let _ = props.tx.send(
@@ -392,7 +384,6 @@ impl MatrixWorkbenchState {
                                                         if ui
                                                             .button("删除无效目录")
                                                             .danger()
-                                                            .small()
                                                             .clicked()
                                                         {
                                                             let _ = props.tx.send(

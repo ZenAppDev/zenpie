@@ -258,7 +258,6 @@ pub(in crate::ui) fn render_trace_drawer(
                                 .button("复制请求编号")
                                 .icon(IconName::Copy)
                                 .ghost()
-                                .small()
                                 .clicked()
                             {
                                 out.copy_request_id = Some(t.request_id.clone());

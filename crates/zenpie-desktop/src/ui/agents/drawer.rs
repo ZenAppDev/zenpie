@@ -210,7 +210,7 @@ pub(super) fn render_agent_expanded_details(
                 .children(|ui| {
                     label(ui, type_scale::SUB, p.text_tertiary(), &notes_text);
                     ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("全局上下文策略").ghost().small().clicked() {
+                        if ui.button("全局上下文策略").ghost().clicked() {
                             actions.push(AgentUiAction::GotoRoutingPolicy);
                         }
                         if let Some(snap_id) = &row.last_snapshot
@@ -218,7 +218,6 @@ pub(super) fn render_agent_expanded_details(
                                 .button("还原上次备份")
                                 .icon(IconName::Undo)
                                 .outline()
-                                .small()
                                 .clicked()
                         {
                             actions.push(AgentUiAction::RollbackSync {
@@ -274,7 +273,6 @@ pub(super) fn render_agent_preview_drawer(
                         .icon_only()
                         .tooltip("关闭预览")
                         .ghost()
-                        .small()
                         .clicked()
                     {
                         actions.push(AgentUiAction::ClosePreview);
@@ -368,7 +366,6 @@ pub(super) fn render_agent_preview_drawer(
                                 .button("还原上次备份")
                                 .icon(IconName::Undo)
                                 .ghost()
-                                .small()
                                 .clicked()
                         {
                             actions.push(AgentUiAction::RollbackSync {

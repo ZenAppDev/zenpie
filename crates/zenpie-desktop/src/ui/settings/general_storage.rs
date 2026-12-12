@@ -158,7 +158,7 @@ impl ShellView {
                             )
                             .w_fill();
                         });
-                        if ui.button("前往插件管理").ghost().small().clicked() {
+                        if ui.button("前往插件管理").ghost().clicked() {
                             goto_mcp_market = true;
                         }
                     });
@@ -288,7 +288,6 @@ impl ShellView {
                     if ui
                         .button("重新创建桌面与开始菜单快捷方式")
                         .outline()
-                        .small()
                         .clicked()
                     {
                         recreate_clicked = true;
@@ -343,12 +342,11 @@ impl ShellView {
                             .button("重启本地服务")
                             .icon(IconName::Refresh)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             restart_clicked = true;
                         }
-                        if ui.button("停止本地服务").danger().small().clicked() {
+                        if ui.button("停止本地服务").danger().clicked() {
                             shutdown_clicked = true;
                         }
                     });
@@ -444,12 +442,11 @@ impl ShellView {
                             .button("打开日志文件夹")
                             .icon(IconName::FileText)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             open_logs = true;
                         }
-                        if ui.button("清理缓存").outline().small().clicked() {
+                        if ui.button("清理缓存").outline().clicked() {
                             clear_cache = true;
                         }
                     });
@@ -647,7 +644,6 @@ impl ShellView {
                     })
                     .icon(IconName::Refresh)
                     .outline()
-                    .small()
                     .disabled(is_busy)
                     .clicked()
                 {
@@ -661,12 +657,12 @@ impl ShellView {
                         } else {
                             format!("立即下载 v{}", offer.version)
                         };
-                        if ui.button(btn_text).primary().small().clicked() {
+                        if ui.button(btn_text).primary().clicked() {
                             download_offer = Some(offer.clone());
                         }
                     }
                     UpdateState::Ready(_) => {
-                        if ui.button("立即重启更新").primary().small().clicked() {
+                        if ui.button("立即重启更新").primary().clicked() {
                             restart_apply = true;
                         }
                     }
@@ -677,7 +673,6 @@ impl ShellView {
                     .button("访问官网")
                     .icon(IconName::Globe)
                     .ghost()
-                    .small()
                     .clicked()
                 {
                     open_home = true;

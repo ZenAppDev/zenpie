@@ -400,16 +400,10 @@ impl ProviderStdOverlayState {
                         .justify_end()
                         .gap(8.0)
                         .children(|ui| {
-                            if ui.button("取消").ghost().small().disabled(busy).clicked() {
+                            if ui.button("取消").ghost().disabled(busy).clicked() {
                                 close_clicked = true;
                             }
-                            if ui
-                                .button("保存接口")
-                                .primary()
-                                .small()
-                                .loading(busy)
-                                .clicked()
-                            {
+                            if ui.button("保存接口").primary().loading(busy).clicked() {
                                 save_clicked = true;
                             }
                         });

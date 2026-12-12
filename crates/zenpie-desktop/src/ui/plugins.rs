@@ -425,7 +425,6 @@ impl ShellView {
                                 .button("刷新插件目录")
                                 .icon(IconName::Refresh)
                                 .ghost()
-                                .small()
                                 .icon_only()
                                 .tooltip("刷新插件目录与更新状态")
                                 .disabled(catalog_syncing)
@@ -507,7 +506,7 @@ impl ShellView {
                                     Some(src) => format!("插件来源：{src} ▾"),
                                     None => "插件来源 ▾".to_string(),
                                 };
-                                let btn = ui.button(&source_btn_label).small();
+                                let btn = ui.button(&source_btn_label);
                                 let styled = if source_menu_open || source_filter.is_some() {
                                     btn.primary()
                                 } else {

@@ -504,7 +504,7 @@ impl MatrixModalSheets {
                                 "访问密钥 / 请求头（选填）",
                             );
                             ui.row().gap(6.0).children(|ui| {
-                                if ui.button("+ Bearer 密钥").outline().small().clicked() {
+                                if ui.button("+ Bearer 密钥").outline().clicked() {
                                     state.headers.push(McpHeaderDraft {
                                         name: "authorization".into(),
                                         secret: String::new(),
@@ -513,7 +513,7 @@ impl MatrixModalSheets {
                                         existing_mask: None,
                                     });
                                 }
-                                if ui.button("+ 自定义请求头").outline().small().clicked() {
+                                if ui.button("+ 自定义请求头").outline().clicked() {
                                     state.headers.push(McpHeaderDraft {
                                         name: "X-API-Key".into(),
                                         secret: String::new(),
@@ -534,7 +534,7 @@ impl MatrixModalSheets {
                                         .placeholder("请求头名称，例如 authorization / x-api-key")
                                         .w_fill();
                                     ui.checkbox(&mut hdr.bearer, "Bearer");
-                                    if ui.button("移除").danger().small().clicked() {
+                                    if ui.button("移除").danger().clicked() {
                                         remove_idx = Some(idx);
                                     }
                                 });
@@ -567,19 +567,17 @@ impl MatrixModalSheets {
                                     if ui
                                         .button("确认删除服务")
                                         .danger()
-                                        .small()
                                         .disabled(state.busy)
                                         .clicked()
                                     {
                                         do_delete = true;
                                     }
-                                    if ui.button("取消").ghost().small().clicked() {
+                                    if ui.button("取消").ghost().clicked() {
                                         state.confirm_delete = false;
                                     }
                                 } else if ui
                                     .button("删除服务")
                                     .danger()
-                                    .small()
                                     .disabled(state.busy)
                                     .clicked()
                                 {

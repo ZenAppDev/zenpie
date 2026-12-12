@@ -454,8 +454,7 @@ impl MatrixWorkbenchState {
                     label(ui, type_scale::CAPTION, p.text_tertiary, note);
                 }
 
-                if repo_match.is_some() && ui.button("查找仓库技能").primary().small().clicked()
-                {
+                if repo_match.is_some() && ui.button("查找仓库技能").primary().clicked() {
                     trigger_discover = true;
                 }
 
@@ -463,7 +462,6 @@ impl MatrixWorkbenchState {
                     .button("刷新")
                     .icon(IconName::Refresh)
                     .outline()
-                    .small()
                     .disabled(self.skills_directory.loading)
                     .clicked()
                 {
@@ -598,7 +596,6 @@ impl MatrixWorkbenchState {
                                                     if ui
                                                         .button("已添加 · 管理")
                                                         .outline()
-                                                        .small()
                                                         .clicked()
                                                     {
                                                         jump_manage_id = Some(entry.skill_id.clone());
@@ -606,7 +603,6 @@ impl MatrixWorkbenchState {
                                                 } else if ui
                                                     .button("审阅并添加…")
                                                     .primary()
-                                                    .small()
                                                     .clicked()
                                                 {
                                                     open_single = Some(entry.clone());
@@ -699,7 +695,6 @@ impl MatrixWorkbenchState {
                                                 if ui
                                                     .button(format!("选择技能 ({count})…"))
                                                     .primary()
-                                                    .small()
                                                     .clicked()
                                                 {
                                                     open_repo_group = Some((

@@ -266,7 +266,6 @@ impl MatrixWorkbenchState {
                             .icon_only()
                             .tooltip("关闭详情")
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             close_requested = true;
@@ -367,12 +366,7 @@ impl MatrixWorkbenchState {
                             .justify_between()
                             .children(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "开源仓库");
-                                if ui
-                                    .button(format!("{repository} ↗"))
-                                    .ghost()
-                                    .small()
-                                    .clicked()
-                                {
+                                if ui.button(format!("{repository} ↗")).ghost().clicked() {
                                     open_external_url(&href);
                                 }
                             });
@@ -434,7 +428,6 @@ impl MatrixWorkbenchState {
                         if ui
                             .button("上一段")
                             .outline()
-                            .small()
                             .disabled(self.skill_md_page == 0)
                             .clicked()
                         {
@@ -443,7 +436,6 @@ impl MatrixWorkbenchState {
                         if ui
                             .button("下一段")
                             .outline()
-                            .small()
                             .disabled(end >= total_len)
                             .clicked()
                         {
@@ -462,10 +454,10 @@ impl MatrixWorkbenchState {
                         .justify_end()
                         .gap(8.0)
                         .children(|ui| {
-                            if ui.button("取消").ghost().small().clicked() {
+                            if ui.button("取消").ghost().clicked() {
                                 self.pending_delete_skill = None;
                             }
-                            if ui.button("确认删除此技能").danger().small().clicked() {
+                            if ui.button("确认删除此技能").danger().clicked() {
                                 if props.workspace_is_local {
                                     if let Err(err) =
                                         delete_remote_skill_from_disk(&props.plugin_id, &skill_id)
@@ -491,7 +483,7 @@ impl MatrixWorkbenchState {
                         });
                 } else {
                     ui.row().w_fill().justify_end().children(|ui| {
-                        if ui.button("删除已导入技能").danger().small().clicked() {
+                        if ui.button("删除已导入技能").danger().clicked() {
                             self.pending_delete_skill = Some(skill_id.clone());
                         }
                     });

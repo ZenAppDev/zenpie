@@ -51,7 +51,6 @@ impl MatrixWorkbenchState {
                             .button("配置插件与密钥…")
                             .icon(IconName::Settings)
                             .primary()
-                            .small()
                             .clicked()
                     {
                         effects.push(MatrixSideEffect::OpenPluginConfig {
@@ -147,28 +146,27 @@ impl MatrixWorkbenchState {
                             .button("测试连接")
                             .icon(IconName::Refresh)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             let _ = props.tx.send(Command::TestMcpServer {
                                 id: server.id.clone(),
                             });
                         }
-                        if ui.button("编辑连接").outline().small().clicked() {
+                        if ui.button("编辑连接").outline().clicked() {
                             effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
                         }
                         if confirming {
-                            if ui.button("确认删除").danger().small().clicked() {
+                            if ui.button("确认删除").danger().clicked() {
                                 self.pending_delete_mcp = None;
                                 let _ = props.tx.send(Command::DeleteMcpServer {
                                     id: server.id.clone(),
                                 });
                                 deleted_close = true;
                             }
-                            if ui.button("取消").ghost().small().clicked() {
+                            if ui.button("取消").ghost().clicked() {
                                 self.pending_delete_mcp = None;
                             }
-                        } else if ui.button("删除").danger().small().clicked() {
+                        } else if ui.button("删除").danger().clicked() {
                             self.pending_delete_mcp = Some(server.id.clone());
                         }
                     });
@@ -205,7 +203,7 @@ impl MatrixWorkbenchState {
                     .gap(8.0)
                     .children(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "当前为免密钥连接");
-                        if ui.button("配置密钥").outline().small().clicked() {
+                        if ui.button("配置密钥").outline().clicked() {
                             effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
                         }
                     });
@@ -225,13 +223,11 @@ impl MatrixWorkbenchState {
                                 .justify_between()
                                 .children(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, &hdr_title);
-                                    let btn = ui
-                                        .button(if hdr.keys.is_empty() {
-                                            "填写密钥"
-                                        } else {
-                                            "添加密钥"
-                                        })
-                                        .small();
+                                    let btn = ui.button(if hdr.keys.is_empty() {
+                                        "填写密钥"
+                                    } else {
+                                        "添加密钥"
+                                    });
                                     let clicked = if hdr.keys.is_empty() {
                                         btn.primary().clicked()
                                     } else {
@@ -309,14 +305,14 @@ fn render_saved_key_row(
                     label(ui, type_scale::CAPTION, status_color(p, st), health_text);
                 });
                 ui.row().items_center().gap(4.0).children(|ui| {
-                    if ui.button("修改").outline().small().clicked() {
+                    if ui.button("修改").outline().clicked() {
                         effects.push(MatrixSideEffect::OpenEditKey {
                             plugin: plugin_id.to_string(),
                             pool: pool_name.to_string(),
                             key: k.clone(),
                         });
                     }
-                    if ui.button("删除").danger().small().clicked() {
+                    if ui.button("删除").danger().clicked() {
                         let _ = props.tx.send(Command::RemovePoolKey {
                             plugin: plugin_id.to_string(),
                             pool: pool_name.to_string(),

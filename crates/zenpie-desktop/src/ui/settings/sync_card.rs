@@ -118,7 +118,6 @@ impl ShellView {
                             "仓库设置"
                         })
                         .outline()
-                        .small()
                         .clicked()
                     {
                         open_config_sheet = Some((sync.config.clone(), false));
@@ -195,7 +194,7 @@ impl ShellView {
                         );
                     });
                     ui.row().items_center().gap(6.0).children(|ui| {
-                        let latest_btn = ui.button("较新优先").small();
+                        let latest_btn = ui.button("较新优先");
                         let latest_clicked = if !is_manual {
                             latest_btn.primary().clicked()
                         } else {
@@ -206,7 +205,7 @@ impl ShellView {
                             next.conflict_policy = SyncConflictPolicy::LatestWins;
                             update_cfg = Some(next);
                         }
-                        let manual_btn = ui.button("手动裁决").small();
+                        let manual_btn = ui.button("手动裁决");
                         let manual_clicked = if is_manual {
                             manual_btn.primary().clicked()
                         } else {
@@ -247,7 +246,7 @@ impl ShellView {
                         );
                     });
                     ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("去编辑").ghost().small().clicked() {
+                        if ui.button("去编辑").ghost().clicked() {
                             goto_agents_md = true;
                         }
                         if ui.switch(&mut sync_agents_md, "").changed() {
@@ -338,10 +337,10 @@ impl ShellView {
                         label(ui, type_scale::SUB, p.text_secondary, &fp_desc);
                     });
                     ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("填写恢复口令").ghost().small().clicked() {
+                        if ui.button("填写恢复口令").ghost().clicked() {
                             open_config_sheet = Some((sync.config.clone(), true));
                         }
-                        if ui.button("生成恢复口令").outline().small().clicked() {
+                        if ui.button("生成恢复口令").outline().clicked() {
                             let mut next = sync.config.clone();
                             next.sync_secrets = true;
                             next.generate_sync_key = true;
@@ -389,7 +388,6 @@ impl ShellView {
                                     IconName::Eye
                                 })
                                 .ghost()
-                                .small()
                                 .clicked()
                             {
                                 *reveal_key = !*reveal_key;
@@ -398,12 +396,11 @@ impl ShellView {
                                 .button("复制")
                                 .icon(IconName::Copy)
                                 .outline()
-                                .small()
                                 .clicked()
                             {
                                 copy_phrase = Some(phrase.clone());
                             }
-                            if ui.button("我已保存").ghost().small().clicked() {
+                            if ui.button("我已保存").ghost().clicked() {
                                 clear_generated_key = true;
                                 *reveal_key = false;
                             }
@@ -430,7 +427,7 @@ impl ShellView {
                             ),
                         )
                         .w_fill();
-                        if ui.button("前往插件管理").ghost().small().clicked() {
+                        if ui.button("前往插件管理").ghost().clicked() {
                             goto_plugins = true;
                         }
                     });
@@ -454,7 +451,7 @@ impl ShellView {
                             ),
                         )
                         .w_fill();
-                        if ui.button("前往 AI 工具").ghost().small().clicked() {
+                        if ui.button("前往 AI 工具").ghost().clicked() {
                             goto_agents = true;
                         }
                     });
@@ -480,23 +477,22 @@ impl ShellView {
                 .items_center()
                 .gap(8.0)
                 .children(|ui| {
-                    if ui.button("检查仓库更新").outline().small().clicked() {
+                    if ui.button("检查仓库更新").outline().clicked() {
                         sync_cmd = Some(Command::SyncFetch);
                     }
-                    if ui.button("预览拉取").outline().small().clicked() {
+                    if ui.button("预览拉取").outline().clicked() {
                         sync_cmd = Some(Command::SyncPull { apply: false });
                     }
-                    if ui.button("拉取并应用").outline().small().clicked() {
+                    if ui.button("拉取并应用").outline().clicked() {
                         sync_cmd = Some(Command::SyncPull { apply: true });
                     }
-                    if ui.button("推送本机变更").primary().small().clicked() {
+                    if ui.button("推送本机变更").primary().clicked() {
                         sync_cmd = Some(Command::SyncPush { message: None });
                     }
                     if ui
                         .button("离线导入 / 导出")
                         .icon(IconName::FileText)
                         .ghost()
-                        .small()
                         .clicked()
                     {
                         open_snapshot_sheet = true;
@@ -738,16 +734,16 @@ impl ShellView {
                                     );
                                 });
                                 ui.row().items_center().gap(6.0).children(|ui| {
-                                    if ui.button("完整对比").ghost().small().clicked() {
+                                    if ui.button("完整对比").ghost().clicked() {
                                         inspect_item = Some(citem.clone());
                                     }
-                                    if ui.button("保留本机版本").outline().small().clicked() {
+                                    if ui.button("保留本机版本").outline().clicked() {
                                         resolve_cmd = Some(Command::SyncResolve {
                                             path: citem.path.clone(),
                                             choice: SyncResolutionChoice::KeepLocal,
                                         });
                                     }
-                                    if ui.button("使用远程版本").outline().small().clicked() {
+                                    if ui.button("使用远程版本").outline().clicked() {
                                         resolve_cmd = Some(Command::SyncResolve {
                                             path: citem.path.clone(),
                                             choice: SyncResolutionChoice::AcceptRemote,

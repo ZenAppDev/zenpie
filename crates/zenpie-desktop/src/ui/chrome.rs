@@ -363,7 +363,6 @@ impl ShellView {
                                     .button("最小化")
                                     .icon(IconName::Minus)
                                     .ghost()
-                                    .small()
                                     .icon_only()
                                     .tooltip("最小化")
                                     .clicked()
@@ -379,7 +378,6 @@ impl ShellView {
                                         IconName::WindowMaximize
                                     })
                                     .ghost()
-                                    .small()
                                     .icon_only()
                                     .tooltip(if is_max {
                                         "还原窗口"
@@ -394,8 +392,8 @@ impl ShellView {
                                 let close_hover = c(p.error);
                                 let (_, close_resp) = ui
                                     .row()
-                                    .size(28.0, 28.0)
-                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .size(32.0, 32.0)
+                                    .rounded(size::COMPACT_TRACK_RADIUS)
                                     .hover(|s| s.bg(close_hover))
                                     .center()
                                     .children_with_response(|ui| {

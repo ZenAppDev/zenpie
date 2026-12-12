@@ -442,7 +442,7 @@ impl PasteImportState {
                         "访问密钥 / 请求头（选填）",
                     );
                     ui.row().gap(6.0).children(|ui| {
-                        if ui.button("+ Bearer 密钥").outline().small().clicked() {
+                        if ui.button("+ Bearer 密钥").outline().clicked() {
                             self.manual_headers.push(MaskedHeaderRow {
                                 server_label: String::new(),
                                 name: "authorization".into(),
@@ -450,7 +450,7 @@ impl PasteImportState {
                                 bearer: true,
                             });
                         }
-                        if ui.button("+ 自定义请求头").outline().small().clicked() {
+                        if ui.button("+ 自定义请求头").outline().clicked() {
                             self.manual_headers.push(MaskedHeaderRow {
                                 server_label: String::new(),
                                 name: "X-API-Key".into(),
@@ -468,7 +468,7 @@ impl PasteImportState {
                         ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                             ui.text_input(&mut row.name).w_fill();
                             ui.checkbox(&mut row.bearer, "Bearer");
-                            if ui.button("移除").danger().small().clicked() {
+                            if ui.button("移除").danger().clicked() {
                                 remove_idx = Some(idx);
                             }
                         });
@@ -559,7 +559,7 @@ impl PasteImportState {
                                 .w_fill()
                                 .truncate();
                             if let Some(ex) = dup
-                                && ui.button("去管理").outline().small().clicked()
+                                && ui.button("去管理").outline().clicked()
                             {
                                 *jump_existing = Some(ex.id.clone());
                             }

@@ -230,11 +230,11 @@ impl ShellView {
                             });
                             ui.row().items_center().gap(6.0).children(|ui| {
                                 if let Some(pid) = installed_ids.first()
-                                    && ui.button("启用组件").primary().small().clicked()
+                                    && ui.button("启用组件").primary().clicked()
                                 {
                                     actions.push(ProtocolAction::EnablePlugin(pid.clone()));
                                 }
-                                if ui.button("核心组件管理").outline().small().clicked() {
+                                if ui.button("核心组件管理").outline().clicked() {
                                     actions.push(ProtocolAction::OpenPlugins(
                                         PluginSection::Installed,
                                         PluginCategory::Core,
@@ -355,16 +355,15 @@ fn render_endpoints_block(
                     .button("复制 AI 接口根地址")
                     .icon(IconName::Copy)
                     .outline()
-                    .small()
                     .clicked()
                 {
                     ui.copy_text(base_url);
                     actions.push(ProtocolAction::CopyNotice("已复制 AI 接口根地址".into()));
                 }
-                if ui.button("AI 工具同步").ghost().small().clicked() {
+                if ui.button("AI 工具同步").ghost().clicked() {
                     actions.push(ProtocolAction::Goto(PageId::Agents));
                 }
-                if ui.button("AI 调用密钥").ghost().small().clicked() {
+                if ui.button("AI 调用密钥").ghost().clicked() {
                     actions.push(ProtocolAction::Goto(PageId::Gateway));
                 }
             },
@@ -419,7 +418,6 @@ fn render_endpoints_block(
                                             .button("复制地址")
                                             .icon(IconName::Copy)
                                             .ghost()
-                                            .small()
                                             .clicked()
                                         {
                                             ui.copy_text(url);
@@ -584,7 +582,6 @@ fn render_passthrough_block(
                                             .button("复制地址")
                                             .icon(IconName::Copy)
                                             .ghost()
-                                            .small()
                                             .clicked()
                                         {
                                             ui.copy_text(url);
@@ -645,7 +642,6 @@ fn render_slot_block(
                         if ui
                             .button("去插件市场查看核心组件")
                             .outline()
-                            .small()
                             .clicked()
                         {
                             actions.push(ProtocolAction::OpenPlugins(
@@ -688,12 +684,12 @@ fn render_slot_block(
                                     );
                                 });
                                 if is_active {
-                                    if ui.button("停用").outline().small().clicked() {
+                                    if ui.button("停用").outline().clicked() {
                                         actions.push(ProtocolAction::DisablePlugin(
                                             plugin.id.clone(),
                                         ));
                                     }
-                                } else if ui.button("切换启用").primary().small().clicked() {
+                                } else if ui.button("切换启用").primary().clicked() {
                                     actions
                                         .push(ProtocolAction::EnablePlugin(plugin.id.clone()));
                                 }
@@ -705,7 +701,6 @@ fn render_slot_block(
                     if ui
                         .button("在插件管理中查看核心组件")
                         .ghost()
-                        .small()
                         .clicked()
                     {
                         actions.push(ProtocolAction::OpenPlugins(

@@ -322,11 +322,7 @@ impl MatrixWorkbenchState {
                     }
 
                     if paste_detected.is_some()
-                        && ui
-                            .button("识别到粘贴地址 · 一键导入")
-                            .primary()
-                            .small()
-                            .clicked()
+                        && ui.button("识别到粘贴地址 · 一键导入").primary().clicked()
                     {
                         jump_paste_prefill = Some(self.mcp_directory.query.clone());
                         self.mcp_directory.query.clear();
@@ -336,7 +332,6 @@ impl MatrixWorkbenchState {
                         .button("刷新")
                         .icon(IconName::Refresh)
                         .outline()
-                        .small()
                         .disabled(self.mcp_directory.loading)
                         .clicked()
                     {
@@ -424,7 +419,6 @@ impl MatrixWorkbenchState {
                                         "配置目录搜索密钥"
                                     })
                                     .outline()
-                                    .small()
                                     .clicked()
                                 {
                                     effects.push(MatrixSideEffect::OpenAddKey {
@@ -666,7 +660,6 @@ impl MatrixWorkbenchState {
                                                     if ui
                                                         .button("已添加 · 管理")
                                                         .outline()
-                                                        .small()
                                                         .clicked()
                                                     {
                                                         jump_manage_id = Some(existing.id.clone());
@@ -686,7 +679,6 @@ impl MatrixWorkbenchState {
                                                             "填入密钥并添加…"
                                                         })
                                                         .primary()
-                                                        .small()
                                                         .disabled(is_busy)
                                                         .clicked()
                                                     {
@@ -703,7 +695,6 @@ impl MatrixWorkbenchState {
                                                         && ui
                                                             .button("填密钥…")
                                                             .ghost()
-                                                            .small()
                                                             .disabled(is_busy)
                                                             .clicked()
                                                     {
@@ -716,7 +707,6 @@ impl MatrixWorkbenchState {
                                                             "一键添加"
                                                         })
                                                         .primary()
-                                                        .small()
                                                         .disabled(is_busy)
                                                         .clicked()
                                                     {

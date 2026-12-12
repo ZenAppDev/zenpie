@@ -320,6 +320,18 @@ pub fn page_header_bar(
     subtitle: Option<&str>,
     right: impl FnOnce(&mut Ui<'_>),
 ) {
+    page_header_bar_with_title_slot(ui, p, title, subtitle, |_| {}, right);
+}
+
+/// Page top header bar with an inline slot right next to the H1 title (e.g. icon-only refresh).
+pub fn page_header_bar_with_title_slot(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: impl Display,
+    subtitle: Option<&str>,
+    title_slot: impl FnOnce(&mut Ui<'_>),
+    right: impl FnOnce(&mut Ui<'_>),
+) {
     ui.row()
         .w_fill()
         .pb(6.0)
@@ -328,7 +340,10 @@ pub fn page_header_bar(
         .gap(16.0)
         .children(|ui| {
             ui.column().w_fill().gap(3.0).children(|ui| {
-                label(ui, type_scale::H1, p.text_primary, title);
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    label(ui, type_scale::H1, p.text_primary, title);
+                    title_slot(ui);
+                });
                 if let Some(sub) = subtitle {
                     label(ui, type_scale::SUB, p.text_secondary, sub);
                 }

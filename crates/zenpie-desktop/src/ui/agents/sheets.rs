@@ -131,8 +131,7 @@ pub(super) fn render_agents_md_sheet(ui: &mut Ui<'_>, p: &Palette, tx: &Unbounde
                     .gap(8.0)
                     .children(|ui| {
                         ui.row().items_center().children(|ui| {
-                            if is_empty && ui.button("填入常用模板").outline().small().clicked()
-                            {
+                            if is_empty && ui.button("填入常用模板").outline().clicked() {
                                 state.content = AGENTS_MD_TEMPLATE.to_string();
                             }
                         });

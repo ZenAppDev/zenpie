@@ -417,8 +417,7 @@ impl ProviderLoginOverlayState {
                                                 .font_weight(weight(700))
                                                 .selectable();
                                         });
-                                        if ui.button("复制验证码").outline().small().clicked()
-                                        {
+                                        if ui.button("复制验证码").outline().clicked() {
                                             ui.copy_text(code);
                                             self.status_text = Some("已复制验证码到剪贴板".into());
                                         }
@@ -436,11 +435,11 @@ impl ProviderLoginOverlayState {
                                 );
                                 mono_text(ui, p.text_primary, uri).selectable();
                                 ui.row().gap(8.0).children(|ui| {
-                                    if ui.button("在浏览器打开登录页").primary().small().clicked()
+                                    if ui.button("在浏览器打开登录页").primary().clicked()
                                     {
                                         open_external_url(uri);
                                     }
-                                    if ui.button("复制链接").outline().small().clicked() {
+                                    if ui.button("复制链接").outline().clicked() {
                                         ui.copy_text(uri);
                                         self.status_text = Some("已复制登录链接".into());
                                     }
@@ -474,35 +473,23 @@ impl ProviderLoginOverlayState {
                         .justify_end()
                         .gap(8.0)
                         .children(|ui| {
-                            if ui.button("关闭").ghost().small().clicked() {
+                            if ui.button("关闭").ghost().clicked() {
                                 close_clicked = true;
                             }
                             if self.challenge.is_none() {
-                                if ui
-                                    .button("开始登录")
-                                    .primary()
-                                    .small()
-                                    .loading(busy)
-                                    .clicked()
-                                {
+                                if ui.button("开始登录").primary().loading(busy).clicked() {
                                     start_clicked = true;
                                 }
                             } else {
                                 if ui
                                     .button("重新获取验证码")
                                     .outline()
-                                    .small()
                                     .disabled(busy)
                                     .clicked()
                                 {
                                     start_clicked = true;
                                 }
-                                if ui
-                                    .button("立即验证登录")
-                                    .primary()
-                                    .small()
-                                    .loading(busy)
-                                    .clicked()
+                                if ui.button("立即验证登录").primary().loading(busy).clicked()
                                 {
                                     finish_clicked = true;
                                 }

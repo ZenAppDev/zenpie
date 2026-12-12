@@ -356,7 +356,7 @@ impl ShellView {
                         .gap(12.0)
                         .children(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "最近请求速览");
-                            if ui.button("查看全部请求记录").ghost().small().clicked() {
+                            if ui.button("查看全部请求记录").ghost().clicked() {
                                 nav_target = Some(PageId::Requests);
                             }
                         });
@@ -556,7 +556,7 @@ impl ShellView {
                                     p.text_primary,
                                     format!("多设备连接（{} 台）", live.peers.len()),
                                 );
-                                if ui.button("管理设备").ghost().small().clicked() {
+                                if ui.button("管理设备").ghost().clicked() {
                                     nav_target = Some(PageId::Settings(SettingsSection::Sync));
                                 }
                             });
@@ -630,7 +630,7 @@ impl ShellView {
                                                         .truncate();
                                                     });
                                             });
-                                        if ui.button("检测连接").outline().small().clicked() {
+                                        if ui.button("检测连接").outline().clicked() {
                                             probe_peer_id = Some(peer.id.clone());
                                         }
                                     });

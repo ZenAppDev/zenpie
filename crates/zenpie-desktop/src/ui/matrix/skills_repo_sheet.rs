@@ -247,11 +247,11 @@ impl SkillsDirectoryState {
                                         ),
                                     );
                                     ui.row().gap(6.0).children(|ui| {
-                                        if ui.button("全选未安装").ghost().small().clicked() {
+                                        if ui.button("全选未安装").ghost().clicked() {
                                             modal.checked =
                                                 all_uninstalled.iter().cloned().collect();
                                         }
-                                        if ui.button("清空").ghost().small().clicked() {
+                                        if ui.button("清空").ghost().clicked() {
                                             modal.checked.clear();
                                         }
                                     });
@@ -306,7 +306,6 @@ impl SkillsDirectoryState {
                                                 "预览与安全检查"
                                             })
                                             .outline()
-                                            .small()
                                             .clicked()
                                         {
                                             if let Some(repo) = &modal.repo_discovered {
@@ -374,7 +373,7 @@ impl SkillsDirectoryState {
                                 ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                                     for path in review.paths() {
                                         let active = modal.active_file == path;
-                                        let btn = ui.button(path).small();
+                                        let btn = ui.button(path);
                                         let clicked = if active {
                                             btn.primary().clicked()
                                         } else {

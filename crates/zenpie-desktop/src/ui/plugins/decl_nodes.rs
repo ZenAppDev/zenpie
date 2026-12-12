@@ -72,7 +72,7 @@ impl PluginInspectorState {
                         act.label.as_str()
                     };
                     let btn_resp = ui.key(format!("decl-act-{}", act.id), |ui| {
-                        let btn = ui.button(act_label).small();
+                        let btn = ui.button(act_label);
                         let styled = match act.style {
                             ActionStyle::Primary => btn.primary(),
                             ActionStyle::Danger => btn.danger(),
@@ -191,10 +191,10 @@ impl PluginInspectorState {
                         }
 
                         ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                            if ui.button("取消").ghost().small().clicked() {
+                            if ui.button("取消").ghost().clicked() {
                                 cancel_pending = true;
                             }
-                            let conf_resp = ui.button("确认执行").primary().small().response();
+                            let conf_resp = ui.button("确认执行").primary().response();
                             record_debug_bounds(shell, "decl-act-confirm", conf_resp.rect());
                             if conf_resp.clicked() {
                                 confirm_pending = true;
@@ -275,10 +275,10 @@ impl PluginInspectorState {
                         );
                         mono_text(ui, p.text_secondary, url).w_fill();
                         ui.row().w_fill().justify_end().gap(6.0).children(|ui| {
-                            if ui.button("关闭").ghost().small().clicked() {
+                            if ui.button("关闭").ghost().clicked() {
                                 close_link = true;
                             }
-                            if ui.button("复制链接").outline().small().clicked() {
+                            if ui.button("复制链接").outline().clicked() {
                                 copy_link_url = Some(url.clone());
                             }
                         });
@@ -500,7 +500,7 @@ impl PluginInspectorState {
                     .gap(10.0)
                     .children(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, l_label).w_fill();
-                        if ui.button("查看链接").ghost().small().clicked() {
+                        if ui.button("查看链接").ghost().clicked() {
                             opened_link = Some((l_label.clone(), url.clone()));
                         }
                     });

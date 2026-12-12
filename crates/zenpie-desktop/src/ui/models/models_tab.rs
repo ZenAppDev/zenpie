@@ -223,7 +223,6 @@ impl ProviderModelsTabState {
                                     .placeholder("搜索模型 ID 或名称…")
                                     .icon(IconName::Search)
                                     .clearable()
-                                    .small()
                                     .w_fill();
                             });
 
@@ -238,7 +237,6 @@ impl ProviderModelsTabState {
                                     .button(if snap.refreshing { "刷新中…" } else { "刷新列表" })
                                     .icon(IconName::Refresh)
                                     .outline()
-                                    .small()
                                     .disabled(snap.refreshing)
                                     .clicked()
                                 {
@@ -298,7 +296,6 @@ impl ProviderModelsTabState {
                                 if ui
                                     .button("全选")
                                     .outline()
-                                    .small()
                                     .disabled(total == 0)
                                     .clicked()
                                 {
@@ -310,7 +307,6 @@ impl ProviderModelsTabState {
                                 if ui
                                     .button("仅推荐")
                                     .outline()
-                                    .small()
                                     .disabled(total == 0)
                                     .clicked()
                                 {
@@ -321,7 +317,6 @@ impl ProviderModelsTabState {
                                 if ui
                                     .button("清空")
                                     .ghost()
-                                    .small()
                                     .disabled(total == 0)
                                     .clicked()
                                 {
@@ -361,7 +356,7 @@ impl ProviderModelsTabState {
                     };
                     tonal_section(ui, p).p(20.0).gap(10.0).children(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, &empty_msg);
-                        if is_unconfigured && ui.button("去添加密钥").primary().small().clicked() {
+                        if is_unconfigured && ui.button("去添加密钥").primary().clicked() {
                             action = Some(ModelsTabAction::GotoKeysTab);
                         }
                     });

@@ -112,7 +112,6 @@ impl ShellView {
                         .button("立即刷新市场")
                         .icon(IconName::Refresh)
                         .primary()
-                        .small()
                         .clicked()
                     {
                         refresh_now = true;
@@ -142,7 +141,6 @@ impl ShellView {
                         .button("立即刷新市场")
                         .icon(IconName::Refresh)
                         .primary()
-                        .small()
                         .clicked()
                     {
                         refresh_now = true;
@@ -192,7 +190,7 @@ impl ShellView {
                 "未找到符合筛选条件的市场插件",
                 "可重置当前搜索词、来源筛选或「隐藏已安装」开关后重新查看。",
                 |ui| {
-                    if ui.button("重置筛选条件").outline().small().clicked() {
+                    if ui.button("重置筛选条件").outline().clicked() {
                         reset_filters = true;
                     }
                 },
@@ -436,8 +434,7 @@ impl ShellView {
                                     .gap(6.0)
                                     .children_with_response(|ui| match &install_state {
                                         MarketplaceInstallState::NotInstalled => {
-                                            if ui.button("查看并安装").primary().small().clicked()
-                                            {
+                                            if ui.button("查看并安装").primary().clicked() {
                                                 let desc = item.entry.description.trim();
                                                 action =
                                                     Some(MarketplaceCardAction::PreviewInstall {
@@ -458,7 +455,6 @@ impl ShellView {
                                             if ui
                                                 .button(format!("更新 v{latest_version}"))
                                                 .primary()
-                                                .small()
                                                 .clicked()
                                             {
                                                 action =
@@ -467,8 +463,7 @@ impl ShellView {
                                                         host,
                                                     });
                                             }
-                                            if ui.button("卸载").danger().ghost().small().clicked()
-                                            {
+                                            if ui.button("卸载").danger().ghost().clicked() {
                                                 action =
                                                     Some(MarketplaceCardAction::RequestRemove(
                                                         remove_model.clone(),
@@ -476,8 +471,7 @@ impl ShellView {
                                             }
                                         }
                                         MarketplaceInstallState::InstalledUpToDate { .. } => {
-                                            if ui.button("卸载").danger().ghost().small().clicked()
-                                            {
+                                            if ui.button("卸载").danger().ghost().clicked() {
                                                 action =
                                                     Some(MarketplaceCardAction::RequestRemove(
                                                         remove_model.clone(),

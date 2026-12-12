@@ -115,7 +115,6 @@ impl ShellView {
                         .button("打开日志文件夹")
                         .icon(IconName::HardDrive)
                         .outline()
-                        .small()
                         .clicked()
                     {
                         actions.push(LogsAction::OpenLogsDir);
@@ -156,7 +155,6 @@ impl ShellView {
                         }
                         ui.text_input(&mut state.search)
                             .w(240.0)
-                            .small()
                             .clearable()
                             .icon(IconName::Search)
                             .placeholder("搜索模块、关键词或错误信息…");
@@ -364,7 +362,6 @@ fn render_file_browser(
                             .icon_only()
                             .tooltip("刷新日志文件列表")
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             actions.push(LogsAction::LoadLogFiles);
@@ -485,7 +482,6 @@ fn render_file_browser(
                                     })
                                     .icon(IconName::Refresh)
                                     .outline()
-                                    .small()
                                     .disabled(state.log_tail_loading)
                                     .clicked()
                             {
@@ -502,7 +498,6 @@ fn render_file_browser(
                                         IconName::Copy
                                     })
                                     .ghost()
-                                    .small()
                                     .clicked()
                             {
                                 state.copied_tail = true;

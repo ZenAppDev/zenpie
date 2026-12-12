@@ -406,7 +406,6 @@ impl ProviderPluginTabState {
                                     .button("同步并测试模型列表")
                                     .icon(IconName::Refresh)
                                     .outline()
-                                    .small()
                                     .clicked()
                                 {
                                     self.notice = Some("已发起模型列表同步与连接检查…".into());
@@ -422,7 +421,7 @@ impl ProviderPluginTabState {
                                     } else {
                                         act.label.as_str()
                                     };
-                                    let btn = ui.button(lbl).small();
+                                    let btn = ui.button(lbl);
                                     let resp = match act.style {
                                         ActionStyle::Primary => btn.primary(),
                                         ActionStyle::Danger => btn.danger(),
@@ -472,10 +471,10 @@ impl ProviderPluginTabState {
                                             .w_fill();
                                     }
                                     ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                                        if ui.button("取消").ghost().small().clicked() {
+                                        if ui.button("取消").ghost().clicked() {
                                             cancel_pending = true;
                                         }
-                                        if ui.button("确认执行").primary().small().clicked() {
+                                        if ui.button("确认执行").primary().clicked() {
                                             confirm_pending = true;
                                         }
                                     });
@@ -508,12 +507,7 @@ impl ProviderPluginTabState {
                     .flex_wrap()
                     .gap(8.0)
                     .children(|ui| {
-                        if ui
-                            .button("在插件管理中查看组件详情")
-                            .ghost()
-                            .small()
-                            .clicked()
-                        {
+                        if ui.button("在插件管理中查看组件详情").ghost().clicked() {
                             tab_action = Some(PluginTabAction::OpenPlugins(
                                 PluginSection::Installed,
                                 PluginCategory::Provider,
@@ -522,7 +516,6 @@ impl ProviderPluginTabState {
                         if ui
                             .button("去插件市场浏览更多模型供应商")
                             .outline()
-                            .small()
                             .clicked()
                         {
                             tab_action = Some(PluginTabAction::OpenPlugins(

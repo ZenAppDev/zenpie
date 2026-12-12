@@ -64,7 +64,7 @@ impl ShellView {
                                             "当前正在管理远程服务器的全局规则与同步策略；为保护本机 AI 工具配置不被误改，本机一键写入/预览已锁定，如需写入本机工具请先切回本机。",
                                         );
                                     });
-                                    if ui.button("切回本机").outline().small().clicked() {
+                                    if ui.button("切回本机").outline().clicked() {
                                         switch_local = true;
                                     }
                                 });
@@ -399,7 +399,7 @@ impl ShellView {
         ui.row().fill().children(|ui| {
             padded_page(ui).gap(14.0).children(|ui| {
                 page_header_bar(ui, &p, title, None, |ui| {
-                    ui.button("全部检测").outline().small();
+                    ui.button("全部检测").outline();
                 });
                 scroll_column(ui).pb(28.0).children(|ui| {
                     ui.grid_cols(cols.max(1))
@@ -503,7 +503,7 @@ impl ShellView {
                             label(ui, type_scale::GROUP, p.text_primary, &d.title);
                             mono_text(ui, p.text_secondary, &d.subtitle);
                         });
-                        if ui.button("关闭").ghost().small().clicked() {
+                        if ui.button("关闭").ghost().clicked() {
                             closed = true;
                         }
                     });
