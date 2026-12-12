@@ -44,8 +44,6 @@ pub(crate) struct TraceTelemetrySummary {
     pub fallback_count: usize,
     /// 最终状态异常或 HTTP >= 400 的请求数。
     pub error_count: usize,
-    /// 经过跨协议无损/降级转换的请求数。
-    pub translated_count: usize,
     /// 总输入 Token（按网关口径已计入 `cache_read` 与 `cache_write`）。
     pub total_input: u64,
     /// 未命中缓存的新鲜输入 Token（`total_input - total_cache_read`）。
@@ -100,9 +98,6 @@ pub(crate) fn summarize_trace_telemetry(rows: &[TraceRow]) -> TraceTelemetrySumm
             StatusTone::Err => summary.error_count += 1,
             StatusTone::Warn => summary.fallback_count += 1,
             StatusTone::Live | StatusTone::Neutral => summary.success_count += 1,
-        }
-        if row.translated {
-            summary.translated_count += 1;
         }
 
         let cache_r = row.cache_read_tokens.unwrap_or(0);
@@ -596,8 +591,7 @@ mod tests {
 
     #[test]
     fn summarize_trace_telemetry_computes_tokens_cache_hit_ttft_and_health() {
-        let mut r1 = base_trace("req_1", 300);
-        r1.translated = true;
+        let r1 = base_trace("req_1", 300);
 
         let mut r2 = base_trace("req_2", 200);
         r2.input_tokens = Some(500);
@@ -624,7 +618,6 @@ mod tests {
         assert_eq!(s.success_count, 1);
         assert_eq!(s.fallback_count, 1);
         assert_eq!(s.error_count, 1);
-        assert_eq!(s.translated_count, 1);
         // total_input = 1000 + max(500, 800) + 200 = 2000; cache_read = 600 + 800 = 1400
         assert_eq!(s.total_input, 2_000);
         assert_eq!(s.total_cache_read, 1_400);
