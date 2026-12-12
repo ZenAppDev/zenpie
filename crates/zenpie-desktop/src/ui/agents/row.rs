@@ -8,7 +8,7 @@ use crate::agent_sync::AgentSyncPolicy;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{c, label, pointer_on_hover, state_layer_hover, weight};
+use crate::ui::components::{c, c_alpha, label, pointer_on_hover, state_layer_hover, weight};
 
 /// Compact rounded choice pill used for inline thinking-effort and context-cap selection.
 pub(super) fn inline_choice_pill(
@@ -21,14 +21,22 @@ pub(super) fn inline_choice_pill(
     let hover = state_layer_hover(p, selected);
     let (_, resp) = ui
         .row()
-        .h(28.0)
-        .px(12.0)
+        .h(32.0)
+        .px(14.0)
         .rounded_full()
         .bg(c(if selected {
             p.primary_container()
         } else {
             p.surface_container_high()
         }))
+        .border(
+            1.0,
+            if selected {
+                c_alpha(p.accent, if p.is_dark() { 0.45 } else { 0.35 })
+            } else {
+                c_alpha(p.hairline, 0.7)
+            },
+        )
         .hover(|s| s.bg(hover))
         .items_center()
         .children_with_response(|ui| {
@@ -36,7 +44,7 @@ pub(super) fn inline_choice_pill(
                 ui,
                 type_scale::SUB,
                 if selected {
-                    p.on_primary_container()
+                    p.accent_text()
                 } else {
                     p.text_primary
                 },

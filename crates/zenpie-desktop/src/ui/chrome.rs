@@ -1,7 +1,7 @@
 //! 顶栏（集成标题栏、常驻「本机 ▾ / 🌐 远程服务器 ▾」工作区切换胶囊、外观与搜索触发器）、
 //! 远程工作区细横幅与两级可折叠侧栏导航（CPUI 即时模式）。
 
-use cpui::{Align, CursorIcon, Side, Ui};
+use cpui::{Align, CursorIcon, Rect, Side, Ui};
 use cpui_icons::IconName;
 
 use super::components::{
@@ -18,12 +18,53 @@ use crate::shell::{
 };
 use crate::tokens::{size, type_scale};
 
-fn nav_group_icon(group: NavGroupId) -> IconName {
+/// Crisp 24×24-grid stroked bar-chart icon matching `cpui-icons` stroke weight & round caps.
+fn render_bar_chart_icon(ui: &mut Ui<'_>, icon_size: f32, color: u32) {
+    let fg = c(color);
+    ui.canvas(icon_size, icon_size)
+        .pointer_events_none()
+        .paint(move |painter| {
+            let (w, h) = painter.size();
+            let side = w.min(h);
+            let ox = (w - side) * 0.5;
+            let oy = (h - side) * 0.5;
+            let u = side / 24.0;
+            let sw = 2.0 * u;
+            let half = sw * 0.5;
+            let r = half;
+
+            // Three rounded vertical bars increasing from left to right (short, medium, tall)
+            for &(gx, top_y) in &[(6.5_f32, 14.5_f32), (12.0, 10.0), (17.5, 5.0)] {
+                let x = ox + gx * u - half;
+                let y = oy + top_y * u - half;
+                let bar_h = (20.0 - top_y) * u + sw;
+                painter.rounded(Rect::new(x, y, sw, bar_h), r, fg);
+            }
+            // Horizontal baseline
+            painter.rounded(
+                Rect::new(ox + 3.5 * u - half, oy + 20.0 * u - half, 17.0 * u + sw, sw),
+                r,
+                fg,
+            );
+        });
+}
+
+fn render_nav_group_icon(ui: &mut Ui<'_>, group: NavGroupId, icon_size: f32, color: u32) {
     match group {
-        NavGroupId::Capabilities => IconName::Layers,
-        NavGroupId::ModelsGateway => IconName::Cpu,
-        NavGroupId::Insights => IconName::Diagram,
-        NavGroupId::Settings => IconName::Settings,
+        NavGroupId::Insights => render_bar_chart_icon(ui, icon_size, color),
+        NavGroupId::Capabilities => {
+            ui.icon(IconName::Layers)
+                .size(icon_size)
+                .text_color(c(color));
+        }
+        NavGroupId::ModelsGateway => {
+            ui.icon(IconName::Cpu).size(icon_size).text_color(c(color));
+        }
+        NavGroupId::Settings => {
+            ui.icon(IconName::Settings)
+                .size(icon_size)
+                .text_color(c(color));
+        }
     }
 }
 
@@ -547,9 +588,7 @@ impl ShellView {
                 .when(has_active_child, |r| r.bg(c(p.primary_container)))
                 .when(!has_active_child, |r| r.hover(|s| s.bg(hover_bg)))
                 .children_with_response(|ui| {
-                    ui.icon(nav_group_icon(group_id))
-                        .size(16.0)
-                        .text_color(c(fg));
+                    render_nav_group_icon(ui, group_id, 16.0, fg);
                 });
             ui.tooltip_with(&resp, &group.label)
                 .side(Side::Right)
@@ -593,9 +632,7 @@ impl ShellView {
                 })
                 .children_with_response(|ui| {
                     ui.row().items_center().gap(10.0).children(|ui| {
-                        ui.icon(nav_group_icon(group_id))
-                            .size(16.0)
-                            .text_color(c(parent_icon_fg));
+                        render_nav_group_icon(ui, group_id, 16.0, parent_icon_fg);
                         label(ui, type_scale::BODY, parent_fg, &group.label)
                             .font_weight(weight(if has_active_child { 600 } else { 500 }))
                             .truncate();
@@ -616,12 +653,14 @@ impl ShellView {
             if expanded {
                 ui.row()
                     .w_fill()
-                    .pl(24.0)
+                    .pl(28.5)
                     .pr(10.0)
                     .py(2.0)
-                    .gap(10.0)
+                    .gap(6.5)
                     .children(|ui| {
-                        ui.column().w(1.0).h_fill().bg(c(p.outline_variant()));
+                        ui.column().h_fill().pt(2.0).pb(7.0).children(|ui| {
+                            ui.column().w(1.0).h_fill().bg(c(p.outline_variant()));
+                        });
                         ui.column().w_fill().gap(2.0).children(|ui| {
                             for child in &group.children {
                                 self.nav_leaf_pill(ui, child, false, true);
@@ -672,7 +711,17 @@ impl ShellView {
                         let sec = node.section();
                         if prev_section != Some(sec) {
                             if prev_section.is_some() {
-                                ui.row().h(4.0);
+                                if sec == NavSection::Extend {
+                                    ui.column()
+                                        .w_fill()
+                                        .px(if effective_collapsed { 12.0 } else { 14.0 })
+                                        .py(6.0)
+                                        .children(|ui| {
+                                            hairline_h(ui, &p);
+                                        });
+                                } else {
+                                    ui.row().h(4.0);
+                                }
                             }
                             if !effective_collapsed && let Some(heading) = sec.heading() {
                                 ui.row().px(22.0).pt(2.0).pb(3.0).children(|ui| {

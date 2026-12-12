@@ -1,5 +1,5 @@
-//! In-page floating drawers for editing global `AGENTS.md` rules and picking an AI tool's
-//! default model (matching the 520px plugin inspector & request trace drawer style).
+//! In-page floating drawer for picking an AI tool's default model (matching the 520px
+//! plugin inspector & request trace drawer style).
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ModelPolicyDto;
 
 use super::model_picker::{ModelPickerEntry, apply_agent_model_choice, resolve_model_entry};
-use super::{AGENTS_MD_TEMPLATE, format_context_tokens, with_agents_ui};
+use super::{format_context_tokens, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
@@ -17,12 +17,6 @@ use crate::ui::components::{
     bounded_scroll_box, c, floating_page_drawer, hairline_h, label, mono_text, pointer_on_hover,
     scroll_column, state_layer_hover, weight,
 };
-
-#[derive(Clone)]
-pub(super) struct AgentsMdSheetState {
-    pub(super) path_display: String,
-    pub(super) content: String,
-}
 
 #[derive(Clone)]
 pub(super) struct AgentDefaultModelSheetState {
@@ -56,18 +50,7 @@ impl AgentDefaultModelSheetState {
 
 pub(super) fn clear_agent_sheet_states() {
     with_agents_ui(|s| {
-        s.agents_md_sheet = None;
         s.model_sheet = None;
-    });
-}
-
-pub(super) fn open_agents_md_sheet_state(path_display: String, initial_content: String) {
-    with_agents_ui(|s| {
-        s.model_sheet = None;
-        s.agents_md_sheet = Some(AgentsMdSheetState {
-            path_display,
-            content: initial_content,
-        });
     });
 }
 
@@ -81,7 +64,6 @@ pub(super) fn open_agent_model_sheet_state(
 ) {
     let custom_model = policy.default_model.clone().unwrap_or_default();
     with_agents_ui(|s| {
-        s.agents_md_sheet = None;
         s.model_sheet = Some(AgentDefaultModelSheetState {
             plugin_id,
             agent_name,
@@ -131,82 +113,6 @@ fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &st
         });
     hairline_h(ui, p);
     close_clicked
-}
-
-/// Render the `AGENTS.md` global rules editor as an in-page 520px floating drawer.
-pub(super) fn render_agents_md_sheet(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    tx: &UnboundedSender<Command>,
-    allow_escape: bool,
-) -> bool {
-    let Some(mut state) = with_agents_ui(|s| s.agents_md_sheet.clone()) else {
-        return false;
-    };
-
-    let mut close_sheet = allow_escape && ui.take_key(Key::Escape);
-    let mut save_content: Option<String> = None;
-    let subtitle = format!(
-        "保存路径：{}（保存后可在工具列表中一键同步，或随多设备同步到其他电脑）",
-        state.path_display
-    );
-
-    let _ = floating_page_drawer(ui, p, 0.0, 1.0, |ui| {
-        if render_drawer_header(ui, p, "编辑全局AGENTS.md", &subtitle) {
-            close_sheet = true;
-        }
-
-        scroll_column(ui)
-            .px(20.0)
-            .pt(16.0)
-            .pb(20.0)
-            .gap(12.0)
-            .children(|ui| {
-                ui.textarea(&mut state.content)
-                    .h(380.0)
-                    .mono()
-                    .w_fill()
-                    .placeholder(
-                        "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯与规则…",
-                    );
-            });
-
-        hairline_h(ui, p);
-        let is_empty = state.content.trim().is_empty();
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .items_center()
-            .justify_between()
-            .gap(8.0)
-            .children(|ui| {
-                ui.row().items_center().children(|ui| {
-                    if is_empty && ui.button("填入常用模板").outline().clicked() {
-                        state.content = AGENTS_MD_TEMPLATE.to_string();
-                    }
-                });
-                ui.row().items_center().gap(8.0).children(|ui| {
-                    if ui.button("取消").ghost().clicked() {
-                        close_sheet = true;
-                    }
-                    if ui.button("保存规则").primary().clicked() {
-                        save_content = Some(state.content.clone());
-                        close_sheet = true;
-                    }
-                });
-            });
-    });
-
-    if let Some(content) = save_content {
-        let _ = tx.send(Command::SaveGlobalRules { content });
-    }
-    if close_sheet {
-        with_agents_ui(|s| s.agents_md_sheet = None);
-    } else {
-        with_agents_ui(|s| s.agents_md_sheet = Some(state));
-    }
-    true
 }
 
 /// Render the per-agent default model picker as an in-page 520px floating drawer.
