@@ -298,7 +298,7 @@ impl MatrixWorkbenchState {
                     let resp = ui
                         .text_input(&mut self.mcp_directory.query)
                         .placeholder(
-                            "搜索 MCP 服务（如 GitHub、Context7、Supabase、Figma）或直接粘贴地址…",
+                            "搜索 MCPs（如 GitHub、Context7、Supabase、Figma）或直接粘贴地址…",
                         )
                         .icon(IconName::Search)
                         .clearable()
@@ -527,7 +527,7 @@ impl MatrixWorkbenchState {
                         ui,
                         &p,
                         IconName::Search,
-                        "未找到匹配的 MCP 服务",
+                        "未找到匹配的 MCPs",
                         "可切换上方分类/来源筛选，或点击右上角「+ 手动添加 / 粘贴导入」直接填入服务地址。",
                         |_| {},
                     );

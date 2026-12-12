@@ -359,6 +359,11 @@ pub(crate) enum Command {
         plugin_id: String,
         policy: AgentSyncPolicy,
     },
+    ProbeAgentPending {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+        fingerprint: u64,
+    },
     PlanAgentUnsync {
         plugin_id: String,
     },
@@ -517,6 +522,11 @@ pub(crate) enum Update {
     AgentPreview {
         plugin_id: String,
         preview: Preview,
+    },
+    AgentPendingChanges {
+        plugin_id: String,
+        fingerprint: u64,
+        has_changes: bool,
     },
     AgentSynced {
         plugin_id: String,

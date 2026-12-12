@@ -2,7 +2,7 @@
 //! - `模型供应商` (`PageId::Providers`): 2-Pane Master-Detail (`260px` Left Rail + Right 3-Tab
 //!   Workspace `密钥与接入 | 可用模型 (enabled/total) | 连接设置与诊断`, plus OAuth Login &
 //!   Custom Endpoint dialogs);
-//! - `路由与转发` (`PageId::Routing`): Top Segmented Tabs (`自动备用路线 | 上下文与思考深度 |
+//! - `路由与转发` (`PageId::Routing`): Top Segmented Tabs (`自动备用路线 | 思考强度 |
 //!   接口格式兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
 //!   context/thinking policy, and inline `4×4` format compatibility matrix.
 
@@ -17,7 +17,7 @@ mod policy_tab;
 mod pool_card;
 mod rail;
 mod route_aliases;
-mod route_catalog;
+pub(super) mod route_catalog;
 mod route_composer;
 mod route_editor;
 mod routing;

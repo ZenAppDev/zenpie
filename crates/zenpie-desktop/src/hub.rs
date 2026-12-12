@@ -280,7 +280,7 @@ pub(crate) fn parse_mcp_servers_json(
                 .to_string()
         })?;
     if map.is_empty() {
-        return Err("未在 JSON 中找到任何 MCP 服务条目".into());
+        return Err("未在 JSON 中找到任何 MCPs 条目".into());
     }
 
     let mut out = Vec::new();
@@ -352,11 +352,11 @@ pub(crate) fn parse_mcp_servers_json(
     if out.is_empty() {
         if !skipped_stdio.is_empty() {
             return Err(format!(
-                "检测到仅含本机命令行（stdio）的服务（{}），此处仅支持填写带 `url` 的远程 HTTP MCP 服务",
+                "检测到仅含本机命令行（stdio）的服务（{}），此处仅支持填写带 `url` 的远程 HTTP MCPs",
                 skipped_stdio.join(", ")
             ));
         }
-        return Err("未在 JSON 中找到包含 `url` 字段的远程 MCP 服务".into());
+        return Err("未在 JSON 中找到包含 `url` 字段的远程 MCPs".into());
     }
     Ok(out)
 }
@@ -430,10 +430,7 @@ pub(crate) async fn run(
             .add_mcp_server(&req)
             .await
             .map(|info| {
-                Response::Added(format!(
-                    "已添加远程 MCP 服务「{}」（{}）",
-                    info.label, info.id
-                ))
+                Response::Added(format!("已添加远程 MCPs「{}」（{}）", info.label, info.id))
             })
             .map_err(|e| e.to_string()),
         Request::McpImportBatch(list) => {
@@ -450,7 +447,7 @@ pub(crate) async fn run(
                 Err(errs.join("；"))
             } else if errs.is_empty() {
                 Ok(Response::Added(format!(
-                    "已导入 {} 个 MCP 服务：{}",
+                    "已导入 {} 个 MCPs：{}",
                     added_ids.len(),
                     added_ids.join("、")
                 )))
@@ -472,7 +469,7 @@ pub(crate) async fn run(
         Request::McpDeleteServer { id } => admin
             .delete_mcp_server(&id)
             .await
-            .map(|_| Response::Added(format!("已移除 MCP 服务「{id}」并清理已保存的密钥")))
+            .map(|_| Response::Added(format!("已移除 MCPs「{id}」并清理已保存的密钥")))
             .map_err(|e| e.to_string()),
         Request::AddPoolKey { plugin, pool, req } => admin
             .add_pool_key(&plugin, &pool, &req)
@@ -607,7 +604,7 @@ pub(crate) async fn run(
     };
     let added = match &result {
         Ok(Response::Added(message)) => Some(message.clone()),
-        Ok(Response::McpServerSaved(info)) => Some(format!("MCP 服务「{}」配置已保存", info.label)),
+        Ok(Response::McpServerSaved(info)) => Some(format!("MCPs「{}」配置已保存", info.label)),
         _ => None,
     };
     let _ = reply.send((true, result));

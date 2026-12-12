@@ -205,373 +205,359 @@ pub(in crate::ui) fn render_trace_drawer(
             .is_some_and(|m| !m.trim().is_empty())
         || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"));
 
-    ui.column()
-        .w(520.0)
-        .h_fill()
-        .overflow_hidden()
-        .bg(c_alpha(p.elevated, p.elevated_alpha))
-        .children(|ui| {
-            // Drawer Header
-            ui.column()
-                .w_fill()
-                .px(20.0)
-                .py(16.0)
-                .gap(8.0)
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_start()
-                        .justify_between()
-                        .gap(10.0)
-                        .children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                label(ui, type_scale::GROUP, p.text_primary, &t.target).truncate();
-                                status_pill(ui, p, st, &status_label);
-                            });
-                            let (_, close_resp) = ui
-                                .row()
-                                .size(28.0, 28.0)
-                                .rounded_full()
-                                .center()
-                                .hover(|s| s.bg(hover_bg))
-                                .children_with_response(|ui| {
-                                    ui.icon(IconName::Close)
-                                        .size(15.0)
-                                        .text_color(c(p.text_secondary));
-                                });
-                            pointer_on_hover(ui, &close_resp);
-                            if close_resp.clicked() {
-                                out.close_clicked = true;
-                            }
+    ui.column().fill().overflow_hidden().children(|ui| {
+        // Drawer Header
+        ui.column()
+            .w_fill()
+            .px(20.0)
+            .py(16.0)
+            .gap(8.0)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_start()
+                    .justify_between()
+                    .gap(10.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            label(ui, type_scale::GROUP, p.text_primary, &t.target).truncate();
+                            status_pill(ui, p, st, &status_label);
                         });
+                        let (_, close_resp) = ui
+                            .row()
+                            .size(28.0, 28.0)
+                            .rounded_full()
+                            .center()
+                            .hover(|s| s.bg(hover_bg))
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::Close)
+                                    .size(15.0)
+                                    .text_color(c(p.text_secondary));
+                            });
+                        pointer_on_hover(ui, &close_resp);
+                        if close_resp.clicked() {
+                            out.close_clicked = true;
+                        }
+                    });
 
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, &ts_label)
+                            .tabular_nums(true)
+                            .truncate();
+                        if ui
+                            .button("复制请求编号")
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .clicked()
+                        {
+                            out.copy_request_id = Some(t.request_id.clone());
+                        }
+                    });
+            });
+
+        hairline_h(ui, p);
+
+        // Scrollable Body
+        scroll_column(ui)
+            .px(20.0)
+            .py(16.0)
+            .gap(14.0)
+            .children(|ui| {
+                // Section 1: 模型与路线
+                tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
+                    label(ui, type_scale::GROUP, p.text_primary, "模型与路线");
+                    ui.flow().w_fill().gap(12.0).children(|ui| {
+                        render_kv_cell(
+                            ui,
+                            p,
+                            "AI 工具 / 密钥",
+                            &agent_key_val,
+                            p.text_primary,
+                            false,
+                        );
+                        render_kv_cell(ui, p, "模型供应商", &t.provider, p.text_primary, false);
+                        render_kv_cell(ui, p, "请求模型", &t.target, p.text_primary, true);
+                        render_kv_cell(
+                            ui,
+                            p,
+                            "实际调用模型",
+                            &actual_val,
+                            if actual_changed {
+                                p.warn
+                            } else {
+                                p.text_primary
+                            },
+                            true,
+                        );
+                        render_kv_cell(
+                            ui,
+                            p,
+                            "供应商返回模型",
+                            &served_val,
+                            if served_changed {
+                                p.warn
+                            } else {
+                                p.text_primary
+                            },
+                            true,
+                        );
+                        render_kv_cell(ui, p, "思考强度", &effort_val, p.text_primary, false);
+                        render_kv_cell(ui, p, "接口格式", &proto_val, p.text_primary, false);
+                        render_kv_cell(ui, p, "结束原因", &stop_val, p.text_primary, false);
+                    });
+
+                    hairline_h(ui, p);
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
                         .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, &ts_label)
-                                .tabular_nums(true)
-                                .truncate();
-                            if ui
-                                .button("复制请求编号")
-                                .icon(IconName::Copy)
-                                .ghost()
-                                .clicked()
-                            {
-                                out.copy_request_id = Some(t.request_id.clone());
-                            }
+                            label(ui, type_scale::SUB, p.text_secondary, "请求编号");
+                            mono_text(ui, p.text_secondary, &t.request_id)
+                                .truncate()
+                                .selectable();
                         });
+
+                    if !t.translation_warnings.is_empty() {
+                        ui.column()
+                            .w_fill()
+                            .px(10.0)
+                            .py(8.0)
+                            .rounded(8.0)
+                            .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
+                            .gap(3.0)
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.warn, "格式转换提示");
+                                for w in &t.translation_warnings {
+                                    label(ui, type_scale::SUB, p.text_secondary, format!("• {w}"));
+                                }
+                            });
+                    }
                 });
 
-            hairline_h(ui, p);
-
-            // Scrollable Body
-            scroll_column(ui)
-                .px(20.0)
-                .py(16.0)
-                .gap(14.0)
-                .children(|ui| {
-                    // Section 1: 模型与路线
-                    tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
-                        label(ui, type_scale::GROUP, p.text_primary, "模型与路线");
-                        ui.flow().w_fill().gap(12.0).children(|ui| {
-                            render_kv_cell(
-                                ui,
-                                p,
-                                "AI 工具 / 密钥",
-                                &agent_key_val,
-                                p.text_primary,
-                                false,
-                            );
-                            render_kv_cell(ui, p, "模型供应商", &t.provider, p.text_primary, false);
-                            render_kv_cell(ui, p, "请求模型", &t.target, p.text_primary, true);
-                            render_kv_cell(
-                                ui,
-                                p,
-                                "实际调用模型",
-                                &actual_val,
-                                if actual_changed {
-                                    p.warn
-                                } else {
-                                    p.text_primary
-                                },
-                                true,
-                            );
-                            render_kv_cell(
-                                ui,
-                                p,
-                                "供应商返回模型",
-                                &served_val,
-                                if served_changed {
-                                    p.warn
-                                } else {
-                                    p.text_primary
-                                },
-                                true,
-                            );
-                            render_kv_cell(ui, p, "思考强度", &effort_val, p.text_primary, false);
-                            render_kv_cell(ui, p, "接口格式", &proto_val, p.text_primary, false);
-                            render_kv_cell(ui, p, "结束原因", &stop_val, p.text_primary, false);
-                        });
-
-                        hairline_h(ui, p);
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .gap(8.0)
-                            .children(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, "请求编号");
-                                mono_text(ui, p.text_secondary, &t.request_id)
-                                    .truncate()
-                                    .selectable();
-                            });
-
-                        if !t.translation_warnings.is_empty() {
-                            ui.column()
-                                .w_fill()
-                                .px(10.0)
-                                .py(8.0)
-                                .rounded(8.0)
-                                .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
-                                .gap(3.0)
-                                .children(|ui| {
-                                    label(ui, type_scale::SUB, p.warn, "格式转换提示");
-                                    for w in &t.translation_warnings {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            format!("• {w}"),
-                                        );
-                                    }
-                                });
-                        }
-                    });
-
-                    // Section 2: Token 与性能
-                    tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
-                        label(ui, type_scale::GROUP, p.text_primary, "Token 与性能");
-                        ui.row().w_fill().gap(8.0).children(|ui| {
-                            render_mini_tile(ui, p, "输入 Token", &inp_str, p.text_primary);
-                            render_mini_tile(ui, p, "输出 Token", &out_str, p.text_primary);
-                            render_mini_tile(ui, p, "思考 Token", &reason_str, p.accent_text());
-                            render_mini_tile(
-                                ui,
-                                p,
-                                "缓存命中",
-                                &cache_pct_str,
-                                if cache_pct.is_some() {
-                                    p.ok
-                                } else {
-                                    p.text_primary
-                                },
-                            );
-                        });
-                        label(
+                // Section 2: Token 与性能
+                tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
+                    label(ui, type_scale::GROUP, p.text_primary, "Token 与性能");
+                    ui.row().w_fill().gap(8.0).children(|ui| {
+                        render_mini_tile(ui, p, "输入 Token", &inp_str, p.text_primary);
+                        render_mini_tile(ui, p, "输出 Token", &out_str, p.text_primary);
+                        render_mini_tile(ui, p, "思考 Token", &reason_str, p.accent_text());
+                        render_mini_tile(
                             ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            perf_parts.join(" · "),
-                        )
-                        .tabular_nums(true);
+                            p,
+                            "缓存命中",
+                            &cache_pct_str,
+                            if cache_pct.is_some() {
+                                p.ok
+                            } else {
+                                p.text_primary
+                            },
+                        );
                     });
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        perf_parts.join(" · "),
+                    )
+                    .tabular_nums(true);
+                });
 
-                    // Section 3: 工具调用 (optional)
-                    if has_tool_section {
-                        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
-                            label(ui, type_scale::GROUP, p.text_primary, "工具调用");
+                // Section 3: 工具调用 (optional)
+                if has_tool_section {
+                    tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+                        label(ui, type_scale::GROUP, p.text_primary, "工具调用");
 
-                            if t.tools_offered.is_some()
-                                || t.web_search_requests.is_some()
-                                || t.web_search_mode
-                                    .as_deref()
-                                    .is_some_and(|m| !m.trim().is_empty())
-                            {
-                                ui.flow().w_fill().gap(12.0).children(|ui| {
-                                    if let Some(offered) = t.tools_offered {
-                                        render_kv_cell(
-                                            ui,
-                                            p,
-                                            "声明可用工具数",
-                                            &format!("{offered} 个"),
-                                            p.text_primary,
-                                            false,
-                                        );
-                                    }
-                                    if let Some(ws_count) = t.web_search_requests {
-                                        let ws_text = match t
-                                            .web_search_mode
-                                            .as_deref()
-                                            .filter(|s| !s.trim().is_empty())
-                                        {
-                                            Some(mode) => format!("{ws_count} 次（{mode}）"),
-                                            None => format!("{ws_count} 次"),
-                                        };
-                                        render_kv_cell(
-                                            ui,
-                                            p,
-                                            "联网搜索",
-                                            &ws_text,
-                                            p.text_primary,
-                                            false,
-                                        );
-                                    } else if let Some(mode) = t
+                        if t.tools_offered.is_some()
+                            || t.web_search_requests.is_some()
+                            || t.web_search_mode
+                                .as_deref()
+                                .is_some_and(|m| !m.trim().is_empty())
+                        {
+                            ui.flow().w_fill().gap(12.0).children(|ui| {
+                                if let Some(offered) = t.tools_offered {
+                                    render_kv_cell(
+                                        ui,
+                                        p,
+                                        "声明可用工具数",
+                                        &format!("{offered} 个"),
+                                        p.text_primary,
+                                        false,
+                                    );
+                                }
+                                if let Some(ws_count) = t.web_search_requests {
+                                    let ws_text = match t
                                         .web_search_mode
                                         .as_deref()
                                         .filter(|s| !s.trim().is_empty())
                                     {
-                                        render_kv_cell(
-                                            ui,
-                                            p,
-                                            "联网搜索模式",
-                                            mode,
-                                            p.text_primary,
-                                            false,
-                                        );
-                                    }
-                                });
-                            }
+                                        Some(mode) => format!("{ws_count} 次（{mode}）"),
+                                        None => format!("{ws_count} 次"),
+                                    };
+                                    render_kv_cell(
+                                        ui,
+                                        p,
+                                        "联网搜索",
+                                        &ws_text,
+                                        p.text_primary,
+                                        false,
+                                    );
+                                } else if let Some(mode) = t
+                                    .web_search_mode
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                {
+                                    render_kv_cell(
+                                        ui,
+                                        p,
+                                        "联网搜索模式",
+                                        mode,
+                                        p.text_primary,
+                                        false,
+                                    );
+                                }
+                            });
+                        }
 
-                            if t.tool_calls.is_empty() {
-                                let note = if matches!(
-                                    t.stop_reason.as_deref(),
-                                    Some("tool_use" | "tool_calls")
-                                ) {
-                                    "本次已触发工具调用（上游未返回具体工具名明细）。"
-                                } else {
-                                    "本次请求声明了可用工具，但模型未触发工具调用。"
-                                };
-                                label(ui, type_scale::SUB, p.text_secondary, note);
+                        if t.tool_calls.is_empty() {
+                            let note = if matches!(
+                                t.stop_reason.as_deref(),
+                                Some("tool_use" | "tool_calls")
+                            ) {
+                                "本次已触发工具调用（上游未返回具体工具名明细）。"
                             } else {
-                                ui.column().w_fill().gap(6.0).children(|ui| {
-                                    label(ui, type_scale::SUB, p.text_secondary, "实际触发工具");
-                                    for tc in &t.tool_calls {
-                                        let kind_label = match tc.kind.as_str() {
-                                            "function" | "" => "函数",
-                                            "custom" => "自定义",
-                                            "server" => "服务端",
-                                            other => other,
-                                        };
-                                        let count = tc.count.max(1);
-                                        ui.row()
-                                            .w_fill()
-                                            .px(10.0)
-                                            .py(6.0)
-                                            .rounded(8.0)
-                                            .bg(c(p.surface_container_high()))
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(8.0)
-                                            .children(|ui| {
-                                                ui.row().w_fill().items_center().gap(8.0).children(
-                                                    |ui| {
-                                                        mono_text(ui, p.text_primary, &tc.name)
-                                                            .truncate();
-                                                        ui.row()
-                                                            .px(6.0)
-                                                            .py(1.0)
-                                                            .rounded(4.0)
-                                                            .bg(c_alpha(
-                                                                p.accent,
-                                                                if p.is_dark() {
-                                                                    0.16
-                                                                } else {
-                                                                    0.10
-                                                                },
-                                                            ))
-                                                            .children(|ui| {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::SUB,
-                                                                    p.accent_text(),
-                                                                    kind_label,
-                                                                );
-                                                            });
-                                                    },
-                                                );
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    p.text_secondary,
-                                                    format!("×{count}"),
-                                                )
-                                                .font_weight(weight(600))
-                                                .tabular_nums(true);
-                                            });
-                                    }
-                                });
-                            }
-                        });
-                    }
-
-                    // Section 4: 转发路径
-                    tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
-                        label(ui, type_scale::GROUP, p.text_primary, "转发路径");
-                        if t.hops.is_empty() {
-                            let chain_text = if t.chain.trim().is_empty() {
-                                "单步直接处理"
-                            } else {
-                                t.chain.as_str()
+                                "本次请求声明了可用工具，但模型未触发工具调用。"
                             };
-                            label(ui, type_scale::SUB, p.text_secondary, chain_text);
+                            label(ui, type_scale::SUB, p.text_secondary, note);
                         } else {
-                            let count = t.hops.len();
-                            ui.column().w_fill().children(|ui| {
-                                for (idx, hop) in t.hops.iter().enumerate() {
-                                    render_trace_hop_step(ui, p, hop, idx + 1 == count);
+                            ui.column().w_fill().gap(6.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, "实际触发工具");
+                                for tc in &t.tool_calls {
+                                    let kind_label = match tc.kind.as_str() {
+                                        "function" | "" => "函数",
+                                        "custom" => "自定义",
+                                        "server" => "服务端",
+                                        other => other,
+                                    };
+                                    let count = tc.count.max(1);
+                                    ui.row()
+                                        .w_fill()
+                                        .px(10.0)
+                                        .py(6.0)
+                                        .rounded(8.0)
+                                        .bg(c(p.surface_container_high()))
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(8.0)
+                                        .children(|ui| {
+                                            ui.row().w_fill().items_center().gap(8.0).children(
+                                                |ui| {
+                                                    mono_text(ui, p.text_primary, &tc.name)
+                                                        .truncate();
+                                                    ui.row()
+                                                        .px(6.0)
+                                                        .py(1.0)
+                                                        .rounded(4.0)
+                                                        .bg(c_alpha(
+                                                            p.accent,
+                                                            if p.is_dark() { 0.16 } else { 0.10 },
+                                                        ))
+                                                        .children(|ui| {
+                                                            label(
+                                                                ui,
+                                                                type_scale::SUB,
+                                                                p.accent_text(),
+                                                                kind_label,
+                                                            );
+                                                        });
+                                                },
+                                            );
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                format!("×{count}"),
+                                            )
+                                            .font_weight(weight(600))
+                                            .tabular_nums(true);
+                                        });
                                 }
                             });
                         }
                     });
+                }
 
-                    // Section 5: 错误诊断 (optional)
-                    if t.status >= 400 || t.error_summary.is_some() {
-                        let summary = t
-                            .error_summary
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(
-                                "请求返回异常状态，请检查上方转发路径中的失败步骤或查看运行日志。",
-                            );
-                        ui.column()
-                            .w_fill()
-                            .p(14.0)
-                            .rounded(12.0)
-                            .bg(c_alpha(p.error, if p.is_dark() { 0.14 } else { 0.08 }))
-                            .gap(6.0)
-                            .children(|ui| {
-                                ui.row().items_center().gap(6.0).children(|ui| {
-                                    ui.icon(IconName::Warning).size(15.0).text_color(c(p.error));
-                                    label(ui, type_scale::GROUP, p.error, "错误诊断");
-                                });
-                                label(ui, type_scale::BODY, p.text_primary, summary).selectable();
-                                for hop in t.hops.iter().filter(|h| h.outcome == "failed") {
-                                    if let Some(detail) =
-                                        hop.detail.as_deref().filter(|s| !s.trim().is_empty())
-                                    {
-                                        let who = hop
-                                            .provider
-                                            .as_deref()
-                                            .or(hop.peer_id.as_deref())
-                                            .or(hop.plugin.as_deref())
-                                            .unwrap_or("服务方");
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            format!("{who}：{detail}"),
-                                        )
-                                        .selectable();
-                                    }
-                                }
-                            });
+                // Section 4: 转发路径
+                tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+                    label(ui, type_scale::GROUP, p.text_primary, "转发路径");
+                    if t.hops.is_empty() {
+                        let chain_text = if t.chain.trim().is_empty() {
+                            "单步直接处理"
+                        } else {
+                            t.chain.as_str()
+                        };
+                        label(ui, type_scale::SUB, p.text_secondary, chain_text);
+                    } else {
+                        let count = t.hops.len();
+                        ui.column().w_fill().children(|ui| {
+                            for (idx, hop) in t.hops.iter().enumerate() {
+                                render_trace_hop_step(ui, p, hop, idx + 1 == count);
+                            }
+                        });
                     }
                 });
-        });
+
+                // Section 5: 错误诊断 (optional)
+                if t.status >= 400 || t.error_summary.is_some() {
+                    let summary = t
+                        .error_summary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(
+                            "请求返回异常状态，请检查上方转发路径中的失败步骤或查看运行日志。",
+                        );
+                    ui.column()
+                        .w_fill()
+                        .p(14.0)
+                        .rounded(12.0)
+                        .bg(c_alpha(p.error, if p.is_dark() { 0.14 } else { 0.08 }))
+                        .gap(6.0)
+                        .children(|ui| {
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                ui.icon(IconName::Warning).size(15.0).text_color(c(p.error));
+                                label(ui, type_scale::GROUP, p.error, "错误诊断");
+                            });
+                            label(ui, type_scale::BODY, p.text_primary, summary).selectable();
+                            for hop in t.hops.iter().filter(|h| h.outcome == "failed") {
+                                if let Some(detail) =
+                                    hop.detail.as_deref().filter(|s| !s.trim().is_empty())
+                                {
+                                    let who = hop
+                                        .provider
+                                        .as_deref()
+                                        .or(hop.peer_id.as_deref())
+                                        .or(hop.plugin.as_deref())
+                                        .unwrap_or("服务方");
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        format!("{who}：{detail}"),
+                                    )
+                                    .selectable();
+                                }
+                            }
+                        });
+                }
+            });
+    });
 
     out
 }
@@ -589,7 +575,7 @@ fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_last: 
             "远程服务器 · {}",
             hop.peer_id.as_deref().unwrap_or("未知服务器")
         ),
-        "mcp" => "MCP 工具".to_string(),
+        "mcp" => "MCPs".to_string(),
         _ => match (hop.provider.as_deref(), hop.plugin.as_deref()) {
             (Some(prov), Some(plug)) if prov != plug => format!("{prov} ({plug})"),
             (Some(prov), _) => prov.to_string(),

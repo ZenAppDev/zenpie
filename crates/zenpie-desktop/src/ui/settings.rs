@@ -124,12 +124,12 @@ pub(super) fn web_search_index_to_mode(idx: usize) -> WebSearchMode {
 pub(super) fn web_search_mode_description(mode: WebSearchMode) -> &'static str {
     match mode {
         WebSearchMode::Auto => {
-            "优先使用模型自带的联网搜索；当前模型不支持时，自动改用 MCP 搜索工具完成搜索（默认）"
+            "优先使用模型自带的联网搜索；当前模型不支持时，自动改用 MCPs 搜索工具完成搜索（默认）"
         }
         WebSearchMode::NativeOnly => "仅使用目标模型自带的联网搜索能力，不调用外部搜索工具",
-        WebSearchMode::Emulate => "统一使用 MCP 搜索工具配置的搜索引擎执行联网搜索",
+        WebSearchMode::Emulate => "统一使用 MCPs 搜索工具配置的搜索引擎执行联网搜索",
         WebSearchMode::Off => "关闭联网搜索处理，忽略客户端发来的联网搜索请求",
-        _ => "优先使用模型自带的联网搜索；不支持时自动改用 MCP 搜索工具完成搜索",
+        _ => "优先使用模型自带的联网搜索；不支持时自动改用 MCPs 搜索工具完成搜索",
     }
 }
 

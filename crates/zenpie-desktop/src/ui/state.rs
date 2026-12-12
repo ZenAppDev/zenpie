@@ -158,6 +158,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) agent_rows: Vec<LiveAgentRow>,
     pub(in crate::ui) global_rules: GlobalRulesSnapshot,
     pub(in crate::ui) agent_preview: Option<(String, zenpie_agent::Preview)>,
+    pub(in crate::ui) agent_pending_changes: BTreeMap<String, (u64, bool)>,
     pub(in crate::ui) status: Status,
     pub(in crate::ui) message: Option<String>,
 }
@@ -379,6 +380,7 @@ impl ShellView {
             agent_rows: vec![],
             global_rules: GlobalRulesSnapshot::default(),
             agent_preview: None,
+            agent_pending_changes: BTreeMap::new(),
             status: Status::Idle,
             message: Some("正在连接本地服务…".into()),
         });
@@ -740,11 +742,20 @@ impl ShellView {
             Update::AgentPreview { plugin_id, preview } => {
                 live.agent_preview = Some((plugin_id, preview));
             }
+            Update::AgentPendingChanges {
+                plugin_id,
+                fingerprint,
+                has_changes,
+            } => {
+                live.agent_pending_changes
+                    .insert(plugin_id, (fingerprint, has_changes));
+            }
             Update::AgentSynced {
                 plugin_id,
                 snapshot,
             } => {
                 live.agent_preview = None;
+                live.agent_pending_changes.remove(&plugin_id);
                 if let Some(r) = live
                     .agent_rows
                     .iter_mut()

@@ -434,7 +434,7 @@ impl ShellView {
     fn demo_card(&self, ui: &mut Ui<'_>, card: &Card) -> bool {
         let p = *self.palette();
         let hover_bg = state_layer_hover(&p, false);
-        let dims = ["模型", "MCP", "技能", "指令"];
+        let dims = ["模型", "MCPs", "技能", "指令"];
         let (_, resp) = ui
             .column()
             .w_fill()

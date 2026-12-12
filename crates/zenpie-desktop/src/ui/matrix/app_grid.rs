@@ -351,7 +351,7 @@ impl MatrixWorkbenchState {
                     .gap(10.0)
                     .children(|ui| {
                         let placeholder = match cap {
-                            Capability::Mcp => "搜索已添加的 MCP 服务、名称或地址…",
+                            Capability::Mcp => "搜索已添加的 MCPs、名称或地址…",
                             Capability::Skills => "搜索已添加的技能名称、路径或来源…",
                         };
                         ui.row().w(296.0).items_center().gap(4.0).children(|ui| {
@@ -537,12 +537,12 @@ impl MatrixWorkbenchState {
                         if cap == Capability::Skills {
                             "还没有添加任何技能"
                         } else {
-                            "还没有添加任何 MCP 服务"
+                            "还没有添加任何 MCPs"
                         },
                         if cap == Capability::Skills {
                             "前往「发现黄页」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
                         } else {
-                            "默认不预装任何 MCP 服务。可在「发现黄页」按需添加远程 MCP 服务、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
+                            "默认不预装任何 MCPs。可在「发现黄页」按需添加远程 MCPs、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {
@@ -819,7 +819,7 @@ impl MatrixWorkbenchState {
                                             ui,
                                             type_scale::BODY,
                                             p.text_primary,
-                                            "还没有添加外部远程 MCP 服务",
+                                            "还没有添加外部远程 MCPs",
                                         )
                                         .font_weight(weight(600));
                                         label(

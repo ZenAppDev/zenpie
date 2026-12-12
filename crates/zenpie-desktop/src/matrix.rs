@@ -47,7 +47,7 @@ impl Capability {
     /// 页面主标题。
     pub fn page_title(self) -> &'static str {
         match self {
-            Capability::Mcp => "MCP 服务",
+            Capability::Mcp => "MCPs",
             Capability::Skills => "技能库",
         }
     }

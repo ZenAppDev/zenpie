@@ -124,8 +124,8 @@ impl ShellView {
 
         if self.is_mcp_enabled() {
             items.push(PaletteItem {
-                title: "工具与技能 · MCP 工具".into(),
-                subtitle: "管理内置与远程 MCP 工具、联网搜索源及可用工具分配".into(),
+                title: "工具与技能 · MCPs".into(),
+                subtitle: "管理内置与远程 MCPs、联网搜索源及可用工具分配".into(),
                 keywords: "capability mcp tools search web_search".into(),
                 action: PaletteAction::Goto(PageId::Mcp),
             });

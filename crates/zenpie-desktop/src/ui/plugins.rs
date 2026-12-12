@@ -404,285 +404,303 @@ impl ShellView {
         let mut next_cat_idx: Option<usize> = None;
         let mut row1_action: Option<Row1Action> = None;
 
-        padded_page(ui).gap(12.0).children(|ui| {
-            // 主标题栏：标题旁提供刷新图标按钮，右侧展示目录同步状态
-            ui.row()
-                .w_fill()
-                .pb(6.0)
-                .items_center()
-                .justify_between()
-                .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().gap(3.0).children(|ui| {
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            let (_, title_resp) =
-                                ui.row().items_center().children_with_response(|ui| {
-                                    label(ui, type_scale::H1, p.text_primary, "插件管理");
-                                });
-                            record_debug_bounds(self, "plugins-page-title", title_resp.rect());
+        ui.column().fill().overflow_hidden().children(|ui| {
+            padded_page(ui).gap(12.0).children(|ui| {
+                // 主标题栏：标题旁提供刷新图标按钮，右侧展示目录同步状态
+                ui.row()
+                    .w_fill()
+                    .pb(6.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(16.0)
+                    .children(|ui| {
+                        ui.column().w_fill().gap(3.0).children(|ui| {
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                let (_, title_resp) =
+                                    ui.row().items_center().children_with_response(|ui| {
+                                        label(ui, type_scale::H1, p.text_primary, "插件管理");
+                                    });
+                                record_debug_bounds(self, "plugins-page-title", title_resp.rect());
 
-                            let refresh_resp = ui
-                                .button("刷新插件目录")
-                                .icon(IconName::Refresh)
-                                .ghost()
-                                .icon_only()
-                                .tooltip("刷新插件目录与更新状态")
-                                .disabled(catalog_syncing)
-                                .response();
-                            record_debug_bounds(
-                                self,
-                                "plugins-header-refresh",
-                                refresh_resp.rect(),
-                            );
-                            if refresh_resp.clicked() {
-                                row1_action = Some(Row1Action::SyncMarketplace);
-                            }
-                        });
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "管理已安装的核心组件与扩展插件，或从插件市场发现新功能",
-                        );
-                    });
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, &sync_status);
-                    });
-                });
-
-            // Row 1: Primary switch + 「管理插件源」文字入口 + search + contextual controls
-            let (_, row1_resp) = ui
-                .row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children_with_response(|ui| {
-                    ui.row().items_center().gap(12.0).children(|ui| {
-                        let (_, tabs_resp) = ui.row().items_center().children_with_response(|ui| {
-                            if let Some(picked) = segmented_control(
-                                ui,
-                                &p,
-                                &[installed_tab_label.as_str(), marketplace_tab_label.as_str()],
-                                section_idx,
-                            ) {
-                                next_section_idx = Some(picked);
-                            }
-                        });
-                        record_debug_bounds(self, "plugins-section-tabs", tabs_resp.rect());
-
-                        let hover_bg = state_layer_hover(&p, false);
-                        let (_, manage_resp) = ui
-                            .row()
-                            .items_center()
-                            .px(8.0)
-                            .py(4.0)
-                            .rounded(size::COMPACT_CONTROL_RADIUS)
-                            .hover(|s| s.bg(hover_bg))
-                            .children_with_response(|ui| {
-                                label(ui, type_scale::SUB, p.accent_text(), "管理插件源");
-                            });
-                        pointer_on_hover(ui, &manage_resp);
-                        record_debug_bounds(
-                            self,
-                            "plugins-manage-sources-link",
-                            manage_resp.rect(),
-                        );
-                        if manage_resp.clicked() {
-                            row1_action = Some(Row1Action::OpenSourcesDrawer);
-                        }
-                    });
-
-                    ui.row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_end()
-                        .gap(10.0)
-                        .children(|ui| {
-                            self.render_plugin_search_bar(ui, section);
-                            if section == PluginSection::Marketplace && sources_len > 1 {
-                                let source_btn_label = match source_filter.as_deref() {
-                                    Some(src) => format!("插件来源：{src} ▾"),
-                                    None => "插件来源 ▾".to_string(),
-                                };
-                                let btn = ui.button(&source_btn_label);
-                                let styled = if source_menu_open || source_filter.is_some() {
-                                    btn.primary()
-                                } else {
-                                    btn.outline()
-                                };
-                                if styled.clicked() {
-                                    row1_action = Some(Row1Action::ToggleSourceMenu);
+                                let refresh_resp = ui
+                                    .button("刷新插件目录")
+                                    .icon(IconName::Refresh)
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("刷新插件目录与更新状态")
+                                    .disabled(catalog_syncing)
+                                    .response();
+                                record_debug_bounds(
+                                    self,
+                                    "plugins-header-refresh",
+                                    refresh_resp.rect(),
+                                );
+                                if refresh_resp.clicked() {
+                                    row1_action = Some(Row1Action::SyncMarketplace);
                                 }
-                            }
+                            });
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "管理已安装的核心组件与扩展插件，或从插件市场发现新功能",
+                            );
                         });
-                });
-            record_debug_bounds(self, "plugins-header-row1", row1_resp.rect());
+                        ui.row().items_center().gap(8.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, &sync_status);
+                        });
+                    });
 
-            if section == PluginSection::Marketplace
-                && source_menu_open
-                && let Some(live) = self.live.as_ref()
-            {
-                self.render_source_filter_strip(ui, live, source_filter.as_deref());
-            }
-
-            // Row 2: Shared 7-category pill bar + right-aligned section toggle
-            let (_, row2_resp) = ui
-                .row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children_with_response(|ui| {
-                    if let Some(picked) = pill_tab_bar(ui, &p, &category_labels, selected_cat_idx) {
-                        next_cat_idx = Some(picked);
-                    }
-                    match section {
-                        PluginSection::Installed => {
-                            let mut auto_upd = auto_update_plugins;
-                            let (_, auto_resp) = ui
-                                .row()
-                                .items_center()
-                                .gap(6.0)
-                                .children_with_response(|ui| {
-                                    label(
+                // Row 1: Primary switch + 「管理插件源」文字入口 + search + contextual controls
+                let (_, row1_resp) = ui
+                    .row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children_with_response(|ui| {
+                        ui.row().items_center().gap(12.0).children(|ui| {
+                            let (_, tabs_resp) =
+                                ui.row().items_center().children_with_response(|ui| {
+                                    if let Some(picked) = segmented_control(
                                         ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        "自动更新常规插件",
-                                    );
-                                    if ui.switch(&mut auto_upd, "").changed() {
-                                        row1_action = Some(Row1Action::ToggleAutoUpdate(auto_upd));
+                                        &p,
+                                        &[
+                                            installed_tab_label.as_str(),
+                                            marketplace_tab_label.as_str(),
+                                        ],
+                                        section_idx,
+                                    ) {
+                                        next_section_idx = Some(picked);
                                     }
                                 });
+                            record_debug_bounds(self, "plugins-section-tabs", tabs_resp.rect());
+
+                            let hover_bg = state_layer_hover(&p, false);
+                            let (_, manage_resp) = ui
+                                .row()
+                                .items_center()
+                                .px(8.0)
+                                .py(4.0)
+                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                .hover(|s| s.bg(hover_bg))
+                                .children_with_response(|ui| {
+                                    label(ui, type_scale::SUB, p.accent_text(), "管理插件源");
+                                });
+                            pointer_on_hover(ui, &manage_resp);
                             record_debug_bounds(
                                 self,
-                                "plugins-auto-update-toggle",
-                                auto_resp.rect(),
+                                "plugins-manage-sources-link",
+                                manage_resp.rect(),
+                            );
+                            if manage_resp.clicked() {
+                                row1_action = Some(Row1Action::OpenSourcesDrawer);
+                            }
+                        });
+
+                        ui.row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(10.0)
+                            .children(|ui| {
+                                self.render_plugin_search_bar(ui, section);
+                                if section == PluginSection::Marketplace && sources_len > 1 {
+                                    let source_btn_label = match source_filter.as_deref() {
+                                        Some(src) => format!("插件来源：{src} ▾"),
+                                        None => "插件来源 ▾".to_string(),
+                                    };
+                                    let btn = ui.button(&source_btn_label);
+                                    let styled = if source_menu_open || source_filter.is_some() {
+                                        btn.primary()
+                                    } else {
+                                        btn.outline()
+                                    };
+                                    if styled.clicked() {
+                                        row1_action = Some(Row1Action::ToggleSourceMenu);
+                                    }
+                                }
+                            });
+                    });
+                record_debug_bounds(self, "plugins-header-row1", row1_resp.rect());
+
+                if section == PluginSection::Marketplace
+                    && source_menu_open
+                    && let Some(live) = self.live.as_ref()
+                {
+                    self.render_source_filter_strip(ui, live, source_filter.as_deref());
+                }
+
+                // Row 2: Shared 7-category pill bar + right-aligned section toggle
+                let (_, row2_resp) = ui
+                    .row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children_with_response(|ui| {
+                        if let Some(picked) =
+                            pill_tab_bar(ui, &p, &category_labels, selected_cat_idx)
+                        {
+                            next_cat_idx = Some(picked);
+                        }
+                        match section {
+                            PluginSection::Installed => {
+                                let mut auto_upd = auto_update_plugins;
+                                let (_, auto_resp) = ui
+                                    .row()
+                                    .items_center()
+                                    .gap(6.0)
+                                    .children_with_response(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::SUB,
+                                            p.text_secondary,
+                                            "自动更新常规插件",
+                                        );
+                                        if ui.switch(&mut auto_upd, "").changed() {
+                                            row1_action =
+                                                Some(Row1Action::ToggleAutoUpdate(auto_upd));
+                                        }
+                                    });
+                                record_debug_bounds(
+                                    self,
+                                    "plugins-auto-update-toggle",
+                                    auto_resp.rect(),
+                                );
+                            }
+                            PluginSection::Marketplace => {
+                                let mut hide_inst = hide_installed;
+                                let (_, hide_resp) = ui
+                                    .row()
+                                    .items_center()
+                                    .gap(6.0)
+                                    .children_with_response(|ui| {
+                                        label(ui, type_scale::SUB, p.text_secondary, "隐藏已安装");
+                                        if ui.switch(&mut hide_inst, "").changed() {
+                                            row1_action =
+                                                Some(Row1Action::ToggleHideInstalled(hide_inst));
+                                        }
+                                    });
+                                record_debug_bounds(
+                                    self,
+                                    "plugins-hide-installed-toggle",
+                                    hide_resp.rect(),
+                                );
+                            }
+                        }
+                    });
+                record_debug_bounds(self, "plugins-header-row2", row2_resp.rect());
+
+                if section == PluginSection::Installed {
+                    self.render_installed_update_banner(ui);
+                }
+
+                // Scrollable content area (isolated scroll state per section x category)
+                let inspected_id_copy = self.inspected_plugin_id.clone();
+                ui.key(plugin_scroll_id(section, active_category), |ui| {
+                    scroll_column(ui).children(|ui| match section {
+                        PluginSection::Installed => {
+                            self.render_installed_section(
+                                ui,
+                                active_category,
+                                &installed_query,
+                                inspected_id_copy.as_deref(),
                             );
                         }
                         PluginSection::Marketplace => {
-                            let mut hide_inst = hide_installed;
-                            let (_, hide_resp) = ui
-                                .row()
-                                .items_center()
-                                .gap(6.0)
-                                .children_with_response(|ui| {
-                                    label(ui, type_scale::SUB, p.text_secondary, "隐藏已安装");
-                                    if ui.switch(&mut hide_inst, "").changed() {
-                                        row1_action =
-                                            Some(Row1Action::ToggleHideInstalled(hide_inst));
-                                    }
-                                });
-                            record_debug_bounds(
-                                self,
-                                "plugins-hide-installed-toggle",
-                                hide_resp.rect(),
+                            self.render_marketplace_section(
+                                ui,
+                                marketplace::MarketplaceViewFilter {
+                                    category: active_category,
+                                    query: &marketplace_query,
+                                    source_filter: source_filter.as_deref(),
+                                    hide_installed,
+                                    show_deprecated,
+                                },
                             );
                         }
-                    }
-                });
-            record_debug_bounds(self, "plugins-header-row2", row2_resp.rect());
-
-            if section == PluginSection::Installed {
-                self.render_installed_update_banner(ui);
-            }
-
-            // Scrollable content area (isolated scroll state per section x category)
-            let inspected_id_copy = self.inspected_plugin_id.clone();
-            ui.key(plugin_scroll_id(section, active_category), |ui| {
-                scroll_column(ui).children(|ui| match section {
-                    PluginSection::Installed => {
-                        self.render_installed_section(
-                            ui,
-                            active_category,
-                            &installed_query,
-                            inspected_id_copy.as_deref(),
-                        );
-                    }
-                    PluginSection::Marketplace => {
-                        self.render_marketplace_section(
-                            ui,
-                            marketplace::MarketplaceViewFilter {
-                                category: active_category,
-                                query: &marketplace_query,
-                                source_filter: source_filter.as_deref(),
-                                hide_installed,
-                                show_deprecated,
-                            },
-                        );
-                    }
+                    });
                 });
             });
-        });
 
-        // Apply deferred header interactions
-        if let Some(idx) = next_section_idx {
-            let next = if idx == 1 {
-                PluginSection::Marketplace
-            } else {
-                PluginSection::Installed
-            };
-            if next == PluginSection::Marketplace {
-                self.clear_plugin_inspector();
-                if let Some(live) = &self.live {
-                    let _ = live.tx.send(Command::SyncPlugins {
-                        force: false,
-                        mark_seen: true,
-                    });
-                }
-            }
-            self.set_plugin_section(next);
-        }
-
-        if let Some(idx) = next_cat_idx
-            && let Some(&cat) = PluginCategory::ALL.get(idx)
-        {
-            self.set_plugin_category(cat);
-        }
-
-        if let Some(act) = row1_action {
-            match act {
-                Row1Action::ToggleAutoUpdate(checked) => {
-                    if let Some(live) = &self.live {
-                        let mut next = live
-                            .ota
-                            .as_ref()
-                            .map(|o| o.prefs.clone())
-                            .unwrap_or_default();
-                        next.auto_update_plugins = checked;
-                        let _ = live.tx.send(Command::SetUpdatePrefs(next));
-                    }
-                }
-                Row1Action::ToggleSourceMenu => {
-                    with_plugins_ui_mut(self, |st| {
-                        st.marketplace_source_menu_open = !st.marketplace_source_menu_open;
-                    });
-                }
-                Row1Action::ToggleHideInstalled(checked) => {
-                    with_plugins_ui_mut(self, |st| {
-                        st.marketplace_hide_installed = checked;
-                    });
-                }
-                Row1Action::OpenSourcesDrawer => {
+            // Apply deferred header interactions
+            if let Some(idx) = next_section_idx {
+                let next = if idx == 1 {
+                    PluginSection::Marketplace
+                } else {
+                    PluginSection::Installed
+                };
+                if next == PluginSection::Marketplace {
                     self.clear_plugin_inspector();
-                    self.open_plugin_sources_drawer(&tx_clone);
-                }
-                Row1Action::SyncMarketplace => {
                     if let Some(live) = &self.live {
                         let _ = live.tx.send(Command::SyncPlugins {
-                            force: true,
-                            mark_seen: section == PluginSection::Marketplace,
+                            force: false,
+                            mark_seen: true,
                         });
                     }
                 }
+                self.set_plugin_section(next);
             }
-        }
 
-        // Slide-over 520px plugin inspector drawer, sources sheet, and native modals
-        self.render_plugin_inspector_slide_over(ui, inspected_row);
+            if let Some(idx) = next_cat_idx
+                && let Some(&cat) = PluginCategory::ALL.get(idx)
+            {
+                self.set_plugin_category(cat);
+            }
+
+            if let Some(act) = row1_action {
+                match act {
+                    Row1Action::ToggleAutoUpdate(checked) => {
+                        if let Some(live) = &self.live {
+                            let mut next = live
+                                .ota
+                                .as_ref()
+                                .map(|o| o.prefs.clone())
+                                .unwrap_or_default();
+                            next.auto_update_plugins = checked;
+                            let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                        }
+                    }
+                    Row1Action::ToggleSourceMenu => {
+                        with_plugins_ui_mut(self, |st| {
+                            st.marketplace_source_menu_open = !st.marketplace_source_menu_open;
+                        });
+                    }
+                    Row1Action::ToggleHideInstalled(checked) => {
+                        with_plugins_ui_mut(self, |st| {
+                            st.marketplace_hide_installed = checked;
+                        });
+                    }
+                    Row1Action::OpenSourcesDrawer => {
+                        self.clear_plugin_inspector();
+                        self.open_plugin_sources_drawer(&tx_clone);
+                    }
+                    Row1Action::SyncMarketplace => {
+                        if let Some(live) = &self.live {
+                            let _ = live.tx.send(Command::SyncPlugins {
+                                force: true,
+                                mark_seen: section == PluginSection::Marketplace,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // In-page floating 520px plugin inspector drawer (overlaps page without squeezing)
+            let current_inspected_row = self.inspected_plugin_id().and_then(|id| {
+                self.live
+                    .as_ref()
+                    .and_then(|l| l.local_plugins.as_ref())
+                    .and_then(|snap| snap.installed.iter().find(|r| r.id == id))
+                    .cloned()
+            });
+            self.render_plugin_inspector_slide_over(ui, current_inspected_row);
+        });
+
+        // Sources sheet and native modals
         self.render_plugin_sources_drawer(ui, &tx_clone);
         let approval_opt = self.live.as_ref().and_then(|l| l.approval.clone());
         let pending_remove_opt = self.live.as_ref().and_then(|l| l.pending_remove.clone());

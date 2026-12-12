@@ -154,7 +154,7 @@ impl ShellView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "尚未启用 MCP 工具组件；如需在不支持自带搜索的模型上使用搜索工具，请先前往插件管理启用 MCP 工具（mcp-hub）。",
+                                "尚未启用 MCPs 组件；如需在不支持自带搜索的模型上使用搜索工具，请先前往插件管理启用 MCPs（mcp-hub）。",
                             )
                             .w_fill();
                         });

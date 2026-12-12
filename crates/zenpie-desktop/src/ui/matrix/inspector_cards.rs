@@ -105,7 +105,7 @@ impl MatrixWorkbenchState {
                     ui,
                     type_scale::CAPTION,
                     p.text_secondary,
-                    "此工具由活跃的 Slot::Tools 工具插件动态反射到 MCP 网关；参数、密钥池、自定义端点与允许域名均在对应插件的通用配置抽屉中统一管理。",
+                    "此工具由活跃的 Slot::Tools 工具插件动态反射到 MCPs 网关；参数、密钥池、自定义端点与允许域名均在对应插件的通用配置抽屉中统一管理。",
                 )
                 .w_fill();
             } else {

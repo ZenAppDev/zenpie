@@ -606,7 +606,7 @@ pub(in crate::ui) fn format_reasoning_summary(efforts: &[String]) -> Option<Stri
             labels.push(lbl);
         }
     }
-    (!labels.is_empty()).then(|| format!("思考深度: {}", labels.join("/")))
+    (!labels.is_empty()).then(|| format!("思考强度: {}", labels.join("/")))
 }
 
 pub(in crate::ui) fn format_protocol_name(proto: &str) -> &'static str {

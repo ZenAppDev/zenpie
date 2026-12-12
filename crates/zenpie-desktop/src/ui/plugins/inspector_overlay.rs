@@ -1,6 +1,6 @@
-//! `520px` 滑出式插件详情抽屉遮罩层与 `ShellView` 挂载同步包装（CPUI 即时模式）。
+//! `520px` 页内浮动插件详情抽屉与 `ShellView` 挂载同步包装（CPUI 即时模式）。
 
-use cpui::{Color, Key, Place, Ui};
+use cpui::{Key, Ui};
 
 use super::inspector::{InspectorSyncInput, PluginInspectorState};
 use super::inspector_render::InspectorHostAction;
@@ -9,10 +9,10 @@ use super::modals::InstallPreviewSpec;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use crate::plugins::{InstalledPluginRow, resolve_installed_description};
 use crate::shell::{PageId, SettingsSection};
-use crate::tokens::{size, type_scale};
+use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{c_alpha, hairline_h, hairline_v, label};
-use crate::ui::motion::{motion_for, overlay_shadow};
+use crate::ui::components::{floating_page_drawer, hairline_h, label};
+use crate::ui::motion::motion_for;
 
 impl ShellView {
     pub(super) fn render_plugin_inspector_slide_over(
@@ -126,47 +126,22 @@ impl ShellView {
         }
 
         let clock_offset = with_plugins_ui_mut(self, |st| st.virtual_clock_offset);
-        let scrim_base = if p.is_dark() { 0.44 } else { 0.24 };
         let slide_offset = 24.0 * (1.0 - progress);
-        let (blur, oy, shadow_col) = overlay_shadow(&p);
 
-        let mut backdrop_clicked = false;
+        let mut close_requested = false;
         let mut host_action: Option<InspectorHostAction> = None;
 
-        ui.overlay(Place::Fill)
-            .flex_row()
-            .bg(Color::hex(0x000000).alpha(scrim_base * progress))
-            .children(|ui| {
-                let (_, scrim_resp) = ui.column().fill().children_with_response(|_| {});
-                record_debug_bounds(self, "plugin-inspector-backdrop", scrim_resp.rect());
-                if scrim_resp.clicked() {
-                    backdrop_clicked = true;
-                }
-
-                let (_, panel_resp) = ui
-                    .row()
-                    .w(size::DRAWER_W)
-                    .h_fill()
-                    .overflow_hidden()
-                    .offset(slide_offset, 0.0)
-                    .opacity(progress)
-                    .bg(c_alpha(p.elevated, p.elevated_alpha))
-                    .shadow(blur, oy, shadow_col)
-                    .children_with_response(|ui| {
-                        hairline_v(ui, &p);
-                        ui.column().fill().overflow_hidden().children(|ui| {
-                            if let Some(insp) = inspector_slot.as_mut() {
-                                host_action = insp.render_panel(self, ui, clock_offset);
-                            } else if let Some(title) = &closing_title {
-                                ui.column().w_fill().px(20.0).py(16.0).children(|ui| {
-                                    label(ui, type_scale::GROUP, p.text_primary, title);
-                                });
-                                hairline_h(ui, &p);
-                            }
-                        });
-                    });
-                record_debug_bounds(self, "inspector-panel", panel_resp.rect());
-            });
+        let (_, panel_resp) = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+            if let Some(insp) = inspector_slot.as_mut() {
+                host_action = insp.render_panel(self, ui, clock_offset);
+            } else if let Some(title) = &closing_title {
+                ui.column().w_fill().px(20.0).py(16.0).children(|ui| {
+                    label(ui, type_scale::GROUP, p.text_primary, title);
+                });
+                hairline_h(ui, &p);
+            }
+        });
+        record_debug_bounds(self, "inspector-panel", panel_resp.rect());
 
         // Put inspector state back before handling close/navigation actions
         if let Some(insp) = inspector_slot {
@@ -175,11 +150,11 @@ impl ShellView {
             });
         }
 
-        if is_open && ui.take_key(Key::Escape) {
-            backdrop_clicked = true;
+        if is_open && !self.palette_open && !self.remote_sheet_open && ui.take_key(Key::Escape) {
+            close_requested = true;
         }
 
-        if backdrop_clicked {
+        if close_requested {
             self.clear_plugin_inspector();
             return;
         }

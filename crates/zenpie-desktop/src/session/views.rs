@@ -69,7 +69,7 @@ pub(super) async fn snapshot(
         && !caps.iter().any(|c| c.slot == "mcp")
     {
         caps.push(CapabilityPlugin {
-            label: "MCP 工具".into(),
+            label: "MCPs".into(),
             plugin_id: mcp_id,
             slot: "mcp".into(),
             layout: PageLayout::MasterDetail,

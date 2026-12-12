@@ -448,7 +448,7 @@ pub fn recognize_paste_input(
                 "请粘贴 GitHub 技能仓库地址（owner/repo、https://github.com/owner/repo 或 npx skills add ...）"
             }
             Capability::Mcp => {
-                "请粘贴 mcpServers JSON 配置或远程 MCP 地址（https://... / curl 命令）"
+                "请粘贴 mcpServers JSON 配置或远程 MCPs 地址（https://... / curl 命令）"
             }
         }
         .into());
@@ -457,7 +457,7 @@ pub fn recognize_paste_input(
     // 1. JSON object (`mcpServers` / `servers` / `{ "<id>": { "url": ... } }`).
     if trimmed.starts_with('{') {
         if default_capability == Capability::Skills {
-            return Err("这是 MCP 服务配置，请切换到「MCP 服务」页导入".into());
+            return Err("这是 MCPs 配置，请切换到「MCPs」页导入".into());
         }
         let mut json_val: Value =
             serde_json::from_str(trimmed).map_err(|e| format!("JSON 格式解析失败：{e}"))?;
@@ -516,7 +516,7 @@ pub fn recognize_paste_input(
     // 3. Raw `https://.../mcp` URL or `curl -H ... https://...` snippet.
     if let Some((clean_url, headers)) = parse_curl_or_raw_url(trimmed) {
         if default_capability == Capability::Skills {
-            return Err("这是 MCP 服务配置，请切换到「MCP 服务」页导入".into());
+            return Err("这是 MCPs 配置，请切换到「MCPs」页导入".into());
         }
         let had_inline_secrets = !headers.is_empty();
         let label = derive_label_from_url(&clean_url);
@@ -538,7 +538,7 @@ pub fn recognize_paste_input(
             "未能识别技能仓库格式：请粘贴 owner/repo、https://github.com/owner/repo 或 npx skills add 命令"
         }
         Capability::Mcp => {
-            "未能识别 MCP 配置格式：请粘贴 mcpServers JSON、https:// 远程 MCP 地址或 curl 命令"
+            "未能识别 MCPs 配置格式：请粘贴 mcpServers JSON、https:// 远程 MCPs 地址或 curl 命令"
         }
     }
     .into())
@@ -661,12 +661,12 @@ mod tests {
         let mcp_json = r#"{"mcpServers":{"ctx":{"url":"https://mcp.context7.com/mcp"}}}"#;
         let err_json = recognize_paste_input(mcp_json, Capability::Skills)
             .expect_err("skills page must reject mcpServers JSON");
-        assert!(err_json.contains("MCP 服务"), "unexpected err: {err_json}");
+        assert!(err_json.contains("MCPs"), "unexpected err: {err_json}");
 
         let mcp_url = "https://mcp.context7.com/mcp";
         let err_url = recognize_paste_input(mcp_url, Capability::Skills)
             .expect_err("skills page must reject remote MCP URL");
-        assert!(err_url.contains("MCP 服务"), "unexpected err: {err_url}");
+        assert!(err_url.contains("MCPs"), "unexpected err: {err_url}");
 
         let err_npx = recognize_paste_input(
             "npx skills add anthropics/skills --skill frontend-design",

@@ -1,8 +1,8 @@
-//! `480px` 滑出式右侧详情抽屉主框架、分配范围、加载方式与技能审阅面板（`ui/matrix/inspector.rs`）。
+//! `520px` 页内浮动右侧详情抽屉主框架、分配范围、加载方式与技能审阅面板（`ui/matrix/inspector.rs`）。
 //!
-//! 远程 MCP 服务与动态反射 `Slot::Tools` 插件详情位于 `ui/matrix/inspector_cards.rs`。
+//! 远程 MCPs 与动态反射 `Slot::Tools` 插件详情位于 `ui/matrix/inspector_cards.rs`。
 
-use cpui::{Side, Ui};
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::oneshot;
 use zenpie_agent::skills_discovery as skills;
@@ -12,7 +12,7 @@ use super::skill_meta::{
     SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label,
     invalidate_skill_meta_cache,
 };
-use super::{INSPECTOR_SHEET_KEY, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
+use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
     Capability, MatrixRow, PEER_PREFIX, TOOL_PREFIX, is_agent_enabled_on_assignment,
     toggle_agent_on_assignment,
@@ -22,8 +22,9 @@ use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, label, mono_chip, mono_text, pointer_on_hover,
-    scroll_column, segmented_control, state_layer_hover, status_pill, tonal_section, weight,
+    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, mono_chip, mono_text,
+    pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
+    tonal_section, weight,
 };
 use crate::ui::hub_drawer::open_external_url;
 
@@ -152,29 +153,21 @@ impl MatrixWorkbenchState {
         props: &WorkbenchProps,
         effects: &mut Vec<MatrixSideEffect>,
     ) {
-        if ui.dialog_dismissed(INSPECTOR_SHEET_KEY) {
-            self.inspected_entry_id = None;
-            self.pending_delete_mcp = None;
-            self.pending_delete_skill = None;
+        if self.inspected_entry_id.is_none() {
             return;
         }
-        if self.inspected_entry_id.is_none() {
+        if self.paste_sheet.is_none() && ui.key_pressed(Key::Escape) {
+            self.close_inspector();
             return;
         }
 
         let mut close_now = false;
-        ui.sheet(INSPECTOR_SHEET_KEY)
-            .side(Side::Right)
-            .size(480.0)
-            .children(|ui| {
-                close_now = self.render_inspector_contents(ui, props, effects);
-            });
+        floating_page_drawer(ui, &props.palette, 0.0, 1.0, |ui| {
+            close_now = self.render_inspector_contents(ui, props, effects);
+        });
 
         if close_now {
-            self.inspected_entry_id = None;
-            self.pending_delete_mcp = None;
-            self.pending_delete_skill = None;
-            ui.close_dialog(INSPECTOR_SHEET_KEY);
+            self.close_inspector();
         }
     }
 
@@ -217,6 +210,8 @@ impl MatrixWorkbenchState {
             // Inspector header
             ui.row()
                 .w_fill()
+                .px(20.0)
+                .pt(18.0)
                 .pb(12.0)
                 .items_start()
                 .justify_between()
@@ -275,42 +270,47 @@ impl MatrixWorkbenchState {
             hairline_h(ui, p);
 
             // Scrollable body
-            scroll_column(ui).pt(14.0).gap(14.0).children(|ui| {
-                if props.capability == Capability::Mcp {
-                    if primary_row.assignment.id.starts_with(TOOL_PREFIX) {
-                        let tool_info = props
-                            .reflected_tools
+            scroll_column(ui)
+                .px(20.0)
+                .pt(14.0)
+                .pb(20.0)
+                .gap(14.0)
+                .children(|ui| {
+                    if props.capability == Capability::Mcp {
+                        if primary_row.assignment.id.starts_with(TOOL_PREFIX) {
+                            let tool_info = props
+                                .reflected_tools
+                                .iter()
+                                .find(|t| t.tool_id == primary_row.assignment.id);
+                            self.render_inspector_reflected_tool_card(
+                                ui,
+                                props,
+                                &primary_row,
+                                tool_info,
+                                effects,
+                            );
+                        } else if let Some(peer_id) =
+                            primary_row.assignment.id.strip_prefix(PEER_PREFIX)
+                        {
+                            render_inspector_peer_mcp_card(ui, props, peer_id);
+                        } else if let Some(srv) = props
+                            .mcp_servers
                             .iter()
-                            .find(|t| t.tool_id == primary_row.assignment.id);
-                        self.render_inspector_reflected_tool_card(
-                            ui,
-                            props,
-                            &primary_row,
-                            tool_info,
-                            effects,
-                        );
-                    } else if let Some(peer_id) =
-                        primary_row.assignment.id.strip_prefix(PEER_PREFIX)
-                    {
-                        render_inspector_peer_mcp_card(ui, props, peer_id);
-                    } else if let Some(srv) = props
-                        .mcp_servers
-                        .iter()
-                        .find(|s| s.id == primary_row.assignment.id)
-                        && self.render_inspector_mcp_server_card(ui, props, srv, effects)
-                    {
-                        close_requested = true;
+                            .find(|s| s.id == primary_row.assignment.id)
+                            && self.render_inspector_mcp_server_card(ui, props, srv, effects)
+                        {
+                            close_requested = true;
+                        }
+                    } else {
+                        let meta = cached_skill_meta(&props.plugin_id, &primary_row.assignment.id);
+                        if self.render_inspector_skill_card(ui, props, &primary_row, &meta) {
+                            close_requested = true;
+                        }
                     }
-                } else {
-                    let meta = cached_skill_meta(&props.plugin_id, &primary_row.assignment.id);
-                    if self.render_inspector_skill_card(ui, props, &primary_row, &meta) {
-                        close_requested = true;
-                    }
-                }
 
-                render_inspector_targets_card(ui, props, &primary_row, &target_rows, effects);
-                render_inspector_load_mode_card(ui, props, &primary_row, &target_rows, effects);
-            });
+                    render_inspector_targets_card(ui, props, &primary_row, &target_rows, effects);
+                    render_inspector_load_mode_card(ui, props, &primary_row, &target_rows, effects);
+                });
         });
 
         close_requested
@@ -663,7 +663,7 @@ fn render_inspector_peer_mcp_card(ui: &mut Ui<'_>, props: &WorkbenchProps, peer_
     let peer = props.peers.iter().find(|item| item.id == peer_id);
     let desc = match peer {
         Some(info) => format!(
-            "远程服务器地址：{}。启用并勾选 AI 工具后，本机工具可直接调用该远程服务器导出的 MCP 能力。",
+            "远程服务器地址：{}。启用并勾选 AI 工具后，本机工具可直接调用该远程服务器导出的 MCPs 能力。",
             info.inference_url
         ),
         None => format!(

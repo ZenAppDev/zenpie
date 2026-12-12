@@ -82,7 +82,7 @@ pub(super) fn native_settings_page(slots: &[String]) -> Option<NativeSettingsPag
             "observer" => (PageId::Usage, None, "用量与额度", "在用量与额度中管理"),
             "provider" => (PageId::Providers, None, "模型供应商", "在模型供应商中管理"),
             "agent" => (PageId::Agents, None, "AI 工具", "在 AI 工具中管理"),
-            "mcp" => (PageId::Mcp, None, "MCP 工具", "在 MCP 工具中管理"),
+            "mcp" => (PageId::Mcp, None, "MCPs", "在 MCPs 中管理"),
             "skills" => (PageId::Skills, None, "技能库", "在技能库中管理"),
             _ => return None,
         };

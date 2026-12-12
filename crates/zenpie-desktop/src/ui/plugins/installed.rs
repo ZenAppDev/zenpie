@@ -30,7 +30,7 @@ use crate::ui::components::{
 use crate::ui::motion::mount_gated_skeleton_cards;
 
 pub(super) const TOOLS_EMPTY_DESCRIPTION: &str =
-    "实用工具用于清理、迁移与维护扩展，与 MCP 服务无关。暂无已安装项，可在插件市场浏览。";
+    "实用工具用于清理、迁移与维护扩展，与 MCPs 无关。暂无已安装项，可在插件市场浏览。";
 
 /// 判断当前是否已完成远端市场目录同步：冷缓存未同步前禁止误报 `"来源不可用"` / `"来源订阅源不可用"`。
 pub(super) fn should_report_source_unavailable(

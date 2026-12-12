@@ -7,7 +7,7 @@ use zenpie_api::PeerHealth;
 
 use super::ShellView;
 use super::components::{
-    c, c_alpha, dot, hairline_h, hairline_v, label, mask_account, metric_text, mono_text,
+    c, c_alpha, dot, floating_page_drawer, hairline_h, label, mask_account, metric_text, mono_text,
     padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover, status_color,
     tonal_section, weight,
 };
@@ -256,7 +256,6 @@ impl ShellView {
             .as_deref()
             .and_then(|id| live.traces.iter().find(|t| t.request_id == id))
             .cloned();
-        let drawer_open = selected_trace.is_some();
 
         let mut nav_target: Option<PageId> = None;
         let mut next_selected: Option<Option<String>> = None;
@@ -264,7 +263,7 @@ impl ShellView {
         let mut copy_endpoint = false;
         let mut probe_peer_id: Option<String> = None;
 
-        ui.row().fill().overflow_hidden().children(|ui| {
+        ui.column().fill().overflow_hidden().children(|ui| {
             padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(ui, &p, "总览", None, |ui| {
                 let (_, copy_resp) = ui
@@ -483,21 +482,18 @@ impl ShellView {
 
                                         // Fixed-width right-aligned monospace numeric columns
                                         ui.row().items_center().gap(12.0).children(|ui| {
-                                            if !drawer_open {
-                                                ui.row().w(72.0).justify_end().children(|ui| {
-                                                    let (tok_col, tok_val) = if tok_text.is_empty()
-                                                    {
-                                                        (p.text_tertiary(), "—")
-                                                    } else {
-                                                        (secondary_fg, tok_text.as_str())
-                                                    };
-                                                    label(ui, type_scale::SUB, tok_col, tok_val)
-                                                        .mono()
-                                                        .tabular_nums(true)
-                                                        .text_align(Align::End)
-                                                        .truncate();
-                                                });
-                                            }
+                                            ui.row().w(72.0).justify_end().children(|ui| {
+                                                let (tok_col, tok_val) = if tok_text.is_empty() {
+                                                    (p.text_tertiary(), "—")
+                                                } else {
+                                                    (secondary_fg, tok_text.as_str())
+                                                };
+                                                label(ui, type_scale::SUB, tok_col, tok_val)
+                                                    .mono()
+                                                    .tabular_nums(true)
+                                                    .text_align(Align::End)
+                                                    .truncate();
+                                            });
                                             ui.row().w(68.0).justify_end().children(|ui| {
                                                 label(
                                                     ui,
@@ -641,11 +637,11 @@ impl ShellView {
             });
             });
 
-            // Right-side 520px Trace detail drawer
+            // Right-side 520px floating trace detail drawer (overlaps page without squeezing)
             if let Some(trace) = &selected_trace {
-                hairline_v(ui, &p);
-                let drawer_out =
-                    super::usage::trace_drawer::render_trace_drawer(ui, &p, trace, hide_accounts);
+                let (drawer_out, _) = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
+                    super::usage::trace_drawer::render_trace_drawer(ui, &p, trace, hide_accounts)
+                });
                 if drawer_out.close_clicked {
                     next_selected = Some(None);
                 }

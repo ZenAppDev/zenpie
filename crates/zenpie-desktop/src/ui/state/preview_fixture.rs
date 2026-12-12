@@ -451,6 +451,7 @@ impl ShellView {
                 ),
             },
             agent_preview: None,
+            agent_pending_changes: BTreeMap::new(),
             status: Status::Ok,
             message: None,
         };

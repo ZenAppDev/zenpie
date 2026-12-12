@@ -359,7 +359,7 @@ pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Ve
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(if t.kind == "mcp" {
-                    "MCP 工具"
+                    "MCPs"
                 } else {
                     "未命名模型"
                 })

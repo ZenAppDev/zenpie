@@ -1,8 +1,9 @@
-//! Modal sheets for editing global `AGENTS.md` rules and picking an AI tool's default model.
+//! In-page floating drawers for editing global `AGENTS.md` rules and picking an AI tool's
+//! default model (matching the 520px plugin inspector & request trace drawer style).
 
 use std::collections::BTreeMap;
 
-use cpui::{Side, Ui};
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ModelPolicyDto;
@@ -13,12 +14,9 @@ use crate::agent_sync::AgentSyncPolicy;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, label, mono_text, pointer_on_hover, state_layer_hover,
-    weight,
+    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, mono_text, pointer_on_hover,
+    scroll_column, state_layer_hover, weight,
 };
-
-pub(super) const AGENTS_MD_SHEET_KEY: &str = "agents-md-editor-sheet";
-pub(super) const AGENT_MODEL_SHEET_KEY: &str = "agent-default-model-sheet";
 
 #[derive(Clone)]
 pub(super) struct AgentsMdSheetState {
@@ -56,8 +54,16 @@ impl AgentDefaultModelSheetState {
     }
 }
 
+pub(super) fn clear_agent_sheet_states() {
+    with_agents_ui(|s| {
+        s.agents_md_sheet = None;
+        s.model_sheet = None;
+    });
+}
+
 pub(super) fn open_agents_md_sheet_state(path_display: String, initial_content: String) {
     with_agents_ui(|s| {
+        s.model_sheet = None;
         s.agents_md_sheet = Some(AgentsMdSheetState {
             path_display,
             content: initial_content,
@@ -75,6 +81,7 @@ pub(super) fn open_agent_model_sheet_state(
 ) {
     let custom_model = policy.default_model.clone().unwrap_or_default();
     with_agents_ui(|s| {
+        s.agents_md_sheet = None;
         s.model_sheet = Some(AgentDefaultModelSheetState {
             plugin_id,
             agent_name,
@@ -89,108 +96,159 @@ pub(super) fn open_agent_model_sheet_state(
     });
 }
 
-/// Render the `AGENTS.md` global rules editor sheet when active.
-pub(super) fn render_agents_md_sheet(ui: &mut Ui<'_>, p: &Palette, tx: &UnboundedSender<Command>) {
-    if ui.dialog_dismissed(AGENTS_MD_SHEET_KEY) {
-        with_agents_ui(|s| s.agents_md_sheet = None);
-        return;
-    }
+fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) -> bool {
+    let hover_bg = state_layer_hover(p, false);
+    let mut close_clicked = false;
+    ui.row()
+        .w_fill()
+        .px(20.0)
+        .py(16.0)
+        .items_start()
+        .justify_between()
+        .gap(12.0)
+        .children(|ui| {
+            ui.column().w_fill().gap(4.0).children(|ui| {
+                label(ui, type_scale::GROUP, p.text_primary, title)
+                    .font_weight(weight(600))
+                    .truncate();
+                label(ui, type_scale::SUB, p.text_secondary, subtitle).line_clamp(2);
+            });
+            let (_, close_resp) = ui
+                .row()
+                .size(28.0, 28.0)
+                .rounded_full()
+                .hover(|s| s.bg(hover_bg))
+                .center()
+                .children_with_response(|ui| {
+                    ui.icon(IconName::Close)
+                        .size(15.0)
+                        .text_color(c(p.text_secondary));
+                });
+            pointer_on_hover(ui, &close_resp);
+            if close_resp.clicked() {
+                close_clicked = true;
+            }
+        });
+    hairline_h(ui, p);
+    close_clicked
+}
+
+/// Render the `AGENTS.md` global rules editor as an in-page 520px floating drawer.
+pub(super) fn render_agents_md_sheet(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    tx: &UnboundedSender<Command>,
+    allow_escape: bool,
+) -> bool {
     let Some(mut state) = with_agents_ui(|s| s.agents_md_sheet.clone()) else {
-        return;
+        return false;
     };
 
-    let mut close_sheet = false;
+    let mut close_sheet = allow_escape && ui.take_key(Key::Escape);
     let mut save_content: Option<String> = None;
+    let subtitle = format!(
+        "保存路径：{}（保存后可在工具列表中一键同步，或随多设备同步到其他电脑）",
+        state.path_display
+    );
 
-    ui.sheet(AGENTS_MD_SHEET_KEY)
-        .title("编辑全局规则 (AGENTS.md)")
-        .side(Side::Right)
-        .size(640.0)
-        .children(|ui| {
-            ui.column().w_fill().h_fill().gap(12.0).children(|ui| {
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    format!(
-                        "保存路径：{}（保存后可在工具列表中一键同步，或随多设备同步到其他电脑）",
-                        state.path_display
-                    ),
-                );
+    let _ = floating_page_drawer(ui, p, 0.0, 1.0, |ui| {
+        if render_drawer_header(ui, p, "编辑全局AGENTS.md", &subtitle) {
+            close_sheet = true;
+        }
 
-                ui.textarea(&mut state.content).h(380.0).mono().placeholder(
-                    "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯与规则…",
-                );
-
-                let is_empty = state.content.trim().is_empty();
-                ui.row()
+        scroll_column(ui)
+            .px(20.0)
+            .pt(16.0)
+            .pb(20.0)
+            .gap(12.0)
+            .children(|ui| {
+                ui.textarea(&mut state.content)
+                    .h(380.0)
+                    .mono()
                     .w_fill()
-                    .pt(6.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row().items_center().children(|ui| {
-                            if is_empty && ui.button("填入常用模板").outline().clicked() {
-                                state.content = AGENTS_MD_TEMPLATE.to_string();
-                            }
-                        });
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("取消").ghost().clicked() {
-                                close_sheet = true;
-                            }
-                            if ui.button("保存规则").primary().clicked() {
-                                save_content = Some(state.content.clone());
-                                close_sheet = true;
-                            }
-                        });
-                    });
+                    .placeholder(
+                        "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯与规则…",
+                    );
             });
-        });
+
+        hairline_h(ui, p);
+        let is_empty = state.content.trim().is_empty();
+        ui.row()
+            .w_fill()
+            .px(20.0)
+            .py(12.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children(|ui| {
+                ui.row().items_center().children(|ui| {
+                    if is_empty && ui.button("填入常用模板").outline().clicked() {
+                        state.content = AGENTS_MD_TEMPLATE.to_string();
+                    }
+                });
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    if ui.button("取消").ghost().clicked() {
+                        close_sheet = true;
+                    }
+                    if ui.button("保存规则").primary().clicked() {
+                        save_content = Some(state.content.clone());
+                        close_sheet = true;
+                    }
+                });
+            });
+    });
 
     if let Some(content) = save_content {
         let _ = tx.send(Command::SaveGlobalRules { content });
     }
     if close_sheet {
-        ui.close_dialog(AGENTS_MD_SHEET_KEY);
         with_agents_ui(|s| s.agents_md_sheet = None);
     } else {
         with_agents_ui(|s| s.agents_md_sheet = Some(state));
     }
+    true
 }
 
-/// Render the per-agent default model picker sheet when active.
+/// Render the per-agent default model picker as an in-page 520px floating drawer.
 pub(super) fn render_agent_model_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
     tx: &UnboundedSender<Command>,
-) {
-    if ui.dialog_dismissed(AGENT_MODEL_SHEET_KEY) {
-        with_agents_ui(|s| s.model_sheet = None);
-        return;
-    }
+    allow_escape: bool,
+) -> bool {
     let Some(mut state) = with_agents_ui(|s| s.model_sheet.clone()) else {
-        return;
+        return false;
     };
 
-    let mut close_sheet = false;
+    let mut close_sheet = allow_escape && ui.take_key(Key::Escape);
     let mut picked_choice: Option<Option<String>> = None;
     let title = format!("选择 {} 默认模型", state.agent_name);
+    let subtitle = format!(
+        "仅调整 {} 的默认模型，不影响其他工具或全局默认模型。",
+        state.agent_name
+    );
 
-    ui.sheet(AGENT_MODEL_SHEET_KEY)
-        .title(&title)
-        .side(Side::Right)
-        .size(540.0)
-        .children(|ui| {
-            let outcome = render_agent_model_picker_body(ui, p, &mut state);
-            if let Some(choice) = outcome.picked {
-                picked_choice = Some(choice);
-                close_sheet = true;
-            }
-            if outcome.cancelled {
-                close_sheet = true;
-            }
-        });
+    let _ = floating_page_drawer(ui, p, 0.0, 1.0, |ui| {
+        if render_drawer_header(ui, p, &title, &subtitle) {
+            close_sheet = true;
+        }
+
+        scroll_column(ui)
+            .px(20.0)
+            .pt(16.0)
+            .pb(20.0)
+            .gap(12.0)
+            .children(|ui| {
+                let outcome = render_agent_model_picker_body(ui, p, &mut state);
+                if let Some(choice) = outcome.picked {
+                    picked_choice = Some(choice);
+                    close_sheet = true;
+                }
+                if outcome.cancelled {
+                    close_sheet = true;
+                }
+            });
+    });
 
     if let Some(choice) = picked_choice {
         let (next_policy, next_mp) = apply_agent_model_choice(
@@ -211,11 +269,11 @@ pub(super) fn render_agent_model_sheet(
     }
 
     if close_sheet {
-        ui.close_dialog(AGENT_MODEL_SHEET_KEY);
         with_agents_ui(|s| s.model_sheet = None);
     } else {
         with_agents_ui(|s| s.model_sheet = Some(state));
     }
+    true
 }
 
 pub(super) struct ModelPickerBodyOutcome {
@@ -286,16 +344,6 @@ pub(super) fn render_agent_model_picker_body(
     let follow_selected = current.is_none();
 
     ui.column().w_fill().gap(12.0).children(|ui| {
-        label(
-            ui,
-            type_scale::SUB,
-            p.text_secondary,
-            format!(
-                "仅调整 {} 的默认模型，不影响其他工具或全局默认模型。",
-                state.agent_name
-            ),
-        );
-
         ui.text_input(&mut state.filter)
             .placeholder("搜索模型名称或供应商（如 claude / ZenMux）…");
 

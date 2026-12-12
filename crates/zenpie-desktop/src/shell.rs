@@ -201,7 +201,7 @@ impl PluginCategory {
     pub fn slot_label(slots: &[String]) -> &'static str {
         for slot in slots {
             match slot.trim() {
-                "mcp" => return "MCP 工具",
+                "mcp" => return "MCPs",
                 "skills" => return "技能库",
                 "router" => return "模型路由",
                 "protocol" => return "接口格式转换",
@@ -474,7 +474,7 @@ impl NavModel {
         let mut seen_slots = std::collections::BTreeSet::new();
         let mut ignored = Vec::new();
         let mut extra_cap_children = Vec::new();
-        let mut mcp_label = "MCP 工具".to_string();
+        let mcp_label = "MCPs".to_string();
         let mut skills_label = "技能库".to_string();
 
         for cap in caps {
@@ -483,12 +483,7 @@ impl NavModel {
                 continue;
             }
             match cap.slot.as_str() {
-                "mcp" => {
-                    let trimmed = cap.label.trim();
-                    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("mcp") {
-                        mcp_label = cap.label.clone();
-                    }
-                }
+                "mcp" => {}
                 "skills" => {
                     let trimmed = cap.label.trim();
                     if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("skills") {
@@ -676,7 +671,7 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
     match page {
         PageId::Overview => "总览".into(),
         PageId::Agents => "AI 工具".into(),
-        PageId::Mcp => "MCP 工具".into(),
+        PageId::Mcp => "MCPs".into(),
         PageId::Skills => "技能库".into(),
         PageId::Providers => "模型供应商".into(),
         PageId::Routing => "路由与限制".into(),
@@ -760,7 +755,7 @@ mod tests {
         );
 
         let canonical_slots = [
-            ("mcp", PluginCategory::Core, "MCP 工具"),
+            ("mcp", PluginCategory::Core, "MCPs"),
             ("skills", PluginCategory::Core, "技能库"),
             ("router", PluginCategory::Core, "模型路由"),
             ("protocol", PluginCategory::Core, "接口格式转换"),

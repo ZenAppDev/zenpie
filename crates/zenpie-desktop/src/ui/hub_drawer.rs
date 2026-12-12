@@ -436,7 +436,7 @@ impl MatrixModalSheets {
                 }
                 match res {
                     Ok(Response::McpServerSaved(info)) => {
-                        finished_toast = Some(format!("已更新 MCP 服务「{}」", info.label));
+                        finished_toast = Some(format!("已更新 MCPs「{}」", info.label));
                         close_now = true;
                     }
                     Ok(Response::Added(msg)) => {
@@ -461,7 +461,7 @@ impl MatrixModalSheets {
             return finished_toast;
         }
 
-        let title = format!("编辑 MCP 服务 · {}", state.server.label);
+        let title = format!("编辑 MCPs · {}", state.server.label);
         let mut cancel = false;
         let mut save = false;
         let mut do_delete = false;

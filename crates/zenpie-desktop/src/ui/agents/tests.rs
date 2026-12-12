@@ -767,3 +767,528 @@ fn agent_model_sheet_renders_200_models_without_collapsing_offscreen() {
     );
     assert!(!off.snapshot().pixels.is_empty());
 }
+
+#[test]
+fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
+    use cpui::{Bitmap, ClipboardImage, Locale};
+    use zenpie_api::McpServerInfo;
+
+    use crate::shell::PageId;
+    use crate::tokens::Palette;
+    use crate::ui::theme_sync::{build_font_set, palette_to_cpui_theme};
+    use crate::ui::{AccentPreset, AppearanceMode, ShellView, ThemeMode};
+
+    let build_shell = |mode: ThemeMode, tab: AgentDetailTab| {
+        let preset = mode.default_preset();
+        let appearance = match mode {
+            ThemeMode::Light => AppearanceMode::Light,
+            ThemeMode::Dark => AppearanceMode::Dark,
+        };
+        let mut shell = ShellView::new(PageId::Agents, mode, false)
+            .with_preview_live()
+            .with_preview_appearance(preset, appearance, AccentPreset::Graphite, true);
+        with_agents_ui(|s| {
+            s.selected_agent = Some("agent-pi".into());
+            s.search_query.clear();
+            s.detail_tab = tab;
+        });
+        if let Some(live) = shell.live.as_mut() {
+            live.agent_rows = vec![
+                LiveAgentRow {
+                    plugin_id: "agent-pi".into(),
+                    name: "Pi".into(),
+                    version: "0.0.2".into(),
+                    active: true,
+                    detected: true,
+                    binary_path: Some("/usr/local/bin/pi".into()),
+                    last_snapshot: Some("1797017821187-000-agent-pi".into()),
+                    rules_support: AgentRulesSupport {
+                        global_path: Some("~/.pi/agent/AGENTS.md".into()),
+                        workspace_path: Some("$WORKSPACE/AGENTS.md".into()),
+                    },
+                    private_state: AgentPrivateState {
+                        has_private_rules: true,
+                        has_managed_rules: true,
+                        private_mcp_names: vec!["local-sqlite".into()],
+                        private_skill_names: vec!["local-notes".into()],
+                        managed_skill_names: vec!["rust-review".into()],
+                        ..AgentPrivateState::default()
+                    },
+                    policy: AgentSyncPolicy {
+                        mode: AgentOwnershipMode::Merge,
+                        default_model: Some("deepseek-flash".into()),
+                        reasoning_effort: Some("high".into()),
+                        sync_models: true,
+                        sync_mcp: true,
+                        sync_skills: true,
+                        sync_rules: true,
+                    },
+                },
+                LiveAgentRow {
+                    plugin_id: "agent-cursor".into(),
+                    name: "Cursor".into(),
+                    version: "0.1.0".into(),
+                    active: true,
+                    detected: true,
+                    binary_path: Some("/Applications/Cursor.app".into()),
+                    last_snapshot: None,
+                    rules_support: AgentRulesSupport {
+                        global_path: Some("~/.cursor/rules/AGENTS.md".into()),
+                        workspace_path: None,
+                    },
+                    private_state: AgentPrivateState::default(),
+                    policy: AgentSyncPolicy {
+                        mode: AgentOwnershipMode::Merge,
+                        default_model: Some("deepseek-flash".into()),
+                        reasoning_effort: Some("medium".into()),
+                        sync_models: true,
+                        sync_mcp: true,
+                        sync_skills: true,
+                        sync_rules: true,
+                    },
+                },
+                LiveAgentRow {
+                    plugin_id: "agent-claude".into(),
+                    name: "Claude Code".into(),
+                    version: "0.1.0".into(),
+                    active: true,
+                    detected: true,
+                    binary_path: Some("/usr/local/bin/claude".into()),
+                    last_snapshot: None,
+                    rules_support: AgentRulesSupport::default(),
+                    private_state: AgentPrivateState::default(),
+                    policy: AgentSyncPolicy {
+                        mode: AgentOwnershipMode::Merge,
+                        default_model: Some("deepseek-flash".into()),
+                        reasoning_effort: Some("high".into()),
+                        sync_models: true,
+                        sync_mcp: true,
+                        sync_skills: true,
+                        sync_rules: true,
+                    },
+                },
+                LiveAgentRow {
+                    plugin_id: "agent-vscode".into(),
+                    name: "VS Code".into(),
+                    version: "0.0.1".into(),
+                    active: false,
+                    detected: true,
+                    binary_path: Some("/usr/local/bin/code".into()),
+                    last_snapshot: None,
+                    rules_support: AgentRulesSupport::default(),
+                    private_state: AgentPrivateState::default(),
+                    policy: AgentSyncPolicy::default(),
+                },
+            ];
+            live.detailed_models = vec![InferenceModelItem {
+                id: "deepseek-flash".into(),
+                owned_by: "deepseek".into(),
+                protocols: vec!["openai_chat".into()],
+                limit: Some(ProviderModelLimit {
+                    context: Some(128_000),
+                    output: Some(16_384),
+                }),
+                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..InferenceModelItem::default()
+            }];
+            live.keypools = vec![zenpie_api::PoolStatus {
+                plugin: "provider-deepseek".into(),
+                pool: "deepseek".into(),
+                strategy: "round_robin".into(),
+                keys: vec![zenpie_api::PoolKeyStatus {
+                    id: 1,
+                    label: "primary".into(),
+                    masked: "sk-••••9f2a".into(),
+                    health: "healthy".into(),
+                    cooldown_secs: None,
+                    weight: 1,
+                    priority: 1,
+                }],
+            }];
+            live.provider_models = ProviderModelsResponse {
+                providers: vec![ProviderModelsEntry {
+                    plugin_id: "provider-deepseek".into(),
+                    provider_id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    models: vec![ProviderModelItem {
+                        id: "deepseek-flash".into(),
+                        enabled: true,
+                        limit: Some(ProviderModelLimit {
+                            context: Some(128_000),
+                            output: Some(16_384),
+                        }),
+                        reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        ..ProviderModelItem::default()
+                    }],
+                    ..ProviderModelsEntry::default()
+                }],
+                ..ProviderModelsResponse::default()
+            };
+            live.mcp_servers = vec![
+                McpServerInfo {
+                    plugin_id: "mcp-hub".into(),
+                    id: "context7".into(),
+                    label: "Context7 Docs".into(),
+                    url: "https://mcp.context7.com/mcp".into(),
+                    auth_pool: None,
+                    auth_headers: vec![],
+                    source: None,
+                },
+                McpServerInfo {
+                    plugin_id: "mcp-hub".into(),
+                    id: "github".into(),
+                    label: "GitHub MCP".into(),
+                    url: "https://api.githubcopilot.com/mcp".into(),
+                    auth_pool: None,
+                    auth_headers: vec![],
+                    source: None,
+                },
+            ];
+            live.global_rules = crate::agent_sync::GlobalRulesSnapshot {
+                path: "/Users/jorben/.zenpie/config/AGENTS.md".into(),
+                exists: false,
+                content: String::new(),
+                bytes: 0,
+            };
+        }
+        (shell, Palette::for_preset(preset, AccentPreset::Graphite))
+    };
+
+    let fonts = build_font_set(None, None);
+    let dump_dir = std::env::var_os("ZENPIE_DUMP_AGENTS_DIR").map(std::path::PathBuf::from);
+    let encode_png = |snap: &cpui::Snapshot| -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+        for &px in &snap.pixels {
+            let (r, g, b) = ((px >> 16) as u8, (px >> 8) as u8, px as u8);
+            rgba.extend_from_slice(&[r, g, b, 0xFF]);
+        }
+        let bmp = Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+        ClipboardImage::from_bitmap(&bmp)
+            .expect("png encode")
+            .into_png()
+    };
+
+    for (name, mode, tab, w, h) in [
+        (
+            "light_config",
+            ThemeMode::Light,
+            AgentDetailTab::Config,
+            1440.0,
+            900.0,
+        ),
+        (
+            "dark_config",
+            ThemeMode::Dark,
+            AgentDetailTab::Config,
+            1440.0,
+            900.0,
+        ),
+        (
+            "light_stacked_800",
+            ThemeMode::Light,
+            AgentDetailTab::Config,
+            800.0,
+            760.0,
+        ),
+        (
+            "light_narrow_960",
+            ThemeMode::Light,
+            AgentDetailTab::Config,
+            960.0,
+            680.0,
+        ),
+        (
+            "light_medium_1100",
+            ThemeMode::Light,
+            AgentDetailTab::Config,
+            1100.0,
+            720.0,
+        ),
+        (
+            "light_wide_1800",
+            ThemeMode::Light,
+            AgentDetailTab::Config,
+            1800.0,
+            960.0,
+        ),
+        (
+            "light_mcp",
+            ThemeMode::Light,
+            AgentDetailTab::Mcp,
+            1440.0,
+            900.0,
+        ),
+        (
+            "light_skills",
+            ThemeMode::Light,
+            AgentDetailTab::Skills,
+            1440.0,
+            900.0,
+        ),
+        (
+            "light_rules",
+            ThemeMode::Light,
+            AgentDetailTab::Rules,
+            1440.0,
+            900.0,
+        ),
+        (
+            "light_history",
+            ThemeMode::Light,
+            AgentDetailTab::History,
+            1440.0,
+            900.0,
+        ),
+    ] {
+        let (mut shell, palette) = build_shell(mode, tab);
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.set_locale(Locale::zh_cn());
+        let mut off = Offscreen::with_fonts(w, h, 1.0, &fonts).expect("offscreen");
+        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off, &mut shell);
+        let snap = off.snapshot();
+        assert!(!snap.pixels.is_empty(), "blank render for {name}");
+        if let Some(dir) = &dump_dir {
+            std::fs::create_dir_all(dir).expect("create dump dir");
+            std::fs::write(dir.join(format!("{name}.png")), encode_png(snap)).expect("write png");
+        }
+    }
+}
+
+#[test]
+fn assigned_matrix_items_filter_per_agent_and_honor_drafts() {
+    use zenpie_decl::{Assignment, LoadMode, Targets};
+
+    use crate::matrix::{Capability, MatrixRow};
+    use crate::shell::PageId;
+    use crate::ui::state::row_key;
+    use crate::ui::{ShellView, ThemeMode};
+
+    let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false).with_preview_live();
+    let live = shell.live.as_mut().expect("preview live");
+    let mk = |cap: Capability, id: &str, label: &str, enabled: bool, targets: Targets| MatrixRow {
+        plugin_id: match cap {
+            Capability::Mcp => "mcp-hub".into(),
+            Capability::Skills => "skills-hub".into(),
+        },
+        capability: cap,
+        assignment: Assignment {
+            id: id.into(),
+            label: label.into(),
+            enabled,
+            targets,
+            load_mode: LoadMode::default(),
+        },
+    };
+
+    let mcp_global = mk(
+        Capability::Mcp,
+        "context7",
+        "Context7 Docs",
+        true,
+        Targets::Global,
+    );
+    let mcp_pi_only = mk(
+        Capability::Mcp,
+        "tool:web-search::web_search",
+        "联网搜索",
+        true,
+        Targets::Specific {
+            agents: vec!["pi".into()],
+        },
+    );
+    let mcp_zed_only = mk(
+        Capability::Mcp,
+        "github",
+        "GitHub MCP",
+        true,
+        Targets::Specific {
+            agents: vec!["zed".into()],
+        },
+    );
+    let mcp_disabled = mk(
+        Capability::Mcp,
+        "disabled-srv",
+        "Disabled MCP",
+        false,
+        Targets::Global,
+    );
+    let skill_pi = mk(
+        Capability::Skills,
+        "rust-review",
+        "rust-review",
+        true,
+        Targets::Specific {
+            agents: vec!["agent-pi".into(), "zed".into()],
+        },
+    );
+    let skill_zed_only = mk(
+        Capability::Skills,
+        "zed-only",
+        "zed-only",
+        true,
+        Targets::Specific {
+            agents: vec!["zed".into()],
+        },
+    );
+
+    live.rows = vec![
+        mcp_global.clone(),
+        mcp_pi_only.clone(),
+        mcp_zed_only.clone(),
+        mcp_disabled,
+        skill_pi,
+        skill_zed_only,
+    ];
+    live.drafts.clear();
+
+    let pi_mcps: Vec<String> = detail::assigned_matrix_items_for_agent(live, Capability::Mcp, "pi")
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(pi_mcps, vec!["Context7 Docs", "联网搜索"]);
+
+    let zed_mcps: Vec<String> =
+        detail::assigned_matrix_items_for_agent(live, Capability::Mcp, "zed")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+    assert_eq!(zed_mcps, vec!["Context7 Docs", "GitHub MCP"]);
+
+    let pi_skills: Vec<String> =
+        detail::assigned_matrix_items_for_agent(live, Capability::Skills, "pi")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+    assert_eq!(pi_skills, vec!["rust-review"]);
+
+    // Draft override turning off `context7` for `pi` is reflected immediately.
+    let mut draft_off = mcp_global.clone();
+    draft_off.assignment.targets = Targets::Specific {
+        agents: vec!["zed".into()],
+    };
+    live.drafts.insert(row_key(&mcp_global), draft_off);
+    let pi_mcps_after_draft: Vec<String> =
+        detail::assigned_matrix_items_for_agent(live, Capability::Mcp, "pi")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+    assert_eq!(pi_mcps_after_draft, vec!["联网搜索"]);
+
+    // Verify follow-default detection: when any globally-enabled item is unchecked for `pi`,
+    // `is_following_default_matrix` evaluates to false (entering custom checkbox selection mode),
+    // while explicit UI overrides always win.
+    let pi_all = detail::all_matrix_items_for_agent(live, Capability::Mcp, "pi");
+    assert_eq!(pi_all.len(), 4);
+    assert!(!detail::is_following_default_matrix(None, true, &pi_all));
+    assert!(detail::is_following_default_matrix(
+        Some(false),
+        true,
+        &pi_all
+    ));
+    assert!(!detail::is_following_default_matrix(
+        Some(true),
+        true,
+        &pi_all
+    ));
+}
+
+#[test]
+fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
+    use crate::shell::PageId;
+    use crate::ui::{ShellView, ThemeMode};
+
+    let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false).with_preview_live();
+    let live = shell.live.as_mut().expect("preview live");
+    let mut row = LiveAgentRow {
+        plugin_id: "agent-pi".into(),
+        name: "Pi".into(),
+        version: "0.0.2".into(),
+        active: true,
+        detected: true,
+        binary_path: Some("/usr/local/bin/pi".into()),
+        last_snapshot: Some("snap-1".into()),
+        rules_support: AgentRulesSupport::default(),
+        private_state: AgentPrivateState::default(),
+        policy: AgentSyncPolicy::default(),
+    };
+
+    let fp1 = agent_sync_fingerprint(live, &row);
+    // Already-synced row with no probe result yet starts clean (button disabled).
+    assert!(!resolve_agent_has_pending_changes(live, &row));
+
+    // When backend probe reports pending changes for fp1, button becomes enabled.
+    live.agent_pending_changes
+        .insert("agent-pi".into(), (fp1, true));
+    assert!(resolve_agent_has_pending_changes(live, &row));
+
+    // When backend probe confirms zero pending changes, button is disabled again.
+    live.agent_pending_changes
+        .insert("agent-pi".into(), (fp1, false));
+    assert!(!resolve_agent_has_pending_changes(live, &row));
+
+    // Changing policy (e.g. default model) changes fingerprint so a fresh probe is triggered.
+    row.policy.default_model = Some("deepseek-v4-pro".into());
+    let fp2 = agent_sync_fingerprint(live, &row);
+    assert_ne!(fp1, fp2);
+}
+
+#[test]
+fn preview_drawer_wraps_long_unbroken_diff_lines_without_clipping_header_or_footer() {
+    use cpui::{Bitmap, ClipboardImage, Locale};
+
+    use crate::shell::PageId;
+    use crate::tokens::Palette;
+    use crate::ui::theme_sync::{build_font_set, palette_to_cpui_theme};
+    use crate::ui::{AccentPreset, AppearanceMode, ShellView, ThemeMode};
+
+    let preset = ThemeMode::Light.default_preset();
+    let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false)
+        .with_preview_live()
+        .with_preview_appearance(preset, AppearanceMode::Light, AccentPreset::Graphite, true);
+    if let Some(live) = shell.live.as_mut() {
+        live.agent_preview = Some((
+            "agent-pi".into(),
+            zenpie_agent::Preview {
+                agent: "agent-pi".into(),
+                digest: "sha256:test".into(),
+                changes: vec![zenpie_agent::FileChange {
+                    path: "~/.pi/agent/models_very_long_configuration_filename_for_stress_test.json".into(),
+                    real: "/Users/jorben/.pi/agent/models.json".into(),
+                    before: Some(
+                        "{\n  \"baseUrl\": \"http://127.0.0.1:3625/v1/old\",\n  \"model\": \"deepseek-flash\"\n}"
+                            .into(),
+                    ),
+                    after: Some(
+                        "{\n  \"baseUrl\": \"http://127.0.0.1:3625/v1/openai-compatible/extremely-long-unbroken-endpoint-path/segment-a/segment-b/segment-c/segment-d/segment-e?token=sk-zenpie-0123456789abcdef0123456789abcdef\",\n  \"model\": \"deepseek-v4-pro-reasoning-extended-context-window-1000000\"\n}"
+                            .into(),
+                    ),
+                }],
+            },
+        ));
+    }
+
+    let palette = Palette::for_preset(preset, AccentPreset::Graphite);
+    let fonts = build_font_set(None, None);
+    let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+    ctx.set_locale(Locale::zh_cn());
+    let mut off = Offscreen::with_fonts(1440.0, 900.0, 1.0, &fonts).expect("offscreen");
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    let snap = off.snapshot();
+    assert!(!snap.pixels.is_empty());
+
+    if let Some(dir) = std::env::var_os("ZENPIE_DUMP_AGENTS_DIR").map(std::path::PathBuf::from) {
+        let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+        for &px in &snap.pixels {
+            let (r, g, b) = ((px >> 16) as u8, (px >> 8) as u8, px as u8);
+            rgba.extend_from_slice(&[r, g, b, 0xFF]);
+        }
+        let bmp = Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+        let png = ClipboardImage::from_bitmap(&bmp)
+            .expect("png encode")
+            .into_png();
+        std::fs::create_dir_all(&dir).expect("create dump dir");
+        std::fs::write(dir.join("preview_drawer_long_lines.png"), png).expect("write png");
+    }
+}

@@ -165,7 +165,7 @@ impl KeySheetHost {
             })
             .collect();
         self.mcp_edit = Some(McpServerEditSheetState {
-            meta: SheetMeta::new(format!("编辑 MCP 服务 · {}", server.label)),
+            meta: SheetMeta::new(format!("编辑 MCPs · {}", server.label)),
             label: server.label.clone(),
             url: server.url.clone(),
             server,
@@ -419,7 +419,7 @@ fn render_mcp_edit_sheet(
     tx: Option<&UnboundedSender<Command>>,
     st: &mut McpServerEditSheetState,
 ) -> (bool, Option<(String, bool)>) {
-    if let Some(toast) = st.meta.poll_simple(ui, "MCP 服务设置已更新") {
+    if let Some(toast) = st.meta.poll_simple(ui, "MCPs 设置已更新") {
         return (true, Some(toast));
     }
     st.meta.open_once(ui, MCP_EDIT_SHEET_KEY);
@@ -518,7 +518,7 @@ fn render_mcp_edit_sheet(
                             if ui.button("取消").ghost().disabled(busy).clicked() {
                                 st.confirm_delete = false;
                             }
-                        } else if ui.button("删除此 MCP 服务").danger().ghost().disabled(busy).clicked() {
+                        } else if ui.button("删除此 MCPs").danger().ghost().disabled(busy).clicked() {
                             st.confirm_delete = true;
                         }
                     });

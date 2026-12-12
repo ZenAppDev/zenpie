@@ -453,7 +453,7 @@ impl TrayPopoverView {
                                     ui.icon(IconName::Globe)
                                         .size(14.0)
                                         .text_color(c(p.accent_text));
-                                    ui.text("MCP 工具")
+                                    ui.text("MCPs")
                                         .text_size(13.0)
                                         .font_weight(weight(600))
                                         .text_color(c(p.text_primary))
@@ -490,7 +490,7 @@ impl TrayPopoverView {
                             });
 
                         if snap.mcp_servers.is_empty() {
-                            ui.text("内置联网搜索可用，尚未添加外部 MCP 服务")
+                            ui.text("内置联网搜索可用，尚未添加外部 MCPs")
                                 .text_size(12.0)
                                 .text_color(c(p.text_tertiary));
                         } else {

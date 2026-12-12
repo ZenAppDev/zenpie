@@ -85,7 +85,7 @@ impl ShellView {
         } else {
             req_parts.push(format!("对话 {}", tel.inference_requests));
         }
-        req_parts.push(format!("MCP {}", tel.mcp_requests));
+        req_parts.push(format!("MCPs {}", tel.mcp_requests));
         if tel.error_requests > 0 {
             req_parts.push(format!("异常 {}", tel.error_requests));
         }
