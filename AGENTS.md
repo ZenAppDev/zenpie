@@ -58,7 +58,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 `docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
-### ADR 清单（14 条）
+### ADR 清单（15 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
@@ -72,9 +72,10 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0011 Version contract crates at 1.0 and retire ABI 0.1 · `crates/zenpie-abi/**` +5
 - ADR-0012 Allow mimalloc and vc-ltl with core zero-C guard · `crates/**` +5
 - ADR-0013 Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2
-- ADR-0014 Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · `PRODUCT.md` +8
+- ADR-0014 Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · `PRODUCT.md` +10
 - ADR-0015 Redact then restore values in middleware-redact · `docs/architecture/12-middleware-and-observer.md` +1
 - ADR-0016 Keep desktop single-workbench with tray close and full quit · `DESIGN.md` +1
 - ADR-0017 Keep desktop on gpui-kit GPU rendering instead of migrating to CPUI · `crates/zenpie-desktop/Cargo.toml` +1
+- ADR-0018 Unify desktop and gateway into single zenpie binary · `Cargo.toml` +6
 
 <!-- docstrata:end -->

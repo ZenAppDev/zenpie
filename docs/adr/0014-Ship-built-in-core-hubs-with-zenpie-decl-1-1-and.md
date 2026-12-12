@@ -1,6 +1,6 @@
 ---
-sources: [PRODUCT.md, crates/zenpie-core/src/router.rs, crates/zenpie-gateway/src/gateway/mcp_servers.rs, crates/zenpie-gateway/src/gateway/protocol_codec.rs, crates/zenpie-agent/src/skills_library.rs, crates/zenpie-decl/src/schema.rs, crates/zenpie-desktop/src/win_install.rs, docs/architecture/01-architecture.md, docs/architecture/04-cicd-ota.md]
-recheck-when: "third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing"
+sources: [PRODUCT.md, crates/zenpie-core/src/router.rs, crates/zenpie-gateway/src/gateway/mcp_servers.rs, crates/zenpie-gateway/src/gateway/mcp_registry.rs, crates/zenpie-gateway/src/gateway/tools_reflect.rs, crates/zenpie-gateway/src/gateway/protocol_codec.rs, crates/zenpie-agent/src/skills_library.rs, crates/zenpie-decl/src/schema.rs, crates/zenpie-desktop/src/win_install.rs, docs/architecture/01-architecture.md, docs/architecture/04-cicd-ota.md]
+recheck-when: "local stdio MCP subprocess pool requires new host RPC primitives, protocol_codec.rs is retired once protocol-bridge ships by default, or Windows adopts MSI/MSIX signing"
 created: 2026-12-09
 ---
 
@@ -8,23 +8,23 @@ created: 2026-12-09
 
 ## 背景
 
-早期路线要求用户先安装外部 `router-core`、`mcp-hub`、`skills-hub` 与 `protocol-hub` 插件，基础工作台才能运转。这导致全新安装缺少开箱能力，`skills-hub` 经通用设置内联存储正文引起 `agent-settings.json` 膨胀，且 Windows 便携包原方案落盘到 `%LOCALAPPDATA%\ZenPie\bin\` 与 `~/.zenpie/` 分裂。
+早期路线要求用户安装外部 `router-core`、`protocol-hub` 等插件后网关才能运转；同时曾尝试在宿主内置 MCP/WebSearch 与 Skills 运行时和黄页抓取，但导致主仓与 `ZenAppDev/zenpie-plugins` 双份维护。此外，`skills-hub` 曾内联正文导致 `agent-settings.json` 膨胀，Windows 旧便携路径也与 `~/.zenpie/` 分裂。
 
 ## 结论
 
-采用 Route B 架构演进，将高频核心中枢内置进宿主，同时保留插件覆写通道与 `1.x` 契约兼容：
+保留高稳定的内置路由与协议兜底底座，并将 MCP、Skills、联网搜索与黄页发现彻底下沉至独立插件（2026-12-12 随上游 `v0.0.4` 后端同步修订本条）：
 
-1. **内置四大核心中枢与四协议兜底**：网关内置纯 Rust 路由（`crates/zenpie-core/src/router.rs`）、MCP 与 5 种搜索源（`crates/zenpie-gateway/src/gateway/mcp_servers.rs`）及四协议 12 组兜底转换（`crates/zenpie-gateway/src/gateway/protocol_codec.rs`）。本机 `zenpie-agent` 内置 Skills Hub（`crates/zenpie-agent/src/host.rs`、`skills_library.rs`）。外部独占插件显式激活时仍优先接管；全新安装默认关闭内置 MCP 与 Skills（保留旧数据迁移、安装外部独占插件或在「插件管理 / 设置」中一键开启的启用路径），未启用时经 `Status.mcp_enabled` / `skills_enabled` 严格收起侧栏与托盘入口。
-2. **Skills 相对路径与防膨胀隔离**：`agent-settings.json` 严禁内联 `skills[].files`，启动时自动压缩迁移旧数据；路径统一为 POSIX 相对路径，隔离 `origin: "remote"`（`<id>`，`skills-lock.json` 追踪）与自建 `origin: "local"`（`local/<id>`）。
-3. **第三方插件收敛与 `zenpie-decl 1.1`**：日常插件扩展聚焦 `provider`、`agent`、`middleware`、`observer` 多例槽位；`crates/zenpie-decl/src/schema.rs` 以加法形式新增 `1.1` 类型化 `ConfigSchema`、`ActionSpec` 与 `StatusView`，兼容 `1.0` JSON 并替代 `invoke-action` 绕路。
-4. **Windows `~/.zenpie/bin/` 自安装**：`crates/zenpie-desktop/src/win_install.rs` 在发布版首次启动时原子安装到 `~/.zenpie/bin/` 并嵌入 PE 图标。桌面与开始菜单快捷方式经纯 Rust Win32 COM 创建，登录自启默认带 `--minimized`，支持 `ZENPIE_NO_INSTALL=1` 便携豁免。
+1. **内置路由与四协议兜底**：网关内置纯 Rust 路由（`crates/zenpie-core/src/router.rs`）与四协议 12 组兜底转换（`crates/zenpie-gateway/src/gateway/protocol_codec.rs`）。外部独占 `router` / `protocol` 插件激活时仍优先接管。
+2. **移除宿主内置 MCP/Skills 运行时与黄页抓取**：MCP（`mcp-hub`）、Skills（`skills-hub`）与联网搜索（`tools-web-search`）均以独立插件运行；网关通过 `crates/zenpie-gateway/src/gateway/tools_reflect.rs` 动态反射活跃 `Slot::Tools` 插件工具，并在推理层提供原生搜索透传/互转与插件模拟回退。宿主侧 `mcp_servers.rs`、`mcp_registry.rs` 与 `skills_library.rs` 仅保留受控管理原语、凭据加密存储、安全复核与防膨胀 POSIX 相对路径锁入。
+3. **声明契约 `zenpie-decl 1.1`**：`crates/zenpie-decl/src/schema.rs` 以加法形式提供 `1.1` 类型化 `ConfigSchema`、`ActionSpec` 与 `StatusView`，兼容 `1.0` JSON。
+4. **Windows `~/.zenpie/bin/` 自安装**：`crates/zenpie-desktop/src/win_install.rs` 在发布版首次启动时原子安装到 `~/.zenpie/bin/` 并嵌入 PE 图标。快捷方式经纯 Rust Win32 COM 创建，登录自启带 `--minimized`，支持 `ZENPIE_NO_INSTALL=1` 便携豁免。
 
 ## 否决的方案
 
-- **继续强制外置全部核心 Hub**：首次启动即为空壳，离线与升级脆弱，且被迫绕道通用 JSON 存取。
-- **彻底移除独占插件槽位**：阻断社区整块替换默认实现的路径，并破坏既有加载器与 E2E 契约。
-- **沿用 `%LOCALAPPDATA%\ZenPie\bin\` 与脚本建快捷方式**：程序与数据根目录分裂，并引入 PowerShell 调用风险。
+- **继续在宿主维护内置 MCP/Skills 运行时与黄页抓取器**：与 `ZenAppDev/zenpie-plugins` 形成双份实现，每次增减搜索源或目录源都要重发主二进制。
+- **为联网搜索新增独占槽位 `Slot::WebSearch`**：需要升格 ABI 并复制一套权限与界面入口；复用 `Slot::Tools` 动态反射与推理模拟回退更克制。
+- **彻底移除独占插件槽位或沿用旧 `%LOCALAPPDATA%\ZenPie\bin\` 路径**：前者阻断社区整块替换路径，后者使程序与数据目录分裂。
 
 ## 重查条件
 
-当社区高频替换核心 Hub 成为主流，或 Windows 发布切换至正式签名的 MSI/MSIX 安装包时，重新评估本决策。
+当本机 `stdio` MCP 子进程池需要新宿主 RPC 原语、`protocol_codec.rs` 随默认插件退役，或 Windows 发布切换至正式签名 MSI/MSIX 时，重新评估本决策。
