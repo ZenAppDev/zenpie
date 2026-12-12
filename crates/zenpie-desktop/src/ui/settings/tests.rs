@@ -202,8 +202,6 @@ fn populated_live_matrix() -> LiveMatrix {
             web_search_mode: WebSearchMode::Auto,
             ..Default::default()
         },
-        active_plugins: 3,
-        total_plugins: 4,
         agent_count: 2,
         pool_count: 1,
         key_count: 2,

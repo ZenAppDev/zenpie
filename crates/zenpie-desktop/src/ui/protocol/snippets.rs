@@ -197,7 +197,6 @@ impl ProtocolSnippetsView {
                                 .button("复制示例")
                                 .icon(IconName::Copy)
                                 .outline()
-                                .small()
                                 .clicked()
                             {
                                 ui.copy_text(&snippet);

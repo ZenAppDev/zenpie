@@ -63,10 +63,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     // Insights 2nd-level children cleanly split
     let insights = nav.group(NavGroupId::Insights).expect("insights group");
     let insight_pages: Vec<_> = insights.children.iter().map(|c| c.page.clone()).collect();
-    assert_eq!(
-        insight_pages,
-        vec![PageId::Usage, PageId::Requests, PageId::Logs]
-    );
+    assert_eq!(insight_pages, vec![PageId::Usage, PageId::Requests]);
 
     // Extend: Plugins with 2 sections and 7 category pills defined
     let extend: Vec<_> = nav
@@ -77,7 +74,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     assert_eq!(PluginSection::ALL.len(), 2);
     assert_eq!(PluginCategory::ALL.len(), 7);
 
-    // Pinned Footer: Settings with all 5 2nd-level sub-pages
+    // Pinned Footer: Settings with all 6 2nd-level sub-pages (including Logs & Diagnostics)
     let settings = nav.group(NavGroupId::Settings).expect("settings group");
     let settings_pages: Vec<_> = settings.children.iter().map(|c| c.page.clone()).collect();
     assert_eq!(
@@ -88,6 +85,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
             PageId::Settings(SettingsSection::General),
             PageId::Settings(SettingsSection::Sync),
             PageId::Settings(SettingsSection::Storage),
+            PageId::Logs,
         ]
     );
 
@@ -473,13 +471,13 @@ fn e2e_desktop_001_page_keys_are_stable() {
             "gateway",
             "usage",
             "requests",
-            "logs",
             "plugins",
             "settings:appearance",
             "settings:network",
             "settings:general",
             "settings:sync",
             "settings:storage",
+            "logs",
         ]
     );
 }

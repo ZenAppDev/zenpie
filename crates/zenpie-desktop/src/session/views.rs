@@ -71,7 +71,7 @@ pub(super) async fn snapshot(
         && !caps.iter().any(|c| c.slot == "mcp")
     {
         caps.push(CapabilityPlugin {
-            label: "MCP 工具".into(),
+            label: "MCPs".into(),
             plugin_id: mcp_id,
             slot: "mcp".into(),
             layout: PageLayout::MasterDetail,
@@ -590,7 +590,6 @@ pub(super) async fn push_traces(
 
 fn build_live_overview(
     mut status: super::GatewayStatus,
-    plugins: &[zenpie_api::PluginInfo],
     local_host: Option<&LocalHost>,
     pools: &[zenpie_api::PoolStatus],
 ) -> LiveOverview {
@@ -598,15 +597,6 @@ fn build_live_overview(
         Some(h) => h.active_skills_plugin().is_some(),
         None => true,
     };
-    let local_plugins = local_host.map(LocalHost::plugins).unwrap_or_default();
-    let active_gw = plugins
-        .iter()
-        .filter(|p| matches!(p.state, PluginState::Active { .. }))
-        .count();
-    let active_local = local_plugins
-        .iter()
-        .filter(|p| p.state == LocalState::Active)
-        .count();
     let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
     let healthy_keys: usize = pools
         .iter()
@@ -615,8 +605,6 @@ fn build_live_overview(
         .count();
     LiveOverview {
         status,
-        active_plugins: active_gw + active_local,
-        total_plugins: plugins.len() + local_plugins.len(),
         agent_count: local_host
             .map(|h| h.detected_agent_ids().len())
             .unwrap_or(0),
@@ -648,7 +636,7 @@ pub(super) async fn push_runtime_views(
             },
         );
         let _ = tx.send(Update::Overview(build_live_overview(
-            status, &plugins, local_host, &pools,
+            status, local_host, &pools,
         )));
     }
     let _ = tx.send(Update::KeyPools(pools));
@@ -803,19 +791,17 @@ pub(super) async fn push_monitor_views(
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
 ) {
-    let (pools, logs, plugins, status, pipeline, traces) = tokio::join!(
+    let (pools, logs, status, pipeline, traces) = tokio::join!(
         admin.keypools(),
         admin.logs(),
-        admin.plugins(),
         admin.status(),
         admin.pipeline(),
         federated_traces(admin, nodes),
     );
     if let Ok(pools) = pools {
         if let Ok(status) = status {
-            let plugins = plugins.unwrap_or_default();
             let _ = tx.send(Update::Overview(build_live_overview(
-                status, &plugins, local_host, &pools,
+                status, local_host, &pools,
             )));
         }
         let _ = tx.send(Update::KeyPools(pools));

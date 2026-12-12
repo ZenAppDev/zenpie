@@ -6,7 +6,7 @@ use cpui::Ui;
 use cpui_icons::IconName;
 
 use super::skill_meta::{friendly_tool_label, short_tool_column_label};
-use super::{AgentColumnSpec, INSPECTOR_SHEET_KEY, MatrixSideEffect, WorkbenchProps};
+use super::{AgentColumnSpec, MatrixSideEffect, WorkbenchProps};
 use crate::agent_sync::AgentOwnershipMode;
 use crate::matrix::{Capability, MatrixRow, canonical_agent_id};
 use crate::session::{Command, LiveAgentRow};
@@ -66,7 +66,7 @@ pub(super) fn build_agent_columns(
                 ))
             } else if capability == Capability::Mcp && !ar.policy.sync_mcp {
                 Some(format!(
-                    "{} 已关闭 MCP 同步，请在「AI 工具」页开启 MCP 同步开关",
+                    "{} 已关闭 MCPs 同步，请在「AI 工具」页开启 MCPs 同步开关",
                     friendly_tool_label(&norm)
                 ))
             } else if capability == Capability::Skills && !ar.policy.sync_skills {
@@ -190,12 +190,12 @@ impl ShellView {
                         if is_skills {
                             "尚未启用技能库核心组件"
                         } else {
-                            "尚未启用 MCP 服务核心组件"
+                            "尚未启用 MCPs 核心组件"
                         },
                         if is_skills {
-                            "在「插件管理 · 插件市场」一键安装官方「技能库（skills-hub）」核心组件后，即可浏览精选技能黄页并按需分配给各款 AI 工具。"
+                            "在「插件管理 · 插件市场」一键安装官方「技能库（skills-hub）」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
                         } else {
-                            "在「插件管理 · 插件市场」一键安装官方「MCP 服务（mcp-hub）」核心组件后，即可浏览发现黄页、接入远程 MCP 服务，并按 AI 工具统一分配联网搜索等扩展工具。"
+                            "在「插件管理 · 插件市场」一键安装官方「MCPs（mcp-hub）」核心组件后，即可浏览市场、接入远程 MCPs，并按 AI 工具统一分配联网搜索等扩展工具。"
                         },
                         |ui| {
                             if ui
@@ -268,7 +268,7 @@ impl ShellView {
         }
     }
 
-    fn apply_matrix_side_effect(&mut self, ui: &mut Ui<'_>, effect: MatrixSideEffect) {
+    fn apply_matrix_side_effect(&mut self, _ui: &mut Ui<'_>, effect: MatrixSideEffect) {
         match effect {
             MatrixSideEffect::MutateRows { cell_key, batch } => {
                 if batch.is_empty() {
@@ -311,7 +311,7 @@ impl ShellView {
                 self.open_mcp_server_editor(server);
             }
             MatrixSideEffect::OpenPluginConfig { plugin_id } => {
-                ui.close_dialog(INSPECTOR_SHEET_KEY);
+                self.matrix_search.workbench.close_inspector();
                 let is_installed = self
                     .live
                     .as_ref()

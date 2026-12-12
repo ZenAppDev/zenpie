@@ -91,6 +91,7 @@ impl LiveMatrix {
             agent_rows: vec![],
             global_rules: Default::default(),
             agent_preview: None,
+            agent_pending_changes: BTreeMap::new(),
             status: Status::Ok,
             message: None,
         };

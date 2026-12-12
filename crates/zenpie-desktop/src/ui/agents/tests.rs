@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use cpui::{App, Context, Offscreen, Theme, Ui};
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, ModelProviderOrigin, ProviderModelItem, ProviderModelLimit,
     ProviderModelsEntry, ProviderModelsResponse,
@@ -10,11 +9,9 @@ use super::model_picker::{
     ModelPickerEntry, apply_agent_model_choice, build_model_picker_entries_with_keypools,
     resolve_model_entry,
 };
-use super::sheets::{AgentDefaultModelSheetState, render_agent_model_picker_body};
 use super::*;
 use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
 use crate::session::LiveAgentRow;
-use crate::tokens::LIGHT;
 
 fn build_model_picker_entries(
     detailed_models: &[InferenceModelItem],
@@ -707,63 +704,179 @@ fn model_picker_excludes_pure_passthrough_models_while_preserving_mixed_chat_mod
 }
 
 #[test]
-fn agent_model_sheet_renders_200_models_without_collapsing_offscreen() {
-    struct Harness {
-        state: AgentDefaultModelSheetState,
-        first_height: f32,
-    }
+fn assigned_matrix_items_filter_per_agent_and_honor_drafts() {
+    use zenpie_decl::{Assignment, LoadMode, Targets};
 
-    impl App for Harness {
-        fn ui(&mut self, ui: &mut Ui<'_>) {
-            ui.column().fill().p(16.0).children(|ui| {
-                let outcome = render_agent_model_picker_body(ui, &LIGHT, &mut self.state);
-                self.first_height = outcome.first_option_height;
-            });
-        }
-    }
+    use crate::matrix::{Capability, MatrixRow};
+    use crate::shell::PageId;
+    use crate::ui::state::row_key;
+    use crate::ui::{ShellView, ThemeMode};
 
-    let entries: Vec<ModelPickerEntry> = (0..200)
-        .map(|idx| ModelPickerEntry {
-            id: format!("zenmux/model-{idx:03}"),
-            display_model: format!("model-{idx:03}"),
-            provider_id: "zenmux-builder".into(),
-            provider_label: "ZenMux Builder".into(),
-            native_context: Some(200_000),
-            effective_context: Some(200_000),
-            context_capped: false,
-            reasoning_efforts: if idx % 2 == 0 {
-                vec!["low".into(), "medium".into(), "high".into()]
-            } else {
-                vec![]
-            },
-        })
-        .collect();
-
-    let mut harness = Harness {
-        state: AgentDefaultModelSheetState {
-            plugin_id: "agent-opencode".into(),
-            agent_name: "OpenCode".into(),
-            policy: AgentSyncPolicy::default(),
-            model_policy: ModelPolicyDto::default(),
-            gateway_default: Some("zenmux/model-000".into()),
-            entries,
-            selected_provider: None,
-            filter: String::new(),
-            custom_model: String::new(),
+    let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false).with_preview_live();
+    let live = shell.live.as_mut().expect("preview live");
+    let mk = |cap: Capability, id: &str, label: &str, enabled: bool, targets: Targets| MatrixRow {
+        plugin_id: match cap {
+            Capability::Mcp => "mcp-hub".into(),
+            Capability::Skills => "skills-hub".into(),
         },
-        first_height: 0.0,
+        capability: cap,
+        assignment: Assignment {
+            id: id.into(),
+            label: label.into(),
+            enabled,
+            targets,
+            load_mode: LoadMode::default(),
+        },
     };
 
-    let mut off = Offscreen::new(560.0, 720.0, 1.0).expect("offscreen");
-    let mut ctx = Context::new(Theme::light());
-    // Frame 1 lays out the tree; frame 2 exposes last-frame geometry via Response::rect().
-    ctx.frame(&mut off, &mut harness);
-    ctx.frame(&mut off, &mut harness);
-
-    assert!(
-        harness.first_height >= 24.0,
-        "row height must not collapse under flex shrink: {}",
-        harness.first_height
+    let mcp_global = mk(
+        Capability::Mcp,
+        "context7",
+        "Context7 Docs",
+        true,
+        Targets::Global,
     );
-    assert!(!off.snapshot().pixels.is_empty());
+    let mcp_pi_only = mk(
+        Capability::Mcp,
+        "tool:web-search::web_search",
+        "联网搜索",
+        true,
+        Targets::Specific {
+            agents: vec!["pi".into()],
+        },
+    );
+    let mcp_zed_only = mk(
+        Capability::Mcp,
+        "github",
+        "GitHub MCP",
+        true,
+        Targets::Specific {
+            agents: vec!["zed".into()],
+        },
+    );
+    let mcp_disabled = mk(
+        Capability::Mcp,
+        "disabled-srv",
+        "Disabled MCP",
+        false,
+        Targets::Global,
+    );
+    let skill_pi = mk(
+        Capability::Skills,
+        "rust-review",
+        "rust-review",
+        true,
+        Targets::Specific {
+            agents: vec!["agent-pi".into(), "zed".into()],
+        },
+    );
+    let skill_zed_only = mk(
+        Capability::Skills,
+        "zed-only",
+        "zed-only",
+        true,
+        Targets::Specific {
+            agents: vec!["zed".into()],
+        },
+    );
+
+    live.rows = vec![
+        mcp_global.clone(),
+        mcp_pi_only.clone(),
+        mcp_zed_only.clone(),
+        mcp_disabled,
+        skill_pi,
+        skill_zed_only,
+    ];
+    live.drafts.clear();
+
+    let pi_mcps: Vec<String> = detail::assigned_matrix_items_for_agent(live, Capability::Mcp, "pi")
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(pi_mcps, vec!["Context7 Docs", "联网搜索"]);
+
+    let zed_mcps: Vec<String> =
+        detail::assigned_matrix_items_for_agent(live, Capability::Mcp, "zed")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+    assert_eq!(zed_mcps, vec!["Context7 Docs", "GitHub MCP"]);
+
+    let pi_skills: Vec<String> =
+        detail::assigned_matrix_items_for_agent(live, Capability::Skills, "pi")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+    assert_eq!(pi_skills, vec!["rust-review"]);
+
+    // Draft override turning off `context7` for `pi` is reflected immediately.
+    let mut draft_off = mcp_global.clone();
+    draft_off.assignment.targets = Targets::Specific {
+        agents: vec!["zed".into()],
+    };
+    live.drafts.insert(row_key(&mcp_global), draft_off);
+    let pi_mcps_after_draft: Vec<String> =
+        detail::assigned_matrix_items_for_agent(live, Capability::Mcp, "pi")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+    assert_eq!(pi_mcps_after_draft, vec!["联网搜索"]);
+
+    // Verify follow-default detection: when any globally-enabled item is unchecked for `pi`,
+    // `is_following_default_matrix` evaluates to false (entering custom checkbox selection mode),
+    // while explicit UI overrides always win.
+    let pi_all = detail::all_matrix_items_for_agent(live, Capability::Mcp, "pi");
+    assert_eq!(pi_all.len(), 4);
+    assert!(!detail::is_following_default_matrix(None, true, &pi_all));
+    assert!(detail::is_following_default_matrix(
+        Some(false),
+        true,
+        &pi_all
+    ));
+    assert!(!detail::is_following_default_matrix(
+        Some(true),
+        true,
+        &pi_all
+    ));
+}
+
+#[test]
+fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
+    use crate::shell::PageId;
+    use crate::ui::{ShellView, ThemeMode};
+
+    let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false).with_preview_live();
+    let live = shell.live.as_mut().expect("preview live");
+    let mut row = LiveAgentRow {
+        plugin_id: "agent-pi".into(),
+        name: "Pi".into(),
+        version: "0.0.2".into(),
+        active: true,
+        detected: true,
+        binary_path: Some("/usr/local/bin/pi".into()),
+        last_snapshot: Some("snap-1".into()),
+        rules_support: AgentRulesSupport::default(),
+        private_state: AgentPrivateState::default(),
+        policy: AgentSyncPolicy::default(),
+    };
+
+    let fp1 = agent_sync_fingerprint(live, &row);
+    // Already-synced row with no probe result yet starts clean (button disabled).
+    assert!(!resolve_agent_has_pending_changes(live, &row));
+
+    // When backend probe reports pending changes for fp1, button becomes enabled.
+    live.agent_pending_changes
+        .insert("agent-pi".into(), (fp1, true));
+    assert!(resolve_agent_has_pending_changes(live, &row));
+
+    // When backend probe confirms zero pending changes, button is disabled again.
+    live.agent_pending_changes
+        .insert("agent-pi".into(), (fp1, false));
+    assert!(!resolve_agent_has_pending_changes(live, &row));
+
+    // Changing policy (e.g. default model) changes fingerprint so a fresh probe is triggered.
+    row.policy.default_model = Some("deepseek-v4-pro".into());
+    let fp2 = agent_sync_fingerprint(live, &row);
+    assert_ne!(fp1, fp2);
 }

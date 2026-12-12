@@ -282,13 +282,11 @@ impl RouteEditorState {
                                             format!("切换默认模型（{total_routes}）")
                                         })
                                         .outline()
-                                        .small()
                                         .clicked()
                                 {
                                     self.default_picker_open = !self.default_picker_open;
                                 }
-                                if current_def.is_some()
-                                    && ui.button("清除默认").ghost().small().clicked()
+                                if current_def.is_some() && ui.button("清除默认").ghost().clicked()
                                 {
                                     next_default = Some(None);
                                 }
@@ -304,7 +302,6 @@ impl RouteEditorState {
                             .placeholder("搜索路线或模型名…")
                             .icon(IconName::Search)
                             .clearable()
-                            .small()
                             .w_fill();
                         if s_resp.changed() {
                             self.default_page = 0;
@@ -397,7 +394,6 @@ impl RouteEditorState {
                                         if ui
                                             .button("上一页")
                                             .ghost()
-                                            .small()
                                             .disabled(cur_page == 0)
                                             .clicked()
                                         {
@@ -406,7 +402,6 @@ impl RouteEditorState {
                                         if ui
                                             .button("下一页")
                                             .ghost()
-                                            .small()
                                             .disabled(cur_page + 1 >= total_pages)
                                             .clicked()
                                         {
@@ -477,7 +472,7 @@ impl RouteEditorState {
                                 } else {
                                     "+ 新建路线"
                                 };
-                            if ui.button(lbl).primary().small().clicked() {
+                            if ui.button(lbl).primary().clicked() {
                                 toggle_new_composer = true;
                             }
                         }
@@ -546,24 +541,14 @@ impl RouteEditorState {
                                         if !read_only {
                                             ui.row().items_center().gap(4.0).children(|ui| {
                                                 if !is_def
-                                                    && ui
-                                                        .button("设为默认")
-                                                        .ghost()
-                                                        .small()
-                                                        .clicked()
+                                                    && ui.button("设为默认").ghost().clicked()
                                                 {
                                                     set_default = Some(route.name.clone());
                                                 }
-                                                if ui.button("编辑").outline().small().clicked() {
+                                                if ui.button("编辑").outline().clicked() {
                                                     edit_route = Some(route.clone());
                                                 }
-                                                if ui
-                                                    .button("删除")
-                                                    .danger()
-                                                    .ghost()
-                                                    .small()
-                                                    .clicked()
-                                                {
+                                                if ui.button("删除").danger().ghost().clicked() {
                                                     delete_route = Some(route.name.clone());
                                                 }
                                             });

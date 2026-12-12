@@ -364,14 +364,14 @@ pub(super) async fn dispatch_ops_command(
                         let msg = if res.ok {
                             match res.tool_count {
                                 Some(n) => format!(
-                                    "MCP 服务「{id}」连接正常（{n} 个工具 · {}ms）",
+                                    "MCPs「{id}」连接正常（{n} 个工具 · {}ms）",
                                     res.latency_ms
                                 ),
-                                None => format!("MCP 服务「{id}」连接正常（{}ms）", res.latency_ms),
+                                None => format!("MCPs「{id}」连接正常（{}ms）", res.latency_ms),
                             }
                         } else {
                             format!(
-                                "MCP 服务「{id}」连接测试失败：{}",
+                                "MCPs「{id}」连接测试失败：{}",
                                 res.message.as_deref().unwrap_or("未知错误")
                             )
                         };
@@ -379,7 +379,7 @@ pub(super) async fn dispatch_ops_command(
                         let _ = t_tx.send(Update::Notice(msg));
                     }
                     Err(e) => {
-                        let _ = t_tx.send(Update::Error(format!("测试 MCP 服务「{id}」失败：{e}")));
+                        let _ = t_tx.send(Update::Error(format!("测试 MCPs「{id}」失败：{e}")));
                     }
                 }
             });
@@ -394,7 +394,7 @@ pub(super) async fn dispatch_ops_command(
                     spawn_auto_resync_local_agents(ctx, AutoResyncScope::mcp(), None);
                 }
                 let _ = tx.send(Update::Notice(format!(
-                    "已删除 MCP 服务「{id}」并清理已保存的密钥"
+                    "已删除 MCPs「{id}」并清理已保存的密钥"
                 )));
             }
             Err(e) => {
@@ -567,6 +567,41 @@ pub(super) async fn dispatch_ops_command(
                     let _ = tx.send(Update::Error(e));
                 }
             }
+        }
+        Command::ProbeAgentPending {
+            plugin_id,
+            policy,
+            fingerprint,
+        } => {
+            if !rt.active_workspace.is_local() {
+                return CommandFlow::Continue;
+            }
+            let has_changes = if policy.mode == crate::agent_sync::AgentOwnershipMode::Private {
+                crate::agent_sync::plan_agent_unsync(&rt.host, &plugin_id, None, None)
+                    .await
+                    .is_ok_and(|preview| !preview.is_empty())
+            } else {
+                match crate::agent_sync::plan_agent_sync_with_policy(
+                    &rt.local_admin,
+                    &rt.host,
+                    &rt.config_dir,
+                    &rt.data_dir,
+                    &rt.local_inference_url,
+                    &plugin_id,
+                    &policy,
+                )
+                .await
+                {
+                    Ok(preview) => !preview.is_empty(),
+                    // Keep button clickable on unexpected plan error so user can inspect the error.
+                    Err(_) => true,
+                }
+            };
+            let _ = tx.send(Update::AgentPendingChanges {
+                plugin_id,
+                fingerprint,
+                has_changes,
+            });
         }
         Command::PlanAgentUnsync { plugin_id } => {
             if reject_if_remote_for_local_files(rt, tx) {

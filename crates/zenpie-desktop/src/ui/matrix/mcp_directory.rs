@@ -1,4 +1,4 @@
-//! 页内可浏览 MCP「发现黄页」主视图（`ui/matrix/mcp_directory.rs`）。
+//! 页内可浏览 MCP「市场」主视图（`ui/matrix/mcp_directory.rs`）。
 //!
 //! - 搜索框（支持直接识别粘贴的 URL 或 `mcpServers` JSON 一键跳转导入）
 //! - 5 个来源胶囊（`全部 | 官方精选 | Official Registry | Glama | Smithery`）+ 第三方目录密钥快捷入口
@@ -338,7 +338,7 @@ impl MatrixWorkbenchState {
                     let resp = ui
                         .text_input(&mut self.mcp_directory.query)
                         .placeholder(
-                            "搜索 MCP 服务（如 GitHub、Context7、Supabase、Figma）或直接粘贴地址…",
+                            "搜索 MCPs（如 GitHub、Context7、Supabase、Figma）或直接粘贴地址…",
                         )
                         .icon(IconName::Search)
                         .clearable()
@@ -362,11 +362,7 @@ impl MatrixWorkbenchState {
                     }
 
                     if paste_detected.is_some()
-                        && ui
-                            .button("识别到粘贴地址 · 一键导入")
-                            .primary()
-                            .small()
-                            .clicked()
+                        && ui.button("识别到粘贴地址 · 一键导入").primary().clicked()
                     {
                         jump_paste_prefill = Some(self.mcp_directory.query.clone());
                         self.mcp_directory.query.clear();
@@ -376,7 +372,6 @@ impl MatrixWorkbenchState {
                         .button("刷新")
                         .icon(IconName::Refresh)
                         .outline()
-                        .small()
                         .disabled(self.mcp_directory.loading)
                         .clicked()
                     {
@@ -464,7 +459,6 @@ impl MatrixWorkbenchState {
                                         "配置目录搜索密钥"
                                     })
                                     .outline()
-                                    .small()
                                     .clicked()
                                 {
                                     effects.push(MatrixSideEffect::OpenAddKey {
@@ -561,7 +555,7 @@ impl MatrixWorkbenchState {
                         ui,
                         &p,
                         IconName::Search,
-                        "未找到匹配的 MCP 服务",
+                        "未找到匹配的 MCPs",
                         "可切换上方分类/来源筛选，或点击右上角「+ 手动添加 / 粘贴导入」直接填入服务地址。",
                         |_| {},
                     );
@@ -686,7 +680,6 @@ impl MatrixWorkbenchState {
                                                     if ui
                                                         .button("已添加 · 管理")
                                                         .outline()
-                                                        .small()
                                                         .clicked()
                                                     {
                                                         jump_manage_id = Some(existing.id.clone());
@@ -706,7 +699,6 @@ impl MatrixWorkbenchState {
                                                             "填入密钥并添加…"
                                                         })
                                                         .primary()
-                                                        .small()
                                                         .disabled(is_busy)
                                                         .clicked()
                                                     {
@@ -723,7 +715,6 @@ impl MatrixWorkbenchState {
                                                         && ui
                                                             .button("填密钥…")
                                                             .ghost()
-                                                            .small()
                                                             .disabled(is_busy)
                                                             .clicked()
                                                     {
@@ -736,7 +727,6 @@ impl MatrixWorkbenchState {
                                                             "一键添加"
                                                         })
                                                         .primary()
-                                                        .small()
                                                         .disabled(is_busy)
                                                         .clicked()
                                                     {

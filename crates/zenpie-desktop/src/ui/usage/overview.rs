@@ -22,7 +22,8 @@ use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, dot, empty_state_card, hairline_h, label, mask_account, metric_text, padded_page,
-    page_header_bar, scroll_column, section_heading, status_pill, tonal_section, weight,
+    page_header_bar_with_title_slot, scroll_column, section_heading, status_pill, tonal_section,
+    weight,
 };
 use crate::ui::state::{format_synced_ago, pipeline_status_to_config};
 
@@ -84,7 +85,7 @@ impl ShellView {
         } else {
             req_parts.push(format!("对话 {}", tel.inference_requests));
         }
-        req_parts.push(format!("MCP {}", tel.mcp_requests));
+        req_parts.push(format!("MCPs {}", tel.mcp_requests));
         if tel.error_requests > 0 {
             req_parts.push(format!("异常 {}", tel.error_requests));
         }
@@ -162,25 +163,34 @@ impl ShellView {
         let mut actions = UsageOverviewActions::default();
 
         padded_page(ui).gap(16.0).children(|ui| {
-            page_header_bar(ui, &p, "用量与额度", Some(&subtitle), |ui| {
-                if ui.button("查看请求记录").ghost().small().clicked() {
-                    actions.nav_target = Some(PageId::Requests);
-                }
-                if ui
-                    .button(if live.provider_quotas_loading {
-                        "查询中…"
-                    } else {
-                        "刷新额度"
-                    })
-                    .icon(IconName::Refresh)
-                    .outline()
-                    .small()
-                    .disabled(live.provider_quotas_loading)
-                    .clicked()
-                {
-                    actions.refresh_quotas = true;
-                }
-            });
+            page_header_bar_with_title_slot(
+                ui,
+                &p,
+                "用量与额度",
+                Some(&subtitle),
+                |ui| {
+                    if ui
+                        .button("刷新额度")
+                        .icon(IconName::Refresh)
+                        .ghost()
+                        .icon_only()
+                        .tooltip(if live.provider_quotas_loading {
+                            "正在刷新额度…"
+                        } else {
+                            "刷新额度"
+                        })
+                        .disabled(live.provider_quotas_loading)
+                        .clicked()
+                    {
+                        actions.refresh_quotas = true;
+                    }
+                },
+                |ui| {
+                    if ui.button("查看请求记录").ghost().clicked() {
+                        actions.nav_target = Some(PageId::Requests);
+                    }
+                },
+            );
 
             scroll_column(ui).gap(20.0).children(|ui| {
                 // Equal-width 4-column KPI strip with locked baseline & tabular numerals
@@ -503,9 +513,9 @@ fn render_provider_quota_section(
             p,
             IconName::Diagram,
             "尚未查询供应商额度",
-            "点击右上角「刷新额度」，获取已配置模型供应商的套餐用量与账户余额。",
+            "点击标题旁的刷新按钮，获取已配置模型供应商的套餐用量与账户余额。",
             |ui| {
-                if ui.button("立即查询").primary().small().clicked() {
+                if ui.button("立即查询").primary().clicked() {
                     actions.refresh_quotas = true;
                 }
             },
@@ -524,7 +534,7 @@ fn render_provider_quota_section(
             "暂无可显示的供应商额度",
             "为支持额度查询的模型供应商填写密钥后，这里会自动展示套餐使用进度与余额。",
             |ui| {
-                if ui.button("前往模型供应商").outline().small().clicked() {
+                if ui.button("前往模型供应商").outline().clicked() {
                     actions.nav_target = Some(PageId::Providers);
                 }
             },
@@ -848,7 +858,7 @@ fn render_provider_quota_section(
                                 });
                                 label(ui, type_scale::SUB, p.text_secondary, hint);
                             });
-                            if ui.button("去填写管理密钥").outline().small().clicked() {
+                            if ui.button("去填写管理密钥").outline().clicked() {
                                 actions.quota_setup_action = match quota_pool {
                                     Some(pool) => Some(QuotaSetupAction::OpenPoolDialog {
                                         title: format!("填写管理密钥 · {raw_title}"),
@@ -928,7 +938,7 @@ fn render_pipeline_observer_section(
                         });
 
                         ui.row().items_center().gap(10.0).children(|ui| {
-                            if ui.button("立即导出").outline().small().clicked() {
+                            if ui.button("立即导出").outline().clicked() {
                                 actions.flush_observer_id = Some(obs.plugin_id.clone());
                             }
                             let mut enabled = obs.enabled;

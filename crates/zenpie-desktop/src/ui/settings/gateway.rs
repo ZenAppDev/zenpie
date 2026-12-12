@@ -6,14 +6,14 @@ use cpui_icons::IconName;
 use zenpie_api::ObserverCircuitState;
 
 use super::sheets_keys::{KeysZonesSheetsState, render_keys_zones_sheets};
-use super::{centered_settings_scroll, gateway_snippet_code, normalize_http_url};
+use super::{gateway_snippet_code, normalize_http_url};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mono_chip, mono_text, page_header_bar, section_heading,
-    segmented_control, status_pill, subtle_pill, tonal_section, weight,
+    c, dot, hairline_h, label, mono_chip, mono_text, padded_page, page_header_bar, scroll_column,
+    section_heading, segmented_control, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::protocol::ProtocolSnippetsView;
 use crate::ui::state::pipeline_status_to_config;
@@ -32,7 +32,7 @@ impl ShellView {
     pub(in crate::ui) fn live_gateway_bridge(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         if self.live.is_none() {
-            centered_settings_scroll(ui, 860.0, 20.0, |ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -40,8 +40,10 @@ impl ShellView {
                     Some("查看本地服务运行状态与接口地址，创建 AI 调用密钥并复制快速接入代码"),
                     |_| {},
                 );
-                tonal_section(ui, &p).p(20.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                    });
                 });
             });
             return;
@@ -79,7 +81,7 @@ impl ShellView {
         let mut open_api_key = false;
         let mut open_protocol_sheet = false;
 
-        centered_settings_scroll(ui, 860.0, 20.0, |ui| {
+        padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(
                 ui,
                 &p,
@@ -90,7 +92,6 @@ impl ShellView {
                         .button("创建 AI 调用密钥")
                         .icon(IconName::Plus)
                         .primary()
-                        .small()
                         .clicked()
                     {
                         open_api_key = true;
@@ -98,13 +99,15 @@ impl ShellView {
                 },
             );
 
-            if self.gateway_status_section(ui) {
-                open_protocol_sheet = true;
-            }
-            self.settings_access_keys_card(ui, &mut state.sheets);
-            self.gateway_snippets_section(ui, &mut state.snippet_tab, &base_url);
-            self.gateway_pipeline_section(ui);
-            self.settings_zone_profiles_card(ui, &mut state.sheets);
+            scroll_column(ui).gap(16.0).children(|ui| {
+                if self.gateway_status_section(ui) {
+                    open_protocol_sheet = true;
+                }
+                self.settings_access_keys_card(ui, &mut state.sheets);
+                self.gateway_snippets_section(ui, &mut state.snippet_tab, &base_url);
+                self.gateway_pipeline_section(ui);
+                self.settings_zone_profiles_card(ui, &mut state.sheets);
+            });
         });
 
         if open_api_key {
@@ -137,11 +140,11 @@ impl ShellView {
                     .items_center()
                     .gap(8.0)
                     .children(|ui| {
-                        if ui.button("前往路由与转发").outline().small().clicked() {
+                        if ui.button("前往路由与转发").outline().clicked() {
                             goto_routing = true;
                             close_protocol = true;
                         }
-                        if ui.button("关闭").ghost().small().clicked() {
+                        if ui.button("关闭").ghost().clicked() {
                             close_protocol = true;
                         }
                     });
@@ -225,14 +228,13 @@ impl ShellView {
                     });
                     ui.row().items_center().gap(8.0).children(|ui| {
                         mono_chip(ui, &p, &inf_addr);
-                        if ui.button("格式转换详情").ghost().small().clicked() {
+                        if ui.button("格式转换详情").ghost().clicked() {
                             open_protocol_details = true;
                         }
                         if ui
                             .button("复制")
                             .icon(IconName::Copy)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             copy_action = Some((inf_addr.clone(), "已复制 AI 接口地址"));
@@ -263,7 +265,6 @@ impl ShellView {
                             .button("复制")
                             .icon(IconName::Copy)
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             copy_action = Some((admin_addr.clone(), "已复制管理接口地址"));
@@ -291,12 +292,11 @@ impl ShellView {
                             .button("重启本地服务")
                             .icon(IconName::Refresh)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             restart_clicked = true;
                         }
-                        if ui.button("停止本地服务").danger().small().clicked() {
+                        if ui.button("停止本地服务").danger().clicked() {
                             stop_clicked = true;
                         }
                     });
@@ -336,7 +336,6 @@ impl ShellView {
                     .button("复制代码")
                     .icon(IconName::Copy)
                     .outline()
-                    .small()
                     .clicked()
                 {
                     copy_clicked = true;
@@ -466,7 +465,6 @@ impl ShellView {
                                     .button("上移")
                                     .icon(IconName::ArrowUp)
                                     .ghost()
-                                    .small()
                                     .disabled(idx == 0)
                                     .clicked()
                                 {
@@ -480,7 +478,6 @@ impl ShellView {
                                     .button("下移")
                                     .icon(IconName::ArrowDown)
                                     .ghost()
-                                    .small()
                                     .disabled(idx + 1 >= mw_len)
                                     .clicked()
                                 {
@@ -548,7 +545,7 @@ impl ShellView {
                             });
 
                             ui.row().items_center().gap(6.0).children(|ui| {
-                                if ui.button("立即刷盘").outline().small().clicked() {
+                                if ui.button("立即刷盘").outline().clicked() {
                                     flush_obs_id = Some(obs.plugin_id.clone());
                                 }
                                 if ui.switch(&mut enabled, "").changed() {

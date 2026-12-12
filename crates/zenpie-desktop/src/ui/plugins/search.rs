@@ -179,7 +179,6 @@ impl ShellView {
                         .placeholder(placeholder)
                         .icon(IconName::Search)
                         .clearable()
-                        .small()
                         .w_fill();
                 })
         });

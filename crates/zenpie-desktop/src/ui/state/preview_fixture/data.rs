@@ -561,7 +561,7 @@ pub(super) fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot)
         ),
         (
             "mcp-hub",
-            "MCP 工具中枢",
+            "MCPs",
             "1.4.0",
             "wasm",
             "mcp",
@@ -650,7 +650,7 @@ pub(super) fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot)
         ),
         (
             s("mcp-hub"),
-            s("统一接入远程 Streamable HTTP MCP 服务与内置联网搜索工具。"),
+            s("统一接入远程 Streamable HTTP MCPs 与内置联网搜索工具。"),
         ),
         (
             s("skills-hub"),

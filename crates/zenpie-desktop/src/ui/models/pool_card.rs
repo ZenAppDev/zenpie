@@ -104,13 +104,12 @@ impl ProviderKeysTabState {
                                 "权重与优先级"
                             })
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             self.show_advanced = !self.show_advanced;
                         }
                         ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("取消").ghost().small().disabled(busy).clicked() {
+                            if ui.button("取消").ghost().disabled(busy).clicked() {
                                 cancel_clicked = true;
                             }
                             if ui
@@ -120,7 +119,6 @@ impl ProviderKeysTabState {
                                     "保存密钥"
                                 })
                                 .primary()
-                                .small()
                                 .loading(busy)
                                 .clicked()
                             {
@@ -217,7 +215,6 @@ impl ProviderKeysTabState {
                                     })
                                     .icon(IconName::Refresh)
                                     .outline()
-                                    .small()
                                     .disabled(snap.refreshing)
                                     .clicked()
                             {
@@ -230,7 +227,7 @@ impl ProviderKeysTabState {
                                     } else {
                                         "批量选择"
                                     })
-                                    .small();
+                                    ;
                                 let resp = if self.batch_mode {
                                     btn.primary()
                                 } else {
@@ -243,14 +240,13 @@ impl ProviderKeysTabState {
                                 }
                             }
                             if let Some(url) = spec.console_url.filter(|u| !u.trim().is_empty())
-                                && ui.button("获取密钥 ↗").ghost().small().clicked()
+                                && ui.button("获取密钥 ↗").ghost().clicked()
                             {
                                 open_external_url(url);
                             }
                             if spec.can_add_key {
                                 let btn = ui
                                     .button(if is_adding_here { "收起" } else { "+ 添加密钥" })
-                                    .small()
                                     .disabled(busy);
                                 let resp = if !is_adding_here && keys.is_empty() && is_primary {
                                     btn.primary()
@@ -397,7 +393,6 @@ impl ProviderKeysTabState {
                                                             "修改"
                                                         })
                                                         .ghost()
-                                                        .small()
                                                         .disabled(busy)
                                                         .clicked()
                                                     {
@@ -411,7 +406,6 @@ impl ProviderKeysTabState {
                                                         .button("删除")
                                                         .danger()
                                                         .ghost()
-                                                        .small()
                                                         .disabled(busy)
                                                         .clicked()
                                                     {
@@ -493,11 +487,11 @@ impl ProviderKeysTabState {
                         format!("已选 {sel_count} / {} 把密钥", keys.len()),
                     )
                     .font_weight(weight(600));
-                    if ui.button("全选").ghost().small().clicked() {
+                    if ui.button("全选").ghost().clicked() {
                         self.batch_selected = keys.iter().map(|k| k.id).collect();
                         self.batch_confirm_delete = false;
                     }
-                    if ui.button("清空选择").ghost().small().clicked() {
+                    if ui.button("清空选择").ghost().clicked() {
                         self.batch_selected.clear();
                         self.batch_confirm_delete = false;
                     }
@@ -507,7 +501,6 @@ impl ProviderKeysTabState {
                     if ui
                         .button("批量测试")
                         .outline()
-                        .small()
                         .disabled(sel_count == 0)
                         .clicked()
                     {
@@ -516,7 +509,6 @@ impl ProviderKeysTabState {
                     if ui
                         .button("重置权重")
                         .outline()
-                        .small()
                         .disabled(sel_count == 0)
                         .clicked()
                     {
@@ -526,19 +518,17 @@ impl ProviderKeysTabState {
                         if ui
                             .button(format!("确认删除 ({sel_count})"))
                             .danger()
-                            .small()
                             .clicked()
                         {
                             confirm_del = true;
                         }
-                        if ui.button("取消").ghost().small().clicked() {
+                        if ui.button("取消").ghost().clicked() {
                             self.batch_confirm_delete = false;
                         }
                     } else if ui
                         .button("批量删除")
                         .danger()
                         .ghost()
-                        .small()
                         .disabled(sel_count == 0)
                         .clicked()
                     {

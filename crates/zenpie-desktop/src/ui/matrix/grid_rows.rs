@@ -304,7 +304,7 @@ impl MatrixWorkbenchState {
                             });
                         }
 
-                        if ui.button("详情").ghost().small().clicked() {
+                        if ui.button("详情").ghost().clicked() {
                             inspect_clicked = true;
                         }
                     });

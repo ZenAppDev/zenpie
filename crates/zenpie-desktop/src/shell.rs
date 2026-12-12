@@ -201,7 +201,7 @@ impl PluginCategory {
     pub fn slot_label(slots: &[String]) -> &'static str {
         for slot in slots {
             match slot.trim() {
-                "mcp" => return "MCP 工具",
+                "mcp" => return "MCPs",
                 "skills" => return "技能库",
                 "router" => return "模型路由",
                 "protocol" => return "接口格式转换",
@@ -242,7 +242,7 @@ pub enum PageId {
     Usage,
     /// 使用情况 · 请求记录.
     Requests,
-    /// 使用情况 · 运行日志.
+    /// 设置 · 日志与调试.
     Logs,
     /// 扩展 · 插件管理.
     Plugins,
@@ -284,7 +284,7 @@ impl PageId {
             "gateway" => PageId::Gateway,
             "usage" => PageId::Usage,
             "requests" => PageId::Requests,
-            "logs" => PageId::Logs,
+            "logs" | "settings:logs" => PageId::Logs,
             "plugins" => PageId::Plugins,
             "settings" => PageId::Settings(SettingsSection::Appearance),
             other => {
@@ -306,8 +306,8 @@ impl PageId {
             PageId::Providers | PageId::Routing | PageId::Gateway => {
                 Some(NavGroupId::ModelsGateway)
             }
-            PageId::Usage | PageId::Requests | PageId::Logs => Some(NavGroupId::Insights),
-            PageId::Settings(_) => Some(NavGroupId::Settings),
+            PageId::Usage | PageId::Requests => Some(NavGroupId::Insights),
+            PageId::Logs | PageId::Settings(_) => Some(NavGroupId::Settings),
             PageId::Overview | PageId::Agents | PageId::Plugins => None,
         }
     }
@@ -335,7 +335,7 @@ pub enum NavSection {
     Work,
     /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
     ModelsGateway,
-    /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
+    /// 使用情况 (`用量与额度`, `请求记录`).
     Insights,
     /// 扩展 (`插件管理`).
     Extend,
@@ -361,7 +361,7 @@ pub enum NavGroupId {
     Capabilities,
     /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
     ModelsGateway,
-    /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
+    /// 使用情况 (`用量与额度`, `请求记录`).
     Insights,
     /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `多设备同步`, `存储与更新`).
     Settings,
@@ -480,7 +480,7 @@ impl NavModel {
         let mut seen_slots = std::collections::BTreeSet::new();
         let mut ignored = Vec::new();
         let mut extra_cap_children = Vec::new();
-        let mut mcp_label = "MCP 工具".to_string();
+        let mcp_label = "MCPs".to_string();
         let mut skills_label = "技能库".to_string();
 
         for cap in caps {
@@ -489,12 +489,7 @@ impl NavModel {
                 continue;
             }
             match cap.slot.as_str() {
-                "mcp" => {
-                    let trimmed = cap.label.trim();
-                    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("mcp") {
-                        mcp_label = cap.label.clone();
-                    }
-                }
+                "mcp" => {}
                 "skills" => {
                     let trimmed = cap.label.trim();
                     if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("skills") {
@@ -585,7 +580,6 @@ impl NavModel {
             children: vec![
                 leaf(PageId::Usage, "用量与额度", "用", NavSection::Insights),
                 leaf(PageId::Requests, "请求记录", "请", NavSection::Insights),
-                leaf(PageId::Logs, "运行日志", "日", NavSection::Insights),
             ],
         }));
 
@@ -596,28 +590,31 @@ impl NavModel {
             NavSection::Extend,
         )));
 
+        let mut settings_children: Vec<NavItem> = SettingsSection::ALL
+            .iter()
+            .map(|&sec| {
+                let glyph = sec
+                    .label()
+                    .chars()
+                    .next()
+                    .map(|c| c.to_string())
+                    .unwrap_or_default();
+                leaf(
+                    PageId::Settings(sec),
+                    sec.label(),
+                    &glyph,
+                    NavSection::Footer,
+                )
+            })
+            .collect();
+        settings_children.push(leaf(PageId::Logs, "日志与调试", "日", NavSection::Footer));
+
         nodes.push(NavNode::Group(NavGroup {
             id: NavGroupId::Settings,
             label: "设置".into(),
             section: NavSection::Footer,
             default_page: PageId::Settings(SettingsSection::Appearance),
-            children: SettingsSection::ALL
-                .iter()
-                .map(|&sec| {
-                    let glyph = sec
-                        .label()
-                        .chars()
-                        .next()
-                        .map(|c| c.to_string())
-                        .unwrap_or_default();
-                    leaf(
-                        PageId::Settings(sec),
-                        sec.label(),
-                        &glyph,
-                        NavSection::Footer,
-                    )
-                })
-                .collect(),
+            children: settings_children,
         }));
 
         let mut items = Vec::new();
@@ -687,7 +684,7 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
     match page {
         PageId::Overview => "总览".into(),
         PageId::Agents => "AI 工具".into(),
-        PageId::Mcp => "MCP 工具".into(),
+        PageId::Mcp => "MCPs".into(),
         PageId::Skills => "技能库".into(),
         PageId::GlobalRules => "全局规则".into(),
         PageId::Providers => "模型供应商".into(),
@@ -695,7 +692,7 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
         PageId::Gateway => "服务与密钥".into(),
         PageId::Usage => "用量与额度".into(),
         PageId::Requests => "请求记录".into(),
-        PageId::Logs => "运行日志".into(),
+        PageId::Logs => "日志与调试".into(),
         PageId::Plugins => "插件管理".into(),
         PageId::Settings(sec) => format!("设置 · {}", sec.label()),
         PageId::Capability(_) => "未知页面".into(),
@@ -746,6 +743,8 @@ mod tests {
         );
         assert_eq!(PageId::parse("capability:mcp-hub"), Some(PageId::Mcp));
         assert_eq!(PageId::parse("capability:skills-hub"), Some(PageId::Skills));
+        assert_eq!(PageId::parse("settings:logs"), Some(PageId::Logs));
+        assert_eq!(PageId::Logs.parent_group(), Some(NavGroupId::Settings));
         assert_eq!(PageId::parse("nope"), None);
     }
 
@@ -771,7 +770,7 @@ mod tests {
         );
 
         let canonical_slots = [
-            ("mcp", PluginCategory::Core, "MCP 工具"),
+            ("mcp", PluginCategory::Core, "MCPs"),
             ("skills", PluginCategory::Core, "技能库"),
             ("router", PluginCategory::Core, "模型路由"),
             ("protocol", PluginCategory::Core, "接口格式转换"),

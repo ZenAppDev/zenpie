@@ -302,7 +302,6 @@ impl ShellView {
                                                 })
                                                 .icon(IconName::Link)
                                                 .primary()
-                                                .small()
                                                 .disabled(drawer.busy)
                                                 .clicked()
                                             {
@@ -377,7 +376,6 @@ impl ShellView {
                                                             .button("移除")
                                                             .danger()
                                                             .ghost()
-                                                            .small()
                                                             .disabled(drawer.busy)
                                                             .clicked()
                                                         {
@@ -432,7 +430,6 @@ impl ShellView {
                                             if ui
                                                 .button("添加来源")
                                                 .outline()
-                                                .small()
                                                 .disabled(drawer.busy)
                                                 .clicked()
                                             {

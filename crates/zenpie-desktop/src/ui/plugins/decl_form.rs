@@ -444,7 +444,6 @@ impl PluginInspectorState {
                             .button("添加密钥")
                             .icon(IconName::Plus)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             open_modal = Some(SecretKeyModalState::new_add(
@@ -494,14 +493,14 @@ impl PluginInspectorState {
                                         mono_text(ui, p.text_secondary, &k.masked).truncate();
                                     });
                                     ui.row().items_center().gap(4.0).children(|ui| {
-                                        if ui.button("修改").ghost().small().clicked() {
+                                        if ui.button("修改").ghost().clicked() {
                                             open_modal = Some(SecretKeyModalState::new_edit(
                                                 self.row.id.clone(),
                                                 pool_name.clone(),
                                                 k,
                                             ));
                                         }
-                                        if ui.button("删除").danger().ghost().small().clicked() {
+                                        if ui.button("删除").danger().ghost().clicked() {
                                             remove_key_id = Some(k.id);
                                         }
                                     });

@@ -1,6 +1,6 @@
 //! Flattened `路由与转发` (`PageId::Routing`) workspace:
 //! - Top segmented tabs:
-//!   `自动备用路线` | `上下文与思考深度` | `接口格式兼容 (4×4)` | conditional `请求处理顺序`
+//!   `自动备用路线` | `思考强度` | `接口格式兼容 (4×4)` | conditional `请求处理顺序`
 //! - Inline route composer, `200px` aligned alias editor, context/thinking policy,
 //!   centered `4×4` format compatibility matrix, and middleware ordering panel.
 
@@ -206,7 +206,7 @@ impl ShellView {
 
         let mut sections: Vec<(RoutingSection, &'static str)> = vec![
             (RoutingSection::Routes, "自动备用路线"),
-            (RoutingSection::ModelPolicy, "上下文与思考深度"),
+            (RoutingSection::ModelPolicy, "思考强度"),
             (RoutingSection::Protocol, "接口格式兼容 (4×4)"),
         ];
         if has_middlewares {
@@ -225,7 +225,7 @@ impl ShellView {
                 &p,
                 "路由与转发",
                 Some(
-                    "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考深度，以及 4×4 接口格式互转",
+                    "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考强度，以及 4×4 接口格式互转",
                 ),
                 |_| {},
             );
@@ -450,7 +450,6 @@ impl ShellView {
                     if ui
                         .button("在插件管理中查看处理插件")
                         .ghost()
-                        .small()
                         .clicked()
                     {
                         actions.push(MiddlewareAction::OpenMiddlewarePlugins);
@@ -544,12 +543,12 @@ impl ShellView {
 
                                         ui.row().items_center().gap(6.0).children(|ui| {
                                             if idx > 0
-                                                && ui.button("上移").ghost().small().clicked()
+                                                && ui.button("上移").ghost().clicked()
                                             {
                                                 actions.push(MiddlewareAction::MoveUp(idx));
                                             }
                                             if idx + 1 < total
-                                                && ui.button("下移").ghost().small().clicked()
+                                                && ui.button("下移").ghost().clicked()
                                             {
                                                 actions.push(MiddlewareAction::MoveDown(idx));
                                             }

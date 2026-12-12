@@ -314,8 +314,6 @@ impl ShellView {
                 mcp_enabled: true,
                 ..GatewayStatus::default()
             },
-            active_plugins: local_plugins.installed.len(),
-            total_plugins: local_plugins.installed.len(),
             agent_count: 3,
             pool_count: prov.keypools.len(),
             key_count: prov.keypools.len(),
@@ -458,6 +456,7 @@ impl ShellView {
                 ),
             },
             agent_preview: None,
+            agent_pending_changes: BTreeMap::new(),
             status: Status::Ok,
             message: None,
         };

@@ -402,7 +402,7 @@ impl MatrixWorkbenchState {
                     .gap(10.0)
                     .children(|ui| {
                         let placeholder = match cap {
-                            Capability::Mcp => "搜索已添加的 MCP 服务、名称或地址…",
+                            Capability::Mcp => "搜索已添加的 MCPs、名称或地址…",
                             Capability::Skills => "搜索已添加的技能名称、路径或来源…",
                         };
                         ui.row().w(296.0).items_center().gap(4.0).children(|ui| {
@@ -410,7 +410,6 @@ impl MatrixWorkbenchState {
                                 .placeholder(placeholder)
                                 .icon(IconName::Search)
                                 .clearable()
-                                .small()
                                 .w_fill();
                         });
 
@@ -465,11 +464,7 @@ impl MatrixWorkbenchState {
                         });
 
                         if pasted_import_candidate.is_some()
-                            && ui
-                                .button("识别到可导入地址 · 立即导入")
-                                .primary()
-                                .small()
-                                .clicked()
+                            && ui.button("识别到可导入地址 · 立即导入").primary().clicked()
                         {
                             let prefill = self.active_query_mut(cap).clone();
                             self.active_query_mut(cap).clear();
@@ -487,7 +482,7 @@ impl MatrixWorkbenchState {
                             let use_checked = !props.skills_checked.is_empty();
                             ui.row().items_center().gap(6.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_tertiary, "批量加载：");
-                                if ui.button("全部常驻").outline().small().clicked() {
+                                if ui.button("全部常驻").outline().clicked() {
                                     let batch: Vec<MatrixRow> = filtered_rows
                                         .iter()
                                         .filter(|dr| {
@@ -506,7 +501,7 @@ impl MatrixWorkbenchState {
                                         batch,
                                     });
                                 }
-                                if ui.button("全部按需").outline().small().clicked() {
+                                if ui.button("全部按需").outline().clicked() {
                                     let batch: Vec<MatrixRow> = filtered_rows
                                         .iter()
                                         .filter(|dr| {
@@ -566,14 +561,14 @@ impl MatrixWorkbenchState {
                                                 ui,
                                                 type_scale::SUB,
                                                 p.text_secondary,
-                                                "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「发现黄页」/ 粘贴 GitHub 仓库地址添加新技能。",
+                                                "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「市场」/ 粘贴 GitHub 仓库地址添加新技能。",
                                             );
                                         });
                                         ui.row().items_center().gap(8.0).children(|ui| {
-                                            if ui.button("浏览发现黄页").outline().small().clicked() {
+                                            if ui.button("浏览市场").outline().clicked() {
                                                 switch_to_directory = true;
                                             }
-                                            if ui.button("+ 粘贴仓库导入").ghost().small().clicked() {
+                                            if ui.button("+ 粘贴仓库导入").ghost().clicked() {
                                                 open_paste_prefill = Some(None);
                                             }
                                         });
@@ -593,16 +588,16 @@ impl MatrixWorkbenchState {
                         if cap == Capability::Skills {
                             "还没有添加任何技能"
                         } else {
-                            "还没有添加任何 MCP 服务"
+                            "还没有添加任何 MCPs"
                         },
                         if cap == Capability::Skills {
-                            "前往「发现黄页」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
+                            "前往「市场」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
                         } else {
-                            "默认不预装任何 MCP 服务。可在「发现黄页」按需添加远程 MCP 服务、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
+                            "默认不预装任何 MCPs。可在「市场」按需添加远程 MCPs、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {
-                                if ui.button("浏览发现黄页").primary().clicked() {
+                                if ui.button("浏览市场").primary().clicked() {
                                     switch_to_directory = true;
                                 }
                                 if ui.button("+ 手动添加 / 粘贴导入").outline().clicked() {
@@ -778,7 +773,7 @@ impl MatrixWorkbenchState {
                         ),
                     );
                     ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("全部开启").primary().small().clicked() {
+                        if ui.button("全部开启").primary().clicked() {
                             let batch = apply_column_bulk_toggle(
                                 &filtered_underlying,
                                 &active_col_id,
@@ -791,7 +786,7 @@ impl MatrixWorkbenchState {
                                 batch,
                             });
                         }
-                        if ui.button("全部关闭").outline().small().clicked() {
+                        if ui.button("全部关闭").outline().clicked() {
                             let batch = apply_column_bulk_toggle(
                                 &filtered_underlying,
                                 &active_col_id,
@@ -804,7 +799,7 @@ impl MatrixWorkbenchState {
                                 batch,
                             });
                         }
-                        if ui.button("收起").ghost().small().clicked() {
+                        if ui.button("收起").ghost().clicked() {
                             self.bulk_popover_col = None;
                         }
                     });
@@ -875,17 +870,17 @@ impl MatrixWorkbenchState {
                                             ui,
                                             type_scale::BODY,
                                             p.text_primary,
-                                            "还没有添加外部远程 MCP 服务",
+                                            "还没有添加外部远程 MCPs",
                                         )
                                         .font_weight(weight(600));
                                         label(
                                             ui,
                                             type_scale::SUB,
                                             p.text_secondary,
-                                            "可在「发现黄页」一键接入 GitHub、Context7、Supabase、Figma 等 20+ 精选官方服务，或直接粘贴 mcpServers 配置导入。",
+                                            "可在「市场」一键接入 GitHub、Context7、Supabase、Figma 等 20+ 精选官方服务，或直接粘贴 mcpServers 配置导入。",
                                         );
                                     });
-                                    if ui.button("去发现黄页浏览").primary().small().clicked() {
+                                    if ui.button("去市场浏览").primary().clicked() {
                                         switch_to_directory = true;
                                     }
                                 });

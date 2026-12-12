@@ -165,7 +165,7 @@ impl KeySheetHost {
             })
             .collect();
         self.mcp_edit = Some(McpServerEditSheetState {
-            meta: SheetMeta::new(format!("编辑 MCP 服务 · {}", server.label)),
+            meta: SheetMeta::new(format!("编辑 MCPs · {}", server.label)),
             label: server.label.clone(),
             url: server.url.clone(),
             server,
@@ -419,7 +419,7 @@ fn render_mcp_edit_sheet(
     tx: Option<&UnboundedSender<Command>>,
     st: &mut McpServerEditSheetState,
 ) -> (bool, Option<(String, bool)>) {
-    if let Some(toast) = st.meta.poll_simple(ui, "MCP 服务设置已更新") {
+    if let Some(toast) = st.meta.poll_simple(ui, "MCPs 设置已更新") {
         return (true, Some(toast));
     }
     st.meta.open_once(ui, MCP_EDIT_SHEET_KEY);
@@ -453,10 +453,10 @@ fn render_mcp_edit_sheet(
                     label(ui, type_scale::SUB, p.text_primary, "请求头与访问密钥")
                         .font_weight(weight(600));
                     ui.row().gap(6.0).children(|ui| {
-                        if ui.button("+ Bearer 令牌").outline().small().disabled(busy).clicked() {
+                        if ui.button("+ Bearer 令牌").outline().disabled(busy).clicked() {
                             add_header = Some(("authorization", true));
                         }
-                        if ui.button("+ 自定义请求头").outline().small().disabled(busy).clicked() {
+                        if ui.button("+ 自定义请求头").outline().disabled(busy).clicked() {
                             add_header = Some(("x-api-key", false));
                         }
                     });
@@ -483,7 +483,7 @@ fn render_mcp_edit_sheet(
                                             .placeholder("请求头名称，例如 authorization / x-api-key")
                                             .w_fill();
                                         ui.checkbox(&mut row.bearer, "Bearer 前缀");
-                                        if ui.button("移除").danger().ghost().small().disabled(busy).clicked() {
+                                        if ui.button("移除").danger().ghost().disabled(busy).clicked() {
                                             remove_idx = Some(idx);
                                         }
                                     });
@@ -512,13 +512,13 @@ fn render_mcp_edit_sheet(
                 ui.row().w_fill().pt(8.0).items_center().justify_between().gap(8.0).children(|ui| {
                     ui.row().items_center().gap(6.0).children(|ui| {
                         if st.confirm_delete {
-                            if ui.button("确认永久删除服务").danger().small().disabled(busy).clicked() {
+                            if ui.button("确认永久删除服务").danger().disabled(busy).clicked() {
                                 delete_confirmed = true;
                             }
-                            if ui.button("取消").ghost().small().disabled(busy).clicked() {
+                            if ui.button("取消").ghost().disabled(busy).clicked() {
                                 st.confirm_delete = false;
                             }
-                        } else if ui.button("删除此 MCP 服务").danger().ghost().small().disabled(busy).clicked() {
+                        } else if ui.button("删除此 MCPs").danger().ghost().disabled(busy).clicked() {
                             st.confirm_delete = true;
                         }
                     });

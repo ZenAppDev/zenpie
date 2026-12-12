@@ -73,7 +73,6 @@ pub(super) fn render_provider_left_rail(
                         .placeholder("搜索供应商或模型…")
                         .icon(IconName::Search)
                         .clearable()
-                        .small()
                         .w_fill();
                     if let Some(next_loc) =
                         segmented_control(ui, p, &["全部", "本机", "远程服务器"], *location_filter)
@@ -387,16 +386,14 @@ pub(super) fn render_provider_left_rail(
                                             if needs_confirm
                                                 && let Some(expected_sha256) = pl.sha256.clone()
                                             {
-                                                if ui.button("确认权限").primary().small().clicked()
-                                                {
+                                                if ui.button("确认权限").primary().clicked() {
                                                     action = Some(RailAction::ConfirmPlugin {
                                                         id: pl.id.clone(),
                                                         host: pl.host,
                                                         expected_sha256,
                                                     });
                                                 }
-                                            } else if ui.button("启用").outline().small().clicked()
-                                            {
+                                            } else if ui.button("启用").outline().clicked() {
                                                 action = Some(RailAction::EnablePlugin {
                                                     id: pl.id.clone(),
                                                     host: pl.host,
@@ -418,11 +415,11 @@ pub(super) fn render_provider_left_rail(
                     .justify_between()
                     .gap(6.0)
                     .children(|ui| {
-                        if ui.button("+ 自定义接口").outline().small().clicked() {
+                        if ui.button("+ 自定义接口").outline().clicked() {
                             action =
                                 Some(RailAction::OpenCustomStd(params.custom_plugin_id.clone()));
                         }
-                        if ui.button("插件市场").ghost().small().clicked() {
+                        if ui.button("插件市场").ghost().clicked() {
                             action = Some(RailAction::OpenMarketplace);
                         }
                     });

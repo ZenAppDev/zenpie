@@ -323,6 +323,18 @@ pub fn page_header_bar(
     subtitle: Option<&str>,
     right: impl FnOnce(&mut Ui<'_>),
 ) {
+    page_header_bar_with_title_slot(ui, p, title, subtitle, |_| {}, right);
+}
+
+/// Page top header bar with an inline slot right next to the H1 title (e.g. icon-only refresh).
+pub fn page_header_bar_with_title_slot(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: impl Display,
+    subtitle: Option<&str>,
+    title_slot: impl FnOnce(&mut Ui<'_>),
+    right: impl FnOnce(&mut Ui<'_>),
+) {
     ui.row()
         .w_fill()
         .pb(6.0)
@@ -331,13 +343,52 @@ pub fn page_header_bar(
         .gap(16.0)
         .children(|ui| {
             ui.column().w_fill().gap(3.0).children(|ui| {
-                label(ui, type_scale::H1, p.text_primary, title);
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    label(ui, type_scale::H1, p.text_primary, title);
+                    title_slot(ui);
+                });
                 if let Some(sub) = subtitle {
                     label(ui, type_scale::SUB, p.text_secondary, sub);
                 }
             });
             ui.row().items_center().gap(8.0).children(right);
         });
+}
+
+/// 520px in-page floating right drawer overlapping the current page without squeezing content.
+///
+/// Must be rendered as a direct child of a `fill().overflow_hidden()` page container after the
+/// main page body so it floats cleanly above the right edge of the workspace sheet (leaving
+/// TopBar & Sidebar visible) while intercepting pointer & scroll events inside the drawer.
+pub fn floating_page_drawer<R>(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    slide_offset_x: f32,
+    opacity: f32,
+    body: impl FnOnce(&mut Ui<'_>) -> R,
+) -> (R, Response) {
+    let (blur, oy, shadow_col) = super::motion::overlay_shadow(p);
+    ui.row()
+        .absolute()
+        .top(0.0)
+        .right(0.0)
+        .bottom(0.0)
+        .w(size::DRAWER_W)
+        .h_fill()
+        .overflow_hidden()
+        .when(slide_offset_x > 0.0, |r| r.offset(slide_offset_x, 0.0))
+        .when(opacity < 1.0, |r| r.opacity(opacity))
+        .bg(c_alpha(p.elevated, p.elevated_alpha))
+        .shadow(blur, oy, shadow_col)
+        .children_with_response(|ui| {
+            hairline_v(ui, p);
+            ui.column()
+                .fill()
+                .min_w(0.0)
+                .max_w(size::DRAWER_W - 1.0)
+                .overflow_hidden()
+                .children(body)
+        })
 }
 
 /// Clean section heading row with subtle icon and optional right control.
@@ -400,12 +451,13 @@ pub fn diff_line_row(ui: &mut Ui<'_>, p: &Palette, kind: DiffKind, line: &str) {
     };
     ui.row()
         .w_fill()
+        .min_w(0.0)
         .px(8.0)
         .py(2.0)
         .rounded(4.0)
         .when_some(bg, |row, col| row.bg(col))
         .children(|ui| {
-            mono_text(ui, fg, format_args!("{prefix}{line}"));
+            mono_text(ui, fg, format_args!("{prefix}{line}")).w_fill();
         });
 }
 

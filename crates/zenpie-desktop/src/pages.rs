@@ -210,7 +210,7 @@ pub fn demo_capabilities() -> Vec<CapabilityPlugin> {
         CapabilityPlugin {
             plugin_id: s("mcp-hub"),
             slot: s("mcp"),
-            label: s("MCP"),
+            label: s("MCPs"),
             layout: PageLayout::MasterDetail,
         },
         CapabilityPlugin {
@@ -439,7 +439,7 @@ fn agents_page(drawer: bool) -> GridCardsPage {
             switches: vec![
                 (s("模型路由"), true, s("本地实例 · default-group")),
                 (
-                    s("MCP 接入"),
+                    s("MCPs 接入"),
                     true,
                     s("聚合网关 /mcp（2 静态 · 5 动态，含 web_search / fetch）"),
                 ),

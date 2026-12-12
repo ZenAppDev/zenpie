@@ -288,7 +288,7 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
         "opening inline route composer must update rendered frame"
     );
 
-    // 2. `上下文与思考深度`
+    // 2. `思考强度`
     shell.models_ui.routing_section = RoutingSection::ModelPolicy;
     let policy_px = render_offscreen(&mut shell, true);
     assert_ne!(routes_px, policy_px);

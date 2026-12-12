@@ -193,7 +193,7 @@ impl PasteImportState {
                     self.step = SheetStep::Done(msg);
                 }
                 Ok(Response::McpServerSaved(info)) => {
-                    self.step = SheetStep::Done(format!("已保存 MCP 服务「{}」", info.label));
+                    self.step = SheetStep::Done(format!("已保存 MCPs「{}」", info.label));
                 }
                 Ok(_) => {}
                 Err(err) => self.error = Some(err),
@@ -371,7 +371,7 @@ impl PasteImportState {
             && let Some(idx) = segmented_control(
                 ui,
                 p,
-                &["智能粘贴识别", "手动填写 MCP"],
+                &["智能粘贴识别", "手动填写 MCPs"],
                 usize::from(self.mode == ImportMode::ManualMcp),
             )
         {
@@ -404,7 +404,7 @@ impl PasteImportState {
                         "访问密钥 / 请求头（选填）",
                     );
                     ui.row().gap(6.0).children(|ui| {
-                        if ui.button("+ Bearer 密钥").outline().small().clicked() {
+                        if ui.button("+ Bearer 密钥").outline().clicked() {
                             self.manual_headers.push(MaskedHeaderRow {
                                 server_label: String::new(),
                                 name: "authorization".into(),
@@ -412,7 +412,7 @@ impl PasteImportState {
                                 bearer: true,
                             });
                         }
-                        if ui.button("+ 自定义请求头").outline().small().clicked() {
+                        if ui.button("+ 自定义请求头").outline().clicked() {
                             self.manual_headers.push(MaskedHeaderRow {
                                 server_label: String::new(),
                                 name: "X-API-Key".into(),
@@ -430,7 +430,7 @@ impl PasteImportState {
                         ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                             ui.text_input(&mut row.name).w_fill();
                             ui.checkbox(&mut row.bearer, "Bearer");
-                            if ui.button("移除").danger().small().clicked() {
+                            if ui.button("移除").danger().clicked() {
                                 remove_idx = Some(idx);
                             }
                         });
@@ -465,7 +465,7 @@ impl PasteImportState {
                 "粘贴 GitHub 技能仓库地址：\n• owner/repo（如 anthropics/skills）\n• https://github.com/owner/repo/tree/main/skills/...\n• npx skills add owner/repo --skill <技能名>"
             }
             Capability::Mcp => {
-                "直接粘贴任意一种 MCP 配置：\n• mcpServers JSON 配置片段\n• https://mcp.context7.com/mcp 远程地址（或 curl 命令）"
+                "直接粘贴任意一种 MCPs 配置：\n• mcpServers JSON 配置片段\n• https://mcp.context7.com/mcp 远程地址（或 curl 命令）"
             }
         };
         ui.textarea(&mut self.paste_text)
@@ -495,7 +495,7 @@ impl PasteImportState {
                     ui,
                     type_scale::SUB,
                     p.text_primary,
-                    format!("识别到 {} 个远程 MCP 服务：", self.parsed_mcp_items.len()),
+                    format!("识别到 {} 个远程 MCPs：", self.parsed_mcp_items.len()),
                 );
                 for item in &self.parsed_mcp_items {
                     let dup = find_installed_mcp_server(
@@ -521,7 +521,7 @@ impl PasteImportState {
                                 .w_fill()
                                 .truncate();
                             if let Some(ex) = dup
-                                && ui.button("去管理").outline().small().clicked()
+                                && ui.button("去管理").outline().clicked()
                             {
                                 *jump_existing = Some(ex.id.clone());
                             }
@@ -566,7 +566,7 @@ impl PasteImportState {
                 "解析并查找技能".to_string()
             }
         } else if !self.parsed_mcp_items.is_empty() {
-            format!("导入 {} 个 MCP 服务", self.parsed_mcp_items.len())
+            format!("导入 {} 个 MCPs", self.parsed_mcp_items.len())
         } else {
             "解析并导入".to_string()
         };

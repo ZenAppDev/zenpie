@@ -81,7 +81,7 @@ impl McpDirectoryState {
                             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                                 for (idx, ep) in preview.endpoints.iter().enumerate() {
                                     let active = idx == guided.endpoint_idx;
-                                    let btn = ui.button(&ep.host).small();
+                                    let btn = ui.button(&ep.host);
                                     let clicked = if active {
                                         btn.primary().clicked()
                                     } else {
@@ -135,11 +135,7 @@ impl McpDirectoryState {
                                             )
                                             .font_weight(weight(600));
                                             if let Some(href) = console_url
-                                                && ui
-                                                    .button("去官网获取密钥 ↗")
-                                                    .ghost()
-                                                    .small()
-                                                    .clicked()
+                                                && ui.button("去官网获取密钥 ↗").ghost().clicked()
                                             {
                                                 open_external_url(&href);
                                             }

@@ -74,7 +74,6 @@ impl RouteEditorState {
                                     let k_resp = ui
                                         .text_input(&mut self.alias_key_text)
                                         .placeholder("模型简称，如 sonnet / fast")
-                                        .small()
                                         .w_fill();
                                     if k_resp.submitted() {
                                         save_clicked = true;
@@ -85,7 +84,6 @@ impl RouteEditorState {
                                     let t_resp = ui
                                         .text_input(&mut self.alias_target_text)
                                         .placeholder("指向的目标路线或模型名")
-                                        .small()
                                         .w_fill();
                                     if t_resp.submitted() {
                                         save_clicked = true;
@@ -97,8 +95,7 @@ impl RouteEditorState {
                                     .justify_end()
                                     .gap(4.0)
                                     .children(|ui| {
-                                        if is_editing_alias
-                                            && ui.button("取消").ghost().small().clicked()
+                                        if is_editing_alias && ui.button("取消").ghost().clicked()
                                         {
                                             cancel_edit = true;
                                         }
@@ -109,7 +106,6 @@ impl RouteEditorState {
                                                 "+ 添加别名"
                                             })
                                             .outline()
-                                            .small()
                                             .clicked()
                                         {
                                             save_clicked = true;
@@ -193,11 +189,10 @@ impl RouteEditorState {
                                         .justify_end()
                                         .gap(4.0)
                                         .children(|ui| {
-                                            if ui.button("修改").ghost().small().clicked() {
+                                            if ui.button("修改").ghost().clicked() {
                                                 edit_row = Some((alias_k.clone(), alias_v.clone()));
                                             }
-                                            if ui.button("删除").danger().ghost().small().clicked()
-                                            {
+                                            if ui.button("删除").danger().ghost().clicked() {
                                                 delete_key = Some(alias_k.clone());
                                             }
                                         });
@@ -297,7 +292,6 @@ impl RouteEditorState {
                         .placeholder("搜索已自动同步的模型或供应商…")
                         .icon(IconName::Search)
                         .clearable()
-                        .small()
                         .w_fill();
                     if search_resp.changed() {
                         self.auto_page = 0;
@@ -348,19 +342,11 @@ impl RouteEditorState {
                                         ui.row().items_center().justify_end().gap(4.0).children(
                                             |ui| {
                                                 if !is_def
-                                                    && ui
-                                                        .button("设为默认")
-                                                        .ghost()
-                                                        .small()
-                                                        .clicked()
+                                                    && ui.button("设为默认").ghost().clicked()
                                                 {
                                                     set_default = Some(route.name.clone());
                                                 }
-                                                if ui
-                                                    .button("转为备用路线")
-                                                    .outline()
-                                                    .small()
-                                                    .clicked()
+                                                if ui.button("转为备用路线").outline().clicked()
                                                 {
                                                     promote_route = Some(route.clone());
                                                 }
@@ -392,7 +378,6 @@ impl RouteEditorState {
                                     if ui
                                         .button("上一页")
                                         .ghost()
-                                        .small()
                                         .disabled(cur_page == 0)
                                         .clicked()
                                     {
@@ -401,7 +386,6 @@ impl RouteEditorState {
                                     if ui
                                         .button("下一页")
                                         .ghost()
-                                        .small()
                                         .disabled(cur_page + 1 >= total_pages)
                                         .clicked()
                                     {
