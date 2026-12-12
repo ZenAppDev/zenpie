@@ -9,6 +9,8 @@ mod commands_sync;
 mod models;
 mod plugin_sync;
 mod plugin_ui;
+#[cfg(test)]
+mod plugin_ui_tests;
 pub(crate) mod quota_cache;
 mod remote;
 #[cfg(test)]

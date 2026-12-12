@@ -243,7 +243,10 @@ pub(super) fn spawn_invoke_plugin_action(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "测试辅助入口额外注入 home_dir；生产包装保持既有七参数调用约定"
+)]
 pub(super) fn spawn_invoke_plugin_action_with_home(
     admin: AdminClient,
     local_host: Option<Arc<LocalHost>>,
