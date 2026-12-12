@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml};
+use crate::edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml, edit_yaml};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
@@ -260,6 +260,8 @@ impl SyncExecutor {
                             StructuredFormat::Toml => edit_toml(&text, &e.keys, e.value.as_ref())
                                 .map_err(|err| edit_err(path, err))?,
                             StructuredFormat::Jsonc => edit_jsonc(&text, &e.keys, e.value.as_ref())
+                                .map_err(|err| edit_err(path, err))?,
+                            StructuredFormat::Yaml => edit_yaml(&text, &e.keys, e.value.as_ref())
                                 .map_err(|err| edit_err(path, err))?,
                             other => {
                                 return Err(SyncError::Unsupported(format!("格式 {other:?}")));

@@ -97,6 +97,7 @@ pub(super) async fn snapshot(
             "opencode".into(),
             "zed".into(),
             "pi".into(),
+            "omp".into(),
             "dsh".into(),
         ];
     }

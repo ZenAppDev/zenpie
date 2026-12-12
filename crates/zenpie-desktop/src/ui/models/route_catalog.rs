@@ -458,6 +458,7 @@ fn friendly_policy_tool_label(id: &str, raw_name: &str) -> String {
         "opencode" => return "OpenCode".to_string(),
         "zed" => return "Zed".to_string(),
         "pi" => return "Pi".to_string(),
+        "omp" => return "Oh My Pi".to_string(),
         "dsh" => return "DSH".to_string(),
         _ => {}
     }

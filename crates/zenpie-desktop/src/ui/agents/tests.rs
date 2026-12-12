@@ -58,6 +58,10 @@ fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
         "Claude Code"
     );
     assert_eq!(
+        friendly_tool_name("agent-omp", "Oh My Pi Adapter"),
+        "Oh My Pi"
+    );
+    assert_eq!(
         friendly_tool_name("agent-custom", "Cursor Adapter"),
         "Cursor"
     );

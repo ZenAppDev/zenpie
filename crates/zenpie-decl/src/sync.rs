@@ -22,6 +22,8 @@ pub enum StructuredFormat {
     Toml,
     /// JSON / JSONC（CST 编辑，保注释与尾逗号）。
     Jsonc,
+    /// YAML（纯 Rust 保格式块映射编辑，保注释、缩进、BOM 与 CRLF）。
+    Yaml,
 }
 
 /// 对一个键的设置或删除。
