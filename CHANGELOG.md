@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.6-rc.2] - 2026-12-12
+
 ### Added
 
 - **总览实时请求拓扑流图恢复、重构与 10 秒完成后留驻**：将 `FlowCanvasView` 重新接入「总览」指标卡下方并与「请求记录」共享实时状态（点击流向条直接跳转至对应请求详情）；以三段式纯净石墨拓扑卡片（顶部实时指标与 `tok/s` 微型表、居中 `224px` 三列 `AI 工具 ↔ ZenPie ↔ 模型供应商 / 工具` 贝塞尔流向舞台、底部最近 3 条流转状态条）替代旧星盘视图，按请求完成时间锚定精确 10 秒留驻（7 秒稳态高亮 + 3 秒缓出退场、流式尾包刷新锚点、自适应帧率并在空闲时保持 `0%` CPU 占用），同时将 `tools-media-gen` 等模型类 MCP 调用直连渲染至真实上游供应商与模型节点。
@@ -106,7 +108,8 @@
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6-rc.2...HEAD
+[0.0.6-rc.2]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6-rc.1...v0.0.6-rc.2
 [0.0.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...v0.0.3
