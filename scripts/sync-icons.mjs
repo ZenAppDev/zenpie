@@ -33,8 +33,18 @@ const SIMPLE_ICONS_VERSION = "16.40.0";
 const LOBEHUB_PKG = `@lobehub/icons-static-svg@${LOBEHUB_VERSION}`;
 const SIMPLE_ICONS_PKG = `simple-icons@${SIMPLE_ICONS_VERSION}`;
 
-// 项目唯一自持图标（真源 assets/brand/，ADR-0008）
-const PROJECT_OWNED_SVGS = new Set(["zenpie-mark.svg"]);
+// 项目自持图标（ZenPie 品牌标真源 assets/brand/，ADR-0008；以及官方内置插件专属图标）
+const PROJECT_OWNED_SVGS = new Set([
+  "zenpie-mark.svg",
+  "router-core.svg",
+  "provider-std.svg",
+]);
+
+// Tier 1C：未收录于 LobeHub / Simple Icons 的官方项目矢量标（归一化为 24×24 单色 currentColor）
+const VENDOR_OFFICIAL_SVGS = new Set([
+  "omp.svg", // can1357/oh-my-pi assets/icon.svg
+  "opendesign.svg", // Open Design Cloud 官方矢量标
+]);
 
 // Tier 1A：AI 品牌与生态图标（@lobehub/icons-static-svg，MIT）
 // 格式：[输出文件名, 上游 icons/<slug>.svg 中的 slug]
@@ -50,8 +60,10 @@ const LOBEHUB_ALLOWLIST = [
   // Model Providers
   ["anthropic.svg", "anthropic"],
   ["openai.svg", "openai"],
+  ["copilot.svg", "githubcopilot"],
   ["deepseek.svg", "deepseek"],
   ["minimax.svg", "minimax"],
+  ["mimo.svg", "xiaomimimo"],
   ["google.svg", "google"],
   ["gemini.svg", "gemini"],
   ["openrouter.svg", "openrouter"],
@@ -60,6 +72,10 @@ const LOBEHUB_ALLOWLIST = [
   ["kimi.svg", "kimi"],
   ["zhipu.svg", "zhipu"],
   ["ollama.svg", "ollama"],
+  ["siliconflow.svg", "siliconcloud"],
+  ["stepfun.svg", "stepfun"],
+  ["vercel.svg", "vercel"],
+  ["volcengine.svg", "volcengine"],
   ["xai.svg", "xai"],
   ["mistral.svg", "mistral"],
   ["groq.svg", "groq"],
@@ -196,6 +212,7 @@ function packAndExtract(pkgSpec, workDir, destSubdir) {
 function expectedSvgSet() {
   return new Set([
     ...PROJECT_OWNED_SVGS,
+    ...VENDOR_OFFICIAL_SVGS,
     ...LOBEHUB_ALLOWLIST.map(([outFile]) => outFile),
     ...SIMPLE_ICONS_ALLOWLIST.map(([outFile]) => outFile),
   ]);
@@ -223,7 +240,7 @@ function runCheck() {
     assertMonochromeSanitized(content, svgFile);
   }
   console.log(
-    `sync-icons --check 通过：${actual.length} 个 SVG（1 自持 + ${LOBEHUB_ALLOWLIST.length} LobeHub + ${SIMPLE_ICONS_ALLOWLIST.length} Simple Icons），0 违规。`,
+    `sync-icons --check 通过：${actual.length} 个 SVG（${PROJECT_OWNED_SVGS.size} 自持 + ${LOBEHUB_ALLOWLIST.length} LobeHub + ${SIMPLE_ICONS_ALLOWLIST.length} Simple Icons + ${VENDOR_OFFICIAL_SVGS.size} 官方品牌标），0 违规。`,
   );
 }
 

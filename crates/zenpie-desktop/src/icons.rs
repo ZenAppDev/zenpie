@@ -56,6 +56,7 @@ gpui_kit::assets::icon_assets!(
         ScrollText,
         GripVertical,
         ArrowUpRight,
+        Image,
     ]
 );
 
@@ -135,6 +136,7 @@ pub fn agent_icon_path(agent_id: &str) -> &'static str {
         "openai" => return "icons/openai.svg",
         "zed" => return "icons/zed.svg",
         "pi" => return "icons/pi.svg",
+        "omp" | "oh-my-pi" | "ohmypi" => return "icons/omp.svg",
         "dsh" => return "icons/terminal.svg",
         "cursor" => return "icons/cursor.svg",
         "windsurf" => return "icons/windsurf.svg",
@@ -158,6 +160,12 @@ pub fn agent_icon_path(agent_id: &str) -> &'static str {
         "icons/gemini-cli.svg"
     } else if norm.contains("zed") {
         "icons/zed.svg"
+    } else if norm.contains("oh-my-pi")
+        || norm.contains("ohmypi")
+        || norm.starts_with("omp-")
+        || norm.ends_with("-omp")
+    {
+        "icons/omp.svg"
     } else {
         "icons/terminal.svg"
     }
@@ -168,16 +176,26 @@ pub fn provider_icon_path(provider_id: &str) -> &'static str {
     let trimmed = provider_id.trim().to_ascii_lowercase();
     let norm = trimmed.strip_prefix("provider-").unwrap_or(&trimmed);
 
-    if norm.contains("anthropic") || norm.contains("claude") {
+    if norm == "std" {
+        "icons/provider-std.svg"
+    } else if norm.contains("anthropic") || norm.contains("claude") {
         "icons/anthropic.svg"
     } else if norm.contains("zenmux") {
         "icons/zenmux.svg"
+    } else if norm.contains("codex") {
+        "icons/codex.svg"
+    } else if norm.contains("copilot") {
+        "icons/copilot.svg"
     } else if norm.contains("openai") || norm.contains("gpt") {
         "icons/openai.svg"
     } else if norm.contains("deepseek") {
         "icons/deepseek.svg"
     } else if norm.contains("minimax") {
         "icons/minimax.svg"
+    } else if norm.contains("mimo") {
+        "icons/mimo.svg"
+    } else if norm.contains("opendesign") || norm.contains("open-design") {
+        "icons/opendesign.svg"
     } else if norm.contains("gemini") {
         "icons/gemini.svg"
     } else if norm.contains("google") || norm.contains("vertex") {
@@ -192,6 +210,14 @@ pub fn provider_icon_path(provider_id: &str) -> &'static str {
         "icons/zhipu.svg"
     } else if norm.contains("ollama") {
         "icons/ollama.svg"
+    } else if norm.contains("siliconflow") || norm.contains("siliconcloud") {
+        "icons/siliconflow.svg"
+    } else if norm.contains("stepfun") {
+        "icons/stepfun.svg"
+    } else if norm.contains("vercel") {
+        "icons/vercel.svg"
+    } else if norm.contains("volcengine") || norm.contains("doubao") {
+        "icons/volcengine.svg"
     } else if norm.contains("xai") || norm.contains("grok") {
         "icons/xai.svg"
     } else if norm.contains("mistral") {
@@ -240,6 +266,9 @@ pub fn tool_icon_path(tool_id: &str, is_skill: bool, is_search: bool) -> &'stati
         "icons/figma.svg"
     } else if norm.contains("firecrawl") {
         "icons/firecrawl.svg"
+    } else if norm.contains("media-gen") || norm.contains("mediagen") || norm.contains("image-gen")
+    {
+        "icons/image.svg"
     } else if norm.contains("fetch") {
         "icons/globe.svg"
     } else if norm.contains("search") || is_search {
@@ -286,8 +315,8 @@ mod tests {
         let paths = bundled_brand_icon_paths();
         assert_eq!(
             paths.len(),
-            37,
-            "应仅包含 1 个自持标志 + 31 个 LobeHub + 5 个 Simple Icons 品牌 SVG"
+            47,
+            "应仅包含 3 个自持图标 + 37 个 LobeHub + 5 个 Simple Icons + 2 个官方品牌标 SVG"
         );
         assert!(
             paths.iter().any(|p| p == ZENPIE_MARK_ICON),
@@ -400,6 +429,7 @@ mod tests {
             "icons/cpu.svg",
             "icons/sparkles.svg",
             "icons/plug.svg",
+            "icons/image.svg",
         ] {
             let loaded = DesktopAssets
                 .load(lucide_path)
@@ -471,6 +501,9 @@ mod tests {
             ("agent-codex", "icons/codex.svg"),
             ("pi", "icons/pi.svg"),
             ("agent-pi", "icons/pi.svg"),
+            ("omp", "icons/omp.svg"),
+            ("agent-omp", "icons/omp.svg"),
+            ("oh-my-pi", "icons/omp.svg"),
             ("zed", "icons/zed.svg"),
             ("agent-zed", "icons/zed.svg"),
             ("dsh", "icons/terminal.svg"),
@@ -491,13 +524,19 @@ mod tests {
         }
 
         let provider_cases = [
+            ("provider-std", "icons/provider-std.svg"),
+            ("std", "icons/provider-std.svg"),
             ("anthropic", "icons/anthropic.svg"),
             ("provider-anthropic", "icons/anthropic.svg"),
             ("zenmux-builder", "icons/zenmux.svg"),
             ("provider-zenmux", "icons/zenmux.svg"),
+            ("provider-codex", "icons/codex.svg"),
+            ("provider-copilot", "icons/copilot.svg"),
             ("openai", "icons/openai.svg"),
             ("deepseek", "icons/deepseek.svg"),
             ("minimax-cn", "icons/minimax.svg"),
+            ("provider-mimo", "icons/mimo.svg"),
+            ("provider-opendesign", "icons/opendesign.svg"),
             ("google", "icons/google.svg"),
             ("gemini", "icons/gemini.svg"),
             ("openrouter", "icons/openrouter.svg"),
@@ -505,6 +544,10 @@ mod tests {
             ("moonshot-v1", "icons/kimi.svg"),
             ("zhipu-glm", "icons/zhipu.svg"),
             ("ollama-local", "icons/ollama.svg"),
+            ("provider-siliconflow", "icons/siliconflow.svg"),
+            ("provider-stepfun", "icons/stepfun.svg"),
+            ("provider-vercel", "icons/vercel.svg"),
+            ("provider-volcengine", "icons/volcengine.svg"),
             ("xai", "icons/xai.svg"),
             ("mistral", "icons/mistral.svg"),
             ("groq", "icons/groq.svg"),
@@ -548,6 +591,7 @@ mod tests {
             ("custom-search-engine", false, true, "icons/search.svg"),
             ("rust-review", true, false, "icons/book-open.svg"),
             ("github-skill", true, false, "icons/book-open.svg"),
+            ("tools-media-gen", false, false, "icons/image.svg"),
             ("custom-internal-mcp", false, false, "icons/mcp.svg"),
         ];
         for (id, is_skill, is_search, expected) in tool_cases {

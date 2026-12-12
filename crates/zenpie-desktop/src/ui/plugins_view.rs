@@ -163,7 +163,11 @@ impl PluginRole {
 pub(super) fn plugin_icon_path(id: &str, slots: &[String]) -> &'static str {
     let has = |name: &str| slots.iter().any(|s| s == name);
     if has("router") {
-        "icons/route.svg"
+        if id.contains("router-core") || id == "builtin-router" {
+            "icons/router-core.svg"
+        } else {
+            "icons/route.svg"
+        }
     } else if has("protocol") {
         "icons/arrow-left-right.svg"
     } else if has("mcp") {
