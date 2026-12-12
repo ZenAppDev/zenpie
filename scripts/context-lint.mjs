@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// context-lint：守住 agent 上下文的四条结构不变量。
+// context-lint：守住 agent 上下文的结构不变量。
 //
 // 默认只拦截本次改动新增的违规：分别在基线提交和当前工作区上跑同一组检查，取差集。
 // 存量违规只报告数量，不阻断，也不需要任何手写豁免清单。`--all` 列出全部存量。
@@ -13,11 +13,22 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { posix } from "node:path";
 
-// 常驻上下文 = AGENTS.md + CLAUDE.md + 它们 @ 引入的文件，每轮对话都会注入。
+// 常驻上下文 = 根目录 AGENTS.md / CLAUDE.md + 所有嵌套 **/AGENTS.md + 它们 @ 引入的文件。
 // docstrata 生成的 ADR 清单最多内联 agentsInlineMax 条，超出后它自动改成按路径列出。
 const ALWAYS_ON_ENTRIES = ["AGENTS.md", "CLAUDE.md"];
 const ALWAYS_ON_MAX_BYTES = 6144;
+// 未声明 disable-model-invocation: true 的所有 .agents/skills/*/SKILL.md（含第三方托管 skill）
+// 都会把 path + description 注入每轮对话的 <skills> 提示词，总预算不得超过此上限。
+const SKILL_PROMPT_MAX_BYTES = 2560;
+const AGENTS_SKILL_FILE = /^\.agents\/skills\/[^/]+\/SKILL\.md$/;
+const DESKTOP_WORKFLOW_DOC = "docs/guides/desktop-ui-workflow.md";
+const DESIGN_META_FILE = ".impeccable/design.json";
+// 非工作区 crate 的合法 `zenpie-*` 标识符：官方插件外仓名、ADR-0006 远期扩展名示例。
+const NON_CRATE_ZENPIE_IDS = new Set(["zenpie-plugins", "zenpie-abi-sabi"]);
+const SHELL_BLOCK_LANGS = new Set(["bash", "sh", "shell", "console"]);
+const CARGO_WORKSPACE_CMD = /^cargo\s+(?:\+\S+\s+)?(?:build|check|test|run|clippy|bench|doc|package|publish)\b/;
 // 文档代码块与源码连续这么多行（去掉空行和纯标点行）一致，就算抄源码。
 const COPY_MIN_LINES = 8;
 // 历史类文件按定义描述过去的状态，不检查。
@@ -95,16 +106,30 @@ function isDoc(f, vendored) {
   return f.endsWith(".md") && !HISTORY.some((re) => re.test(f)) && !isVendoredSkill(f, vendored);
 }
 
-// 返回 { blocks: [{ line, lines }], prose: [{ line, text }] }，line 从 1 开始。
+// Agent 指令与桌面端 UI 协作面：用于执行更严格的独立 crate 名与 fenced shell `cargo -p` 校验，
+// 避免在未触碰维护者负责的 docs/architecture/ 或历史发布文档时产生误阻断。
+function isAgentInstructionDoc(f, vendored) {
+  if (!isDoc(f, vendored)) return false;
+  return (
+    f === "AGENTS.md" ||
+    f === "CLAUDE.md" ||
+    f.endsWith("/AGENTS.md") ||
+    f === "DESIGN.md" ||
+    f === DESKTOP_WORKFLOW_DOC ||
+    SKILL_PATH.test(f)
+  );
+}
+
+// 返回 { blocks: [{ line, lang, lines }], prose: [{ line, text }] }，line 从 1 开始。
 function parseMarkdown(text) {
   const blocks = [];
   const prose = [];
   let fence = null;
   let current = null;
   text.split("\n").forEach((raw, i) => {
-    const m = raw.match(/^\s*(`{3,}|~{3,})/);
+    const m = raw.match(/^\s*(`{3,}|~{3,})(.*)$/);
     if (fence) {
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length) {
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && m[2].trim() === "") {
         blocks.push(current);
         fence = null;
       } else {
@@ -112,7 +137,7 @@ function parseMarkdown(text) {
       }
     } else if (m) {
       fence = m[1];
-      current = { line: i + 1, lines: [] };
+      current = { line: i + 1, lang: m[2].trim().split(/\s+/)[0].toLowerCase(), lines: [] };
     } else {
       prose.push({ line: i + 1, text: raw });
     }
@@ -130,16 +155,29 @@ function sha1(s) {
 
 // ---------- 检查 ----------
 
-function checkAlwaysOn(snap) {
+function checkAlwaysOn(snap, vendored) {
   const seen = new Map();
   const visit = (f) => {
     if (seen.has(f)) return;
     const text = snap.read(f);
     if (text === null) return;
     seen.set(f, Buffer.byteLength(text));
-    for (const m of text.matchAll(/^@(\S+)\s*$/gm)) visit(m[1].replace(/^\.\//, ""));
+    const dir = posix.dirname(f);
+    for (const m of text.matchAll(/^@(\S+)\s*$/gm)) {
+      const raw = m[1].replace(/^\.\//, "");
+      if (snap.files.has(raw) || dir === ".") {
+        visit(raw);
+      } else {
+        const rel = posix.normalize(`${dir}/${raw}`);
+        if (!rel.startsWith("..")) visit(rel);
+      }
+    }
   };
   ALWAYS_ON_ENTRIES.forEach(visit);
+  const nestedAgents = [...snap.files]
+    .filter((f) => f.endsWith("/AGENTS.md") && !HISTORY.some((re) => re.test(f)) && !isVendoredSkill(f, vendored))
+    .sort();
+  nestedAgents.forEach(visit);
   const total = [...seen.values()].reduce((a, b) => a + b, 0);
   if (total <= ALWAYS_ON_MAX_BYTES) return [];
   const parts = [...seen].map(([f, b]) => `${f} ${b} B`).join("，");
@@ -151,6 +189,123 @@ function checkAlwaysOn(snap) {
         `常驻上下文 ${total} B，超过上限 ${ALWAYS_ON_MAX_BYTES} B（${parts}）。` +
         "把只在特定任务用到的内容移到 .agents/skills/ 下的按需 skill 或 docs/，AGENTS.md 只留链接；" +
         "超出部分来自 docstrata 生成的 ADR 清单时，调低 .docstrata/config.json 的 agentsInlineMax。",
+    },
+  ];
+}
+
+function extractFrontmatterDescription(body) {
+  const lines = body.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^description:\s*(.*)$/);
+    if (!m) continue;
+    const first = m[1].trim();
+    if (/^[|>][-+]?$/.test(first) || first === "") {
+      const parts = [];
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^[ \t]+/.test(lines[j])) parts.push(lines[j].trim());
+        else if (lines[j].trim() === "") parts.push("");
+        else break;
+      }
+      return parts.join(" ").trim();
+    }
+    const parts = [first];
+    for (let j = i + 1; j < lines.length; j++) {
+      if (/^[ \t]+/.test(lines[j])) parts.push(lines[j].trim());
+      else break;
+    }
+    let desc = parts.join(" ").trim();
+    if ((desc.startsWith('"') && desc.endsWith('"')) || (desc.startsWith("'") && desc.endsWith("'"))) {
+      desc = desc.slice(1, -1);
+    }
+    return desc;
+  }
+  return "";
+}
+
+function checkSkillPromptBudget(snap) {
+  const entries = [];
+  for (const file of [...snap.files].sort()) {
+    if (!AGENTS_SKILL_FILE.test(file)) continue;
+    const text = snap.read(file);
+    const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const body = fm ? fm[1] : "";
+    if (/^disable-model-invocation:\s*true\s*$/m.test(body)) continue;
+    const desc = extractFrontmatterDescription(body);
+    entries.push({ file, bytes: Buffer.byteLength(file) + Buffer.byteLength(desc) });
+  }
+  const total = entries.reduce((sum, e) => sum + e.bytes, 0);
+  if (total <= SKILL_PROMPT_MAX_BYTES) return [];
+  const top = [...entries]
+    .sort((a, b) => b.bytes - a.bytes || a.file.localeCompare(b.file))
+    .slice(0, 5)
+    .map(({ file, bytes }) => `${file} ${bytes} B`)
+    .join("，");
+  const more = entries.length > 5 ? ` 等 ${entries.length} 个` : "";
+  return [
+    {
+      key: "skill-prompt-budget",
+      size: total,
+      message:
+        `自动注入 skill 提示词预算 ${total} B（${entries.length} 个 skill），超过上限 ${SKILL_PROMPT_MAX_BYTES} B（${top}${more}）。` +
+        "移除无关第三方 skill 或为其补齐 disable-model-invocation: true，缩减常驻 <skills> 提示词开销。",
+    },
+  ];
+}
+
+function checkGpuiKitVersionParity(snap) {
+  const doc = snap.read(DESKTOP_WORKFLOW_DOC);
+  const cargo = snap.read("Cargo.toml");
+  if (doc === null || cargo === null) return [];
+  const cargoMatch =
+    cargo.match(/^\s*gpui-kit\s*=\s*"=?(\d+\.\d+\.\d+)"/m) ??
+    cargo.match(/^\s*gpui-kit\s*=\s*\{[^}]*\bversion\s*=\s*"=?(\d+\.\d+\.\d+)"/m);
+  if (!cargoMatch) return [];
+  const expected = cargoMatch[1];
+  const out = [];
+  const re = /\bgpui-kit(?!-[a-z0-9])\b([^\n。；;|]{0,40}?)\b(?:v|=)?(\d+\.\d+\.\d+)\b/g;
+  for (const { line, text } of parseMarkdown(doc).prose) {
+    for (const m of text.matchAll(re)) {
+      const gap = m[1];
+      const found = m[2];
+      // 若版本号紧跟在另一个包名之后（如 impeccable@4.13.2、gpui-pre 0.3.16），则不属于 gpui-kit 版本。
+      if (/(?<!gpui-kit)@\s*$/.test(gap) || /\b(?!gpui-kit\b)[a-z][a-z0-9]*-[a-z0-9-]+\s*[`"'(=]*$/i.test(gap)) {
+        continue;
+      }
+      if (found !== expected) {
+        out.push({
+          key: `gpui-kit-version-parity|${DESKTOP_WORKFLOW_DOC}|${found}`,
+          message:
+            `${DESKTOP_WORKFLOW_DOC}:${line} 记载的 gpui-kit 版本 \`${found}\` 与根目录 Cargo.toml 中的 \`${expected}\` 不一致。` +
+            "更新文档版本号或移除手写版本，直接以 Cargo.toml 为准。",
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function checkNoWebCursorInDesignMeta(snap) {
+  const text = snap.read(DESIGN_META_FILE);
+  if (text === null) return [];
+  let count = 0;
+  const hitLines = [];
+  text.split("\n").forEach((raw, i) => {
+    const hits = raw.match(/cursor:\s*pointer/gi);
+    if (hits) {
+      count += hits.length;
+      hitLines.push(i + 1);
+    }
+  });
+  if (count === 0) return [];
+  const lineList =
+    hitLines.length <= 5 ? `第 ${hitLines.join(", ")} 行` : `第 ${hitLines.slice(0, 5).join(", ")} 等 ${hitLines.length} 行`;
+  return [
+    {
+      key: `no-web-cursor-in-design-meta|${DESIGN_META_FILE}`,
+      size: count,
+      message:
+        `${DESIGN_META_FILE} 存在 ${count} 处 Web 风格 \`cursor: pointer\`（${lineList}），与原生桌面默认箭头光标规范冲突。` +
+        "移除其中的 cursor: pointer 或删除过时的 .impeccable/design.json。",
     },
   ];
 }
@@ -178,6 +333,49 @@ function looksLikePath(p) {
   return /\.\w+$/.test(segments.at(-1)) || p.endsWith("/") || /[*?[]/.test(p) || segments.length >= 3;
 }
 
+// 提取工作区 cargo 子命令中的 -p/--package 参数；cargo tree 等依赖查询命令和 `--` 后的透传参数不计入。
+function extractCargoWorkspacePackages(cmd) {
+  if (!CARGO_WORKSPACE_CMD.test(cmd)) return [];
+  const beforeArgs = cmd.replace(/\s+--(?:\s.*|$)/, "");
+  return [...beforeArgs.matchAll(/(?:^|\s)(?:-p|--package)(?:\s+|=)([\w-]+)/g)].map((m) => m[1]);
+}
+
+function stripShellComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"') i++;
+      else if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function joinShellLines(block) {
+  const joined = [];
+  let acc = "";
+  let startLine = null;
+  block.lines.forEach((raw, idx) => {
+    const lineNo = block.line + 1 + idx;
+    const part = raw.trimEnd();
+    if (startLine === null) startLine = lineNo;
+    if (part.endsWith("\\")) {
+      acc += `${part.slice(0, -1)} `;
+    } else {
+      joined.push({ line: startLine, text: acc + part });
+      acc = "";
+      startLine = null;
+    }
+  });
+  if (startLine !== null) joined.push({ line: startLine, text: acc });
+  return joined;
+}
+
 function checkStaleRefs(snap, topDirs, vendored) {
   const scripts = packageScripts(snap);
   const crates = cargoPackages(snap);
@@ -185,7 +383,9 @@ function checkStaleRefs(snap, topDirs, vendored) {
   const out = [];
   for (const file of snap.files) {
     if (!isDoc(file, vendored)) continue;
-    for (const { line, text } of parseMarkdown(snap.read(file)).prose) {
+    const strictAgentSurface = isAgentInstructionDoc(file, vendored);
+    const { prose, blocks } = parseMarkdown(snap.read(file));
+    for (const { line, text } of prose) {
       for (const [, span] of text.matchAll(/`([^`]+)`/g)) {
         const token = span.trim();
         const report = (what, fix) =>
@@ -200,9 +400,14 @@ function checkStaleRefs(snap, topDirs, vendored) {
         }
         // 只有这些子命令的 -p 必须是工作区成员；cargo tree 等命令的 -p 可以指依赖包。
         if (/^cargo\b/.test(token)) {
-          if (!/^cargo (\+\S+ )?(build|check|test|run|clippy|bench|doc|package|publish)\b/.test(token)) continue;
-          for (const [, name] of token.matchAll(/(?:^|\s)(?:-p|--package)\s+([\w-]+)/g)) {
-            if (!crates.has(name)) report(`crate \`${name}\`（\`${token}\`）`, "工作区没有这个 crate，改成现有 crate 名。");
+          for (const name of extractCargoWorkspacePackages(token)) {
+            if (!crates.has(name)) report(` crate \`${name}\`（\`${token}\`）`, "工作区没有这个 crate，改成现有 crate 名。");
+          }
+          continue;
+        }
+        if (strictAgentSurface && /^zenpie-[a-z0-9-]+$/.test(token)) {
+          if (!crates.has(token) && !NON_CRATE_ZENPIE_IDS.has(token)) {
+            report(` crate \`${token}\``, "工作区没有这个 crate，改成现有 crate 名；若非 crate 名称请去掉反引号。");
           }
           continue;
         }
@@ -219,6 +424,30 @@ function checkStaleRefs(snap, topDirs, vendored) {
         p = p.replace(/\/+$/, "");
         if (p && !pathExists(p)) {
           report(`路径 \`${token}\``, "改成现有路径；引用的是还没实现的东西时，去掉反引号或改成 Issue 链接。");
+        }
+      }
+    }
+    if (!strictAgentSurface) continue;
+    for (const block of blocks) {
+      if (!SHELL_BLOCK_LANGS.has(block.lang)) continue;
+      for (const { line, text } of joinShellLines(block)) {
+        const cleaned = stripShellComment(text).trim();
+        if (!cleaned) continue;
+        for (const segment of cleaned.split(/(?:&&|\|\||[;|])/)) {
+          const cmd = segment
+            .trim()
+            .replace(/^\$\s+/, "")
+            .replace(/^(?:do|then|else)\s+/, "")
+            .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "");
+          if (!cmd.startsWith("cargo")) continue;
+          for (const name of extractCargoWorkspacePackages(cmd)) {
+            if (!crates.has(name)) {
+              out.push({
+                key: `stale-ref|${file}|cargo-p:${name}`,
+                message: `${file}:${line} 的 shell 代码块引用了不存在的 crate \`${name}\`（\`${cmd}\`）。工作区没有这个 crate，改成现有 crate 名。`,
+              });
+            }
+          }
         }
       }
     }
@@ -289,7 +518,10 @@ function checkSkills(snap, vendored) {
 function runChecks(snap, ctx) {
   const vendored = vendoredSkillsOf(snap);
   return [
-    ...checkAlwaysOn(snap),
+    ...checkAlwaysOn(snap, vendored),
+    ...checkSkillPromptBudget(snap),
+    ...checkGpuiKitVersionParity(snap),
+    ...checkNoWebCursorInDesignMeta(snap),
     ...checkStaleRefs(snap, ctx.topDirs, vendored),
     ...checkCodeCopy(snap, ctx.sourceIndex, vendored),
     ...checkSkills(snap, vendored),

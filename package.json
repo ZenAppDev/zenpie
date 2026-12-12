@@ -7,10 +7,11 @@
   },
   "scripts": {
     "context:setup": "docstrata init",
-    "context:check": "docstrata check --no-write && node scripts/context-lint.mjs",
+    "context:check": "docstrata check --no-write && node scripts/context-lint.mjs && npm run icons:check",
     "context:lint": "node scripts/context-lint.mjs",
     "context:test": "node --test scripts/context-lint.test.mjs",
-    "context:index": "docstrata index"
+    "context:index": "docstrata index",
+    "icons:check": "node scripts/sync-icons.mjs --check"
   },
   "devDependencies": {
     "docstrata": "https://github.com/linhai0872/docstrata/tarball/main"

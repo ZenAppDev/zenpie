@@ -116,10 +116,18 @@ function extractAttr(attrs, name) {
   return match ? match[1] : null;
 }
 
-function assertMonochromeSanitized(svg, label) {
+export function assertMonochromeSanitized(svg, label) {
   const trimmed = svg.trim();
-  if (!trimmed.startsWith("<svg") || !trimmed.endsWith("</svg>")) {
+  const rootMatch = trimmed.match(/^<svg\b([^>]*)>[\s\S]*<\/svg>$/i);
+  if (!rootMatch) {
     throw new Error(`${label}: 不是合法的完整 SVG 根元素`);
+  }
+  const rootAttrs = rootMatch[1];
+  if (extractAttr(rootAttrs, "width") !== "24") {
+    throw new Error(`${label}: 根 <svg> 缺少显式 width="24"`);
+  }
+  if (extractAttr(rootAttrs, "height") !== "24") {
+    throw new Error(`${label}: 根 <svg> 缺少显式 height="24"`);
   }
   if (!trimmed.includes('viewBox="')) {
     throw new Error(`${label}: 缺少显式 viewBox`);
@@ -284,8 +292,10 @@ function runSync() {
   runCheck();
 }
 
-if (process.argv.includes("--check")) {
-  runCheck();
-} else {
-  runSync();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--check")) {
+    runCheck();
+  } else {
+    runSync();
+  }
 }
