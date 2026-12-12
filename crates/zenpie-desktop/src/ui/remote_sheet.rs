@@ -459,7 +459,6 @@ impl ShellView {
                                     .button("粘贴配对串")
                                     .icon(IconName::Copy)
                                     .outline()
-                                    .small()
                                     .clicked()
                                 {
                                     paste_clicked = true;
@@ -596,7 +595,6 @@ impl ShellView {
                                         "测试连接"
                                     })
                                     .outline()
-                                    .small()
                                     .disabled(probe_testing || connect_busy)
                                     .clicked()
                                 {
@@ -604,7 +602,7 @@ impl ShellView {
                                 }
 
                                 ui.row().items_center().gap(8.0).children(|ui| {
-                                    if ui.button("取消").ghost().small().clicked() {
+                                    if ui.button("取消").ghost().clicked() {
                                         close_clicked = true;
                                     }
                                     if ui
@@ -614,7 +612,6 @@ impl ShellView {
                                             "保存并连接"
                                         })
                                         .primary()
-                                        .small()
                                         .disabled(connect_busy)
                                         .clicked()
                                     {

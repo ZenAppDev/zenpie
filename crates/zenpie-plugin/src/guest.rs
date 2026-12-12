@@ -238,7 +238,7 @@ macro_rules! define_guest_abi {
                     call_result(host_http_send, &json!({"req": req}))
                 }
 
-                /// 经宿主执行一次 stdio MCP JSON-RPC 调用（须声明 `mcp_stdio`）。
+                /// 经宿主执行一次协议无关的 stdio JSON 行步骤交换（须声明 `mcp_stdio`）。
                 pub fn mcp_stdio_call(req: &Value) -> Result<Value, PluginError> {
                     call_result(host_mcp_stdio_call, &json!({"req": req}))
                 }

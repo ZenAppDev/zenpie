@@ -393,8 +393,25 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
     h.shell.seed_plugin_test_state(local, None);
     h.shell
         .set_plugin_test_ui("router-core", Some(route_table_describe(30)), None, None);
+    h.draw();
+    let list_before = h
+        .shell
+        .plugin_debug_bounds("plugins-installed-section")
+        .expect("installed section before opening drawer");
+
     h.shell.open_plugin_inspector("router-core".into());
     h.draw();
+
+    let list_after = h
+        .shell
+        .plugin_debug_bounds("plugins-installed-section")
+        .expect("installed section after opening drawer");
+    assert!(
+        (list_after.w - list_before.w).abs() <= 0.5,
+        "floating in-page drawer must not squeeze page content: before={}, after={}",
+        list_before.w,
+        list_after.w
+    );
 
     let panel = h
         .shell
@@ -404,6 +421,11 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
         (panel.w - 520.0).abs() <= 1.0,
         "inspector panel must be 520px wide, got {}",
         panel.w
+    );
+    assert!(
+        panel.y >= zenpie_desktop::tokens::size::TOPBAR_H - 0.5,
+        "in-page plugin inspector drawer must stay inside workspace sheet below TopBar (y={})",
+        panel.y
     );
 
     let initial_instance_id = h

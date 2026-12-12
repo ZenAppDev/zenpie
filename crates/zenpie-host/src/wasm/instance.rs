@@ -318,9 +318,15 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
             Ok(store.data_mut().put_json(&envelope))
         }
         Op::McpStdio(req) => {
+            let keypools = store.data().env.services.keypools.clone();
             let envelope = match mcp_stdio::call(req).await {
                 Ok(result) => json!({"ok": result}),
-                Err(e) => json!({"err": e.to_wire()}),
+                Err(mut e) => {
+                    if let Some(pools) = &keypools {
+                        e.message = pools.redact(&e.message);
+                    }
+                    json!({"err": e.to_wire()})
+                }
             };
             Ok(store.data_mut().put_json(&envelope))
         }

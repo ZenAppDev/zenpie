@@ -11,6 +11,12 @@ use super::{GatewayError, McpMutateError, add_header_pool_key, allocate_pool_nam
 
 const MAX_ENV_VARS: usize = 64;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EnvTarget<'a> {
+    pub(super) plugin_id: &'a str,
+    pub(super) server_id: &'a str,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EnvRef {
     pub(super) name: String,
@@ -144,12 +150,16 @@ pub(super) fn add_env_to_config(
 pub(super) fn update_env_in_config(
     cfg: &mut GatewayConfig,
     master_key: &MasterKey,
-    plugin_id: &str,
+    target: EnvTarget<'_>,
     record: &mut Value,
     inputs: &[McpEnvInput],
     other_referenced: &BTreeSet<String>,
     used_pools: &mut BTreeSet<String>,
 ) -> Result<Vec<(String, String, u64)>, McpMutateError> {
+    let EnvTarget {
+        plugin_id,
+        server_id,
+    } = target;
     let inputs = validate_env_inputs(inputs)?;
     let old_refs = extract_server_env_refs(record);
     let old_by_name: BTreeMap<String, String> = old_refs
@@ -166,11 +176,17 @@ pub(super) fn update_env_in_config(
             .pool
             .as_deref()
             .map(str::trim)
-            .filter(|pool| old_pools.contains(*pool))
+            .filter(|pool| old_pools.contains(*pool) && !next_pools.contains(*pool))
             .map(str::to_string)
-            .or_else(|| old_by_name.get(&name.to_ascii_lowercase()).cloned())
+            .or_else(|| {
+                old_by_name
+                    .get(&name.to_ascii_lowercase())
+                    .filter(|pool| !next_pools.contains(*pool))
+                    .cloned()
+            })
             .unwrap_or_else(|| {
-                let allocated = allocate_pool_name("env", idx, false, used_pools);
+                let allocated =
+                    allocate_pool_name(&format!("{server_id}-env"), idx, false, used_pools);
                 used_pools.insert(allocated.clone());
                 allocated
             });

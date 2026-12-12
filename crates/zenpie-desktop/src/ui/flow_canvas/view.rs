@@ -25,8 +25,8 @@ fn current_unix_ms() -> u64 {
 
 /// Stateful CPUI view driving [`FlowEngine`] and rendering the unified Live Flow Topology Card.
 ///
-/// Kept alive across `PageId::Overview` and `PageId::Requests`, and reset when navigating to other
-/// pages or hiding to tray so idle CPU stays at `0.0%`.
+/// Reset immediately when navigating away from `PageId::Overview` or hiding to tray
+/// so idle CPU stays at `0.0%`.
 #[derive(Debug)]
 pub(in crate::ui) struct FlowCanvasView {
     engine: FlowEngine,

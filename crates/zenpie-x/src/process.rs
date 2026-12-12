@@ -97,8 +97,16 @@ pub fn force_terminate_process_group(pid: u32) -> bool {
             .status()
             .is_ok_and(|status| status.success());
         if term_ok {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            if !crate::ota::replace::is_pid_alive(pid) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            // 检查整个进程组是否仍有存活成员（而不仅检查组长 PID，防止子孙进程逃逸）。
+            let group_alive = std::process::Command::new("kill")
+                .args(["-0", "--", &group])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !group_alive {
                 return true;
             }
         }

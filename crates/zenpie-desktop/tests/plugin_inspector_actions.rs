@@ -29,7 +29,7 @@ impl TestHarness {
         let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
         shell.set_reduce_motion_for_test(true);
         let tap = shell.connect_plugin_test_tap();
-        let target = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen");
+        let target = Offscreen::new(1180.0, 840.0, 1.0).expect("offscreen");
         let ctx = Context::new(Theme::light());
         (Self { target, ctx, shell }, tap)
     }

@@ -269,7 +269,10 @@ impl ShellView {
         if self.page != PageId::Plugins {
             self.clear_plugin_inspector();
         }
-        if !matches!(self.page, PageId::Overview | PageId::Requests) {
+        if self.page != PageId::Agents {
+            self.clear_agent_drawers();
+        }
+        if self.page != PageId::Overview {
             self.flow_canvas_state.reset();
         }
     }
@@ -277,6 +280,7 @@ impl ShellView {
     /// Drop transient subviews when hiding the window to the system tray.
     pub(super) fn drop_window_subviews(&mut self) {
         self.clear_plugin_inspector();
+        self.clear_agent_drawers();
         self.remote_sheet = None;
         self.flow_canvas_state.reset();
         self.models_ui = models::ModelsWindowState::default();

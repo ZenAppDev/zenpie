@@ -161,6 +161,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) agent_rows: Vec<LiveAgentRow>,
     pub(in crate::ui) global_rules: GlobalRulesSnapshot,
     pub(in crate::ui) agent_preview: Option<(String, zenpie_agent::Preview)>,
+    pub(in crate::ui) agent_pending_changes: BTreeMap<String, (u64, bool)>,
     pub(in crate::ui) status: Status,
     pub(in crate::ui) message: Option<String>,
 }
@@ -173,6 +174,23 @@ impl LiveMatrix {
     pub(in crate::ui) fn active_remote_server(&self) -> Option<&WorkspaceServerSummary> {
         let id = self.active_workspace.remote_id()?;
         self.workspace_servers.iter().find(|s| s.id == id)
+    }
+
+    /// Look up cached `PluginUiDescribe` for any active gateway/local plugin (e.g. `mcp-hub`,
+    /// `skills-hub`, `router-core`).
+    pub(in crate::ui) fn plugin_describe(&self, plugin_id: &str) -> Option<&PluginUiDescribe> {
+        self.plugin_ui_cache.get(plugin_id)
+    }
+
+    /// Trigger `Command::LoadPluginUi` once if `plugin_id` is not yet cached, loading, or errored.
+    pub(in crate::ui) fn ensure_plugin_ui_loaded(&self, plugin_id: &str) {
+        if !plugin_id.is_empty()
+            && !self.plugin_ui_cache.contains_key(plugin_id)
+            && !self.plugin_ui_loading.contains(plugin_id)
+            && !self.plugin_ui_errors.contains_key(plugin_id)
+        {
+            let _ = self.tx.send(Command::LoadPluginUi(plugin_id.to_string()));
+        }
     }
 }
 
@@ -356,6 +374,7 @@ impl ShellView {
             agent_rows: vec![],
             global_rules: GlobalRulesSnapshot::default(),
             agent_preview: None,
+            agent_pending_changes: BTreeMap::new(),
             status: Status::Idle,
             message: Some("正在连接本地服务…".into()),
         });
@@ -728,11 +747,20 @@ impl ShellView {
             Update::AgentPreview { plugin_id, preview } => {
                 live.agent_preview = Some((plugin_id, preview));
             }
+            Update::AgentPendingChanges {
+                plugin_id,
+                fingerprint,
+                has_changes,
+            } => {
+                live.agent_pending_changes
+                    .insert(plugin_id, (fingerprint, has_changes));
+            }
             Update::AgentSynced {
                 plugin_id,
                 snapshot,
             } => {
                 live.agent_preview = None;
+                live.agent_pending_changes.remove(&plugin_id);
                 if let Some(r) = live
                     .agent_rows
                     .iter_mut()

@@ -172,7 +172,7 @@ fn render_api_key_sheet(
                             if !agents.is_empty() {
                                 ui.flow().w_fill().gap(6.0).children(|ui| {
                                     for ag in agents {
-                                        if ui.button(ag).ghost().small().clicked() {
+                                        if ui.button(ag).ghost().clicked() {
                                             state.agent = ag.clone();
                                         }
                                     }
@@ -202,7 +202,7 @@ fn render_api_key_sheet(
                                 );
                                 ui.flow().w_fill().gap(6.0).children(|ui| {
                                     let none_active = state.selected_profile.is_none();
-                                    let btn = ui.button("不限制").small();
+                                    let btn = ui.button("不限制");
                                     let clicked = if none_active {
                                         btn.primary().clicked()
                                     } else {
@@ -219,7 +219,7 @@ fn render_api_key_sheet(
                                         } else {
                                             zp.label.as_str()
                                         };
-                                        let btn = ui.button(title).small();
+                                        let btn = ui.button(title);
                                         let clicked = if active {
                                             btn.primary().clicked()
                                         } else {

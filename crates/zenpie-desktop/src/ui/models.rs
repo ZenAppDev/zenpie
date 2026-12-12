@@ -2,7 +2,7 @@
 //! - `模型供应商` (`PageId::Providers`): 2-Pane Master-Detail (`260px` Left Rail + Right 3-Tab
 //!   Workspace `密钥与接入 | 可用模型 (enabled/total) | 连接设置与诊断`, plus OAuth Login &
 //!   Custom Endpoint dialogs);
-//! - `路由与转发` (`PageId::Routing`): Top Segmented Tabs (`自动备用路线 | 上下文与思考深度 |
+//! - `路由与转发` (`PageId::Routing`): Top Segmented Tabs (`自动备用路线 | 思考强度 |
 //!   接口格式兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
 //!   context/thinking policy, and inline `4×4` format compatibility matrix.
 
@@ -18,9 +18,12 @@ mod policy_tab;
 mod pool_card;
 mod rail;
 mod route_aliases;
-mod route_catalog;
+pub(super) mod route_catalog;
 mod route_composer;
 mod route_editor;
+mod route_schema;
+#[cfg(test)]
+mod route_tests;
 mod routing;
 #[cfg(test)]
 mod visual_tests;
@@ -362,7 +365,7 @@ impl ShellView {
                                             .as_deref()
                                             == Some(inst.id.as_str());
                                         ui.row().items_center().gap(6.0).children(|ui| {
-                                            if ui.button("编辑接口").outline().small().clicked() {
+                                            if ui.button("编辑接口").outline().clicked() {
                                                 header_edit_std =
                                                     Some((group.plugin_id.clone(), inst.clone()));
                                             }
@@ -370,7 +373,6 @@ impl ShellView {
                                                 if ui
                                                     .button("确认删除")
                                                     .danger()
-                                                    .small()
                                                     .clicked()
                                                 {
                                                     header_confirm_del_std = Some((
@@ -378,7 +380,7 @@ impl ShellView {
                                                         inst.id.clone(),
                                                     ));
                                                 }
-                                                if ui.button("取消").ghost().small().clicked() {
+                                                if ui.button("取消").ghost().clicked() {
                                                     self.models_ui.pending_delete_std_instance =
                                                         None;
                                                 }
@@ -386,7 +388,6 @@ impl ShellView {
                                                 .button("删除接口")
                                                 .danger()
                                                 .ghost()
-                                                .small()
                                                 .clicked()
                                             {
                                                 self.models_ui.pending_delete_std_instance =
@@ -463,14 +464,13 @@ impl ShellView {
                             |ui| {
                                 ui.row().gap(8.0).children(|ui| {
                                     if let Some(pid) = &custom_plugin_id
-                                        && ui.button("+ 自定义接口").outline().small().clicked()
+                                        && ui.button("+ 自定义接口").outline().clicked()
                                     {
                                         open_custom_empty = Some(pid.clone());
                                     }
                                     if ui
                                         .button("去插件市场安装供应商")
                                         .primary()
-                                        .small()
                                         .clicked()
                                     {
                                         open_market_empty = true;
@@ -660,7 +660,6 @@ fn render_remote_peer_detail(ui: &mut Ui<'_>, p: &crate::tokens::Palette, peer: 
                     .button("测试连接")
                     .icon(IconName::Refresh)
                     .outline()
-                    .small()
                     .clicked()
                 {
                     probe_clicked = true;

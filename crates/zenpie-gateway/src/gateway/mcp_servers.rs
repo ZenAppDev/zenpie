@@ -380,7 +380,8 @@ async fn add_server(
     Json(req): Json<AddMcpServerRequest>,
 ) -> AdminResult<McpServerInfo> {
     let plugin_id = resolve_mcp_plugin_id(&s, req.plugin_id.as_deref())?;
-    if req.command.is_some() && !s.allow_stdio_mcp {
+    if (req.command.is_some() || !req.args.is_empty() || !req.env.is_empty()) && !s.allow_stdio_mcp
+    {
         return Err(invalid(
             "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp",
         ));
@@ -445,7 +446,7 @@ async fn update_server(
     Json(req): Json<UpdateMcpServerRequest>,
 ) -> AdminResult<McpServerInfo> {
     let plugin_id = resolve_mcp_plugin_id(&s, req.plugin_id.as_deref())?;
-    if req.command.is_some() && !s.allow_stdio_mcp {
+    if (req.command.is_some() || req.args.is_some() || req.env.is_some()) && !s.allow_stdio_mcp {
         return Err(invalid(
             "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp",
         ));
@@ -488,7 +489,7 @@ async fn update_server(
         "plugin.settings_changed",
         json!({"id": plugin_id, "module": MODULE}),
     );
-    if req.auth_headers.is_some() {
+    if req.auth_headers.is_some() || req.env.is_some() {
         s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
 
@@ -527,15 +528,24 @@ async fn test_server(
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
     let cfg = s.config();
     let settings = cfg.settings(&plugin_id, MODULE);
-    let exists = settings
+    let record = settings
         .get("servers")
         .and_then(Value::as_array)
-        .is_some_and(|arr| {
+        .and_then(|arr| {
             arr.iter()
-                .any(|e| e.get("id").and_then(Value::as_str) == Some(&id))
-        });
-    if !exists {
-        return Err(GatewayError::NotFound(format!("MCP 服务 `{id}`")).into());
+                .find(|e| e.get("id").and_then(Value::as_str) == Some(&id))
+        })
+        .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
+    if record.get("command").and_then(Value::as_str).is_some() && !s.allow_stdio_mcp {
+        return Ok(Json(McpServerTestResult {
+            id,
+            ok: false,
+            tool_count: None,
+            latency_ms: 0,
+            message: Some(
+                "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp".into(),
+            ),
+        }));
     }
     let plugin = s.loader.plugin(&plugin_id).await.map_err(|e| {
         AdminError::new(StatusCode::BAD_REQUEST, "plugin_unavailable", e.to_string())

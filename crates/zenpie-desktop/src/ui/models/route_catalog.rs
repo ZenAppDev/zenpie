@@ -354,7 +354,7 @@ pub(super) struct PolicyToolRow {
     pub(super) detected: bool,
 }
 
-pub(super) fn matches_context_preset(current: Option<u64>, preset: Option<u64>) -> bool {
+pub(in crate::ui) fn matches_context_preset(current: Option<u64>, preset: Option<u64>) -> bool {
     match (current, preset) {
         (None, None) => true,
         (Some(v), Some(131_072)) => matches!(v, 128_000 | 131_072),
@@ -384,12 +384,12 @@ pub(super) fn effort_option_index(current: Option<&str>) -> usize {
     }
 }
 
-pub(super) fn format_context_input_value(cap: Option<u64>) -> String {
+pub(in crate::ui) fn format_context_input_value(cap: Option<u64>) -> String {
     cap.map(|v| v.to_string()).unwrap_or_default()
 }
 
 /// Parse a user-entered context limit (supports raw integers like `524288`, `200K`, `1M`, or empty/0 for unlimited).
-pub(super) fn parse_context_tokens_input(raw: &str) -> Result<Option<u64>, String> {
+pub(in crate::ui) fn parse_context_tokens_input(raw: &str) -> Result<Option<u64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed == "0"
@@ -425,7 +425,7 @@ pub(super) fn parse_context_tokens_input(raw: &str) -> Result<Option<u64>, Strin
     Ok(Some(tokens))
 }
 
-pub(super) fn normalize_policy_dto(dto: &ModelPolicyDto) -> ModelPolicyDto {
+pub(in crate::ui) fn normalize_policy_dto(dto: &ModelPolicyDto) -> ModelPolicyDto {
     let global_max_context_tokens = dto.global_max_context_tokens.filter(|&v| v > 0);
     let per_agent_max_context_tokens = dto
         .per_agent_max_context_tokens
@@ -458,6 +458,7 @@ fn friendly_policy_tool_label(id: &str, raw_name: &str) -> String {
         "opencode" => return "OpenCode".to_string(),
         "zed" => return "Zed".to_string(),
         "pi" => return "Pi".to_string(),
+        "omp" => return "Oh My Pi".to_string(),
         "dsh" => return "DSH".to_string(),
         _ => {}
     }

@@ -178,7 +178,7 @@ fn render_sync_config_sheet(
                         ui.row().gap(6.0).items_center().children(|ui| {
                             for (idx, lbl) in proxy_labels.iter().enumerate() {
                                 let active = state.proxy_mode == idx;
-                                let btn = ui.button(*lbl).small();
+                                let btn = ui.button(*lbl);
                                 let clicked = if active {
                                     btn.primary().clicked()
                                 } else {
@@ -220,7 +220,7 @@ fn render_sync_config_sheet(
                         ui.row().gap(6.0).items_center().children(|ui| {
                             let is_latest =
                                 !matches!(state.conflict_policy, SyncConflictPolicy::Manual);
-                            let latest_btn = ui.button("较新优先（自动）").small();
+                            let latest_btn = ui.button("较新优先（自动）");
                             let latest_clicked = if is_latest {
                                 latest_btn.primary().clicked()
                             } else {
@@ -230,7 +230,7 @@ fn render_sync_config_sheet(
                                 state.conflict_policy = SyncConflictPolicy::LatestWins;
                             }
 
-                            let manual_btn = ui.button("手动裁决（暂停提示）").small();
+                            let manual_btn = ui.button("手动裁决（暂停提示）");
                             let manual_clicked = if !is_latest {
                                 manual_btn.primary().clicked()
                             } else {
@@ -281,7 +281,7 @@ fn render_sync_config_sheet(
                 .gap(8.0)
                 .children(|ui| {
                     ui.row().children(|ui| {
-                        if has_remote && ui.button("断开同步仓库").danger().small().clicked() {
+                        if has_remote && ui.button("断开同步仓库").danger().clicked() {
                             let mut next = state.base.clone();
                             next.enabled = false;
                             next.remote_url.clear();
@@ -658,15 +658,15 @@ fn render_sync_conflict_sheet(
                     .justify_between()
                     .gap(8.0)
                     .children(|ui| {
-                        if ui.button("暂不处理").ghost().small().clicked() {
+                        if ui.button("暂不处理").ghost().clicked() {
                             close_now = true;
                         }
                         ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("保留本机版本").outline().small().clicked() {
+                            if ui.button("保留本机版本").outline().clicked() {
                                 resolve_choice = Some(SyncResolutionChoice::KeepLocal);
                                 close_now = true;
                             }
-                            if ui.button("使用远程版本").primary().small().clicked() {
+                            if ui.button("使用远程版本").primary().clicked() {
                                 resolve_choice = Some(SyncResolutionChoice::AcceptRemote);
                                 close_now = true;
                             }

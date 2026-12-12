@@ -1,6 +1,6 @@
 //! Flattened `路由与转发` (`PageId::Routing`) workspace:
 //! - Top segmented tabs:
-//!   `自动备用路线` | `上下文与思考深度` | `接口格式兼容 (4×4)` | conditional `请求处理顺序`
+//!   `自动备用路线` | `思考强度` | `接口格式兼容 (4×4)` | conditional `请求处理顺序`
 //! - Inline route composer, `200px` aligned alias editor, context/thinking policy,
 //!   centered `4×4` format compatibility matrix, and middleware ordering panel.
 
@@ -206,7 +206,7 @@ impl ShellView {
 
         let mut sections: Vec<(RoutingSection, &'static str)> = vec![
             (RoutingSection::Routes, "自动备用路线"),
-            (RoutingSection::ModelPolicy, "上下文与思考深度"),
+            (RoutingSection::ModelPolicy, "思考强度"),
             (RoutingSection::Protocol, "接口格式兼容 (4×4)"),
         ];
         if has_middlewares {
@@ -225,7 +225,7 @@ impl ShellView {
                 &p,
                 "路由与转发",
                 Some(
-                    "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考深度，以及 4×4 接口格式互转",
+                    "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考强度，以及 4×4 接口格式互转",
                 ),
                 |_| {},
             );
@@ -243,28 +243,26 @@ impl ShellView {
                 ui.column().w_fill().pb(24.0).gap(16.0).children(|ui| {
                     match current_section {
                         RoutingSection::Routes => {
-                            let (availability, has_saved_routes) = self
+                            let availability = self
                                 .live
                                 .as_ref()
                                 .map(|live| {
-                                    let avail = resolve_router_engine_availability(
+                                    resolve_router_engine_availability(
                                         live.router_status.as_ref(),
                                         live.local_plugins.as_ref(),
-                                    );
-                                    let router_cfg = effective_router_config(
-                                        &live.router_config,
-                                        &live.router_settings,
-                                    );
-                                    let saved = !router_cfg.routes.is_empty()
-                                        || !router_cfg.aliases.is_empty()
-                                        || router_cfg.default_route.is_some();
-                                    (avail, saved)
+                                    )
                                 })
-                                .unwrap_or((RouterEngineAvailability::Loading, false));
+                                .unwrap_or(RouterEngineAvailability::Loading);
 
-                            if availability.is_blocked() && !has_saved_routes {
+                            if availability.is_blocked() {
                                 self.render_router_missing_gate(ui, &availability);
                             } else {
+                                if let RouterEngineAvailability::Active(ref plugin_id) =
+                                    availability
+                                    && let Some(live) = self.live.as_mut()
+                                {
+                                    live.ensure_plugin_ui_loaded(plugin_id);
+                                }
                                 self.router_engine_status_banner(ui);
                                 if let Some(live) = self.live.as_ref() {
                                     let caps = effective_provider_capabilities(live);
@@ -280,7 +278,7 @@ impl ShellView {
                                         &p,
                                         &tx,
                                         &snap,
-                                        availability.is_blocked(),
+                                        false,
                                     );
                                 }
                             }
@@ -359,8 +357,8 @@ impl ShellView {
                 )
             }
             _ => (
-                "尚未安装智能路由核心组件（router-core）".to_string(),
-                "在「插件管理 · 插件市场」安装并启用官方智能路由核心组件后，即可配置默认模型、自动备用路线与模型别名。".to_string(),
+                "未安装核心组件 router-core".to_string(),
+                "在「插件管理 · 插件市场」安装并启用官方智能路由核心组件（router-core）后，即可配置默认模型、自动备用路线与模型别名。".to_string(),
                 ("前往插件市场安装", RouterBannerAction::OpenMarketplace),
                 None,
             ),
@@ -450,7 +448,6 @@ impl ShellView {
                     if ui
                         .button("在插件管理中查看处理插件")
                         .ghost()
-                        .small()
                         .clicked()
                     {
                         actions.push(MiddlewareAction::OpenMiddlewarePlugins);
@@ -544,12 +541,12 @@ impl ShellView {
 
                                         ui.row().items_center().gap(6.0).children(|ui| {
                                             if idx > 0
-                                                && ui.button("上移").ghost().small().clicked()
+                                                && ui.button("上移").ghost().clicked()
                                             {
                                                 actions.push(MiddlewareAction::MoveUp(idx));
                                             }
                                             if idx + 1 < total
-                                                && ui.button("下移").ghost().small().clicked()
+                                                && ui.button("下移").ghost().clicked()
                                             {
                                                 actions.push(MiddlewareAction::MoveDown(idx));
                                             }

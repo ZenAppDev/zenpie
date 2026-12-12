@@ -9,7 +9,7 @@
 
 - **零预装 MCP 服务**：无论是 `zenpie-core` 默认配置、`zenpie-gateway` 运行态还是 `mcp-hub` / 桌面端首次启动，均保持 **0 个预安装 MCP 服务**（不预置 `context7` 或任何第三方服务）；发现黄页仅为只读浏览目录，只有用户显式确认添加或粘贴导入后才会写入受管配置。
 - **纯插件 `mcp-hub` + `Slot::Tools` 动态反射 + 薄宿主原语**：
-  - 远程 Streamable HTTP、回环 IP 明文 HTTP 与本机 stdio MCP 代理、远程服务器工具汇聚与 4 源只读发现黄页由 `core/mcp-hub` 承载；联网搜索、网页抓取、图像/视频生成等实用工具由独立的 `Slot::Tools` 插件承载，经多实例槽位总线 `bus-invoke("provider:<plugin_id>", ...)`（受 `[capabilities].use_slots = ["provider"]` 门禁）按需调用已启用的模型供应商插件。
+  - 远程 Streamable HTTP、回环 IP 明文 HTTP 与本机 stdio MCP 协议握手（`initialize` / `notifications/initialized` / 目标调用）、远程服务器工具汇聚、4 源只读发现黄页、粘贴导入解析（`parse_mcp_import`）与 `ui-decl 1.1` 表单定义（`add_mcp_server` / `edit_mcp_server` / `paste_mcp_import` / `prepare_mcp_server`）全部由 `core/mcp-hub` 承载；宿主与桌面端不内置 MCP 协议逻辑、粘贴格式解析或硬编码 MCP 表单（未安装 `mcp-hub` 时仅提示安装插件）。联网搜索、网页抓取、图像/视频生成等实用工具由独立的 `Slot::Tools` 插件承载，经多实例槽位总线 `bus-invoke("provider:<plugin_id>", ...)`（受 `[capabilities].use_slots = ["provider"]` 门禁）按需调用已启用的模型供应商插件。
   - `zenpie-gateway` 收集全部活跃 `Slot::Tools` 插件的工具（规范化 ID `tool:<plugin_id>::<name>`），调用 `Slot::Mcp::discover-catalog` 时通过 `ctx.plugin_tools` 注入；未装 `mcp-hub` 时也能在 `/mcp` 独立反射。对外暴露 `GET /api/v1/mcp/tools` 供桌面端渲染。
   - `/mcp` `tools/list` 与 `tools/call` 支持动态 `load-tool-schema`（按调用方 API Key 权限注入 `available_media_models`，使生图/生视频的 `model` 枚举自动收窄到当前 Key 可用模型），并将 `tool:<plugin_id>::<name>` 直派至所属 `Slot::Tools` 插件（完整经过 API Key 鉴权、Middleware 与 `RequestTrace`）。
 - **受控临时媒体缓存与零拷贝视频流代理**：
@@ -35,11 +35,11 @@
 
 ### 2.1 本机 `stdio` MCP 安全约束
 
-宿主经 `mcp-stdio-call` 提供短生命周期 stdio 客户端，工具目录、Schema、调用与在线测试均复用同一传输分支：
+宿主经 `mcp-stdio-call` 仅提供协议无关的短生命周期 stdio JSON 行步骤交换原语（输入 `steps: [{write, expect_id?}]`，返回 `{responses}`），MCP 协议握手（`initialize` / `notifications/initialized`）与工具目录、Schema、调用及在线测试全部由 `core/mcp-hub` 驱动：
 
-1. **禁止 Shell 拼接**：只接受结构化 `(command, args[])` 直接执行，不经 `sh -c` 或 `cmd /c`；参数数量/长度与 env 名称/值均设上限，Windows 使用 `CREATE_NO_WINDOW`。
-2. **加密环境变量与显式确认**：`env` 在 `plugin_settings` 中仅保存 `{name, pool}`，值以 `enc:v1:` 存入 KeyPool；插件导入同时要求 `mcp` world、清单 `mcp_stdio = true` 与宿主运行期开关，权限扩张需要重新确认。
-3. **按需启动与进程树清理**：每次 RPC 启动独立进程并完成 `initialize` / `notifications/initialized`；响应后关闭 stdin 并等待 100ms 优雅退出，超时/取消或异常则强制清理。Unix 使用独立进程组，Windows 使用 `taskkill /T`；输出按行解析 JSON-RPC，单行上限 8 MiB，总预算 30 秒。
+1. **禁止 Shell 拼接与路径穿越**：只接受结构化 `(command, args[])` 直接执行，不经 `sh -c` 或 `cmd /c`；`command` 拒绝控制字符与 `..` 路径穿越，参数数量/长度、步骤数（1–16 步）与 env 名称/值均设上限（env 名称须符合 `[A-Za-z_][A-Za-z0-9_]*`、最长 128 字节且大小写不敏感去重），Windows 使用 `CREATE_NO_WINDOW` 并拒绝 `.bat`/`.cmd` 参数中的换行符。
+2. **加密环境变量、最小继承与显式确认**：`env` 在 `plugin_settings` 中仅保存 `{name, pool}`，值以 `enc:v1:` 存入 KeyPool（落盘 `0600`）并在错误与 `Debug` 输出中打码；子进程启动前清空继承环境，仅透传最小 OS/运行时白名单（严禁继承 `ZENPIE_*` 等宿主密钥）再叠加显式 `env`。插件导入同时要求纯 `mcp` world、清单 `mcp_stdio = true` 与宿主运行期开关，权限扩张需要重新确认。
+3. **按需启动与进程树清理**：每次调用按 `steps` 写入单行 JSON 并匹配 `expect_id`（对子进程发来的含 `method` 与 `id` 的反向请求自动回复 `-32601`）；完成后关闭 stdin 并等待 100ms 优雅退出，未退出、超时/取消或异常则异步/后台强制清理整棵进程树并回收子进程。Unix 使用独立进程组（检查整组存活后再 `SIGKILL`），Windows 使用 `taskkill /T`；输出按行解析 JSON，单行上限 8 MiB，支持可选 `timeout_ms` 且钳制在 30 秒硬上限内。
 4. **远程无头默认关闭**：`zenpie serve --headless`（含 Docker）默认拒绝添加和调用 stdio MCP，只有显式 `--allow-stdio-mcp` / `ZENPIE_ALLOW_STDIO_MCP=1` 才开放；本机桌面服务默认开放。
 5. **回环 HTTP 边界**：`allow_local_http = true` 仅对 `mcp` 槽位开放，管理面与运行期 `HttpPolicy` 双重核验，明文 HTTP 仅接受回环 IP 字面量且主机必须来自用户授权；`localhost`、局域网、公网 HTTP 与回环 HTTPS 不因此放行。
 

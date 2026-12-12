@@ -188,6 +188,12 @@ pub(crate) fn external_skill_roots(
             is_local_pool: false,
         },
         ExternalSkillRoot {
+            source_label: "Oh My Pi",
+            agent_id: Some("agent-omp"),
+            dir: home_dir.join(".omp").join("agent").join("skills"),
+            is_local_pool: false,
+        },
+        ExternalSkillRoot {
             source_label: "Claude Code",
             agent_id: Some("agent-claude"),
             dir: home_dir.join(".claude").join("skills"),

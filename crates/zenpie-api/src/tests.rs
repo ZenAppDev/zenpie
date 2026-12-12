@@ -371,6 +371,20 @@ fn provider_and_mcp_server_dtos_roundtrip() {
             .expect("de server"),
         server
     );
+
+    let env_in = McpEnvInput {
+        name: "API_TOKEN".into(),
+        secret: Some("super-secret-env".into()),
+        ..McpEnvInput::default()
+    };
+    let hdr_in = McpAuthHeaderInput {
+        name: "authorization".into(),
+        bearer: true,
+        secret: Some("super-secret-header".into()),
+        ..McpAuthHeaderInput::default()
+    };
+    assert!(!format!("{env_in:?}").contains("super-secret-env"));
+    assert!(!format!("{hdr_in:?}").contains("super-secret-header"));
 }
 
 #[test]

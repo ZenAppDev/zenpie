@@ -1,13 +1,13 @@
-//! Tab 2 (`上下文与思考深度`) inside `PageId::Routing` (`路由与转发`):
+//! Tab 2 (`思考强度`) inside `PageId::Routing` (`路由与转发`):
 //! - Dirty-checked sync from live `ModelPolicyDto`
 //! - Global max context tokens preset pills + custom input (`200K / 524288`)
-//! - Per-AI-tool context limit & `默认思考深度` overrides
+//! - Per-AI-tool context limit & `默认思考强度` overrides
 //! - `联网搜索方式` segmented switch (`自动 | 仅使用模型自带搜索 | 使用搜索工具 | 关闭`)
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{ModelPolicyDto, WebSearchMode};
+use zenpie_api::ModelPolicyDto;
 
 use super::route_catalog::{
     PolicyToolRow, collect_policy_tools_from_parts, effort_option_index,
@@ -18,20 +18,10 @@ use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, dot, hairline_h, label, pointer_on_hover, section_heading, segmented_control,
-    state_layer_hover, tonal_section, weight,
+    c, dot, hairline_h, label, section_heading, state_layer_hover, tonal_section, weight,
 };
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
 use crate::ui::state::LiveMatrix;
-
-const GLOBAL_CTX_PRESETS: [(&str, Option<u64>); 6] = [
-    ("不限制", None),
-    ("128K", Some(131_072)),
-    ("200K", Some(200_000)),
-    ("256K", Some(262_144)),
-    ("512K", Some(524_288)),
-    ("1M", Some(1_048_576)),
-];
 
 const TOOL_CTX_PRESETS: [(&str, Option<u64>); 6] = [
     ("继承全局", None),
@@ -53,22 +43,13 @@ const REASONING_EFFORT_OPTIONS: [(&str, Option<&str>); 8] = [
     ("max", Some("max")),
 ];
 
-const WEB_SEARCH_MODES: [(WebSearchMode, &str); 4] = [
-    (WebSearchMode::Auto, "自动"),
-    (WebSearchMode::NativeOnly, "仅使用模型自带搜索"),
-    (WebSearchMode::Emulate, "使用搜索工具"),
-    (WebSearchMode::Off, "关闭"),
-];
-
-/// Persistent immediate-mode state for Tab 2 (`上下文与思考深度`).
+/// Persistent immediate-mode state for Tab 2 (`思考强度`).
 #[derive(Debug, Default)]
 pub(super) struct ModelPolicyPanelState {
     initialized: bool,
     server_policy: ModelPolicyDto,
     draft: ModelPolicyDto,
     tools: Vec<PolicyToolRow>,
-    web_search_mode: WebSearchMode,
-    global_ctx_text: String,
     custom_tool_id: Option<String>,
     tool_ctx_text: String,
     error: Option<String>,
@@ -76,27 +57,18 @@ pub(super) struct ModelPolicyPanelState {
 
 impl ModelPolicyPanelState {
     fn sync_from_live(&mut self, live: &LiveMatrix) {
-        self.web_search_mode = live.web_search_policy.mode;
         self.tools =
             collect_policy_tools_from_parts(&live.agent_rows, &live.agents, &live.model_policy);
         let normalized_live = normalize_policy_dto(&live.model_policy);
         if !self.initialized || normalized_live != self.server_policy {
             self.server_policy = normalized_live.clone();
             self.draft = normalized_live;
-            self.global_ctx_text = format_context_input_value(self.draft.global_max_context_tokens);
             self.error = None;
             self.initialized = true;
         }
     }
 
     fn save(&mut self, tx: &UnboundedSender<Command>) {
-        match parse_context_tokens_input(&self.global_ctx_text) {
-            Ok(parsed) => self.draft.global_max_context_tokens = parsed,
-            Err(msg) => {
-                self.error = Some(msg);
-                return;
-            }
-        }
         if let Some(tid) = self.custom_tool_id.clone() {
             match parse_context_tokens_input(&self.tool_ctx_text) {
                 Ok(Some(v)) => {
@@ -129,14 +101,13 @@ impl ModelPolicyPanelState {
         let mut apply_tool_custom: Option<String> = None;
 
         ui.column().w_fill().gap(16.0).children(|ui| {
-            section_heading(ui, p, IconName::Settings, "上下文长度与默认思考深度", |ui| {
-                if dirty && ui.button("还原修改").ghost().small().clicked() {
+            section_heading(ui, p, IconName::Settings, "上下文长度与默认思考强度", |ui| {
+                if dirty && ui.button("还原修改").ghost().clicked() {
                     reset_clicked = true;
                 }
                 if ui
                     .button(if dirty { "保存设置" } else { "已保存" })
                     .primary()
-                    .small()
                     .disabled(!dirty)
                     .clicked()
                 {
@@ -155,79 +126,7 @@ impl ModelPolicyPanelState {
                 sheet_error_box(ui, p, err);
             }
 
-            // 1. Global max context block
-            tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
-                ui.column().w_fill().gap(2.0).children(|ui| {
-                    label(ui, type_scale::BODY, p.text_primary, "全局最大上下文长度上限")
-                        .font_weight(weight(600));
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "自动将超过上限的超大上下文模型限制到该值，避免长对话占满费用或触发截断错误；不会放大原本更小的模型。",
-                    );
-                });
-
-                ui.row().w_fill().items_center().flex_wrap().gap(10.0).children(|ui| {
-                    ui.row()
-                        .p(3.0)
-                        .gap(2.0)
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .bg(c(p.surface_container_high))
-                        .items_center()
-                        .flex_wrap()
-                        .children(|ui| {
-                            for &(lbl, val) in &GLOBAL_CTX_PRESETS {
-                                let active =
-                                    matches_context_preset(self.draft.global_max_context_tokens, val);
-                                let (_, resp) = ui
-                                    .row()
-                                    .h(28.0)
-                                    .px(12.0)
-                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                    .items_center()
-                                    .when(active, |d| d.bg(c(p.primary_container)))
-                                    .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                    .children_with_response(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            if active {
-                                                p.on_primary_container
-                                            } else {
-                                                p.text_secondary
-                                            },
-                                            lbl,
-                                        )
-                                        .font_weight(weight(if active { 600 } else { 500 }));
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    self.draft.global_max_context_tokens = val;
-                                    self.global_ctx_text = format_context_input_value(val);
-                                    self.error = None;
-                                }
-                            }
-                        });
-
-                    let g_resp = ui
-                        .text_input(&mut self.global_ctx_text)
-                        .placeholder("自定义，如 200K / 524288")
-                        .small()
-                        .w(196.0);
-                    if g_resp.changed() {
-                        match parse_context_tokens_input(&self.global_ctx_text) {
-                            Ok(parsed) => {
-                                self.draft.global_max_context_tokens = parsed;
-                                self.error = None;
-                            }
-                            Err(msg) => self.error = Some(msg),
-                        }
-                    }
-                });
-            });
-
-            // 2. Per-AI-Tool overrides
+            // 1. Per-AI-Tool overrides
             ui.column().w_fill().gap(8.0).children(|ui| {
                 section_heading(ui, p, IconName::Cpu, "各 AI 工具单独覆盖", |_| {});
 
@@ -237,7 +136,7 @@ impl ModelPolicyPanelState {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "暂未检测到已安装的 AI 工具。安装 Claude Code、Codex、OpenCode 或 Zed 后，可在此单独设置每个工具的上下文上限与默认思考深度。",
+                            "暂未检测到已安装的 AI 工具。安装 Claude Code、Codex、OpenCode 或 Zed 后，可在此单独设置每个工具的上下文上限与默认思考强度。",
                         );
                     });
                 } else {
@@ -423,7 +322,7 @@ impl ModelPolicyPanelState {
                                                     ui,
                                                     type_scale::SUB,
                                                     p.text_secondary,
-                                                    "默认思考深度",
+                                                    "默认思考强度",
                                                 );
                                                 ui.row()
                                                     .p(2.0)
@@ -478,10 +377,9 @@ impl ModelPolicyPanelState {
                                                     let t_resp = ui
                                                         .text_input(&mut self.tool_ctx_text)
                                                         .placeholder("如 200K / 300000")
-                                                        .small()
                                                         .w(196.0);
                                                     if t_resp.submitted()
-                                                        || ui.button("确定").outline().small().clicked()
+                                                        || ui.button("确定").outline().clicked()
                                                     {
                                                         apply_tool_custom = Some(tool.id.clone());
                                                     }
@@ -492,39 +390,6 @@ impl ModelPolicyPanelState {
                         }
                     });
                 }
-            });
-
-            // 3. Web search mode quick selector
-            let ws_idx = WEB_SEARCH_MODES
-                .iter()
-                .position(|(m, _)| *m == self.web_search_mode)
-                .unwrap_or(0);
-            let ws_labels: [&str; 4] = WEB_SEARCH_MODES.map(|(_, l)| l);
-            tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(12.0)
-                    .children(|ui| {
-                        ui.column().w_fill().gap(2.0).children(|ui| {
-                            label(ui, type_scale::BODY, p.text_primary, "联网搜索方式")
-                                .font_weight(weight(600));
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "自动模式优先使用模型自带联网搜索，不支持时自动切换到已启用的搜索工具。",
-                            );
-                        });
-                        if let Some(idx) = segmented_control(ui, p, &ws_labels, ws_idx)
-                            && let Some((mode, _)) = WEB_SEARCH_MODES.get(idx).copied()
-                        {
-                            self.web_search_mode = mode;
-                            let _ = tx.send(Command::SetWebSearchMode(mode));
-                        }
-                    });
             });
         });
 
@@ -545,7 +410,6 @@ impl ModelPolicyPanelState {
         }
         if reset_clicked {
             self.draft = self.server_policy.clone();
-            self.global_ctx_text = format_context_input_value(self.draft.global_max_context_tokens);
             self.custom_tool_id = None;
             self.error = None;
         } else if save_clicked {

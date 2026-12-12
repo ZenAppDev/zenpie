@@ -68,12 +68,7 @@ impl PluginInspectorState {
                             format!("发现新版本 v{latest}（当前 v{}）", self.row.version),
                         )
                         .w_fill();
-                        if ui
-                            .button(format!("更新 v{latest}"))
-                            .primary()
-                            .small()
-                            .clicked()
-                        {
+                        if ui.button(format!("更新 v{latest}")).primary().clicked() {
                             let _ = self.tx.send(Command::PreviewUpdate {
                                 id: id_upd.clone(),
                                 host,
@@ -99,7 +94,7 @@ impl PluginInspectorState {
                             format!("新版 v{latest} 需升级客户端：{reason}"),
                         )
                         .w_fill();
-                        if ui.button("升级客户端").outline().small().clicked() {
+                        if ui.button("升级客户端").outline().clicked() {
                             host_action = Some(InspectorHostAction::UpgradeApp);
                         }
                     });
@@ -135,8 +130,7 @@ impl PluginInspectorState {
                             },
                         )
                         .w_fill();
-                        if switchable.is_some()
-                            && ui.button("切换官方源").outline().small().clicked()
+                        if switchable.is_some() && ui.button("切换官方源").outline().clicked()
                         {
                             let _ = self
                                 .tx
@@ -187,7 +181,7 @@ impl PluginInspectorState {
                                 } else {
                                     PluginHost::Gateway
                                 };
-                                if ui.button(format!("安装 {lbl}")).primary().small().clicked() {
+                                if ui.button(format!("安装 {lbl}")).primary().clicked() {
                                     self.notice = Some(format!("正在加载替代插件 {rep_id}…"));
                                     host_action = Some(InspectorHostAction::PreviewInstall {
                                         id: rep_id,
@@ -254,7 +248,7 @@ impl PluginInspectorState {
                 .children_with_response(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, &msg).w_fill();
                     if let Some(nav) = &native_page {
-                        let btn = ui.button(nav.button).small();
+                        let btn = ui.button(nav.button);
                         let btn_resp = if has_schema_fields {
                             btn.outline().response()
                         } else {
@@ -355,7 +349,6 @@ impl PluginInspectorState {
                                     "读取"
                                 })
                                 .outline()
-                                .small()
                                 .disabled(self.busy)
                                 .clicked()
                             {
@@ -394,7 +387,6 @@ impl PluginInspectorState {
                                     "保存原始设置"
                                 })
                                 .outline()
-                                .small()
                                 .disabled(self.busy || raw_blocked.is_some())
                                 .clicked()
                             });
@@ -527,7 +519,6 @@ impl PluginInspectorState {
                             .button("刷新插件设置")
                             .icon(IconName::Refresh)
                             .ghost()
-                            .small()
                             .icon_only()
                             .tooltip("重新读取插件设置与状态")
                             .response();
@@ -836,7 +827,7 @@ impl PluginInspectorState {
                 .children(|ui| {
                     ui.row().items_center().gap(6.0).children(|ui| {
                         let host = self.row.host;
-                        if self.row.active && ui.button("重新加载").ghost().small().clicked() {
+                        if self.row.active && ui.button("重新加载").ghost().clicked() {
                             let _ = self.tx.send(Command::ReloadPlugin {
                                 id: self.row.id.clone(),
                                 host,
@@ -848,15 +839,14 @@ impl PluginInspectorState {
                         } else {
                             "锁定版本"
                         };
-                        if ui.button(pin_lbl).ghost().small().clicked() {
+                        if ui.button(pin_lbl).ghost().clicked() {
                             let _ = self.tx.send(Command::SetPluginPinned {
                                 id: self.row.id.clone(),
                                 host,
                                 pinned: !self.row.pinned,
                             });
                         }
-                        if self.row.can_rollback && ui.button("回退版本").ghost().small().clicked()
-                        {
+                        if self.row.can_rollback && ui.button("回退版本").ghost().clicked() {
                             let _ = self.tx.send(Command::Rollback {
                                 id: self.row.id.clone(),
                                 host,
@@ -864,7 +854,7 @@ impl PluginInspectorState {
                         }
                     });
 
-                    if ui.button("卸载插件").danger().ghost().small().clicked() {
+                    if ui.button("卸载插件").danger().ghost().clicked() {
                         host_action =
                             Some(InspectorHostAction::RequestRemove(RemoveConfirmModel {
                                 id: self.row.id.clone(),

@@ -175,6 +175,7 @@ pub(crate) fn canonical_agent_key(raw: &str) -> String {
         "codex" | "codex-cli" => "codex".into(),
         "zed" | "zed-editor" => "zed".into(),
         "pi" => "pi".into(),
+        "omp" | "oh-my-pi" | "oh my pi" => "omp".into(),
         "dsh" => "dsh".into(),
         "cursor" => "cursor".into(),
         "windsurf" => "windsurf".into(),
@@ -190,6 +191,7 @@ pub(crate) fn friendly_agent_label(raw: &str) -> String {
         "codex" => "Codex".into(),
         "zed" => "Zed".into(),
         "pi" => "Pi".into(),
+        "omp" => "Oh My Pi".into(),
         "dsh" => "DSH".into(),
         "cursor" => "Cursor".into(),
         "windsurf" => "Windsurf".into(),
@@ -268,7 +270,7 @@ pub(crate) fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> Stri
         "xiaomi" => "小米 MiMo".into(),
         "gemini" => "Gemini".into(),
         "opendesign" => "Open Design".into(),
-        "mcp" => "MCP 工具".into(),
+        "mcp" => "MCPs".into(),
         "upstream" => "模型供应商".into(),
         _ => {
             if let Some(name) = raw_name.map(str::trim).filter(|s| !s.is_empty()) {

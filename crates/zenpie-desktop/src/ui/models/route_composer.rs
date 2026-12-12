@@ -1,23 +1,26 @@
 //! Inline expandable route composer card (`surface_container_low`) inside `自动备用路线`:
-//! - Route name input
-//! - `顺次备用` (`failover`) / `按权重分配` (`round_robin`) segmented toggle
-//! - `切换到远程服务器备用` (`allow_cross_zone_fallback`) switch
+//! - Route metadata fields (`name`, `strategy`, `allow_cross_zone_fallback`, etc.) rendered
+//!   generically from `router-core`'s `edit_route` `ActionSpec` via `DeclActionFormState`;
 //! - Ordered candidate rows (`#1 主用`, `#2 备用`...) with `供应商 ▾` inline picker (local providers +
-//!   `远程服务器`), `模型 ▾` inline searchable model picker + input, format tags, and `↑ / ↓ / ×`.
+//!   `远程服务器`), `模型 ▾` inline searchable model picker + input, format tags, and `↑ / ↓ / ×`;
+//! - Submits through `router-core`'s `ui-decl#invoke-action` (`validate_route`) before saving.
 
 use cpui::Ui;
 use cpui_icons::IconName;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 
-use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
+use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
+use super::route_schema::{build_validate_route_call, route_form_initial_values};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     bounded_scroll_box, c, hairline_h, info_pill, label, mono_text, pointer_on_hover,
-    segmented_control, state_layer_hover, subtle_pill, weight,
+    state_layer_hover, subtle_pill, weight,
 };
-use crate::ui::key_sheet::{field_label, format_protocols_line, sheet_error_box};
+use crate::ui::key_sheet::{format_protocols_line, sheet_error_box};
+use crate::ui::plugins::decl_action_form::DeclActionFormState;
 
 #[derive(Debug, Clone)]
 pub(super) struct CandidateDraftRow {
@@ -27,9 +30,12 @@ pub(super) struct CandidateDraftRow {
 impl RouteEditorState {
     pub(super) fn open_new_composer(&mut self, snap: &RouteEditorSnapshot) {
         self.composer_editing_original = None;
-        self.composer_name_text.clear();
-        self.composer_strategy = "failover".into();
-        self.composer_cross_zone = false;
+        let initial = route_form_initial_values(&snap.router_schema, None);
+        self.composer_form = DeclActionFormState::from_inputs(
+            &snap.router_schema.edit_route_inputs,
+            &initial,
+            Map::new(),
+        );
         self.composer_decision = None;
         self.composer_open_provider_picker = None;
         self.composer_open_model_picker = None;
@@ -48,13 +54,12 @@ impl RouteEditorState {
         promote_from_auto: bool,
     ) {
         self.composer_editing_original = (!promote_from_auto).then(|| route.name.clone());
-        self.composer_name_text = route.name;
-        self.composer_strategy = if route.strategy == "round_robin" {
-            "round_robin".into()
-        } else {
-            "failover".into()
-        };
-        self.composer_cross_zone = route.allow_cross_zone_fallback;
+        let initial = route_form_initial_values(&snap.router_schema, Some(&route));
+        self.composer_form = DeclActionFormState::from_inputs(
+            &snap.router_schema.edit_route_inputs,
+            &initial,
+            Map::new(),
+        );
         self.composer_decision = route.decision;
         self.composer_open_provider_picker = None;
         self.composer_open_model_picker = None;
@@ -74,12 +79,42 @@ impl RouteEditorState {
         self.composer_open = true;
     }
 
-    fn save_composed_route(&mut self, tx: &UnboundedSender<Command>, snap: &RouteEditorSnapshot) {
-        let name = self.composer_name_text.trim().to_string();
+    pub(super) fn save_composed_route(
+        &mut self,
+        tx: &UnboundedSender<Command>,
+        snap: &RouteEditorSnapshot,
+    ) {
+        let values = match self
+            .composer_form
+            .build_values(&snap.router_schema.edit_route_inputs)
+        {
+            Ok(v) => v,
+            Err(err) => {
+                self.composer_error = Some(err);
+                return;
+            }
+        };
+        let name = values
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
         if name.is_empty() {
             self.composer_error = Some("请填写路线名称".into());
             return;
         }
+        let strategy = values
+            .get("strategy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| snap.router_schema.default_strategy());
+        let allow_cross_zone_fallback = values
+            .get("allow_cross_zone_fallback")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let mut candidates: Vec<RouterCandidateDto> = Vec::new();
         for row in &self.composer_candidates {
@@ -98,30 +133,56 @@ impl RouteEditorState {
 
         let new_route = RouterRouteDto {
             name: name.clone(),
-            strategy: self.composer_strategy.clone(),
-            allow_cross_zone_fallback: self.composer_cross_zone,
+            strategy: strategy.clone(),
+            allow_cross_zone_fallback,
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: self.composer_decision.clone(),
-            candidates,
+            candidates: candidates.clone(),
         };
 
         let mut next_cfg = snap.router_cfg.clone();
-        if let Some(orig) = &self.composer_editing_original {
+        let editing_original = self.composer_editing_original.clone();
+        if let Some(orig) = &editing_original {
             next_cfg
                 .routes
                 .retain(|r| r.name != *orig && r.name != name);
             if next_cfg.default_route.as_deref() == Some(orig.as_str()) {
-                next_cfg.default_route = Some(name);
+                next_cfg.default_route = Some(name.clone());
             }
         } else {
             next_cfg.routes.retain(|r| r.name != name);
         }
         next_cfg.routes.insert(0, new_route);
-
-        self.composer_open = false;
         self.composer_error = None;
-        self.dispatch_save(tx, snap, next_cfg);
+
+        if let Some(plugin_id) = snap.router_schema.plugin_id.clone() {
+            let validate_call = build_validate_route_call(
+                &name,
+                &strategy,
+                allow_cross_zone_fallback,
+                &candidates,
+                &snap.router_cfg.routes,
+                editing_original.as_deref(),
+            );
+            let legacy_persisted = snap.legacy_base.is_some();
+            self.start_plugin_validation(
+                tx,
+                snap,
+                plugin_id,
+                validate_call,
+                PendingRouterValidationKind::Route {
+                    next_cfg,
+                    editing_original,
+                    fallback_name: name,
+                    legacy_persisted,
+                },
+            );
+        } else {
+            self.composer_open = false;
+            self.composer_editing_original = None;
+            self.dispatch_save(tx, snap, next_cfg);
+        }
     }
 
     pub(super) fn render_inline_route_composer(
@@ -133,7 +194,7 @@ impl RouteEditorState {
     ) {
         let hover_bg = state_layer_hover(p, false);
         let is_edit = self.composer_editing_original.is_some();
-        let strat_idx = usize::from(self.composer_strategy == "round_robin");
+        let is_validating = self.is_validating_route();
         let total_cands = self.composer_candidates.len();
 
         let mut swap_indices: Option<(usize, usize)> = None;
@@ -150,7 +211,7 @@ impl RouteEditorState {
             .bg(c(p.surface_container_low))
             .border(1.0, c(p.border_strong))
             .children(|ui| {
-                // Header + strategy switch
+                // Header
                 ui.row()
                     .w_fill()
                     .items_center()
@@ -158,25 +219,17 @@ impl RouteEditorState {
                     .flex_wrap()
                     .gap(8.0)
                     .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::GROUP,
-                            p.text_primary,
-                            if is_edit {
-                                "编辑自动备用路线"
-                            } else {
-                                "新建自动备用路线"
-                            },
-                        )
-                        .font_weight(weight(600));
-                        if let Some(idx) =
-                            segmented_control(ui, p, &["顺次备用", "按权重分配"], strat_idx)
+                        let header_title = if is_edit {
+                            snap.router_schema.edit_route_title.clone()
+                        } else {
+                            format!("新建 · {}", snap.router_schema.edit_route_title)
+                        };
+                        label(ui, type_scale::GROUP, p.text_primary, &header_title)
+                            .font_weight(weight(600));
+                        if !snap.router_schema.describe_loaded
+                            && snap.router_schema.plugin_id.is_some()
                         {
-                            self.composer_strategy = if idx == 1 {
-                                "round_robin".into()
-                            } else {
-                                "failover".into()
-                            };
+                            subtle_pill(ui, p, "正在同步路由插件表单…");
                         }
                     });
 
@@ -184,15 +237,14 @@ impl RouteEditorState {
                     sheet_error_box(ui, p, err);
                 }
 
-                field_label(
+                // Generic schema-driven fields from `router-core`'s `edit_route` ActionSpec
+                self.composer_form.render(
                     ui,
                     p,
-                    "路线名称",
-                    Some("主模型限流或超时时自动按下方顺序切换备用供应商"),
+                    "router-edit-route",
+                    &snap.router_schema.edit_route_inputs,
+                    is_validating,
                 );
-                ui.text_input(&mut self.composer_name_text)
-                    .placeholder("路线名称（供 AI 工具填写的 model 名，例如 claude-main / coding）")
-                    .w_fill();
 
                 // Candidate rows
                 ui.column().w_fill().gap(8.0).children(|ui| {
@@ -295,7 +347,6 @@ impl RouteEditorState {
                                                     if ui
                                                         .button(&provider_label)
                                                         .outline()
-                                                        .small()
                                                         .clicked()
                                                     {
                                                         if self.composer_open_provider_picker
@@ -316,7 +367,6 @@ impl RouteEditorState {
                                                                 .model,
                                                         )
                                                         .placeholder("选择或输入模型 ID…")
-                                                        .small()
                                                         .w_fill();
                                                     });
                                                     if !provider_models.is_empty()
@@ -326,7 +376,6 @@ impl RouteEditorState {
                                                                 provider_models.len()
                                                             ))
                                                             .ghost()
-                                                            .small()
                                                             .clicked()
                                                     {
                                                         if self.composer_open_model_picker
@@ -354,7 +403,6 @@ impl RouteEditorState {
                                                 if ui
                                                     .button("↑")
                                                     .ghost()
-                                                    .small()
                                                     .disabled(idx == 0)
                                                     .clicked()
                                                 {
@@ -363,7 +411,6 @@ impl RouteEditorState {
                                                 if ui
                                                     .button("↓")
                                                     .ghost()
-                                                    .small()
                                                     .disabled(idx + 1 >= total_cands)
                                                     .clicked()
                                                 {
@@ -376,7 +423,6 @@ impl RouteEditorState {
                                                     .tooltip("移除此候选节点")
                                                     .danger()
                                                     .ghost()
-                                                    .small()
                                                     .disabled(total_cands <= 1)
                                                     .clicked()
                                                 {
@@ -389,8 +435,7 @@ impl RouteEditorState {
                                     if prov_open {
                                         ui.flow().w_fill().pt(4.0).gap(6.0).children(|ui| {
                                             for opt in &snap.catalog.providers {
-                                                if ui.button(&opt.name).outline().small().clicked()
-                                                {
+                                                if ui.button(&opt.name).outline().clicked() {
                                                     let first_m = opt.models.first();
                                                     let protos = first_m
                                                         .filter(|m| !m.protocols.is_empty())
@@ -423,15 +468,17 @@ impl RouteEditorState {
                                             }
                                             for peer in &snap.catalog.peers {
                                                 let peer_lbl = format!("远程服务器：{}", peer.name);
-                                                if ui.button(&peer_lbl).outline().small().clicked()
-                                                {
+                                                if ui.button(&peer_lbl).outline().clicked() {
                                                     let cand = &mut self.composer_candidates[idx];
                                                     cand.dto.target = Some("peer".into());
                                                     cand.dto.peer_id = Some(peer.id.clone());
                                                     cand.dto.plugin = None;
                                                     cand.dto.provider = None;
                                                     cand.dto.pool = None;
-                                                    self.composer_cross_zone = true;
+                                                    self.composer_form.bools.insert(
+                                                        "allow_cross_zone_fallback".into(),
+                                                        true,
+                                                    );
                                                     self.composer_open_provider_picker = None;
                                                 }
                                             }
@@ -445,7 +492,6 @@ impl RouteEditorState {
                                                 .placeholder("筛选该供应商的可用模型…")
                                                 .icon(IconName::Search)
                                                 .clearable()
-                                                .small()
                                                 .w_fill();
                                             let q = self
                                                 .composer_model_filter
@@ -503,7 +549,7 @@ impl RouteEditorState {
                     }
                 });
 
-                // Add candidate + cross-zone switch
+                // Add candidate action
                 ui.row()
                     .w_fill()
                     .items_center()
@@ -514,20 +560,11 @@ impl RouteEditorState {
                         if ui
                             .button("+ 添加备用供应商节点")
                             .outline()
-                            .small()
+                            .disabled(is_validating)
                             .clicked()
                         {
                             add_cand_clicked = true;
                         }
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "切换到远程服务器备用",
-                            );
-                            ui.switch(&mut self.composer_cross_zone, "");
-                        });
                     });
 
                 hairline_h(ui, p);
@@ -539,10 +576,19 @@ impl RouteEditorState {
                     .justify_end()
                     .gap(8.0)
                     .children(|ui| {
-                        if ui.button("取消").ghost().small().clicked() {
+                        if ui.button("取消").ghost().disabled(is_validating).clicked() {
                             cancel_clicked = true;
                         }
-                        if ui.button("保存路线").primary().small().clicked() {
+                        if ui
+                            .button(if is_validating {
+                                "校验并保存中…"
+                            } else {
+                                "保存路线"
+                            })
+                            .primary()
+                            .disabled(is_validating)
+                            .clicked()
+                        {
                             save_clicked = true;
                         }
                     });

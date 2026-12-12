@@ -38,7 +38,7 @@ impl ShellView {
 
         tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
             section_heading(ui, &p, IconName::Settings, "密钥列表", |ui| {
-                if ui.button("创建管理密钥").outline().small().clicked() {
+                if ui.button("创建管理密钥").outline().clicked() {
                     open_admin = true;
                 }
             });
@@ -162,12 +162,11 @@ impl ShellView {
                         .button("复制密钥")
                         .icon(IconName::Copy)
                         .primary()
-                        .small()
                         .clicked()
                     {
                         copy_clicked = true;
                     }
-                    if ui.button("我已保存").ghost().small().clicked() {
+                    if ui.button("我已保存").ghost().clicked() {
                         dismiss_clicked = true;
                     }
                 });
@@ -240,10 +239,10 @@ impl ShellView {
                 });
 
                 ui.row().items_center().gap(4.0).children(|ui| {
-                    if ui.button("复制编号").ghost().small().clicked() {
+                    if ui.button("复制编号").ghost().clicked() {
                         copy_clicked = true;
                     }
-                    if ui.button("删除").danger().small().clicked() {
+                    if ui.button("删除").danger().clicked() {
                         remove_clicked = true;
                     }
                 });
@@ -296,7 +295,6 @@ impl ShellView {
                         "删除"
                     })
                     .danger()
-                    .small()
                     .disabled(is_last)
                     .clicked()
                     && !is_last
@@ -330,7 +328,6 @@ impl ShellView {
                     .button("新增规则")
                     .icon(IconName::Plus)
                     .outline()
-                    .small()
                     .clicked()
                 {
                     add_clicked = true;
@@ -420,10 +417,10 @@ impl ShellView {
                     });
 
                     ui.row().items_center().gap(6.0).children(|ui| {
-                        if ui.button("编辑").ghost().small().clicked() {
+                        if ui.button("编辑").ghost().clicked() {
                             edit_clicked = true;
                         }
-                        if ui.button("删除").danger().small().clicked() {
+                        if ui.button("删除").danger().clicked() {
                             remove_clicked = true;
                         }
                     });

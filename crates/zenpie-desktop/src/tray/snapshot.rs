@@ -378,6 +378,8 @@ fn pretty_agent_label(raw: Option<&str>) -> String {
         "codex" => "Codex".into(),
         "opencode" => "OpenCode".into(),
         "pi" => "Pi".into(),
+        "omp" | "oh-my-pi" => "Oh My Pi".into(),
+        "dsh" => "DSH".into(),
         "zed" => "Zed".into(),
         "cursor" => "Cursor".into(),
         "windsurf" => "Windsurf".into(),
@@ -400,7 +402,7 @@ pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Ve
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(if t.kind == "mcp" {
-                    "MCP 工具"
+                    "MCPs"
                 } else {
                     "未命名模型"
                 })

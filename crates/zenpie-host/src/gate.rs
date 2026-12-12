@@ -181,6 +181,7 @@ pub enum PendingReason {
 
 /// 相对确认快照新增的权限。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CapabilityDelta {
     /// 新增的 HTTP(S) 主机。
     pub http_allow_hosts: Vec<String>,

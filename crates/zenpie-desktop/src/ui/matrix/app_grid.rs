@@ -13,7 +13,7 @@ use zenpie_decl::{Assignment, LoadMode};
 
 use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::paste::{RecognizedPaste, recognize_paste_input};
+use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::matrix::{
     Capability, MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle,
     assignment_is_unassigned, friendly_tool_plugin_label, is_agent_enabled_on_assignment,
@@ -74,6 +74,8 @@ fn mcp_server_chip(server: Option<&McpServerInfo>) -> (&'static str, bool) {
         .is_some_and(|v| v.eq_ignore_ascii_case("curated"));
     if is_curated {
         ("官方精选", true)
+    } else if server.is_some_and(|s| s.command.is_some()) {
+        ("stdio", false)
     } else {
         ("HTTP", false)
     }
@@ -245,6 +247,9 @@ pub(super) fn compute_display_rows(
                         s.auth_headers
                             .iter()
                             .any(|h| h.keys.is_empty() || h.keys.iter().all(|k| k.health == "dead"))
+                            || s.env.iter().any(|e| {
+                                e.keys.is_empty() || e.keys.iter().all(|k| k.health == "dead")
+                            })
                     });
                     let (health_status, health_label, is_unhealthy) = if has_cell_err {
                         (Status::Error, "同步失败".into(), true)
@@ -360,23 +365,8 @@ impl MatrixWorkbenchState {
             .cloned()
             .collect();
 
-        let pasted_import_candidate = (!current_query.trim().is_empty()
-            && (current_query.contains("://")
-                || current_query.trim_start().starts_with('{')
-                || current_query.contains('/')))
-        .then(|| {
-            recognize_paste_input(&current_query, cap)
-                .ok()
-                .filter(|res| match cap {
-                    Capability::Skills => {
-                        matches!(res, RecognizedPaste::SkillRepository { .. })
-                    }
-                    Capability::Mcp => {
-                        matches!(res, RecognizedPaste::McpServers { .. })
-                    }
-                })
-        })
-        .flatten();
+        let pasted_import_candidate =
+            props.plugin_ui.is_some() && looks_like_paste_shortcut(&current_query, cap);
 
         let mut open_paste_prefill: Option<Option<String>> = None;
         let mut switch_to_directory = false;
@@ -402,7 +392,7 @@ impl MatrixWorkbenchState {
                     .gap(10.0)
                     .children(|ui| {
                         let placeholder = match cap {
-                            Capability::Mcp => "搜索已添加的 MCP 服务、名称或地址…",
+                            Capability::Mcp => "搜索已添加的 MCPs、名称或地址…",
                             Capability::Skills => "搜索已添加的技能名称、路径或来源…",
                         };
                         ui.row().w(296.0).items_center().gap(4.0).children(|ui| {
@@ -410,7 +400,6 @@ impl MatrixWorkbenchState {
                                 .placeholder(placeholder)
                                 .icon(IconName::Search)
                                 .clearable()
-                                .small()
                                 .w_fill();
                         });
 
@@ -464,12 +453,8 @@ impl MatrixWorkbenchState {
                             }
                         });
 
-                        if pasted_import_candidate.is_some()
-                            && ui
-                                .button("识别到可导入地址 · 立即导入")
-                                .primary()
-                                .small()
-                                .clicked()
+                        if pasted_import_candidate
+                            && ui.button("识别到可导入地址 · 立即导入").primary().clicked()
                         {
                             let prefill = self.active_query_mut(cap).clone();
                             self.active_query_mut(cap).clear();
@@ -487,7 +472,7 @@ impl MatrixWorkbenchState {
                             let use_checked = !props.skills_checked.is_empty();
                             ui.row().items_center().gap(6.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_tertiary, "批量加载：");
-                                if ui.button("全部常驻").outline().small().clicked() {
+                                if ui.button("全部常驻").outline().clicked() {
                                     let batch: Vec<MatrixRow> = filtered_rows
                                         .iter()
                                         .filter(|dr| {
@@ -506,7 +491,7 @@ impl MatrixWorkbenchState {
                                         batch,
                                     });
                                 }
-                                if ui.button("全部按需").outline().small().clicked() {
+                                if ui.button("全部按需").outline().clicked() {
                                     let batch: Vec<MatrixRow> = filtered_rows
                                         .iter()
                                         .filter(|dr| {
@@ -566,14 +551,14 @@ impl MatrixWorkbenchState {
                                                 ui,
                                                 type_scale::SUB,
                                                 p.text_secondary,
-                                                "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「发现黄页」/ 粘贴 GitHub 仓库地址添加新技能。",
+                                                "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「市场」/ 粘贴 GitHub 仓库地址添加新技能。",
                                             );
                                         });
                                         ui.row().items_center().gap(8.0).children(|ui| {
-                                            if ui.button("浏览发现黄页").outline().small().clicked() {
+                                            if ui.button("浏览市场").outline().clicked() {
                                                 switch_to_directory = true;
                                             }
-                                            if ui.button("+ 粘贴仓库导入").ghost().small().clicked() {
+                                            if ui.button("+ 粘贴仓库导入").ghost().clicked() {
                                                 open_paste_prefill = Some(None);
                                             }
                                         });
@@ -593,16 +578,16 @@ impl MatrixWorkbenchState {
                         if cap == Capability::Skills {
                             "还没有添加任何技能"
                         } else {
-                            "还没有添加任何 MCP 服务"
+                            "还没有添加任何 MCPs"
                         },
                         if cap == Capability::Skills {
-                            "前往「发现黄页」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
+                            "前往「市场」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
                         } else {
-                            "默认不预装任何 MCP 服务。可在「发现黄页」按需添加远程 MCP 服务、粘贴 HTTP/stdio mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
+                            "默认不预装任何 MCPs。可在「市场」按需添加远程 MCPs、粘贴 HTTP/stdio mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {
-                                if ui.button("浏览发现黄页").primary().clicked() {
+                                if ui.button("浏览市场").primary().clicked() {
                                     switch_to_directory = true;
                                 }
                                 if ui.button("+ 手动添加 / 粘贴导入").outline().clicked() {
@@ -778,7 +763,7 @@ impl MatrixWorkbenchState {
                         ),
                     );
                     ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("全部开启").primary().small().clicked() {
+                        if ui.button("全部开启").primary().clicked() {
                             let batch = apply_column_bulk_toggle(
                                 &filtered_underlying,
                                 &active_col_id,
@@ -791,7 +776,7 @@ impl MatrixWorkbenchState {
                                 batch,
                             });
                         }
-                        if ui.button("全部关闭").outline().small().clicked() {
+                        if ui.button("全部关闭").outline().clicked() {
                             let batch = apply_column_bulk_toggle(
                                 &filtered_underlying,
                                 &active_col_id,
@@ -804,7 +789,7 @@ impl MatrixWorkbenchState {
                                 batch,
                             });
                         }
-                        if ui.button("收起").ghost().small().clicked() {
+                        if ui.button("收起").ghost().clicked() {
                             self.bulk_popover_col = None;
                         }
                     });
@@ -875,17 +860,17 @@ impl MatrixWorkbenchState {
                                             ui,
                                             type_scale::BODY,
                                             p.text_primary,
-                                            "还没有添加外部 MCP 服务",
+                                            "还没有添加外部 MCPs",
                                         )
                                         .font_weight(weight(600));
                                         label(
                                             ui,
                                             type_scale::SUB,
                                             p.text_secondary,
-                                            "可在「发现黄页」一键接入 GitHub、Context7、Supabase、Figma 等 20+ 精选官方服务，或直接粘贴 mcpServers 配置导入。",
+                                            "可在「市场」一键接入 GitHub、Context7、Supabase、Figma 等 20+ 精选官方服务，或直接粘贴 mcpServers 配置导入。",
                                         );
                                     });
-                                    if ui.button("去发现黄页浏览").primary().small().clicked() {
+                                    if ui.button("去市场浏览").primary().clicked() {
                                         switch_to_directory = true;
                                     }
                                 });

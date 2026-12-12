@@ -119,7 +119,8 @@ impl HttpPolicy {
         let allow_private = provider && caps.allow_private_network;
         let parsed = reqwest::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
-        let local_http = caps.allow_local_http
+        let local_http = !provider
+            && caps.allow_local_http
             && parsed.scheme() == "http"
             && parsed
                 .host_str()
@@ -362,6 +363,7 @@ impl fmt::Debug for HostServices {
             .field("keypools", &self.keypools.is_some())
             .field("bus", &self.bus.is_some())
             .field("local_probe", &self.local_probe.is_some())
+            .field("allow_stdio_mcp", &self.allow_stdio_mcp)
             .finish()
     }
 }

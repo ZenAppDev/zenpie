@@ -17,6 +17,7 @@ pub(super) fn friendly_tool_label(raw: &str) -> String {
         "opencode" => "OpenCode".into(),
         "zed" => "Zed".into(),
         "pi" => "Pi".into(),
+        "omp" | "oh-my-pi" => "Oh My Pi".into(),
         "dsh" => "Dsh".into(),
         _ => raw.to_string(),
     }
@@ -30,6 +31,7 @@ pub(super) fn short_tool_column_label(raw: &str) -> String {
         "opencode" => "OpenCode".into(),
         "zed" => "Zed".into(),
         "pi" => "Pi".into(),
+        "omp" | "oh-my-pi" => "OMP".into(),
         "dsh" => "Dsh".into(),
         _ => friendly_tool_label(raw),
     }

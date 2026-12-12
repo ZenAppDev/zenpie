@@ -5,55 +5,93 @@ use super::provider_router::PROVIDER_STD_BUILTINS;
 use super::*;
 
 #[test]
-fn parse_mcp_servers_json_extracts_custom_and_bearer_headers() {
-    let raw = r#"{
-        "mcpServers": {
-            "context7": {
-                "url": "https://mcp.context7.com/mcp",
-                "headers": {
-                    "CONTEXT7_API_KEY": "ctx7sk-abc"
-                }
-            },
-            "github": {
-                "httpUrl": "https://api.githubcopilot.com/mcp",
-                "headers": {
-                    "Authorization": "Bearer ghp_secret_99"
-                }
-            },
-            "local-stdio": {
-                "command": "npx",
-                "args": ["-y", "demo"]
-            }
-        }
-    }"#;
-    let parsed =
-        parse_mcp_servers_json(raw, Some("mcp-hub".into()), vec!["claude".into()]).expect("parse");
-    assert_eq!(parsed.len(), 3);
-    let ctx7 = parsed
-        .iter()
-        .find(|s| s.id.as_deref() == Some("context7"))
-        .expect("ctx7");
-    assert_eq!(ctx7.auth_headers.len(), 1);
-    assert_eq!(ctx7.auth_headers[0].name, "CONTEXT7_API_KEY");
-    assert!(!ctx7.auth_headers[0].bearer);
-    assert_eq!(ctx7.auth_headers[0].secret.as_deref(), Some("ctx7sk-abc"));
+fn prepare_mcp_call_never_leaks_plaintext_secrets_and_builds_gateway_requests() {
+    let secrets = vec![
+        PreparedMcpSecret {
+            kind: "env".into(),
+            name: "API_TOKEN".into(),
+            bearer: false,
+            secret: Some("super secret value".into()),
+            existing_pool: Some("mcp-demo-env-0".into()),
+            has_existing_secret: true,
+        },
+        PreparedMcpSecret {
+            kind: "env".into(),
+            name: "KEPT_KEY".into(),
+            bearer: false,
+            secret: None,
+            existing_pool: Some("mcp-demo-env-1".into()),
+            has_existing_secret: true,
+        },
+    ];
+    let dbg = format!("{:?}", secrets[0]);
+    assert!(!dbg.contains("super secret value"));
+    assert!(dbg.contains("<redacted>"));
 
-    let gh = parsed
-        .iter()
-        .find(|s| s.id.as_deref() == Some("github"))
-        .expect("gh");
-    assert_eq!(gh.auth_headers[0].name, "Authorization");
-    assert!(gh.auth_headers[0].bearer);
-    assert_eq!(gh.auth_headers[0].secret.as_deref(), Some("ghp_secret_99"));
+    let mut values = serde_json::Map::new();
+    values.insert("transport".into(), json!("stdio"));
+    values.insert("label".into(), json!("Demo Stdio"));
+    values.insert("command".into(), json!("uvx"));
+    values.insert("args".into(), json!(["mcp-server", "--profile", "dev"]));
 
-    let stdio_only =
-        r#"{"mcpServers":{"x":{"command":"uvx","args":["mcp-server"],"env":{"TOKEN":"secret"}}}}"#;
-    let stdio = parse_mcp_servers_json(stdio_only, None, vec![]).expect("stdio parse");
-    assert_eq!(stdio[0].command.as_deref(), Some("uvx"));
-    assert_eq!(stdio[0].args, ["mcp-server"]);
-    assert_eq!(stdio[0].env[0].name, "TOKEN");
-    assert_eq!(stdio[0].env[0].secret.as_deref(), Some("secret"));
-    assert!(stdio[0].url.is_empty());
+    let call = build_prepare_mcp_call("edit", &values, &secrets);
+    let wire = serde_json::to_string(&call).expect("serialize call");
+    assert!(
+        !wire.contains("super secret value"),
+        "prepare_mcp_server call to plugin must never include plaintext secrets: {wire}"
+    );
+    assert_eq!(call["action"], "prepare_mcp_server");
+    assert_eq!(call["input"]["secrets"][0]["has_value"], true);
+    assert_eq!(call["input"]["secrets"][0]["keep_existing"], false);
+    assert_eq!(call["input"]["secrets"][1]["has_value"], false);
+    assert_eq!(call["input"]["secrets"][1]["keep_existing"], true);
+
+    let prepared = json!({
+        "id": "demo",
+        "label": "Demo Stdio",
+        "transport": "stdio",
+        "url": "",
+        "command": "uvx",
+        "args": ["mcp-server", "--profile", "dev"]
+    });
+    let add_req = add_request_from_prepared("mcp-hub", &prepared, &secrets, vec!["claude".into()])
+        .expect("build add req");
+    assert_eq!(add_req.id.as_deref(), Some("demo"));
+    assert_eq!(add_req.command.as_deref(), Some("uvx"));
+    assert_eq!(add_req.args, ["mcp-server", "--profile", "dev"]);
+    assert_eq!(add_req.env.len(), 2);
+    assert_eq!(add_req.env[0].secret.as_deref(), Some("super secret value"));
+    assert_eq!(add_req.env[1].secret, None);
+
+    let upd_req = update_request_from_prepared("mcp-hub", &prepared, &secrets).expect("build upd");
+    assert_eq!(upd_req.command.as_deref(), Some("uvx"));
+    assert_eq!(upd_req.url, None);
+    assert_eq!(upd_req.env.as_ref().expect("env").len(), 2);
+
+    let http_prepared = json!({
+        "id": "",
+        "label": "Local HTTP",
+        "transport": "http",
+        "url": "http://127.0.0.1:17321/mcp",
+        "command": "",
+        "args": []
+    });
+    let hdr_secrets = vec![PreparedMcpSecret {
+        kind: "header".into(),
+        name: "authorization".into(),
+        bearer: true,
+        secret: Some("tok-123".into()),
+        existing_pool: None,
+        has_existing_secret: false,
+    }];
+    let http_add =
+        add_request_from_prepared("mcp-hub", &http_prepared, &hdr_secrets, vec![]).expect("http");
+    assert_eq!(http_add.id, None);
+    assert_eq!(http_add.url, "http://127.0.0.1:17321/mcp");
+    assert!(http_add.command.is_none());
+    assert_eq!(http_add.auth_headers.len(), 1);
+    assert!(http_add.auth_headers[0].bearer);
+    assert_eq!(http_add.auth_headers[0].secret.as_deref(), Some("tok-123"));
 }
 
 #[test]

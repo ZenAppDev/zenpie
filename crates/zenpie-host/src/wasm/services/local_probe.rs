@@ -146,6 +146,13 @@ impl FsLocalProbe {
                 push_in(&mut out, self.home.join(".pi").join("agent").join("bin"));
                 push_in(&mut out, self.home.join(".local").join("bin"));
             }
+            "omp" => {
+                if cfg!(windows) {
+                    out.push(self.local_app_data.join("omp").join("omp.exe"));
+                }
+                push_in(&mut out, self.home.join(".local").join("bin"));
+                push_in(&mut out, self.home.join(".bun").join("bin"));
+            }
             "claude" => {
                 push_in(&mut out, self.home.join(".local").join("bin"));
                 push_in(&mut out, self.home.join(".claude").join("local"));

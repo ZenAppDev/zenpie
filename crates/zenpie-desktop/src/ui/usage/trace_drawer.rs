@@ -19,9 +19,9 @@ use crate::ui::components::{
 
 /// User actions produced by the trace detail drawer during a single CPUI frame.
 #[derive(Default)]
-pub(super) struct TraceDrawerOutcome {
-    pub(super) close_clicked: bool,
-    pub(super) copy_request_id: Option<String>,
+pub(in crate::ui) struct TraceDrawerOutcome {
+    pub(in crate::ui) close_clicked: bool,
+    pub(in crate::ui) copy_request_id: Option<String>,
 }
 
 fn format_stop_reason(reason: &str) -> String {
@@ -78,9 +78,10 @@ fn render_mini_tile(ui: &mut Ui<'_>, p: &Palette, title: &str, val: &str, fg: u3
         });
 }
 
-/// Render the 520px right-side trace inspection drawer with routing summary, token breakdown,
-/// tool calls, forwarding hop timeline, and error diagnostics.
-pub(super) fn render_trace_drawer(
+/// Render the 520px right-side trace inspection drawer contents (caller wraps in
+/// `floating_page_drawer`) with routing summary, token breakdown, tool calls, hop timeline, and
+/// error diagnostics.
+pub(in crate::ui) fn render_trace_drawer(
     ui: &mut Ui<'_>,
     p: &Palette,
     t: &TraceRow,
@@ -144,7 +145,7 @@ pub(super) fn render_trace_drawer(
             if mcp_has_model {
                 "模型工具调用".to_string()
             } else {
-                "MCP 工具调用".to_string()
+                "MCPs 调用".to_string()
             },
         )
     } else {
@@ -227,10 +228,9 @@ pub(super) fn render_trace_drawer(
         || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"));
 
     ui.column()
-        .w(520.0)
+        .w_fill()
         .h_fill()
         .overflow_hidden()
-        .bg(c_alpha(p.elevated, p.elevated_alpha))
         .children(|ui| {
             // Drawer Header
             ui.column()
@@ -279,7 +279,6 @@ pub(super) fn render_trace_drawer(
                                 .button("复制请求编号")
                                 .icon(IconName::Copy)
                                 .ghost()
-                                .small()
                                 .clicked()
                             {
                                 out.copy_request_id = Some(t.request_id.clone());
@@ -668,7 +667,7 @@ fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_last: 
             "远程服务器 · {}",
             hop.peer_id.as_deref().unwrap_or("未知服务器")
         ),
-        "mcp" => "MCP 工具".to_string(),
+        "mcp" => "MCPs".to_string(),
         "tools" => format!("工具插件 · {}", hop.plugin.as_deref().unwrap_or("内置工具")),
         _ => match (hop.provider.as_deref(), hop.plugin.as_deref()) {
             (Some(prov), Some(plug)) if prov != plug => format!("{prov} ({plug})"),

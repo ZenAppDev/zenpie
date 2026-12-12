@@ -29,7 +29,7 @@ repository = "https://github.com/ZenAppDev/zenpie"
 publish = false
 
 [workspace.dependencies]
-# 工作区内部 crate：全部跟随 [workspace.package].version（当前 0.0.4），由发版流水线统一改写（scripts/release/releaselib.py）
+# 工作区内部 crate：全部跟随 [workspace.package].version（当前 0.0.6），由发版流水线统一改写（scripts/release/releaselib.py）
 zenpie-decl = { version = "0.0.6", path = "crates/zenpie-decl" }
 zenpie-abi = { version = "0.0.6", path = "crates/zenpie-abi" }
 zenpie-plugin = { version = "0.0.6", path = "crates/zenpie-plugin" }

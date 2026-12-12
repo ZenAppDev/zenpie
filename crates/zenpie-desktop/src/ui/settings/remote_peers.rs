@@ -186,7 +186,6 @@ impl ShellView {
                     .button("粘贴配对串连接")
                     .icon(IconName::Copy)
                     .primary()
-                    .small()
                     .clicked()
                 {
                     paste_connect = true;
@@ -195,12 +194,11 @@ impl ShellView {
                     .button("连接远程服务器")
                     .icon(IconName::Plus)
                     .outline()
-                    .small()
                     .clicked()
                 {
                     open_remote_add = true;
                 }
-                if ui.button("手动配置上游").ghost().small().clicked() {
+                if ui.button("手动配置上游").ghost().clicked() {
                     open_peer_form = Some(None);
                 }
             });
@@ -341,28 +339,27 @@ impl ShellView {
 
                 ui.row().items_center().gap(6.0).children(|ui| {
                     if is_active {
-                        if ui.button("切回本机").outline().small().clicked() {
+                        if ui.button("切回本机").outline().clicked() {
                             cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
                         }
-                    } else if srv.manageable && ui.button("切换并管理").primary().small().clicked()
-                    {
+                    } else if srv.manageable && ui.button("切换并管理").primary().clicked() {
                         cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Remote(
                             srv.id.clone(),
                         )));
                     }
                     if let Some(pe) = matched_peer
-                        && ui.button("编辑").ghost().small().clicked()
+                        && ui.button("编辑").ghost().clicked()
                     {
                         edit_peer = Some(pe.clone());
                     }
-                    if ui.button("测试").outline().small().clicked() {
+                    if ui.button("测试").outline().clicked() {
                         cmd = Some(if matched_peer.is_some() {
                             Command::ProbePeer { id: srv.id.clone() }
                         } else {
                             Command::RefreshWorkspaceServers
                         });
                     }
-                    if ui.button("移除").danger().small().clicked() {
+                    if ui.button("移除").danger().clicked() {
                         cmd = Some(Command::RemoveRemoteServer { id: srv.id.clone() });
                     }
                 });
@@ -437,15 +434,15 @@ impl ShellView {
                 });
 
                 ui.row().items_center().gap(6.0).children(|ui| {
-                    if ui.button("编辑").ghost().small().clicked() {
+                    if ui.button("编辑").ghost().clicked() {
                         edit_peer = Some(peer.clone());
                     }
-                    if ui.button("测试连接").outline().small().clicked() {
+                    if ui.button("测试连接").outline().clicked() {
                         cmd = Some(Command::ProbePeer {
                             id: peer.id.clone(),
                         });
                     }
-                    if ui.button("移除").danger().small().clicked() {
+                    if ui.button("移除").danger().clicked() {
                         cmd = Some(Command::RemovePeer {
                             id: peer.id.clone(),
                         });
@@ -550,7 +547,7 @@ pub(super) fn render_peer_sheet(
                             ui.row().gap(6.0).items_center().children(|ui| {
                                 for &(idx, lbl) in zone_opts {
                                     let active = state.zone_idx == idx;
-                                    let btn = ui.button(lbl).small();
+                                    let btn = ui.button(lbl);
                                     let clicked = if active {
                                         btn.primary().clicked()
                                     } else {

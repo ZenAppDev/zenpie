@@ -229,7 +229,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 - `schema_version` 固定为 `1`；`abi_version` 与可选 `decl_version` 仅支持 `1.x`（`0.1` 已退役）。
 - `[[modules]]` 至少 1 项，`cardinality` 必须与宿主槽位内置基数一致；`[ui].nav_slot = "capability"` 仅允许独占槽位声明，多例插件必须为 `"none"`。
-- `[capabilities]` 默认全关：`storage = true` 开放 `data/` 与 `mem.*`；`agent_paths` 与 `probe_binaries` 仅限 `skills` / `agent` 本地槽位；`allow_private_network = true` 仅限纯 `provider` 插件访问白名单主机解析出的局域网地址（如 RFC1918 / IPv6 ULA，回环、链路本地与云元数据地址仍拒绝）；`allow_local_http = true` 与 `mcp_stdio = true` 仅限 `mcp` 槽位，分别放行用户明确授权的回环 IP 明文 HTTP 与用户配置的 stdio MCP 进程。`mcp-stdio-call` 仅在声明 `mcp_stdio` 的 `mcp` world 中允许导入，不经过 shell，调用超时或取消会清理子进程。
+- `[capabilities]` 默认全关：`storage = true` 开放 `data/` 与 `mem.*`；`agent_paths` 与 `probe_binaries` 仅限 `skills` / `agent` 本地槽位；`allow_private_network = true` 仅限纯 `provider` 插件访问白名单主机解析出的局域网地址（如 RFC1918 / IPv6 ULA，回环、链路本地与云元数据地址仍拒绝）；`allow_local_http = true` 与 `mcp_stdio = true` 仅限 `mcp` 槽位，分别放行用户明确授权的回环 IP 明文 HTTP 与协议无关的 stdio JSON 行步骤交换原语（`mcp-stdio-call`：输入 `steps: [{write, expect_id?}]`，返回 `{responses}`，不内置上层协议握手）。`mcp-stdio-call` 仅在声明 `mcp_stdio` 的纯 `mcp` world 中允许导入，不经过 shell、清空继承环境并仅透传最小白名单，调用超时或取消会异步清理进程树。
 
 ---
 

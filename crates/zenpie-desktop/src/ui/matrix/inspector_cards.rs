@@ -106,7 +106,6 @@ impl MatrixWorkbenchState {
                             .button("配置插件与密钥…")
                             .icon(IconName::Settings)
                             .primary()
-                            .small()
                             .clicked()
                     {
                         effects.push(MatrixSideEffect::OpenPluginConfig {
@@ -204,7 +203,7 @@ impl MatrixWorkbenchState {
         removed_close
     }
 
-    /// 渲染远程 MCP 服务器详情卡片；若用户确认删除服务器返回 `true` 以便关闭抽屉。
+    /// 渲染 MCPs（HTTP / 回环 / stdio）详情卡片；若用户确认删除服务返回 `true` 以便关闭抽屉。
     pub(super) fn render_inspector_mcp_server_card(
         &mut self,
         ui: &mut Ui<'_>,
@@ -213,6 +212,7 @@ impl MatrixWorkbenchState {
         effects: &mut Vec<MatrixSideEffect>,
     ) -> bool {
         let p = &props.palette;
+        let is_stdio = server.command.is_some();
         let confirming = self.pending_delete_mcp.as_deref() == Some(server.id.as_str());
         let mut deleted_close = false;
 
@@ -224,34 +224,42 @@ impl MatrixWorkbenchState {
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "接口连接与访问密钥");
+                    label(
+                        ui,
+                        type_scale::GROUP,
+                        p.text_primary,
+                        if is_stdio {
+                            "启动命令与环境变量"
+                        } else {
+                            "接口连接与访问密钥"
+                        },
+                    );
                     ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                         if ui
                             .button("测试连接")
                             .icon(IconName::Refresh)
                             .outline()
-                            .small()
                             .clicked()
                         {
                             let _ = props.tx.send(Command::TestMcpServer {
                                 id: server.id.clone(),
                             });
                         }
-                        if ui.button("编辑连接").outline().small().clicked() {
+                        if ui.button("编辑连接").outline().clicked() {
                             effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
                         }
                         if confirming {
-                            if ui.button("确认删除").danger().small().clicked() {
+                            if ui.button("确认删除").danger().clicked() {
                                 self.pending_delete_mcp = None;
                                 let _ = props.tx.send(Command::DeleteMcpServer {
                                     id: server.id.clone(),
                                 });
                                 deleted_close = true;
                             }
-                            if ui.button("取消").ghost().small().clicked() {
+                            if ui.button("取消").ghost().clicked() {
                                 self.pending_delete_mcp = None;
                             }
-                        } else if ui.button("删除").danger().small().clicked() {
+                        } else if ui.button("删除").danger().clicked() {
                             self.pending_delete_mcp = Some(server.id.clone());
                         }
                     });
@@ -279,7 +287,72 @@ impl MatrixWorkbenchState {
                 });
             }
 
-            if server.auth_headers.is_empty() {
+            if is_stdio {
+                if server.env.is_empty() {
+                    hairline_h(ui, p);
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "当前没有自定义环境变量",
+                            );
+                            if ui.button("配置环境变量").outline().clicked() {
+                                effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
+                            }
+                        });
+                } else {
+                    for env_item in &server.env {
+                        hairline_h(ui, p);
+                        ui.key(("insp-env", env_item.pool.as_str()), |ui| {
+                            ui.column().w_fill().gap(6.0).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .children(|ui| {
+                                        label(ui, type_scale::BODY, p.text_primary, &env_item.name);
+                                        let btn = ui.button(if env_item.keys.is_empty() {
+                                            "填写值"
+                                        } else {
+                                            "添加值"
+                                        });
+                                        let clicked = if env_item.keys.is_empty() {
+                                            btn.primary().clicked()
+                                        } else {
+                                            btn.outline().clicked()
+                                        };
+                                        if clicked {
+                                            effects.push(MatrixSideEffect::OpenAddKey {
+                                                plugin: server.plugin_id.clone(),
+                                                pool: env_item.pool.clone(),
+                                                title: format!(
+                                                    "设置环境变量 · {} ({})",
+                                                    server.label, env_item.name
+                                                ),
+                                            });
+                                        }
+                                    });
+                                for k in &env_item.keys {
+                                    render_saved_key_row(
+                                        ui,
+                                        props,
+                                        &server.plugin_id,
+                                        &env_item.pool,
+                                        k,
+                                        effects,
+                                    );
+                                }
+                            });
+                        });
+                    }
+                }
+            } else if server.auth_headers.is_empty() {
                 hairline_h(ui, p);
                 ui.row()
                     .w_fill()
@@ -288,7 +361,7 @@ impl MatrixWorkbenchState {
                     .gap(8.0)
                     .children(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "当前为免密钥连接");
-                        if ui.button("配置密钥").outline().small().clicked() {
+                        if ui.button("配置密钥").outline().clicked() {
                             effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
                         }
                     });
@@ -308,13 +381,11 @@ impl MatrixWorkbenchState {
                                 .justify_between()
                                 .children(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, &hdr_title);
-                                    let btn = ui
-                                        .button(if hdr.keys.is_empty() {
-                                            "填写密钥"
-                                        } else {
-                                            "添加密钥"
-                                        })
-                                        .small();
+                                    let btn = ui.button(if hdr.keys.is_empty() {
+                                        "填写密钥"
+                                    } else {
+                                        "添加密钥"
+                                    });
                                     let clicked = if hdr.keys.is_empty() {
                                         btn.primary().clicked()
                                     } else {
@@ -392,14 +463,14 @@ fn render_saved_key_row(
                     label(ui, type_scale::CAPTION, status_color(p, st), health_text);
                 });
                 ui.row().items_center().gap(4.0).children(|ui| {
-                    if ui.button("修改").outline().small().clicked() {
+                    if ui.button("修改").outline().clicked() {
                         effects.push(MatrixSideEffect::OpenEditKey {
                             plugin: plugin_id.to_string(),
                             pool: pool_name.to_string(),
                             key: k.clone(),
                         });
                     }
-                    if ui.button("删除").danger().small().clicked() {
+                    if ui.button("删除").danger().clicked() {
                         let _ = props.tx.send(Command::RemovePoolKey {
                             plugin: plugin_id.to_string(),
                             pool: pool_name.to_string(),

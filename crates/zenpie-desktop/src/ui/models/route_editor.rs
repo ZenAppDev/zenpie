@@ -15,7 +15,12 @@ use super::route_catalog::{
     resolve_provider_display_name, router_config_to_legacy_settings,
 };
 use super::route_composer::CandidateDraftRow;
-use crate::hub::Request;
+use super::route_schema::{
+    RouterUiSchema, apply_validated_alias_response, apply_validated_route_response,
+    build_validate_alias_call,
+};
+use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
+use crate::hub::{Request, Response};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -23,6 +28,7 @@ use crate::ui::components::{
     state_layer_hover, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::PendingHubCall;
+use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use crate::ui::state::LiveMatrix;
 
 pub(super) const PAGE_SIZE: usize = 8;
@@ -33,21 +39,44 @@ pub(super) struct RouteEditorSnapshot {
     pub(super) legacy_base: Option<Value>,
     pub(super) caps: Vec<ProviderCapabilityInfo>,
     pub(super) catalog: RouteCatalog,
+    pub(super) router_schema: RouterUiSchema,
+}
+
+/// Target of an in-flight `router-core` `ui-decl#invoke-action` validation call.
+#[derive(Debug, Clone)]
+pub(super) enum PendingRouterValidationKind {
+    Route {
+        next_cfg: RouterConfigDto,
+        editing_original: Option<String>,
+        fallback_name: String,
+        legacy_persisted: bool,
+    },
+    Alias {
+        next_cfg: RouterConfigDto,
+        editing_original: Option<String>,
+        fallback_alias: String,
+        fallback_target: String,
+        legacy_persisted: bool,
+    },
+}
+
+#[derive(Debug)]
+struct PendingRouterValidation {
+    call: PendingHubCall,
+    kind: PendingRouterValidationKind,
 }
 
 /// Persistent immediate-mode state for Tab 1 (`自动备用路线`).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct RouteEditorState {
     // Default model inline picker
     default_picker_open: bool,
     default_query: String,
     default_page: usize,
-    // Inline route composer (`route_composer.rs`)
+    // Inline route composer (`route_composer.rs`) driven by `router-core`'s `edit_route` ActionSpec
     pub(super) composer_open: bool,
     pub(super) composer_editing_original: Option<String>,
-    pub(super) composer_name_text: String,
-    pub(super) composer_strategy: String,
-    pub(super) composer_cross_zone: bool,
+    pub(super) composer_form: DeclActionFormState,
     pub(super) composer_decision: Option<Value>,
     pub(super) composer_candidates: Vec<CandidateDraftRow>,
     pub(super) composer_open_provider_picker: Option<usize>,
@@ -63,37 +92,8 @@ pub(super) struct RouteEditorState {
     pub(super) show_auto_routes: bool,
     pub(super) auto_query: String,
     pub(super) auto_page: usize,
-    // Pending legacy save call feedback
-    pending_legacy_save: Option<PendingHubCall>,
-}
-
-impl Default for RouteEditorState {
-    fn default() -> Self {
-        Self {
-            default_picker_open: false,
-            default_query: String::new(),
-            default_page: 0,
-            composer_open: false,
-            composer_editing_original: None,
-            composer_name_text: String::new(),
-            composer_strategy: "failover".into(),
-            composer_cross_zone: false,
-            composer_decision: None,
-            composer_candidates: Vec::new(),
-            composer_open_provider_picker: None,
-            composer_open_model_picker: None,
-            composer_model_filter: String::new(),
-            composer_error: None,
-            editing_alias_original: None,
-            alias_key_text: String::new(),
-            alias_target_text: String::new(),
-            alias_error: None,
-            show_auto_routes: false,
-            auto_query: String::new(),
-            auto_page: 0,
-            pending_legacy_save: None,
-        }
-    }
+    // In-flight plugin validation (and optional legacy save) call
+    pending_validation: Option<PendingRouterValidation>,
 }
 
 impl RouteEditorState {
@@ -110,26 +110,138 @@ impl RouteEditorState {
         );
         let legacy_base = is_legacy_router_only(&live.router_config, &live.router_settings)
             .then(|| live.router_settings.clone());
+        let active_plugin_id = match resolve_router_engine_availability(
+            live.router_status.as_ref(),
+            live.local_plugins.as_ref(),
+        ) {
+            RouterEngineAvailability::Active(id) => Some(id),
+            _ => None,
+        };
+        let describe = active_plugin_id
+            .as_deref()
+            .and_then(|pid| live.plugin_describe(pid));
+        let router_schema = RouterUiSchema::from_describe(active_plugin_id, describe);
         RouteEditorSnapshot {
             router_cfg: router_cfg.clone(),
             legacy_base,
             caps: caps.to_vec(),
             catalog,
+            router_schema,
         }
     }
 
-    pub(super) fn dispatch_save_with_feedback(
+    pub(super) fn is_validating_route(&self) -> bool {
+        matches!(
+            self.pending_validation.as_ref().map(|p| &p.kind),
+            Some(PendingRouterValidationKind::Route { .. })
+        )
+    }
+
+    pub(super) fn is_validating_alias(&self) -> bool {
+        matches!(
+            self.pending_validation.as_ref().map(|p| &p.kind),
+            Some(PendingRouterValidationKind::Alias { .. })
+        )
+    }
+
+    pub(super) fn start_plugin_validation(
         &mut self,
         tx: &UnboundedSender<Command>,
         snap: &RouteEditorSnapshot,
-        next_cfg: RouterConfigDto,
+        plugin_id: String,
+        validate_call: Value,
+        kind: PendingRouterValidationKind,
     ) {
-        if let Some(base) = &snap.legacy_base {
-            let val = router_config_to_legacy_settings(base, &next_cfg);
-            self.pending_legacy_save =
-                Some(PendingHubCall::start(tx, Request::SaveRouterSettings(val)));
+        let request = if let Some(base) = &snap.legacy_base {
+            let next_cfg = match &kind {
+                PendingRouterValidationKind::Route { next_cfg, .. }
+                | PendingRouterValidationKind::Alias { next_cfg, .. } => next_cfg,
+            };
+            let next = router_config_to_legacy_settings(base, next_cfg);
+            Request::ValidateAndSaveRouterSettings {
+                plugin_id,
+                validate_call,
+                next,
+            }
         } else {
-            let _ = tx.send(Command::SaveRouterConfig(next_cfg));
+            Request::PluginUiAction {
+                plugin_id,
+                module: "default".into(),
+                call: validate_call,
+            }
+        };
+        self.pending_validation = Some(PendingRouterValidation {
+            call: PendingHubCall::start(tx, request),
+            kind,
+        });
+    }
+
+    pub(super) fn apply_validation_result(
+        &mut self,
+        kind: PendingRouterValidationKind,
+        res: Result<Response, String>,
+        tx: &UnboundedSender<Command>,
+    ) {
+        match (kind, res) {
+            (
+                PendingRouterValidationKind::Route {
+                    next_cfg,
+                    editing_original,
+                    fallback_name,
+                    legacy_persisted,
+                },
+                Ok(resp),
+            ) => {
+                if !legacy_persisted {
+                    let final_cfg = match resp {
+                        Response::PluginUiAction(val) => apply_validated_route_response(
+                            next_cfg,
+                            editing_original.as_deref(),
+                            &fallback_name,
+                            &val,
+                        ),
+                        _ => next_cfg,
+                    };
+                    let _ = tx.send(Command::SaveRouterConfig(final_cfg));
+                }
+                self.composer_open = false;
+                self.composer_editing_original = None;
+                self.composer_error = None;
+            }
+            (PendingRouterValidationKind::Route { .. }, Err(err)) => {
+                self.composer_error = Some(err);
+            }
+            (
+                PendingRouterValidationKind::Alias {
+                    next_cfg,
+                    editing_original,
+                    fallback_alias,
+                    fallback_target,
+                    legacy_persisted,
+                },
+                Ok(resp),
+            ) => {
+                if !legacy_persisted {
+                    let final_cfg = match resp {
+                        Response::PluginUiAction(val) => apply_validated_alias_response(
+                            next_cfg,
+                            editing_original.as_deref(),
+                            &fallback_alias,
+                            &fallback_target,
+                            &val,
+                        ),
+                        _ => next_cfg,
+                    };
+                    let _ = tx.send(Command::SaveRouterConfig(final_cfg));
+                }
+                self.editing_alias_original = None;
+                self.alias_error = None;
+                self.alias_key_text.clear();
+                self.alias_target_text.clear();
+            }
+            (PendingRouterValidationKind::Alias { .. }, Err(err)) => {
+                self.alias_error = Some(err);
+            }
         }
     }
 
@@ -151,22 +263,51 @@ impl RouteEditorState {
         let key = self.alias_key_text.trim().to_string();
         let target = self.alias_target_text.trim().to_string();
         if key.is_empty() || target.is_empty() {
-            self.alias_error = Some("请同时填写简称和目标模型名称".into());
+            self.alias_error = Some(format!(
+                "请同时填写{}和{}",
+                snap.router_schema.alias_key_label, snap.router_schema.alias_target_label
+            ));
             return;
         }
         if key == target {
-            self.alias_error = Some("模型简称不能与目标名称相同".into());
+            self.alias_error = Some("模型别名不能与目标名称相同".into());
             return;
         }
         let mut next_cfg = snap.router_cfg.clone();
-        if let Some(orig) = self.editing_alias_original.take() {
-            next_cfg.aliases.remove(&orig);
+        let editing_original = self.editing_alias_original.clone();
+        if let Some(orig) = &editing_original {
+            next_cfg.aliases.remove(orig);
         }
-        next_cfg.aliases.insert(key, target);
+        next_cfg.aliases.insert(key.clone(), target.clone());
         self.alias_error = None;
-        self.alias_key_text.clear();
-        self.alias_target_text.clear();
-        self.dispatch_save_with_feedback(tx, snap, next_cfg);
+
+        if let Some(plugin_id) = snap.router_schema.plugin_id.clone() {
+            let validate_call = build_validate_alias_call(
+                &key,
+                &target,
+                &snap.router_cfg.aliases,
+                editing_original.as_deref(),
+            );
+            let legacy_persisted = snap.legacy_base.is_some();
+            self.start_plugin_validation(
+                tx,
+                snap,
+                plugin_id,
+                validate_call,
+                PendingRouterValidationKind::Alias {
+                    next_cfg,
+                    editing_original,
+                    fallback_alias: key,
+                    fallback_target: target,
+                    legacy_persisted,
+                },
+            );
+        } else {
+            self.editing_alias_original = None;
+            self.alias_key_text.clear();
+            self.alias_target_text.clear();
+            self.dispatch_save(tx, snap, next_cfg);
+        }
     }
 
     pub(super) fn render_candidate_chain(
@@ -253,8 +394,13 @@ impl RouteEditorState {
                     .gap(12.0)
                     .children(|ui| {
                         ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                            label(ui, type_scale::BODY, p.text_primary, "默认模型")
-                                .font_weight(weight(600));
+                            label(
+                                ui,
+                                type_scale::BODY,
+                                p.text_primary,
+                                &snap.router_schema.default_route_label,
+                            )
+                            .font_weight(weight(600));
                             match &current_def {
                                 Some(name) => {
                                     mono_text(ui, p.accent_text(), name).font_weight(weight(600));
@@ -264,7 +410,7 @@ impl RouteEditorState {
                                         ui,
                                         type_scale::SUB,
                                         p.text_tertiary,
-                                        "未指定（按 AI 工具请求的模型名直连）",
+                                        &snap.router_schema.default_route_placeholder,
                                     );
                                 }
                             }
@@ -282,13 +428,11 @@ impl RouteEditorState {
                                             format!("切换默认模型（{total_routes}）")
                                         })
                                         .outline()
-                                        .small()
                                         .clicked()
                                 {
                                     self.default_picker_open = !self.default_picker_open;
                                 }
-                                if current_def.is_some()
-                                    && ui.button("清除默认").ghost().small().clicked()
+                                if current_def.is_some() && ui.button("清除默认").ghost().clicked()
                                 {
                                     next_default = Some(None);
                                 }
@@ -304,7 +448,6 @@ impl RouteEditorState {
                             .placeholder("搜索路线或模型名…")
                             .icon(IconName::Search)
                             .clearable()
-                            .small()
                             .w_fill();
                         if s_resp.changed() {
                             self.default_page = 0;
@@ -397,7 +540,6 @@ impl RouteEditorState {
                                         if ui
                                             .button("上一页")
                                             .ghost()
-                                            .small()
                                             .disabled(cur_page == 0)
                                             .clicked()
                                         {
@@ -406,7 +548,6 @@ impl RouteEditorState {
                                         if ui
                                             .button("下一页")
                                             .ghost()
-                                            .small()
                                             .disabled(cur_page + 1 >= total_pages)
                                             .clicked()
                                         {
@@ -439,13 +580,11 @@ impl RouteEditorState {
             self.composer_open = false;
             self.editing_alias_original = None;
         }
-        if let Some(call) = self.pending_legacy_save.as_mut()
-            && let Some(res) = call.poll(ui)
+        if let Some(pending) = self.pending_validation.as_mut()
+            && let Some(res) = pending.call.poll(ui)
+            && let Some(done) = self.pending_validation.take()
         {
-            self.pending_legacy_save = None;
-            if let Err(err) = res {
-                self.composer_error = Some(err);
-            }
+            self.apply_validation_result(done.kind, res, tx);
         }
 
         let hover_bg = state_layer_hover(p, false);
@@ -477,7 +616,7 @@ impl RouteEditorState {
                                 } else {
                                     "+ 新建路线"
                                 };
-                            if ui.button(lbl).primary().small().clicked() {
+                            if ui.button(lbl).primary().clicked() {
                                 toggle_new_composer = true;
                             }
                         }
@@ -509,11 +648,8 @@ impl RouteEditorState {
                             }
                             let is_def = snap.router_cfg.default_route.as_deref()
                                 == Some(route.name.as_str());
-                            let strat_label = if route.strategy == "round_robin" {
-                                "按权重分配"
-                            } else {
-                                "顺次备用"
-                            };
+                            let strat_label = snap.router_schema.strategy_label(&route.strategy);
+                            let cross_zone_badge = snap.router_schema.cross_zone_label();
                             ui.key(&route.name, |ui| {
                                 ui.row()
                                     .w_fill()
@@ -535,9 +671,9 @@ impl RouteEditorState {
                                                     if is_def {
                                                         info_pill(ui, p, "默认");
                                                     }
-                                                    subtle_pill(ui, p, strat_label);
+                                                    subtle_pill(ui, p, &strat_label);
                                                     if route.allow_cross_zone_fallback {
-                                                        subtle_pill(ui, p, "远程服务器备用");
+                                                        subtle_pill(ui, p, &cross_zone_badge);
                                                     }
                                                 });
                                             Self::render_candidate_chain(ui, snap, route, p);
@@ -546,24 +682,14 @@ impl RouteEditorState {
                                         if !read_only {
                                             ui.row().items_center().gap(4.0).children(|ui| {
                                                 if !is_def
-                                                    && ui
-                                                        .button("设为默认")
-                                                        .ghost()
-                                                        .small()
-                                                        .clicked()
+                                                    && ui.button("设为默认").ghost().clicked()
                                                 {
                                                     set_default = Some(route.name.clone());
                                                 }
-                                                if ui.button("编辑").outline().small().clicked() {
+                                                if ui.button("编辑").outline().clicked() {
                                                     edit_route = Some(route.clone());
                                                 }
-                                                if ui
-                                                    .button("删除")
-                                                    .danger()
-                                                    .ghost()
-                                                    .small()
-                                                    .clicked()
-                                                {
+                                                if ui.button("删除").danger().ghost().clicked() {
                                                     delete_route = Some(route.name.clone());
                                                 }
                                             });

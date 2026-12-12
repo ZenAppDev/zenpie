@@ -30,7 +30,7 @@ use crate::ui::components::{
 use crate::ui::motion::mount_gated_skeleton_cards;
 
 pub(super) const TOOLS_EMPTY_DESCRIPTION: &str =
-    "实用工具用于清理、迁移与维护扩展，与 MCP 服务无关。暂无已安装项，可在插件市场浏览。";
+    "实用工具用于清理、迁移与维护扩展，与 MCPs 无关。暂无已安装项，可在插件市场浏览。";
 
 /// 判断当前是否已完成远端市场目录同步：冷缓存未同步前禁止误报 `"来源不可用"` / `"来源订阅源不可用"`。
 pub(super) fn should_report_source_unavailable(
@@ -190,7 +190,6 @@ impl ShellView {
                     .button("一键更新常规插件")
                     .icon(IconName::Refresh)
                     .primary()
-                    .small()
                     .clicked()
                 {
                     apply_safe = true;
@@ -258,7 +257,7 @@ impl ShellView {
                             query.trim()
                         ),
                         |ui| {
-                            if ui.button("清空搜索").outline().small().clicked() {
+                            if ui.button("清空搜索").outline().clicked() {
                                 clear_query = true;
                             }
                         },
@@ -271,11 +270,7 @@ impl ShellView {
                         "暂无已安装的实用工具",
                         TOOLS_EMPTY_DESCRIPTION,
                         |ui| {
-                            if ui
-                                .button("去插件市场浏览「实用工具」")
-                                .primary()
-                                .small()
-                                .clicked()
+                            if ui.button("去插件市场浏览「实用工具」").primary().clicked()
                             {
                                 jump_marketplace_cat = Some(PluginCategory::Tools);
                             }
@@ -300,7 +295,7 @@ impl ShellView {
                         )
                     };
                     empty_state_card(ui, &p, IconName::Modules, title, desc, |ui| {
-                        if ui.button(&cta_label).primary().small().clicked() {
+                        if ui.button(&cta_label).primary().clicked() {
                             jump_marketplace_cat = Some(category);
                         }
                     });
@@ -489,7 +484,7 @@ impl ShellView {
                     ui.row().items_center().gap(8.0).children(|ui| {
                         if is_pending
                             && let Some(sha) = &row.sha256
-                            && ui.button("确认权限").primary().small().clicked()
+                            && ui.button("确认权限").primary().clicked()
                         {
                             action = Some(InstalledRowAction::Confirm {
                                 id: row.id.clone(),
@@ -499,12 +494,7 @@ impl ShellView {
                         }
 
                         if let Some(latest) = &avail_ver {
-                            if ui
-                                .button(format!("更新 v{latest}"))
-                                .primary()
-                                .small()
-                                .clicked()
-                            {
+                            if ui.button(format!("更新 v{latest}")).primary().clicked() {
                                 action = Some(InstalledRowAction::PreviewUpdate {
                                     id: row.id.clone(),
                                     host,
@@ -515,7 +505,7 @@ impl ShellView {
                                 .and_then(|d| d.switchable_source_id.as_deref())
                                 .is_some()
                         {
-                            if ui.button("切换官方源").outline().small().clicked() {
+                            if ui.button("切换官方源").outline().clicked() {
                                 action = Some(InstalledRowAction::SwitchRegistrySource {
                                     id: row.id.clone(),
                                     host,
@@ -537,12 +527,7 @@ impl ShellView {
                             } else {
                                 PluginHost::Gateway
                             };
-                            if ui
-                                .button(format!("安装 {rep_name}"))
-                                .primary()
-                                .small()
-                                .clicked()
-                            {
+                            if ui.button(format!("安装 {rep_name}")).primary().clicked() {
                                 action = Some(InstalledRowAction::InstallReplacement {
                                     id: rep_id.clone(),
                                     display_name: rep_name.to_string(),
@@ -553,7 +538,7 @@ impl ShellView {
                         } else if matches!(
                             &row.update,
                             Some(PluginUpdateStatus::UpdateIncompatible { .. })
-                        ) && ui.button("升级客户端").outline().small().clicked()
+                        ) && ui.button("升级客户端").outline().clicked()
                         {
                             action = Some(InstalledRowAction::UpgradeApp);
                         }

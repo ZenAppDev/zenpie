@@ -375,7 +375,7 @@ impl ProviderKeysTabState {
                                     },
                                 );
                             });
-                            if ui.button("账号登录").primary().small().clicked() {
+                            if ui.button("账号登录").primary().clicked() {
                                 action = Some(KeysTabAction::OpenLogin(LoginTargetSpec {
                                     plugin_id: snap.plugin_id.clone(),
                                     provider_id: snap.active_provider_id.clone(),

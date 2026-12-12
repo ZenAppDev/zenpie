@@ -41,6 +41,7 @@ impl RouteEditorState {
         }
 
         let is_editing_alias = self.editing_alias_original.is_some();
+        let is_validating_alias = self.is_validating_alias();
         let mut save_clicked = false;
         let mut cancel_edit = false;
         let mut fill_target: Option<String> = None;
@@ -52,7 +53,11 @@ impl RouteEditorState {
                 ui,
                 p,
                 IconName::Terminal,
-                format!("模型简称与别名（{}）", snap.router_cfg.aliases.len()),
+                format!(
+                    "{}（{}）",
+                    snap.router_schema.edit_alias_title,
+                    snap.router_cfg.aliases.len()
+                ),
                 |_| {},
             );
 
@@ -71,12 +76,32 @@ impl RouteEditorState {
 
                             ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                                 ui.row().w(ALIAS_KEY_COL_W).children(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        &snap.router_schema.alias_key_label,
+                                    );
+                                });
+                                label(ui, type_scale::CAPTION, p.text_tertiary, " ");
+                                ui.row().w_fill().min_w(180.0).children(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        &snap.router_schema.alias_target_label,
+                                    );
+                                });
+                                ui.row().w(ALIAS_ROW_ACTIONS_W);
+                            });
+
+                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                ui.row().w(ALIAS_KEY_COL_W).children(|ui| {
                                     let k_resp = ui
                                         .text_input(&mut self.alias_key_text)
-                                        .placeholder("模型简称，如 sonnet / fast")
-                                        .small()
+                                        .placeholder(&snap.router_schema.alias_key_placeholder)
                                         .w_fill();
-                                    if k_resp.submitted() {
+                                    if k_resp.submitted() && !is_validating_alias {
                                         save_clicked = true;
                                     }
                                 });
@@ -84,10 +109,9 @@ impl RouteEditorState {
                                 ui.row().w_fill().min_w(180.0).children(|ui| {
                                     let t_resp = ui
                                         .text_input(&mut self.alias_target_text)
-                                        .placeholder("指向的目标路线或模型名")
-                                        .small()
+                                        .placeholder(&snap.router_schema.alias_target_placeholder)
                                         .w_fill();
-                                    if t_resp.submitted() {
+                                    if t_resp.submitted() && !is_validating_alias {
                                         save_clicked = true;
                                     }
                                 });
@@ -98,18 +122,24 @@ impl RouteEditorState {
                                     .gap(4.0)
                                     .children(|ui| {
                                         if is_editing_alias
-                                            && ui.button("取消").ghost().small().clicked()
+                                            && ui
+                                                .button("取消")
+                                                .ghost()
+                                                .disabled(is_validating_alias)
+                                                .clicked()
                                         {
                                             cancel_edit = true;
                                         }
                                         if ui
-                                            .button(if is_editing_alias {
+                                            .button(if is_validating_alias {
+                                                "校验中…"
+                                            } else if is_editing_alias {
                                                 "保存别名"
                                             } else {
                                                 "+ 添加别名"
                                             })
                                             .outline()
-                                            .small()
+                                            .disabled(is_validating_alias)
                                             .clicked()
                                         {
                                             save_clicked = true;
@@ -193,11 +223,10 @@ impl RouteEditorState {
                                         .justify_end()
                                         .gap(4.0)
                                         .children(|ui| {
-                                            if ui.button("修改").ghost().small().clicked() {
+                                            if ui.button("修改").ghost().clicked() {
                                                 edit_row = Some((alias_k.clone(), alias_v.clone()));
                                             }
-                                            if ui.button("删除").danger().ghost().small().clicked()
-                                            {
+                                            if ui.button("删除").danger().ghost().clicked() {
                                                 delete_key = Some(alias_k.clone());
                                             }
                                         });
@@ -297,7 +326,6 @@ impl RouteEditorState {
                         .placeholder("搜索已自动同步的模型或供应商…")
                         .icon(IconName::Search)
                         .clearable()
-                        .small()
                         .w_fill();
                     if search_resp.changed() {
                         self.auto_page = 0;
@@ -348,19 +376,11 @@ impl RouteEditorState {
                                         ui.row().items_center().justify_end().gap(4.0).children(
                                             |ui| {
                                                 if !is_def
-                                                    && ui
-                                                        .button("设为默认")
-                                                        .ghost()
-                                                        .small()
-                                                        .clicked()
+                                                    && ui.button("设为默认").ghost().clicked()
                                                 {
                                                     set_default = Some(route.name.clone());
                                                 }
-                                                if ui
-                                                    .button("转为备用路线")
-                                                    .outline()
-                                                    .small()
-                                                    .clicked()
+                                                if ui.button("转为备用路线").outline().clicked()
                                                 {
                                                     promote_route = Some(route.clone());
                                                 }
@@ -392,7 +412,6 @@ impl RouteEditorState {
                                     if ui
                                         .button("上一页")
                                         .ghost()
-                                        .small()
                                         .disabled(cur_page == 0)
                                         .clicked()
                                     {
@@ -401,7 +420,6 @@ impl RouteEditorState {
                                     if ui
                                         .button("下一页")
                                         .ghost()
-                                        .small()
                                         .disabled(cur_page + 1 >= total_pages)
                                         .clicked()
                                     {

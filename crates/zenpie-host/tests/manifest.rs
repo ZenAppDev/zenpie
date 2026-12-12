@@ -498,6 +498,21 @@ fn local_http_and_stdio_capabilities_are_mcp_only() {
         ManifestError::CapabilityNotAllowedForSlot { capability, .. }
             if capability == "allow_local_http"
     ));
+
+    let provider_stdio_only = MCP_HUB
+        .replace("storage = true", "storage = true\nmcp_stdio = true")
+        .replace("slot = \"mcp\"", "slot = \"provider\"")
+        .replace("cardinality = \"exclusive\"", "cardinality = \"multi\"")
+        .replace("nav_slot = \"capability\"", "nav_slot = \"none\"");
+    let m = Manifest::parse(&provider_stdio_only).expect("语法合法");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("非 mcp 不得单独声明 mcp_stdio");
+    assert!(matches!(
+        err,
+        ManifestError::CapabilityNotAllowedForSlot { capability, .. }
+            if capability == "mcp_stdio"
+    ));
 }
 
 #[test]

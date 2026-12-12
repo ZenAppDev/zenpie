@@ -223,6 +223,7 @@ impl WasmRuntime {
         let limits = &manifest.limits;
         let slots: Vec<Slot> = manifest.modules.iter().map(|m| m.slot).collect();
         let is_provider = slots.contains(&Slot::Provider);
+        let is_mcp = !slots.is_empty() && slots.iter().all(|s| *s == Slot::Mcp);
         let is_tools = slots.contains(&Slot::Tools);
         let timeout = call_timeout(&self.config, limits.call_timeout_ms, is_provider, is_tools);
         let idle = limits
@@ -243,13 +244,19 @@ impl WasmRuntime {
             // 未注入内网客户端时保持 None，让 http-send 明确返回 unsupported。
             services.http = services.http_private.clone();
         }
+        let mut caps = manifest.capabilities.clone();
+        if !is_mcp {
+            caps.allow_local_http = false;
+            caps.mcp_stdio = false;
+        }
         Arc::new(WasmPlugin {
             runtime: self.clone(),
             module,
             env: Arc::new(PluginEnv {
                 plugin_id: manifest.id.clone(),
-                caps: manifest.capabilities.clone(),
+                caps,
                 is_provider,
+                is_mcp,
                 services,
             }),
             slots,

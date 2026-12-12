@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -340,7 +341,7 @@ impl McpServerInfo {
 }
 
 /// 新增或更新 stdio MCP 服务时的单条环境变量输入。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpEnvInput {
     /// 环境变量名。
     pub name: String,
@@ -355,8 +356,19 @@ pub struct McpEnvInput {
     pub label: Option<String>,
 }
 
+impl fmt::Debug for McpEnvInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpEnvInput")
+            .field("name", &self.name)
+            .field("pool", &self.pool)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
 /// 新增或更新远程 MCP 服务时的单条鉴权请求头输入。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpAuthHeaderInput {
     /// 请求头名称（如 `"authorization"`、`"context7_api_key"`、`"x-api-key"`）。
     pub name: String,
@@ -372,6 +384,18 @@ pub struct McpAuthHeaderInput {
     /// 写入 KeyPool 时的备注标签（省略时默认使用请求头名称）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+impl fmt::Debug for McpAuthHeaderInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpAuthHeaderInput")
+            .field("name", &self.name)
+            .field("bearer", &self.bearer)
+            .field("pool", &self.pool)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("label", &self.label)
+            .finish()
+    }
 }
 
 /// 手动添加远程 MCP 服务请求（`POST /api/v1/mcp/servers`）。

@@ -169,7 +169,7 @@ impl ProviderPluginTabState {
                                     } else {
                                         opt.label.as_str()
                                     };
-                                    let btn = ui.button(opt_lbl).small();
+                                    let btn = ui.button(opt_lbl);
                                     let resp = if active { btn.primary() } else { btn.outline() };
                                     if resp.clicked() {
                                         if !self.settings_draft.is_object() {
@@ -227,7 +227,7 @@ impl ProviderPluginTabState {
                                 .gap(10.0)
                                 .children(|ui| {
                                     field_label(ui, p, lbl, Some("在「密钥与接入」中加密管理"));
-                                    if ui.button("管理密钥").outline().small().clicked() {
+                                    if ui.button("管理密钥").outline().clicked() {
                                         action = Some(PluginTabAction::GotoKeysTab);
                                     }
                                 });
@@ -294,7 +294,6 @@ impl ProviderPluginTabState {
                                 "显示高级参数"
                             })
                             .ghost()
-                            .small()
                             .clicked()
                         {
                             self.show_advanced = !self.show_advanced;
@@ -309,7 +308,6 @@ impl ProviderPluginTabState {
                             "保存连接设置"
                         })
                         .primary()
-                        .small()
                         .loading(saving)
                         .clicked()
                     {
@@ -340,7 +338,7 @@ impl ProviderPluginTabState {
                 IconName::Globe,
                 format!("自定义接口（{}）", snap.custom_instances.len()),
                 |ui| {
-                    if ui.button("+ 添加自定义接口").outline().small().clicked() {
+                    if ui.button("+ 添加自定义接口").outline().clicked() {
                         action = Some(PluginTabAction::OpenCustomStd {
                             plugin_id: snap.plugin_id.clone(),
                             existing: None,
@@ -397,20 +395,20 @@ impl ProviderPluginTabState {
                                     });
 
                                     ui.row().items_center().gap(6.0).children(|ui| {
-                                        if ui.button("编辑").ghost().small().clicked() {
+                                        if ui.button("编辑").ghost().clicked() {
                                             action = Some(PluginTabAction::OpenCustomStd {
                                                 plugin_id: snap.plugin_id.clone(),
                                                 existing: Some(inst.clone()),
                                             });
                                         }
                                         if confirming {
-                                            if ui.button("确认删除").danger().small().clicked() {
+                                            if ui.button("确认删除").danger().clicked() {
                                                 action = Some(PluginTabAction::ConfirmDeleteStd {
                                                     plugin_id: snap.plugin_id.clone(),
                                                     instance_id: inst.id.clone(),
                                                 });
                                             }
-                                            if ui.button("取消").ghost().small().clicked() {
+                                            if ui.button("取消").ghost().clicked() {
                                                 action = Some(PluginTabAction::SetPendingDeleteStd(
                                                     None,
                                                 ));
@@ -419,7 +417,6 @@ impl ProviderPluginTabState {
                                             .button("删除")
                                             .danger()
                                             .ghost()
-                                            .small()
                                             .clicked()
                                         {
                                             action = Some(PluginTabAction::SetPendingDeleteStd(

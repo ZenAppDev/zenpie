@@ -61,6 +61,7 @@ pub(crate) struct PluginEnv {
     pub(crate) plugin_id: String,
     pub(crate) caps: Capabilities,
     pub(crate) is_provider: bool,
+    pub(crate) is_mcp: bool,
     pub(crate) services: HostServices,
 }
 
@@ -392,9 +393,10 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         "mcp-stdio-call",
         |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
             let args = read_json(&c, p, n)?;
-            if !c.data().env.caps.mcp_stdio {
-                let err =
-                    PluginError::capability_denied("插件未声明 capabilities.mcp_stdio = true");
+            if !c.data().env.is_mcp || !c.data().env.caps.mcp_stdio {
+                let err = PluginError::capability_denied(
+                    "仅声明 capabilities.mcp_stdio = true 的 mcp 槽位可调用 stdio MCP",
+                );
                 return Ok(c.data_mut().put_json(&err_env(&err)));
             }
             if !c.data().env.services.allow_stdio_mcp {
