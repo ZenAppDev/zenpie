@@ -205,7 +205,7 @@ fn sync_plan_accepts_legacy_minimal_operations() {
             {"kind": "edit_managed_markdown", "path": "~/.codex/AGENTS.md", "body": "rules"},
             {"kind": "edit_structured", "path": "~/a.json", "format": "jsonc",
              "edits": [{"keys": ["a"], "value": 1}, {"keys": ["b"]}]},
-            {"kind": "edit_structured", "path": "~/.omp/agent/config.yml", "format": "yaml",
+            {"kind": "edit_structured", "path": "~/.myagent/config.yml", "format": "yaml",
              "edits": [{"keys": ["modelRoles", "default"], "value": "zenpie/gpt-5"}]}
         ]
     }))

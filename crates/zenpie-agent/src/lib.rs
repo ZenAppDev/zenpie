@@ -12,7 +12,7 @@ mod sync;
 pub use host::{AgentSyncRecord, HostError, LocalApplyOutcome, LocalHost, LocalPlugin, LocalState};
 pub use skills_external::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
-    ExternalSkill, ExternalSkillOrigin, ExternalSkillStatus,
+    AgentSkillRoot, ExternalSkill, ExternalSkillOrigin, ExternalSkillStatus,
 };
 
 pub use sync::{

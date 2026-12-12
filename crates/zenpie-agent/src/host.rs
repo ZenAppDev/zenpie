@@ -36,8 +36,8 @@ use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
 use crate::skills_external::{
-    self, AdoptExternalSkillRequest, AdoptExternalSkillResult, DEFAULT_SKILLS_PLUGIN_ID,
-    ExternalSkill, ExternalSkillDirs,
+    self, AdoptExternalSkillRequest, AdoptExternalSkillResult, AgentSkillRoot,
+    DEFAULT_SKILLS_PLUGIN_ID, ExternalSkill, ExternalSkillDirs,
 };
 use crate::skills_library::LocalSettings;
 use crate::sync::{SyncError, SyncExecutor};
@@ -549,15 +549,58 @@ impl LocalHost {
             .unwrap_or_else(|| DEFAULT_SKILLS_PLUGIN_ID.to_string())
     }
 
-    /// 扫描本机各 Agent 全局技能目录与未登记的本地技能目录。
+    fn derive_agent_skill_roots(
+        &self,
+        home_dir: &Path,
+        config_dir: Option<&Path>,
+    ) -> Vec<AgentSkillRoot> {
+        let manifests: Vec<Manifest> = {
+            let records = lock(&self.records);
+            if records.is_empty() {
+                let scan = zenpie_host::scan_root(&self.plugins_dir(), &self.host_policy);
+                scan.plugins
+                    .into_iter()
+                    .map(|p| p.manifest)
+                    .chain(scan.incompatible.into_iter().map(|(p, _)| p.manifest))
+                    .collect()
+            } else {
+                records
+                    .values()
+                    .filter_map(|r| {
+                        r.candidate
+                            .as_ref()
+                            .map(|c| c.manifest.clone())
+                            .or_else(|| r.rejected_manifest.clone())
+                    })
+                    .collect()
+            }
+        };
+
+        let mut out = Vec::new();
+        for manifest in &manifests {
+            out.extend(skills_external::extract_agent_skill_roots(
+                manifest, home_dir, config_dir,
+            ));
+        }
+        out
+    }
+
+    /// 返回由已安装 `Slot::Agent` 插件清单动态推导出的全部 Agent 外部技能根目录。
+    pub fn agent_skill_roots(&self) -> Result<Vec<AgentSkillRoot>, HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        Ok(self.derive_agent_skill_roots(&home_dir, config_dir.as_deref()))
+    }
+
+    /// 扫描本机各已安装 Agent 全局技能目录与未登记的本地技能目录。
     pub fn scan_external_skills(&self) -> Result<Vec<ExternalSkill>, HostError> {
         let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
         let plugin_id = self.effective_skills_plugin_id();
         let registered = self.settings.registered_ids(&plugin_id)?;
-        skills_external::scan_external_skills(
+        skills_external::scan_external_skills_with_roots(
             &home_dir,
-            config_dir.as_deref(),
             &self.data_dir,
+            &agent_roots,
             &registered,
         )
     }
@@ -568,12 +611,14 @@ impl LocalHost {
         req: AdoptExternalSkillRequest,
     ) -> Result<AdoptExternalSkillResult, HostError> {
         let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
         let plugin_id = self.effective_skills_plugin_id();
         let registered = self.settings.registered_ids(&plugin_id)?;
         let dirs = ExternalSkillDirs {
             home_dir: &home_dir,
             config_dir: config_dir.as_deref(),
             data_dir: &self.data_dir,
+            agent_roots: &agent_roots,
         };
         let adopted_from_logical = skills_external::sanitize_adopted_from(&req.source_path, &dirs);
         skills_external::adopt_external_skill_with(
@@ -600,10 +645,11 @@ impl LocalHost {
     /// 安全清理已知外部技能根目录下的悬空符号链接或失效目录联接点。
     pub fn remove_broken_external_link(&self, path: &Path) -> Result<(), HostError> {
         let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
-        skills_external::remove_broken_external_link_under(
+        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
+        skills_external::remove_broken_external_link_under_roots(
             &home_dir,
-            config_dir.as_deref(),
             &self.data_dir,
+            &agent_roots,
             path,
         )
     }

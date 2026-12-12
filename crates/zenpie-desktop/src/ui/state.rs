@@ -680,8 +680,14 @@ impl ShellView {
                 live.message = Some(msg.clone());
                 toast_event = Some((msg, false));
             }
-            Update::LocalPlugins(local) => live.local_plugins = Some(local),
-            Update::RemoteCatalog(remote) => live.remote_catalog = Some(remote),
+            Update::LocalPlugins(local) => {
+                crate::agent_labels::sync_from_local_plugins(&local);
+                live.local_plugins = Some(local);
+            }
+            Update::RemoteCatalog(remote) => {
+                crate::agent_labels::sync_from_remote_catalog(&remote);
+                live.remote_catalog = Some(remote);
+            }
             Update::CatalogSyncing(syncing) => live.catalog_syncing = syncing,
             Update::Storage(stats) => live.storage = Some(stats),
             Update::Sync(sync) => live.sync = Some(sync),
@@ -742,6 +748,7 @@ impl ShellView {
                         r
                     })
                     .collect();
+                crate::agent_labels::sync_from_live_agent_rows(&live.agent_rows);
             }
             Update::GlobalRules(snap) => live.global_rules = snap,
             Update::AgentPreview { plugin_id, preview } => {

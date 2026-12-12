@@ -229,14 +229,17 @@ fn snapshot_anchors_retention_on_completion_and_routes_model_backed_mcp_traces()
 
     assert_eq!(canonical_agent_key("OpenCode Adapter"), "opencode");
     assert_eq!(friendly_agent_label("OpenCode Adapter"), "OpenCode");
-    assert_eq!(canonical_agent_key("Claude Code adapter"), "claude");
+    assert_eq!(canonical_agent_key("Claude Code adapter"), "claude code");
     assert_eq!(friendly_agent_label("Claude Code adapter"), "Claude Code");
+    assert_eq!(canonical_agent_key("agent-my-tool"), "my-tool");
+    assert_eq!(friendly_agent_label("agent-my-tool"), "My Tool");
 
     // Regression: a 15-second request that finished 2 seconds ago MUST stay visible for 8s more!
+    // Also verifies dynamic alias normalization from `agent_rows` ("Claude Code adapter" -> "claude").
     let long_req = sample_trace(
         "long_1",
         now_ms - 17_000,
-        "claude",
+        "Claude Code adapter",
         "anthropic",
         200,
         (15_000, Some(600), Some(420)),
