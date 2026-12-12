@@ -171,7 +171,6 @@ impl ShellView {
                     .button("前往 AI 工具")
                     .icon(IconName::Wrench)
                     .ghost()
-                    .small()
                     .clicked()
                 {
                     nav_target = Some(PageId::Agents);
@@ -180,7 +179,6 @@ impl ShellView {
                     .button("多设备同步")
                     .icon(IconName::Sync)
                     .outline()
-                    .small()
                     .clicked()
                 {
                     nav_target = Some(PageId::Settings(SettingsSection::Sync));
@@ -275,16 +273,15 @@ impl ShellView {
                             .truncate();
 
                             ui.row().items_center().gap(8.0).children(|ui| {
-                                if is_dirty && ui.button("放弃修改").ghost().small().clicked() {
+                                if is_dirty && ui.button("放弃修改").ghost().clicked() {
                                     reset_draft = true;
                                 }
-                                if ui.button("填入常用模板").outline().small().clicked() {
+                                if ui.button("填入常用模板").outline().clicked() {
                                     insert_template = true;
                                 }
                                 if ui
                                     .button("保存规则")
                                     .primary()
-                                    .small()
                                     .disabled(!is_dirty && rules.exists)
                                     .clicked()
                                 {

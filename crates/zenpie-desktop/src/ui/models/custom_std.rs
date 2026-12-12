@@ -314,8 +314,8 @@ impl ProviderStdOverlayState {
                                 let hover_bg = state_layer_hover(p, active);
                                 let (_, resp) = ui
                                     .row()
-                                    .h(28.0)
-                                    .px(10.0)
+                                    .h(32.0)
+                                    .px(12.0)
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .bg(c(if active {
                                         p.primary_container

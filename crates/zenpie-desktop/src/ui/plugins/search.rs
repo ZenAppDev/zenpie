@@ -223,9 +223,9 @@ impl ShellView {
                 let all_active = active_source.is_none();
                 let (_, all_resp) = ui
                     .row()
-                    .h(26.0)
-                    .px(10.0)
-                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                    .h(32.0)
+                    .px(12.0)
+                    .rounded(size::COMPACT_TRACK_RADIUS)
                     .bg(c(if all_active {
                         p.primary_container
                     } else {
@@ -255,9 +255,9 @@ impl ShellView {
                     let active = active_source == Some(sid.as_str());
                     let (_, resp) = ui.key(format!("plugin-src-pill-{sid}"), |ui| {
                         ui.row()
-                            .h(26.0)
-                            .px(10.0)
-                            .rounded(size::COMPACT_CONTROL_RADIUS)
+                            .h(32.0)
+                            .px(12.0)
+                            .rounded(size::COMPACT_TRACK_RADIUS)
                             .bg(c(if active {
                                 p.primary_container
                             } else {

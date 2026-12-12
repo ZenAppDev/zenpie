@@ -190,7 +190,7 @@ impl MatrixWorkbenchState {
                 )
                 .w_fill();
                 ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button("移除旧条目").danger().small().clicked() {
+                    if ui.button("移除旧条目").danger().clicked() {
                         let _ = props.tx.send(Command::RemoveMatrixEntry {
                             capability: row.capability,
                             entry_id: row.assignment.id.clone(),

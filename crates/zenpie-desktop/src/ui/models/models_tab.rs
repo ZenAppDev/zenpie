@@ -231,11 +231,11 @@ impl ProviderModelsTabState {
                                 });
                                 ui.row().items_center().gap(6.0).children(|ui| {
                                     if let Some((sec_lbl, sec_act)) = secondary
-                                        && ui.button(sec_lbl).outline().small().clicked()
+                                        && ui.button(sec_lbl).outline().clicked()
                                     {
                                         action = Some(sec_act);
                                     }
-                                    if ui.button(primary_lbl).primary().small().clicked() {
+                                    if ui.button(primary_lbl).primary().clicked() {
                                         action = Some(primary_act);
                                     }
                                 });
@@ -253,8 +253,8 @@ impl ProviderModelsTabState {
                                 ui.key(prov_id, |ui| {
                                     let (_, resp) = ui
                                         .row()
-                                        .px(10.0)
-                                        .py(5.0)
+                                        .h(32.0)
+                                        .px(12.0)
                                         .gap(6.0)
                                         .rounded(size::COMPACT_TRACK_RADIUS)
                                         .bg(c(if active {
@@ -341,8 +341,8 @@ impl ProviderModelsTabState {
                                     let active = self.cap_filter == cap;
                                     let (_, resp) = ui
                                         .row()
-                                        .h(26.0)
-                                        .px(10.0)
+                                        .h(32.0)
+                                        .px(12.0)
                                         .rounded(size::COMPACT_TRACK_RADIUS)
                                         .items_center()
                                         .bg(c(if active {

@@ -14,8 +14,7 @@ use crate::session::{Command, ConnectRemoteRequest, RemoteProbeReport};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, hairline_h, info_pill, label, mono_text, pointer_on_hover, state_layer_hover,
-    status_pill, weight,
+    c, c_alpha, hairline_h, info_pill, label, mono_text, pointer_on_hover, status_pill, weight,
 };
 use crate::ui::motion::{motion_for, mount_gated_shimmer, overlay_shadow};
 
@@ -353,7 +352,6 @@ impl ShellView {
         let scrim_alpha = if p.is_dark() { 0.50 } else { 0.24 } * shown;
         let offset_y = 8.0 * (1.0 - shown);
         let (sh_blur, sh_off, sh_col) = overlay_shadow(&p);
-        let hover_bg = state_layer_hover(&p, false);
 
         let mut close_clicked = false;
         let mut paste_clicked = false;
@@ -389,19 +387,14 @@ impl ShellView {
                                     info_pill(ui, &p, "Docker / 远程");
                                     label(ui, (16.0, 600, 22.0), p.text_primary, "连接远程服务器");
                                 });
-                                let (_, x_resp) = ui
-                                    .row()
-                                    .size(28.0, 28.0)
-                                    .rounded_full()
-                                    .hover(|s| s.bg(hover_bg))
-                                    .center()
-                                    .children_with_response(|ui| {
-                                        ui.icon(IconName::Close)
-                                            .size(14.0)
-                                            .text_color(c(p.text_secondary));
-                                    });
-                                pointer_on_hover(ui, &x_resp);
-                                if x_resp.clicked() {
+                                if ui
+                                    .button("关闭")
+                                    .icon(IconName::Close)
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("关闭")
+                                    .clicked()
+                                {
                                     close_clicked = true;
                                 }
                             });

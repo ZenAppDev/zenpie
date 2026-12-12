@@ -13,10 +13,7 @@ use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{
-    c, c_alpha, hairline_h, hairline_v, label, pointer_on_hover, scroll_column, state_layer_hover,
-    weight,
-};
+use crate::ui::components::{c, c_alpha, hairline_h, hairline_v, label, scroll_column, weight};
 use crate::ui::motion::{motion_for, overlay_shadow};
 
 const OFFICIAL_SOURCE_DISPLAY_NAME: &str = "ZenPie Official Plugins @ ZenAppDev";
@@ -178,7 +175,6 @@ impl ShellView {
         let scrim_base = if p.is_dark() { 0.44 } else { 0.24 };
         let slide_offset = 24.0 * (1.0 - progress);
         let (blur, oy, shadow_col) = overlay_shadow(&p);
-        let hover_bg = state_layer_hover(&p, false);
         let mut close_requested = false;
         let mut pending_request: Option<(PluginDrawerRequest, Option<String>, bool)> = None;
         let mut validation_error: Option<String> = None;
@@ -224,18 +220,13 @@ impl ShellView {
                                             "从 GitHub 仓库直装插件，或维护已订阅的插件目录来源",
                                         );
                                     });
-                                    let (_, close_resp) = ui
-                                        .row()
-                                        .size(28.0, 28.0)
-                                        .rounded_full()
-                                        .hover(|s| s.bg(hover_bg))
-                                        .center()
-                                        .children_with_response(|ui| {
-                                            ui.icon(IconName::Close)
-                                                .size(15.0)
-                                                .text_color(c(p.text_secondary));
-                                        });
-                                    pointer_on_hover(ui, &close_resp);
+                                    let close_resp = ui
+                                        .button("关闭")
+                                        .icon(IconName::Close)
+                                        .ghost()
+                                        .icon_only()
+                                        .tooltip("关闭")
+                                        .response();
                                     record_debug_bounds(
                                         self,
                                         "sources-drawer-close",

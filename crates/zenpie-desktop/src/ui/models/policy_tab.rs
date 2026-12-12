@@ -230,7 +230,7 @@ impl ModelPolicyPanelState {
                                                     "上下文上限",
                                                 );
                                                 ui.row()
-                                                    .p(2.0)
+                                                    .p(size::TRACK_PADDING)
                                                     .gap(2.0)
                                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                                     .bg(c(p.surface_container_high))
@@ -250,7 +250,7 @@ impl ModelPolicyPanelState {
                                                                 hover_bg,
                                                                 lbl,
                                                                 active,
-                                                                (26.0, 10.0),
+                                                                (26.0, 11.0),
                                                             ) {
                                                                 match preset_val {
                                                                     Some(v) => {
@@ -294,7 +294,7 @@ impl ModelPolicyPanelState {
                                                             hover_bg,
                                                             &custom_lbl,
                                                             custom_active,
-                                                            (26.0, 10.0),
+                                                            (26.0, 11.0),
                                                         ) {
                                                             if is_custom_open {
                                                                 self.custom_tool_id = None;
@@ -325,7 +325,7 @@ impl ModelPolicyPanelState {
                                                     "默认思考强度",
                                                 );
                                                 ui.row()
-                                                    .p(2.0)
+                                                    .p(size::TRACK_PADDING)
                                                     .gap(2.0)
                                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                                     .bg(c(p.surface_container_high))
@@ -343,7 +343,7 @@ impl ModelPolicyPanelState {
                                                                 hover_bg,
                                                                 lbl,
                                                                 e_idx == cur_effort_idx,
-                                                                (26.0, 10.0),
+                                                                (26.0, 11.0),
                                                             ) {
                                                                 match eff_val {
                                                                     Some(v) => {

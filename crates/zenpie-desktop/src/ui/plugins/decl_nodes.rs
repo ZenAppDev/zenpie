@@ -81,10 +81,10 @@ impl PluginInspectorState {
                         );
                         mono_text(ui, p.text_secondary, url).w_fill();
                         ui.row().w_fill().justify_end().gap(6.0).children(|ui| {
-                            if ui.button("关闭").ghost().small().clicked() {
+                            if ui.button("关闭").ghost().clicked() {
                                 close_link = true;
                             }
-                            if ui.button("复制链接").outline().small().clicked() {
+                            if ui.button("复制链接").outline().clicked() {
                                 copy_link_url = Some(url.clone());
                             }
                         });
@@ -304,7 +304,7 @@ impl PluginInspectorState {
                     .gap(10.0)
                     .children(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, l_label).w_fill();
-                        if ui.button("查看链接").ghost().small().clicked() {
+                        if ui.button("查看链接").ghost().clicked() {
                             opened_link = Some((l_label.clone(), url.clone()));
                         }
                     });
