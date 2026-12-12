@@ -2,9 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use super::sheets::{
-    clear_agent_sheet_states, open_agent_model_sheet_state, open_agents_md_sheet_state,
-};
+use super::sheets::{clear_agent_sheet_states, open_agent_model_sheet_state};
 use super::{AgentUiAction, canonical_agent_id, format_context_tokens, with_agents_ui};
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::plugins::PluginHost;
@@ -52,15 +50,6 @@ impl ShellView {
                         enabled: true,
                     });
                     live.message = Some("正在启用工具接入…".into());
-                }
-            }
-            AgentUiAction::OpenAgentsMd {
-                path_display,
-                content,
-            } => {
-                open_agents_md_sheet_state(path_display, content);
-                if let Some(live) = &mut self.live {
-                    live.agent_preview = None;
                 }
             }
             AgentUiAction::OpenModelSheet {

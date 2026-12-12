@@ -1,6 +1,6 @@
-//! Live AI Tools page (`AI 工具`): top global default strategy strip, 2-pane Master-Detail
-//! tool selector & tabbed tool detail workspace, global `AGENTS.md` rules section, and unified
-//! 520px in-page floating drawers for preview/rollback, model selection, and rules editing.
+//! Live AI Tools page (`AI 工具`): 2-pane Master-Detail tool selector & tabbed tool detail
+//! workspace, global context/search/policy sections, and unified 520px in-page floating drawers
+//! for preview/rollback and model selection.
 
 mod actions;
 mod detail;
@@ -27,13 +27,10 @@ use detail::{AgentDetailTab, AgentDetailViewFlags, render_agent_detail_card};
 use model_picker::{ModelPickerEntry, build_model_picker_entries_for_router};
 use sections::{
     render_agent_rail_item, render_agent_router_missing_banner,
-    render_global_context_limit_section, render_global_rules_section, render_global_strategy_strip,
+    render_global_context_limit_section, render_global_strategy_strip,
     render_web_search_mode_section,
 };
-use sheets::{
-    AgentDefaultModelSheetState, AgentsMdSheetState, clear_agent_sheet_states,
-    render_agent_model_sheet, render_agents_md_sheet,
-};
+use sheets::{AgentDefaultModelSheetState, clear_agent_sheet_states, render_agent_model_sheet};
 
 use super::ShellView;
 use super::components::{
@@ -48,14 +45,6 @@ use crate::matrix::MatrixRow;
 use crate::plugins::PluginHost;
 use crate::session::LiveAgentRow;
 use crate::tokens::{sidebar_collapsed, size, type_scale};
-
-pub(super) const AGENTS_MD_TEMPLATE: &str = "\
-# Global Agent Instructions
-
-- Prefer concise, verifiable edits and run relevant local tests before finishing.
-- Keep secrets, API keys, and tokens out of source code, logs, and commits.
-- Preserve unrelated local changes in the workspace.
-";
 
 /// Unified context window presets shared with `ui/models.rs` for 1-click inline switching.
 pub(super) const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = &[
@@ -75,11 +64,19 @@ pub(super) const GLOBAL_CONTEXT_LIMIT_PRESETS: &[(&str, Option<u64>)] = &[
     ("1M", Some(1_048_576)),
 ];
 
-pub(super) const AGENT_WEB_SEARCH_MODES: [(WebSearchMode, &str); 4] = [
-    (WebSearchMode::Auto, "自动"),
-    (WebSearchMode::NativeOnly, "仅使用模型自带搜索"),
-    (WebSearchMode::Emulate, "使用搜索工具"),
-    (WebSearchMode::Off, "关闭"),
+pub(super) const AGENT_WEB_SEARCH_MODES: [(WebSearchMode, &str, &str); 4] = [
+    (WebSearchMode::Auto, "自动", "优先使用模型自带搜索"),
+    (
+        WebSearchMode::NativeOnly,
+        "仅使用模型自带搜索",
+        "仅依赖模型内置联网能力",
+    ),
+    (
+        WebSearchMode::Emulate,
+        "使用搜索工具",
+        "始终使用已配置的外部搜索工具",
+    ),
+    (WebSearchMode::Off, "关闭", "禁用默认联网搜索能力"),
 ];
 
 #[derive(Default)]
@@ -95,7 +92,6 @@ struct AgentsUiState {
     global_ctx_server_cap: Option<u64>,
     global_ctx_text: String,
     global_ctx_error: Option<String>,
-    agents_md_sheet: Option<AgentsMdSheetState>,
     model_sheet: Option<AgentDefaultModelSheetState>,
 }
 
@@ -120,10 +116,6 @@ enum AgentUiAction {
         host: PluginHost,
     },
     EnablePlugin(String),
-    OpenAgentsMd {
-        path_display: String,
-        content: String,
-    },
     OpenModelSheet {
         plugin_id: String,
         agent_name: String,
@@ -365,9 +357,8 @@ impl ShellView {
         }
     }
 
-    /// Live `AI 工具` page: top global default strategy strip, 2-pane Master-Detail tool
-    /// browser & tabbed detail workspace, global `AGENTS.md` rules card, and unified 520px
-    /// in-page floating drawers.
+    /// Live `AI 工具` page: 2-pane Master-Detail tool browser & tabbed detail workspace,
+    /// global context/search/policy sections, and unified 520px in-page floating drawers.
     pub(super) fn live_agents(&mut self, ui: &mut Ui<'_>) {
         let p = *self.palette();
         let mcp_enabled = self.is_mcp_enabled();
@@ -422,7 +413,7 @@ impl ShellView {
         };
         let content_avail = (viewport_w - sidebar_w - 2.0 * size::CONTENT_PAD.1).max(320.0);
         let stack_panes = content_avail < 700.0;
-        let rail_w = if content_avail >= 980.0 { 268.0 } else { 228.0 };
+        let rail_w = if content_avail >= 980.0 { 268.0 } else { 244.0 };
 
         let allow_escape = !self.palette_open && !self.remote_sheet_open;
         let mut actions = Vec::new();
@@ -494,7 +485,7 @@ impl ShellView {
                     Some(has_pending)
                 });
 
-                // 1. Page Header Bar (title + inline refresh icon on left; rollback & preview CTA on right)
+                // 1. Page Header Bar (title + inline refresh icon on left)
                 let mut redetect_clicked = false;
                 page_header_bar_with_title_slot(
                     ui,
@@ -518,71 +509,7 @@ impl ShellView {
                             redetect_clicked = true;
                         }
                     },
-                    |ui| {
-                        if let Some(sel) = selected_row {
-                            let sel_active_detected = sel.active && sel.detected;
-                            if sel_active_detected {
-                                let has_pending = selected_probe.unwrap_or(false);
-                                let preview_disabled = !is_local || !has_pending;
-                                let preview_tooltip = if !is_local {
-                                    "远程工作区不支持写入本机工具配置"
-                                } else if !has_pending {
-                                    "当前本机配置已是最新，暂无待应用变更"
-                                } else {
-                                    "预览将写入本机配置文件的差异并确认应用"
-                                };
-                                match sel.policy.mode {
-                                    AgentOwnershipMode::Private => {
-                                        if ui
-                                            .button("解除同步")
-                                            .outline()
-                                            .disabled(preview_disabled)
-                                            .tooltip(if !is_local {
-                                                "远程工作区不支持写入本机工具配置"
-                                            } else if !has_pending {
-                                                "当前本机配置无可解除的 ZenPie 同步区"
-                                            } else {
-                                                "预览并清理本机配置中的 ZenPie 同步区"
-                                            })
-                                            .clicked()
-                                        {
-                                            actions.push(AgentUiAction::PlanUnsync {
-                                                plugin_id: sel.plugin_id.clone(),
-                                            });
-                                        }
-                                    }
-                                    AgentOwnershipMode::Merge => {
-                                        if ui
-                                            .button("预览变更")
-                                            .primary()
-                                            .disabled(preview_disabled)
-                                            .tooltip(preview_tooltip)
-                                            .clicked()
-                                        {
-                                            actions.push(AgentUiAction::PlanSync {
-                                                plugin_id: sel.plugin_id.clone(),
-                                                policy: sel.policy.clone(),
-                                            });
-                                        }
-                                    }
-                                    AgentOwnershipMode::FullTakeover => {
-                                        if ui
-                                            .button("预览变更")
-                                            .danger()
-                                            .disabled(preview_disabled)
-                                            .tooltip(preview_tooltip)
-                                            .clicked()
-                                        {
-                                            actions.push(AgentUiAction::PlanSync {
-                                                plugin_id: sel.plugin_id.clone(),
-                                                policy: sel.policy.clone(),
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
+                    |_| {},
                 );
                 if redetect_clicked {
                     actions.push(AgentUiAction::Redetect);
@@ -631,7 +558,7 @@ impl ShellView {
                                            search_query: &mut String,
                                            next_selected_agent: &mut Option<String>,
                                            actions: &mut Vec<AgentUiAction>| {
-                            let rail = tonal_section(ui, &p).p(14.0).gap(10.0);
+                            let rail = tonal_section(ui, &p).p(14.0).gap(12.0);
                             let rail = if stack_panes {
                                 rail.w_fill()
                             } else {
@@ -650,7 +577,8 @@ impl ShellView {
                                                 type_scale::GROUP,
                                                 p.text_primary,
                                                 "全部工具",
-                                            );
+                                            )
+                                            .truncate();
                                             ui.row()
                                                 .px(7.0)
                                                 .py(1.0)
@@ -670,7 +598,7 @@ impl ShellView {
                                         if ui
                                             .button("添加工具")
                                             .icon(IconName::Plus)
-                                            .primary()
+                                            .outline()
                                             .clicked()
                                         {
                                             actions.push(AgentUiAction::OpenPluginsMarketplace);
@@ -768,6 +696,7 @@ impl ShellView {
                                             skills_enabled,
                                             active_tab: detail_tab,
                                             is_resync_hint,
+                                            has_pending_changes: selected_probe.unwrap_or(false),
                                         },
                                         actions,
                                     );
@@ -798,16 +727,13 @@ impl ShellView {
                         }
                     }
 
-                    // 3. Global context limit card (positioned directly above global AGENTS.md)
+                    // 3. Global context limit card (positioned directly above web search mode)
                     render_global_context_limit_section(ui, &p, live, &mut actions);
 
-                    // 4. Global AGENTS.md card
-                    render_global_rules_section(ui, &p, live, &mut actions);
-
-                    // 5. Web search mode card (positioned directly above default integration policy)
+                    // 4. Web search mode card (positioned directly above default integration policy)
                     render_web_search_mode_section(ui, &p, live, &mut actions);
 
-                    // 6. Default integration policy strip (positioned at the bottom)
+                    // 5. Default integration policy strip (positioned at the bottom)
                     if !detected_rows.is_empty() {
                         render_global_strategy_strip(
                             ui,
@@ -835,9 +761,8 @@ impl ShellView {
             }
 
             let mut drawer_actions = Vec::new();
-            let sheet_shown = render_agents_md_sheet(ui, &p, &tx_for_sheets, allow_escape)
-                || (!router_blocked_outer
-                    && render_agent_model_sheet(ui, &p, &tx_for_sheets, allow_escape));
+            let sheet_shown = !router_blocked_outer
+                && render_agent_model_sheet(ui, &p, &tx_for_sheets, allow_escape);
             if !sheet_shown
                 && let Some(live) = self.live.as_ref()
                 && let Some((pid, preview)) = &live.agent_preview
