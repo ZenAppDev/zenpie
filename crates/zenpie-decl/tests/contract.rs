@@ -204,15 +204,24 @@ fn sync_plan_accepts_legacy_minimal_operations() {
             {"kind": "edit_structured", "path": "~/.codex/config.toml"},
             {"kind": "edit_managed_markdown", "path": "~/.codex/AGENTS.md", "body": "rules"},
             {"kind": "edit_structured", "path": "~/a.json", "format": "jsonc",
-             "edits": [{"keys": ["a"], "value": 1}, {"keys": ["b"]}]}
+             "edits": [{"keys": ["a"], "value": 1}, {"keys": ["b"]}]},
+            {"kind": "edit_structured", "path": "~/.omp/agent/config.yml", "format": "yaml",
+             "edits": [{"keys": ["modelRoles", "default"], "value": "zenpie/gpt-5"}]}
         ]
     }))
     .expect("解析 SyncPlan");
-    assert_eq!(plan.operations.len(), 3);
+    assert_eq!(plan.operations.len(), 4);
     match &plan.operations[2] {
         zenpie_decl::SyncOp::EditStructured { format, edits, .. } => {
             assert_eq!(*format, zenpie_decl::StructuredFormat::Jsonc);
             assert_eq!(edits[1].value, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    match &plan.operations[3] {
+        zenpie_decl::SyncOp::EditStructured { format, edits, .. } => {
+            assert_eq!(*format, zenpie_decl::StructuredFormat::Yaml);
+            assert_eq!(edits[0].keys, vec!["modelRoles", "default"]);
         }
         other => panic!("{other:?}"),
     }

@@ -220,6 +220,7 @@ pub(super) fn friendly_tool_name(plugin_id: &str, fallback_name: &str) -> String
         "agent-opencode" => return "OpenCode".to_string(),
         "agent-zed" => return "Zed".to_string(),
         "agent-pi" => return "Pi".to_string(),
+        "agent-omp" => return "Oh My Pi".to_string(),
         "agent-dsh" => return "DSH".to_string(),
         _ => {}
     }

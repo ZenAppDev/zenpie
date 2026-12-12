@@ -378,6 +378,8 @@ fn pretty_agent_label(raw: Option<&str>) -> String {
         "codex" => "Codex".into(),
         "opencode" => "OpenCode".into(),
         "pi" => "Pi".into(),
+        "omp" | "oh-my-pi" => "Oh My Pi".into(),
+        "dsh" => "DSH".into(),
         "zed" => "Zed".into(),
         "cursor" => "Cursor".into(),
         "windsurf" => "Windsurf".into(),

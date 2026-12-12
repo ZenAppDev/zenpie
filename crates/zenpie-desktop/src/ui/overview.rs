@@ -92,6 +92,7 @@ fn friendly_agent_name(raw: &str) -> String {
         "opencode" => "OpenCode".into(),
         "zed" => "Zed".into(),
         "pi" => "Pi".into(),
+        "omp" | "oh-my-pi" => "Oh My Pi".into(),
         "dsh" => "DSH".into(),
         _ => trimmed.to_string(),
     }

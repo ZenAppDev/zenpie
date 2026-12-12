@@ -408,9 +408,22 @@ fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
     std::fs::create_dir_all(zed_bin.parent().expect("zed dir")).expect("mkdir zed");
     std::fs::write(&zed_bin, "zed").expect("write zed");
 
+    let omp_bin = if cfg!(windows) {
+        home.path()
+            .join("AppData")
+            .join("Local")
+            .join("omp")
+            .join("omp.exe")
+    } else {
+        home.path().join(".local").join("bin").join("omp")
+    };
+    std::fs::create_dir_all(omp_bin.parent().expect("omp dir")).expect("mkdir omp");
+    std::fs::write(&omp_bin, "omp").expect("write omp");
+
     let caps = Capabilities {
         probe_binaries: vec![
             "pi".into(),
+            "omp".into(),
             "zed".into(),
             "claude".into(),
             "codex".into(),
@@ -426,6 +439,13 @@ fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
         .expect("pi found");
     assert_eq!(pi_found["name"], "pi");
     assert_eq!(pi_found["path"], pi_bin.display().to_string());
+
+    let omp_found = probe
+        .probe_binary(&caps, "omp")
+        .expect("probe omp")
+        .expect("omp found");
+    assert_eq!(omp_found["name"], "omp");
+    assert_eq!(omp_found["path"], omp_bin.display().to_string());
 
     let zed_found = probe
         .probe_binary(&caps, "zed")
