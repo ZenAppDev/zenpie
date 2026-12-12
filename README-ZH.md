@@ -1,9 +1,6 @@
 <div align="center">
   <h1>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/brand/png/banner/zenpie-readme-banner-dark.png">
-      <img alt="ZenPie" src="assets/brand/png/banner/zenpie-readme-banner-light.png" width="1440">
-    </picture>
+    <img alt="ZenPie" src="assets/banner/zenpie-banner-dotmatrix.png" width="1440">
   </h1>
   <p><strong>面向多款 AI 编程工具的轻量桌面工作台</strong></p>
   <p>在一处统一管理模型供应商、自动备用路线、MCP 服务、技能库与远程 Docker 服务器。<br>
