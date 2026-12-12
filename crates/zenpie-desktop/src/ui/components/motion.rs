@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::{Easing, Presence, TooltipDefaults, Transition, transition};
 use gpui_kit::{
-    App, BoxShadow, ClickEvent, ElementId, Entity, Global, Hsla, Pixels, Rgba, SharedString,
-    Window, px,
+    App, BoxShadow, ClickEvent, ElementId, Entity, Global, Hsla, Pixels, SharedString, Window, px,
 };
 
 use crate::theme::zp_tokens;
 use crate::tokens::MotionTokens;
+pub(crate) use crate::tokens::smooth_lerp_hsla;
 
 pub(super) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(super) type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -218,28 +218,6 @@ pub(crate) fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShad
             s
         })
         .collect()
-}
-
-/// 在 sRGB 空间对两种颜色做平滑插值，避免灰度/透明色在 HSLA 色相环上产生意外色偏。
-///
-/// 当 `t <= 0.0` 或 `t >= 1.0` 时直接返回原色，保证端点零浮点漂移。
-#[inline]
-pub(crate) fn smooth_lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
-    let t = t.clamp(0.0, 1.0);
-    if t <= 0.0 {
-        return from;
-    }
-    if t >= 1.0 {
-        return to;
-    }
-    let a = from.to_rgb();
-    let b = to.to_rgb();
-    Hsla::from(Rgba {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: a.a + (b.a - a.a) * t,
-    })
 }
 
 /// 驱动固定短列表（`<= 10` 项）与顶栏控件的 `120ms ease-out` 悬停进度（`0.0..=1.0`）。

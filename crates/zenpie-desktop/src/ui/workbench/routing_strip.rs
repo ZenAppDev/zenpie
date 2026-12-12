@@ -176,7 +176,7 @@ impl WorkbenchView {
                     .max_w(px_to_rems(520.0))
                     .flex_1()
                     .w_full()
-                    .h(px_to_rems(32.0))
+                    .h(tokens.height.group_header)
                     .bg(c.slab)
                     .rounded(tokens.radius.md)
                     .border_1()

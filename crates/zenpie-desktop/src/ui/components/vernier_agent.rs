@@ -597,7 +597,7 @@ impl RenderOnce for AgentStrip {
                             pop_opacity.powi(3),
                         ))
                         .p(t.spacing.xs)
-                        .gap(px(2.0))
+                        .gap(t.spacing.xxs)
                         .when(!pop_closing, |this| {
                             this.on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
@@ -615,7 +615,7 @@ impl RenderOnce for AgentStrip {
                             v_flex()
                                 .max_h(px_to_rems(276.0))
                                 .overflow_y_scrollbar()
-                                .gap(px(1.0))
+                                .gap(t.spacing.xxs)
                                 .children(rows),
                         );
                     #[cfg(test)]

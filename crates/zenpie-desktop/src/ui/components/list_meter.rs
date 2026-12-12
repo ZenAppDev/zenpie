@@ -586,7 +586,7 @@ impl RenderOnce for SectionLabel {
         let fonts = zp_fonts(cx);
         h_flex()
             .w_full()
-            .h(px_to_rems(32.0))
+            .h(tokens.height.group_header)
             .flex_shrink_0()
             .px(tokens.spacing.xl)
             .items_center()

@@ -103,7 +103,7 @@ impl CapabilitiesView {
                         agent.agent_id
                     )))
                     .w_full()
-                    .h(px_to_rems(32.0))
+                    .h(tokens.height.group_header)
                     .px(tokens.spacing.sm)
                     .rounded(tokens.radius.sm)
                     .items_center()

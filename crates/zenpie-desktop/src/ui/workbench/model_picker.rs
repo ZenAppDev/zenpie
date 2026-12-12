@@ -345,7 +345,7 @@ pub(super) fn render_model_picker_popover_content(
                                     h_flex()
                                         .id(SharedString::from(format!("{opt_prefix}:inherit")))
                                         .w_full()
-                                        .h(px_to_rems(34.0))
+                                        .h(tokens.height.command_item)
                                         .flex_shrink_0()
                                         .px(px_to_rems(10.0))
                                         .rounded(tokens.radius.sm)
@@ -410,7 +410,7 @@ pub(super) fn render_model_picker_popover_content(
                                     h_flex()
                                         .id(SharedString::from(format!("{opt_prefix}:auto")))
                                         .w_full()
-                                        .h(px_to_rems(34.0))
+                                        .h(tokens.height.command_item)
                                         .flex_shrink_0()
                                         .px(px_to_rems(10.0))
                                         .rounded(tokens.radius.sm)
@@ -495,7 +495,7 @@ pub(super) fn render_model_picker_popover_content(
                                             opt.slug
                                         )))
                                         .w_full()
-                                        .h(px_to_rems(34.0))
+                                        .h(tokens.height.command_item)
                                         .flex_shrink_0()
                                         .px(px_to_rems(10.0))
                                         .rounded(tokens.radius.sm)
@@ -740,12 +740,12 @@ pub(super) fn render_model_picker_popover_content(
                     ),
                 !closing,
             ))
-            // 顶部 38px 自动聚焦搜索输入框
+            // 顶部 36px 自动聚焦搜索输入框
             .child(maybe_test_target(
                 h_flex()
                     .id(search_bar_id)
                     .w_full()
-                    .h(px_to_rems(38.0))
+                    .h(tokens.height.command_item)
                     .flex_shrink_0()
                     .px(tokens.spacing.md)
                     .gap(tokens.spacing.sm)

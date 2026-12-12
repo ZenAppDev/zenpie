@@ -65,7 +65,7 @@ impl PluginsView {
                 let display_title = if src.name.trim().is_empty() {
                     src.id.clone()
                 } else {
-                    format!("{} ({})", src.name, src.id)
+                    format!("{}（{}）", src.name, src.id)
                 };
 
                 list_section = list_section.child(
@@ -75,7 +75,7 @@ impl PluginsView {
                         .py(tokens.spacing.xs)
                         .border_t_1()
                         .border_color(c.line)
-                        .gap(px_to_rems(2.0))
+                        .gap(tokens.spacing.xxs)
                         .child(
                             h_flex()
                                 .w_full()

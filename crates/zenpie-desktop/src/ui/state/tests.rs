@@ -139,6 +139,10 @@ fn bidirectional_workbench_and_capabilities_toggle_stays_synchronized() {
         .expect("normal 数据集应包含 github")
         .clone();
     let chips = model.capability_agent_chips(&github_row);
+    assert!(
+        !chips.is_empty() && chips.iter().all(|c| c.icon_path.is_some()),
+        "capability_agent_chips 必须为全部已接管 Agent 附带单色 SVG 图标路径"
+    );
     let pi_chip = chips
         .iter()
         .find(|c| c.id.as_ref() == "pi")

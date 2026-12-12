@@ -53,7 +53,7 @@ impl RenderOnce for LogFileBar {
         h_flex()
             .id("rt-logs-file-bar")
             .w_full()
-            .h(px_to_rems(34.0))
+            .h(tokens.height.group_header)
             .flex_shrink_0()
             .px(tokens.spacing.xl)
             .bg(c.bench)
@@ -80,7 +80,7 @@ impl RenderOnce for LogFileBar {
                     .chars()
                     .take(26)
                     .collect::<String>();
-                let label = format!("{} ({})", short_name, format_storage_bytes(f.size_bytes));
+                let label = format!("{}（{}）", short_name, format_storage_bytes(f.size_bytes));
                 let store_f = store_files.clone();
                 ZpButton::new(SharedString::from(format!("rt-log-file-{}", f.name)))
                     .ghost()

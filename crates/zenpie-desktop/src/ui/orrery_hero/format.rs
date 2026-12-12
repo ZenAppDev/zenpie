@@ -2,10 +2,10 @@
 
 use std::f64::consts::PI;
 
-use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, point, px, size};
+use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Point, point, px, size};
 
 use crate::orrery::{NodeStatus, OrreryPalette, RgbaColor, Vec2, VernierSpring};
-use crate::tokens::{ColorTokens, ThemeMode};
+use crate::tokens::{ColorTokens, ThemeMode, rgba_f32_to_hsla};
 
 /// 游标刻度尺总刻度数（24 格，每 6 格一主刻度，总宽 93.5px 稳妥落入 176px 实面内）。
 pub(super) const VERNIER_TICK_COUNT: usize = 24;
@@ -18,12 +18,7 @@ const ELLIPSE_KAPPA: f64 = 0.552_284_749_830_793_6;
 
 #[inline]
 pub(super) fn rgba_to_hsla(c: RgbaColor) -> Hsla {
-    Hsla::from(Rgba {
-        r: c.r,
-        g: c.g,
-        b: c.b,
-        a: c.a,
-    })
+    rgba_f32_to_hsla(c.r, c.g, c.b, c.a)
 }
 
 #[cfg(test)]

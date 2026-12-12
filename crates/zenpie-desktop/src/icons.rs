@@ -310,6 +310,10 @@ mod tests {
                 "{path} 必须声明显式 viewBox"
             );
             assert!(
+                trimmed.contains("width=\"24\"") && trimmed.contains("height=\"24\""),
+                "{path} 必须声明显式 24x24 尺寸（width=\"24\" height=\"24\"）"
+            );
+            assert!(
                 trimmed.contains("currentColor"),
                 "{path} 必须使用 currentColor 以便按中性色/状态色染色"
             );

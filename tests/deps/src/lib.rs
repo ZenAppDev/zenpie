@@ -11,6 +11,7 @@
 pub mod hygiene;
 pub mod layers;
 pub mod tree;
+pub mod ui_hygiene;
 
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
 use std::collections::{BTreeMap, BTreeSet};

@@ -32,12 +32,40 @@ fn hex_color(rgb: u32) -> Hsla {
 /// 将 sRGB 8-bit 通道与透明度转为 GPUI `Hsla`（仅限本 token 定义文件内部使用）。
 #[inline]
 fn rgba_color(r: u8, g: u8, b: u8, a: f32) -> Hsla {
-    Hsla::from(Rgba {
-        r: f32::from(r) / 255.0,
-        g: f32::from(g) / 255.0,
-        b: f32::from(b) / 255.0,
+    rgba_f32_to_hsla(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
         a,
-    })
+    )
+}
+
+/// 将归一化 sRGB RGBA 分量转为 GPUI `Hsla`（供 `OrreryPalette` 等纯数值色板桥接使用）。
+#[inline]
+pub fn rgba_f32_to_hsla(r: f32, g: f32, b: f32, a: f32) -> Hsla {
+    Hsla::from(Rgba { r, g, b, a })
+}
+
+/// 在 sRGB 空间对两种颜色做平滑插值，避免灰度/透明色在 HSLA 色相环上产生意外色偏。
+///
+/// 当 `t <= 0.0` 或 `t >= 1.0` 时直接返回原色，保证端点零浮点漂移。
+#[inline]
+pub fn smooth_lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return from;
+    }
+    if t >= 1.0 {
+        return to;
+    }
+    let a = from.to_rgb();
+    let b = to.to_rgb();
+    rgba_f32_to_hsla(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
 }
 
 /// 外观主题模式。
@@ -142,7 +170,7 @@ pub struct ColorTokens {
 }
 
 impl ColorTokens {
-    /// 浅色主题完整色板（严格对应 `DESIGN.md` 第 5–29 行）。
+    /// 浅色主题完整色板（对应 `DESIGN.md` colors frontmatter）。
     pub fn light() -> Self {
         Self {
             bench: hex_color(0xFAFAFA),
@@ -176,7 +204,7 @@ impl ColorTokens {
         }
     }
 
-    /// 深色主题完整色板（严格对应 `DESIGN.md` 第 30–54 行）。
+    /// 深色主题完整色板（对应 `DESIGN.md` colors frontmatter）。
     pub fn dark() -> Self {
         Self {
             bench: hex_color(0x0A0A0B),
@@ -313,7 +341,7 @@ pub struct TypographyTokens {
 }
 
 impl TypographyTokens {
-    /// 默认排版刻度（完整对应 `DESIGN.md` 第 55–104 行）。
+    /// 默认排版刻度（对应 `DESIGN.md` typography frontmatter）。
     pub const fn new() -> Self {
         Self {
             readout_hero: TypeRole::new(FontRole::Readout, 32.0, FontWeight::NORMAL, 1.0, 0.0),
@@ -428,6 +456,8 @@ pub struct HeightTokens {
     pub small_control: Rems,
     /// 28px：按钮、输入框、图标按钮、提示条。
     pub control: Rems,
+    /// 32px：列表分组标题栏、抽屉分区标签、工具条行。
+    pub group_header: Rems,
     /// 36px：命令面板条目。
     pub command_item: Rems,
     /// 40px：抽屉内密集行（例如单把 API Key）。
@@ -450,6 +480,7 @@ impl HeightTokens {
         Self {
             small_control: px_to_rems(24.0),
             control: px_to_rems(28.0),
+            group_header: px_to_rems(32.0),
             command_item: px_to_rems(36.0),
             dense_row: px_to_rems(40.0),
             topbar: px_to_rems(44.0),
@@ -577,7 +608,7 @@ pub struct ShadowTokens {
 }
 
 impl ShadowTokens {
-    /// 浅色主题投影（`DESIGN.md` 第 456–457 行）。
+    /// 浅色主题投影（`DESIGN.md` Shadow Vocabulary 节）。
     pub fn light() -> Self {
         Self {
             overlay_drop: ShadowLayer {
@@ -604,7 +635,7 @@ impl ShadowTokens {
         }
     }
 
-    /// 深色主题投影（`DESIGN.md` 第 456–457 行）。
+    /// 深色主题投影（`DESIGN.md` Shadow Vocabulary 节）。
     pub fn dark() -> Self {
         Self {
             overlay_drop: ShadowLayer {

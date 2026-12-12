@@ -331,7 +331,7 @@ pub(super) fn build_tool_list_row(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.0))
+                .gap(tokens.spacing.xxs)
                 .child(
                     h_flex()
                         .min_w_0()
@@ -356,6 +356,7 @@ pub(super) fn build_tool_list_row(
                 .child(
                     div()
                         .w_full()
+                        .min_w_0()
                         .truncate()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.mono, &fonts)

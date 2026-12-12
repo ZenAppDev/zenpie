@@ -185,12 +185,10 @@ fn workspace_contains_the_expected_crates() {
     }
 }
 
-#[test]
-fn workspace_enforces_hygiene_and_file_size_redlines() {
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn tracked_workspace_files(repo_root: &std::path::Path) -> Vec<String> {
     let out = std::process::Command::new("git")
         .arg("-C")
-        .arg(&repo_root)
+        .arg(repo_root)
         .args([
             "ls-files",
             "-z",
@@ -206,20 +204,31 @@ fn workspace_enforces_hygiene_and_file_size_redlines() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let tracked: Vec<&str> = out
+    let tracked: Vec<String> = out
         .stdout
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
-        .map(|s| std::str::from_utf8(s).expect("git ls-files 路径必须是有效 UTF-8"))
+        .map(|s| {
+            std::str::from_utf8(s)
+                .expect("git ls-files 路径必须是有效 UTF-8")
+                .to_owned()
+        })
         .collect();
     assert!(
         tracked.len() >= 100,
         "git ls-files 返回文件数异常偏少（{}），疑似未在仓库根运行",
         tracked.len()
     );
+    tracked
+}
+
+#[test]
+fn workspace_enforces_hygiene_and_file_size_redlines() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tracked = tracked_workspace_files(&repo_root);
 
     let mut violations = Vec::new();
-    for rel in tracked {
+    for rel in &tracked {
         let full = repo_root.join(rel);
         let Ok(bytes) = std::fs::read(&full) else {
             // Unstaged deletions in a dirty worktree are skipped; existing tracked files are checked.
@@ -234,6 +243,29 @@ fn workspace_enforces_hygiene_and_file_size_redlines() {
         violations.is_empty(),
         "仓库违反代码红线（0 mod.rs / 单文件 <= {} 行 / 0 allow 属性）：\n{}",
         zenpie_deps_guard::hygiene::MAX_TRACKED_FILE_LINES,
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn workspace_enforces_desktop_ui_hygiene() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tracked = tracked_workspace_files(&repo_root);
+
+    let mut violations = Vec::new();
+    for rel in &tracked {
+        let full = repo_root.join(rel);
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        for v in zenpie_deps_guard::ui_hygiene::check_tracked_file(rel, &bytes) {
+            violations.push(format!("[{}] {}", v.rule, v.detail));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "桌面端 UI/UX 违反静态红线（ui_hygiene）：\n{}",
         violations.join("\n")
     );
 }

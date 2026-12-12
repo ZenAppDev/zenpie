@@ -745,7 +745,7 @@ impl CapabilitiesView {
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px_to_rems(2.0))
+                                    .gap(tokens.spacing.xxs)
                                     .child(
                                         h_flex()
                                             .w_full()

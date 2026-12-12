@@ -270,7 +270,7 @@ impl WorkbenchView {
             .test_support()
             .h(px_to_rems(28.0))
             .p(px(2.0))
-            .gap(px(2.0))
+            .gap(tokens.spacing.xxs)
             .rounded(tokens.radius.md)
             .bg(c.bench)
             .border_1()

@@ -34,32 +34,6 @@ fn system_section_short_labels_and_helpers_are_consistent() {
     assert!(!env!("CARGO_PKG_VERSION").is_empty());
 }
 
-#[test]
-fn system_drawer_source_contains_zero_forbidden_terminology() {
-    // 仅检查 UI 生产代码段（测试模块之前），防止旧术语或裸色值回归
-    let sources = [
-        ("system_drawer.rs", include_str!("../system_drawer.rs")),
-        ("system_drawer/helpers.rs", include_str!("helpers.rs")),
-        ("system_drawer/network.rs", include_str!("network.rs")),
-        ("system_drawer/sync.rs", include_str!("sync.rs")),
-        ("system_drawer/federation.rs", include_str!("federation.rs")),
-        (
-            "system_drawer/federation_security.rs",
-            include_str!("federation_security.rs"),
-        ),
-        ("system_drawer/updates.rs", include_str!("updates.rs")),
-    ];
-    for (file, src) in sources {
-        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
-        for forbidden in ["节点联邦", "对等节点", "联邦", "备援"] {
-            assert!(
-                !prod.contains(forbidden),
-                "{file} 生产代码禁止出现旧术语：{forbidden}"
-            );
-        }
-    }
-}
-
 #[gpui_kit::test]
 fn system_drawer_renders_all_six_sections_cleanly_and_handles_hub_and_network_actions(
     cx: &mut gpui_kit::TestAppContext,

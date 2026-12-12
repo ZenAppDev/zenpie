@@ -108,8 +108,12 @@ fn status_text_tokens_meet_wcag_aa_in_light_and_dark() {
         ("light", ColorTokens::light()),
         ("dark", ColorTokens::dark()),
     ] {
+        // 12 semantic foreground pairs on bench & slab
         for (bg_name, bg) in [("bench", c.bench), ("slab", c.slab)] {
             for (fg_name, fg) in [
+                ("ink", c.ink),
+                ("ink_2", c.ink_2),
+                ("ink_3", c.ink_3),
                 ("live_fg", c.live_fg),
                 ("warn_fg", c.warn_fg),
                 ("err_fg", c.err_fg),
@@ -118,6 +122,51 @@ fn status_text_tokens_meet_wcag_aa_in_light_and_dark() {
                 assert!(
                     ratio >= 4.5,
                     "{mode_name} {fg_name} on {bg_name} contrast ratio {ratio:.2} < 4.5"
+                );
+            }
+
+            // `ink_4` is explicitly non-body (placeholder / disabled icon only)
+            let ink_4_ratio = contrast_ratio(c.ink_4, bg);
+            assert!(
+                ink_4_ratio < 4.5,
+                "{mode_name} ink_4 on {bg_name} contrast ratio {ink_4_ratio:.2} should remain < 4.5 non-body role"
+            );
+        }
+
+        // Inverted text on primary ink surface (1 pair)
+        let inv_ratio = contrast_ratio(c.ink_inv, c.ink);
+        assert!(
+            inv_ratio >= 4.5,
+            "{mode_name} ink_inv on ink contrast ratio {inv_ratio:.2} < 4.5"
+        );
+
+        // Status text on blended soft badges over slab & bench (6 pairs)
+        for (surf_name, surf) in [("slab", c.slab), ("bench", c.bench)] {
+            for (pair_name, fg, soft) in [
+                ("live_fg on live_soft", c.live_fg, c.live_soft),
+                ("warn_fg on warn_soft", c.warn_fg, c.warn_soft),
+                ("err_fg on err_soft", c.err_fg, c.err_soft),
+            ] {
+                let blended = surf.blend(soft);
+                let ratio = contrast_ratio(fg, blended);
+                assert!(
+                    ratio >= 4.5,
+                    "{mode_name} {pair_name} ({surf_name}) contrast ratio {ratio:.2} < 4.5"
+                );
+            }
+        }
+
+        // Diff foregrounds on blended diff backgrounds over slab & bench (4 pairs)
+        for (surf_name, surf) in [("slab", c.slab), ("bench", c.bench)] {
+            for (pair_name, fg, bg_tint) in [
+                ("diff_add_fg on diff_add_bg", c.diff_add_fg, c.diff_add_bg),
+                ("diff_del_fg on diff_del_bg", c.diff_del_fg, c.diff_del_bg),
+            ] {
+                let blended = surf.blend(bg_tint);
+                let ratio = contrast_ratio(fg, blended);
+                assert!(
+                    ratio >= 4.5,
+                    "{mode_name} {pair_name} ({surf_name}) contrast ratio {ratio:.2} < 4.5"
                 );
             }
         }
@@ -287,6 +336,7 @@ fn spacing_radius_height_and_layout_match_design_md() {
     let h = HeightTokens::new();
     assert_eq!(h.small_control, rems(24.0 / 16.0));
     assert_eq!(h.control, rems(28.0 / 16.0));
+    assert_eq!(h.group_header, rems(32.0 / 16.0));
     assert_eq!(h.command_item, rems(36.0 / 16.0));
     assert_eq!(h.dense_row, rems(40.0 / 16.0));
     assert_eq!(h.topbar, rems(44.0 / 16.0));
@@ -353,6 +403,8 @@ fn shadow_and_motion_tokens_match_design_md() {
     assert_eq!(m.drawer_exit, Duration::from_millis(180));
     assert_eq!(m.drawer_switch, Duration::from_millis(160));
     assert_eq!(m.toast_enter, Duration::from_millis(220));
+    assert_eq!(m.toast_exit, Duration::from_millis(140));
+    assert_eq!(m.checkbox_check, Duration::from_millis(140));
     assert_eq!(m.vernier_settle, Duration::from_millis(550));
     assert_eq!(m.event_flash, Duration::from_millis(1400));
     assert_eq!(m.press_scale, 0.97);
@@ -363,4 +415,96 @@ fn shadow_and_motion_tokens_match_design_md() {
     // 校验 GPUI Easing 构造不 panic
     let _ = m.gpui_ease_out();
     let _ = m.gpui_ease_drawer();
+}
+
+#[test]
+fn motion_tokens_satisfy_design_invariants() {
+    let m = MotionTokens::new();
+    assert_eq!(m.toast_exit, Duration::from_millis(140));
+    assert_eq!(m.instant, Duration::ZERO);
+    assert_eq!(m.transition_max, Duration::from_millis(280));
+
+    let standard_transitions = [
+        ("press", m.press),
+        ("hover", m.hover),
+        ("popover_enter", m.popover_enter),
+        ("popover_exit", m.popover_exit),
+        ("nav_underline", m.nav_underline),
+        ("drawer_enter", m.drawer_enter),
+        ("drawer_exit", m.drawer_exit),
+        ("drawer_switch", m.drawer_switch),
+        ("toast_enter", m.toast_enter),
+        ("toast_exit", m.toast_exit),
+        ("checkbox_check", m.checkbox_check),
+    ];
+    for (name, dur) in standard_transitions {
+        assert!(
+            dur > Duration::ZERO && dur <= m.transition_max,
+            "{name} ({dur:?}) must stay within (0ms, {:?}]",
+            m.transition_max
+        );
+    }
+
+    // Paired exits must be strictly faster than entrances.
+    assert!(m.popover_exit < m.popover_enter);
+    assert!(m.drawer_exit < m.drawer_enter);
+    assert!(m.toast_exit < m.toast_enter);
+
+    // Scales stay strictly within (0, 1) — never zero-scale pop-in.
+    for (name, scale) in [
+        ("press_scale", m.press_scale),
+        ("checkbox_press_scale", m.checkbox_press_scale),
+        ("popover_start_scale", m.popover_start_scale),
+    ] {
+        assert!(
+            scale > 0.0 && scale < 1.0,
+            "{name} ({scale}) must stay strictly within (0.0, 1.0)"
+        );
+    }
+
+    // Decelerating, zero-overshoot bezier curves (never linear or ease-in).
+    for (name, easing) in [
+        ("ease_out", m.gpui_ease_out()),
+        ("ease_drawer", m.gpui_ease_drawer()),
+    ] {
+        assert!(easing.sample(0.0).abs() < 1e-4, "{name}(0) must be 0");
+        assert!(
+            (easing.sample(1.0) - 1.0).abs() < 1e-4,
+            "{name}(1) must be 1"
+        );
+        assert!(
+            easing.sample(0.25) > 0.35,
+            "{name}(0.25) = {} must decelerate faster than linear",
+            easing.sample(0.25)
+        );
+        assert!(
+            easing.sample(0.5) > 0.65,
+            "{name}(0.5) = {} must decelerate faster than linear",
+            easing.sample(0.5)
+        );
+        for step in 0..=100 {
+            let t = (step as f32) / 100.0;
+            let y = easing.sample(t);
+            assert!(
+                (0.0..=1.0001).contains(&y),
+                "{name}({t}) = {y} must not overshoot"
+            );
+        }
+    }
+
+    // Vernier underdamped oscillator: theoretical overshoot ~9.5%.
+    assert!(m.vernier_zeta > 0.0 && m.vernier_zeta < 1.0);
+    let overshoot = (-std::f32::consts::PI * m.vernier_zeta
+        / (1.0 - m.vernier_zeta * m.vernier_zeta).sqrt())
+    .exp();
+    assert!(
+        (0.09..=0.10).contains(&overshoot),
+        "vernier theoretical overshoot {overshoot:.4} outside 9%..=10%"
+    );
+}
+
+#[test]
+fn window_size_contracts_match_design_spec() {
+    assert_eq!(size::MIN_WINDOW, (960.0, 640.0));
+    assert_eq!(size::DEFAULT_WINDOW, (1400.0, 880.0));
 }

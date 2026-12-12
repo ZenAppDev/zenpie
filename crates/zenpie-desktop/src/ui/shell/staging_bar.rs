@@ -219,7 +219,7 @@ impl AppShell {
             .relative()
             .top(px(14.0 * (1.0 - progress)))
             .opacity(opacity)
-            .h(px_to_rems(40.0))
+            .h(tokens.height.dense_row)
             .px(tokens.spacing.md)
             .rounded(tokens.radius.lg)
             .bg(bg)

@@ -750,7 +750,7 @@ impl Render for PluginsView {
         let repo_bar = h_flex()
             .id("plugins-repo-install-bar")
             .w_full()
-            .h(px_to_rems(44.0))
+            .h(tokens.height.topbar)
             .flex_shrink_0()
             .pr(tokens.spacing.xl)
             .bg(c.slab)

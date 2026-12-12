@@ -8,6 +8,7 @@ use crate::demo::{
     AssignmentSyncState, DEFAULT_TPS_WINDOW_MS, EligibilityResult, PendingChangeKind,
     compute_agent_rolling_tps, compute_agent_ttft_ms, compute_rolling_tps, normalize_agent_id,
 };
+use crate::icons::agent_icon_path;
 use crate::matrix::{Capability, MatrixRow, is_web_search_tool_id};
 use crate::orrery::math::{
     AgentTakeoverMode, NodeStatus, OrreryAgentInput, OrreryKeyInput, OrreryPoolInput,
@@ -77,6 +78,7 @@ impl DesktopModel {
                     agent.name.clone(),
                     chip_state,
                 )
+                .icon_path(agent_icon_path(&agent.agent_id))
             })
             .collect()
     }

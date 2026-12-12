@@ -1,6 +1,6 @@
 //! ZenPie 4-Path 折面点云核心与在途连续请求路由（虚线转移螺线 + 12 档纤细彗尾 + 微星闪烁十字核）。
 
-use gpui_kit::{App, FontWeight, Hsla, PathBuilder, TextAlign, Window, fill, px};
+use gpui_kit::{App, FontWeight, PathBuilder, TextAlign, Window, fill, px};
 
 use crate::orrery::{RoutePhase, Vec2, snap_to_device_pixel};
 
@@ -250,7 +250,7 @@ pub(super) fn paint_routes(ctx: &PaintCtx<'_>, window: &mut Window) {
                 route_color.alpha((0.34 * twinkle * dim).clamp(0.0, 0.70)),
             ));
             let nucleus_col = if is_dark {
-                Hsla::white().alpha((0.95 * dim).clamp(0.0, 1.0))
+                colors.ink.alpha((0.95 * dim).clamp(0.0, 1.0))
             } else {
                 colors.ink.alpha((0.92 * dim).clamp(0.0, 1.0))
             };

@@ -544,3 +544,132 @@ fn zenpie_core_point_cloud_and_hit_testing() {
     let hit_agent = frame.hit_test(first_agent.position);
     assert_eq!(hit_agent, Some(HitTarget::Agent(first_agent.id.clone())));
 }
+
+fn assert_rgba_near(name: &str, actual: RgbaColor, expected: RgbaColor) {
+    let eps = 1e-4;
+    assert!(
+        (actual.r - expected.r).abs() < eps
+            && (actual.g - expected.g).abs() < eps
+            && (actual.b - expected.b).abs() < eps
+            && (actual.a - expected.a).abs() < eps,
+        "{name}: expected {expected:?}, got {actual:?}"
+    );
+}
+
+#[test]
+fn orrery_palette_light_and_dark_rgba_contracts() {
+    let light = OrreryPalette::light();
+    assert_rgba_near(
+        "light.grid_dot",
+        light.grid_dot,
+        RgbaColor::new(0.0, 0.0, 0.0, 0.085),
+    );
+    assert_rgba_near(
+        "light.ring_back",
+        light.ring_back,
+        RgbaColor::new(0.0, 0.0, 0.0, 0.055),
+    );
+    assert_rgba_near(
+        "light.ring_mid",
+        light.ring_mid,
+        RgbaColor::new(0.0, 0.0, 0.0, 0.13),
+    );
+    assert_rgba_near(
+        "light.ring_front",
+        light.ring_front,
+        RgbaColor::new(0.0, 0.0, 0.0, 0.28),
+    );
+    assert_rgba_near(
+        "light.ring_spec",
+        light.ring_spec,
+        RgbaColor::new(0.0, 0.0, 0.0, 0.36),
+    );
+    assert_rgba_near(
+        "light.star",
+        light.star,
+        RgbaColor::from_rgb_u8(0x2F, 0x9E, 0x82, 1.0),
+    );
+    assert_rgba_near(
+        "light.backdrop_center",
+        light.backdrop_center,
+        RgbaColor::from_rgb_u8(0xFF, 0xFF, 0xFF, 1.0),
+    );
+    assert_rgba_near(
+        "light.backdrop_mid",
+        light.backdrop_mid,
+        RgbaColor::from_rgb_u8(0xF5, 0xF5, 0xF6, 1.0),
+    );
+    assert_eq!(light.backdrop_mid_stop, 0.54);
+    assert_rgba_near(
+        "light.backdrop_edge",
+        light.backdrop_edge,
+        RgbaColor::from_rgb_u8(0xEC, 0xEC, 0xEE, 1.0),
+    );
+    assert_eq!(light.backdrop_ellipse_width_ratio, 0.64);
+    assert_eq!(light.backdrop_ellipse_height_ratio, 0.95);
+    assert_eq!(light.backdrop_center_x_ratio, 0.54);
+    assert_eq!(
+        light.sample_backdrop_rgb_u8_uv(0.54, 0.50),
+        [0xFF, 0xFF, 0xFF]
+    );
+    assert_eq!(
+        light.sample_backdrop_rgb_u8_uv(0.0, 0.0),
+        [0xEC, 0xEC, 0xEE]
+    );
+
+    let dark = OrreryPalette::dark();
+    assert_rgba_near(
+        "dark.grid_dot",
+        dark.grid_dot,
+        RgbaColor::new(1.0, 1.0, 1.0, 0.075),
+    );
+    assert_rgba_near(
+        "dark.ring_back",
+        dark.ring_back,
+        RgbaColor::new(1.0, 1.0, 1.0, 0.06),
+    );
+    assert_rgba_near(
+        "dark.ring_mid",
+        dark.ring_mid,
+        RgbaColor::new(1.0, 1.0, 1.0, 0.14),
+    );
+    assert_rgba_near(
+        "dark.ring_front",
+        dark.ring_front,
+        RgbaColor::new(1.0, 1.0, 1.0, 0.32),
+    );
+    assert_rgba_near(
+        "dark.ring_spec",
+        dark.ring_spec,
+        RgbaColor::new(1.0, 1.0, 1.0, 0.44),
+    );
+    assert_rgba_near(
+        "dark.star",
+        dark.star,
+        RgbaColor::from_rgb_u8(0x7C, 0xE3, 0xC6, 1.0),
+    );
+    assert_rgba_near(
+        "dark.backdrop_center",
+        dark.backdrop_center,
+        RgbaColor::from_rgb_u8(0x14, 0x14, 0x18, 1.0),
+    );
+    assert_rgba_near(
+        "dark.backdrop_mid",
+        dark.backdrop_mid,
+        RgbaColor::from_rgb_u8(0x07, 0x07, 0x09, 1.0),
+    );
+    assert_eq!(dark.backdrop_mid_stop, 0.52);
+    assert_rgba_near(
+        "dark.backdrop_edge",
+        dark.backdrop_edge,
+        RgbaColor::from_rgb_u8(0x02, 0x02, 0x03, 1.0),
+    );
+    assert_eq!(dark.backdrop_ellipse_width_ratio, 0.64);
+    assert_eq!(dark.backdrop_ellipse_height_ratio, 0.95);
+    assert_eq!(dark.backdrop_center_x_ratio, 0.54);
+    assert_eq!(
+        dark.sample_backdrop_rgb_u8_uv(0.54, 0.50),
+        [0x14, 0x14, 0x18]
+    );
+    assert_eq!(dark.sample_backdrop_rgb_u8_uv(0.0, 0.0), [0x02, 0x02, 0x03]);
+}

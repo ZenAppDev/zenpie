@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui_kit::base::TooltipDefaults;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled, Window, div, point, px,
+    AppContext as _, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
 use super::*;
@@ -486,4 +486,163 @@ fn detail_drawer_closing_allows_click_through_to_underlying_surface(
         1,
         "退场态 DetailDrawer 必须释放鼠标拦截，确保底层列表立即点击穿透"
     );
+}
+
+#[gpui_kit::test]
+async fn responsive_drawer_width_matches_viewport_contract(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemeMode::Light, cx);
+    });
+
+    struct EmptyView;
+    impl Render for EmptyView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    for (viewport_w, expected_w) in [
+        (1400.0_f32, 468.0_f32),
+        (1100.0, 468.0),
+        (960.0, 422.4),
+        (720.0, 360.0),
+    ] {
+        let (handle, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(viewport_w), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    |_, cx| cx.new(|_| EmptyView),
+                )
+            })
+            .await
+            .expect("open responsive width probe window");
+
+        cx.update_window(handle, |_, window, cx| {
+            let actual = f32::from(responsive_drawer_width(window, cx));
+            assert!(
+                (actual - expected_w).abs() < 0.5,
+                "viewport {viewport_w}px expected drawer width {expected_w}px, got {actual}px"
+            );
+            if (viewport_w - 960.0).abs() < 0.5 {
+                let remaining = viewport_w - actual;
+                assert!(
+                    remaining >= 537.0,
+                    "960px 窄窗抽屉展开后应为列表保留 >= 537px 空间，实际 {remaining:.1}px"
+                );
+            }
+        })
+        .expect("check responsive drawer width");
+    }
+}
+
+#[gpui_kit::test]
+async fn core_component_rendered_heights_match_design_geometry_contracts(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::component::TitleBar;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Bounds, TestSupportExt as _, WindowBounds, WindowOptions, size};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemeMode::Light, cx);
+        cx.set_reduce_motion(true);
+    });
+
+    struct GeometryHarness;
+
+    impl Render for GeometryHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let tokens = zp_tokens(cx);
+            v_flex()
+                .w(px(960.0))
+                .items_start()
+                .child(
+                    div()
+                        .id("geo-topbar")
+                        .test_support()
+                        .w_full()
+                        .child(TitleBar::new().h(tokens.height.topbar)),
+                )
+                .child(
+                    div().id("geo-page-head").test_support().w_full().child(
+                        PageHead::new("13")
+                            .readout_denominator("16")
+                            .readout_unit("可用密钥"),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("geo-list-row")
+                        .test_support()
+                        .w_full()
+                        .child(ListRow::new("geo-list-row-inner", "Anthropic")),
+                )
+                .child(
+                    div()
+                        .id("geo-setting-row")
+                        .test_support()
+                        .w_full()
+                        .child(SettingRow::new("geo-setting-row-inner", "开机自启动")),
+                )
+                .child(
+                    div()
+                        .id("geo-btn-normal")
+                        .test_support()
+                        .child(ZpButton::new("geo-btn-normal-inner").label("保存变更")),
+                )
+                .child(
+                    div()
+                        .id("geo-btn-small")
+                        .test_support()
+                        .child(ZpButton::new("geo-btn-small-inner").small().label("刷新")),
+                )
+        }
+    }
+
+    let (handle, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(960.0), px(640.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| GeometryHarness),
+            )
+        })
+        .await
+        .expect("open geometry contract window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for (id, expected_h) in [
+            ("geo-topbar", 44.0_f32),
+            ("geo-page-head", 86.0),
+            ("geo-list-row", 56.0),
+            ("geo-setting-row", 40.0),
+            ("geo-btn-normal", 28.0),
+            ("geo-btn-small", 24.0),
+        ] {
+            let actual_h = f32::from(window.find(id).bounds().size.height);
+            assert!(
+                (actual_h - expected_h).abs() < 0.5,
+                "{id} 渲染高度应为 {expected_h}px，实测 {actual_h}px"
+            );
+        }
+    })
+    .expect("assert component rendered heights");
 }
