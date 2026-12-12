@@ -1,5 +1,5 @@
 //! `MCP 服务` 与 `技能库` 工作台顶层容器：
-//! - 顶部弹簧分段切换（`已添加与分配 (N)` | `发现黄页`）+ 右侧 `+ 手动添加 / 粘贴导入`
+//! - 顶部弹簧分段切换（`已添加与分配 (N)` | `市场`）+ 右侧 `+ 手动添加 / 粘贴导入`
 //! - `ShellView::live_matrix` 路由与缺失核心组件引导位于 `ui/matrix/shell_entry.rs`
 //! - `zenpie-decl 1.1` 第三方扩展能力通用视图位于 `ui/matrix/third_party.rs`
 
@@ -45,7 +45,7 @@ pub(super) enum MatrixPageTab {
     /// 已添加与分配（全宽二维 AI 工具激活矩阵）。
     #[default]
     Assigned,
-    /// 发现黄页（页内可浏览 MCP / 技能目录卡片网格）。
+    /// 市场（页内可浏览 MCP / 技能目录卡片网格）。
     Directory,
 }
 
@@ -367,7 +367,7 @@ impl MatrixWorkbenchState {
 
         ui.column().fill().overflow_hidden().children(|ui| {
             ui.column().fill().children(|ui| {
-                // Top bar: page title + segmented toggle (`已添加与分配 (N)` | `发现黄页`) + `+ 手动添加 / 粘贴导入`
+                // Top bar: page title + segmented toggle (`已添加与分配 (N)` | `市场`) + `+ 手动添加 / 粘贴导入`
                 ui.row()
                     .w_fill()
                     .px(24.0)
@@ -380,7 +380,7 @@ impl MatrixWorkbenchState {
                             label(ui, type_scale::H1, p.text_primary, cap.page_title());
                             let tab_opts = [
                                 format!("已添加与分配 ({entry_count})"),
-                                "发现黄页".to_string(),
+                                "市场".to_string(),
                             ];
                             if let Some(idx) = segmented_control(
                                 ui,

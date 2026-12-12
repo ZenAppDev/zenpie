@@ -1,4 +1,4 @@
-//! 页内可浏览 MCP「发现黄页」主视图（`ui/matrix/mcp_directory.rs`）。
+//! 页内可浏览 MCP「市场」主视图（`ui/matrix/mcp_directory.rs`）。
 //!
 //! - 搜索框（支持直接识别粘贴的 URL 或 `mcpServers` JSON 一键跳转导入）
 //! - 5 个来源胶囊（`全部 | 官方精选 | Official Registry | Glama | Smithery`）+ 第三方目录密钥快捷入口

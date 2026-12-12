@@ -510,11 +510,11 @@ impl MatrixWorkbenchState {
                                                 ui,
                                                 type_scale::SUB,
                                                 p.text_secondary,
-                                                "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「发现黄页」/ 粘贴 GitHub 仓库地址添加新技能。",
+                                                "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「市场」/ 粘贴 GitHub 仓库地址添加新技能。",
                                             );
                                         });
                                         ui.row().items_center().gap(8.0).children(|ui| {
-                                            if ui.button("浏览发现黄页").outline().clicked() {
+                                            if ui.button("浏览市场").outline().clicked() {
                                                 switch_to_directory = true;
                                             }
                                             if ui.button("+ 粘贴仓库导入").ghost().clicked() {
@@ -540,13 +540,13 @@ impl MatrixWorkbenchState {
                             "还没有添加任何 MCPs"
                         },
                         if cap == Capability::Skills {
-                            "前往「发现黄页」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
+                            "前往「市场」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
                         } else {
-                            "默认不预装任何 MCPs。可在「发现黄页」按需添加远程 MCPs、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
+                            "默认不预装任何 MCPs。可在「市场」按需添加远程 MCPs、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {
-                                if ui.button("浏览发现黄页").primary().clicked() {
+                                if ui.button("浏览市场").primary().clicked() {
                                     switch_to_directory = true;
                                 }
                                 if ui.button("+ 手动添加 / 粘贴导入").outline().clicked() {
@@ -826,10 +826,10 @@ impl MatrixWorkbenchState {
                                             ui,
                                             type_scale::SUB,
                                             p.text_secondary,
-                                            "可在「发现黄页」一键接入 GitHub、Context7、Supabase、Figma 等 20+ 精选官方服务，或直接粘贴 mcpServers 配置导入。",
+                                            "可在「市场」一键接入 GitHub、Context7、Supabase、Figma 等 20+ 精选官方服务，或直接粘贴 mcpServers 配置导入。",
                                         );
                                     });
-                                    if ui.button("去发现黄页浏览").primary().clicked() {
+                                    if ui.button("去市场浏览").primary().clicked() {
                                         switch_to_directory = true;
                                     }
                                 });

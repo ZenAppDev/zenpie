@@ -1096,7 +1096,7 @@ impl ShellView {
     }
 }
 
-/// Web search mode card (`联网搜索方式`) positioned directly above `默认接入策略`.
+/// Web search mode card (`默认联网搜索方式`) positioned directly above `默认接入策略`.
 fn render_web_search_mode_section(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -1122,7 +1122,7 @@ fn render_web_search_mode_section(
                 .gap(12.0)
                 .children(|ui| {
                     ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "联网搜索方式");
+                    label(ui, type_scale::GROUP, p.text_primary, "默认联网搜索方式");
                     label(
                         ui,
                         type_scale::SUB,

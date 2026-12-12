@@ -1,4 +1,4 @@
-//! 技能库「发现黄页」6 大主题分类、精选中文简介富化与多技能同仓库（`owner/repo`）聚合模型。
+//! 技能库「市场」6 大主题分类、精选中文简介富化与多技能同仓库（`owner/repo`）聚合模型。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -189,7 +189,7 @@ const KNOWN_CURATED_SKILLS: &[KnownCuratedSkillMeta] = &[
     },
 ];
 
-/// 导出内置官方精选技能列表（供技能发现黄页首屏零空白直接渲染，及空查询回退兜底）。
+/// 导出内置官方精选技能列表（供技能市场首屏零空白直接渲染，及空查询回退兜底）。
 pub fn default_curated_skill_hits() -> Vec<skills::SearchHit> {
     KNOWN_CURATED_SKILLS
         .iter()

@@ -1,4 +1,4 @@
-//! 页内可浏览技能库「发现黄页」主视图（`ui/matrix/skills_directory.rs`）。
+//! 页内可浏览技能库「市场」主视图（`ui/matrix/skills_directory.rs`）。
 //!
 //! - **打开即有内容（零空白屏）**：默认预置精选推荐技能并在挂载时后台同步 `skills.sh`；
 //! - **单一发现入口**：一个输入框同时支持筛选精选/`skills.sh` 与直接输入 `owner/repo` / GitHub 仓库地址拉取；

@@ -1,6 +1,6 @@
 //! CPUI `Offscreen` 无头渲染与像素对齐几何回归测试：
 //! - 二维工具分配矩阵表头缩进（`24 + 14 + 1 = 39px`）与每一列 Agent 复选框中心 `<= 1.0px` 严格对齐
-//! - 顶部 `已添加与分配 (N)` <-> `发现黄页` 切换、MCP 7 分类胶囊、技能黄页零空白屏（默认精选不为空）与即时拉取请求
+//! - 顶部 `已添加与分配 (N)` <-> `市场` 切换、MCP 7 分类胶囊、技能市场零空白屏（默认精选不为空）与即时拉取请求
 //! - 智能粘贴明文密钥剥离、缺失核心组件引导及托盘隐藏重置工作台状态
 
 use cpui::{Context, Offscreen, Theme};
@@ -195,7 +195,7 @@ fn matrix_top_switch_toggles_assigned_and_yellow_pages_on_mcp_and_skills() {
     ctx.frame(&mut off, &mut shell);
     let _ = drain_commands(&mut rx);
 
-    // Switch MCP to `发现黄页` -> renders all 7 categories and fires Request::McpSearch immediately
+    // Switch MCP to `市场` -> renders all 7 categories and fires Request::McpSearch immediately
     shell
         .matrix_search
         .workbench
@@ -221,7 +221,7 @@ fn matrix_top_switch_toggles_assigned_and_yellow_pages_on_mcp_and_skills() {
         "opening MCP Yellow Pages must immediately dispatch Request::McpSearch"
     );
 
-    // Switch to Skills -> `发现黄页` -> curated list must not be empty & empty-query SkillsSearch fires
+    // Switch to Skills -> `市场` -> curated list must not be empty & empty-query SkillsSearch fires
     shell.goto(PageId::Skills);
     ctx.frame(&mut off, &mut shell);
     let _ = drain_commands(&mut rx);
