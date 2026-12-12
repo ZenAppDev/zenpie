@@ -21,6 +21,9 @@ mod route_aliases;
 pub(super) mod route_catalog;
 mod route_composer;
 mod route_editor;
+mod route_schema;
+#[cfg(test)]
+mod route_tests;
 mod routing;
 #[cfg(test)]
 mod visual_tests;

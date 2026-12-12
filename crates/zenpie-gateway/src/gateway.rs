@@ -98,6 +98,8 @@ pub struct GatewayOptions {
     pub env: Option<String>,
     /// 是否监听本机 IPC。
     pub ipc: bool,
+    /// 是否允许 stdio MCP（远程无头启动时默认关闭）。
+    pub allow_stdio_mcp: bool,
 }
 
 impl GatewayOptions {
@@ -114,6 +116,7 @@ impl GatewayOptions {
             zone: None,
             env: None,
             ipc: true,
+            allow_stdio_mcp: true,
         }
     }
 }
@@ -409,6 +412,7 @@ async fn start_inner(
         config,
         host_policy: opts.host_policy,
         http_policy: opts.http_policy,
+        allow_stdio_mcp: opts.allow_stdio_mcp,
         guard,
         safe_mode,
     })?;

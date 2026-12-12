@@ -20,7 +20,7 @@ use crate::matrix::catalog::{
     SkillCatalogEntry, SkillDirectoryCard, SkillTopic, default_curated_skill_hits,
     enrich_skill_hit, filter_and_group_skills,
 };
-use crate::matrix::paste::{RecognizedPaste, recognize_paste_input};
+use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::components::{
@@ -31,13 +31,6 @@ use crate::ui::hub_drawer::{HubStream, format_synced_ago, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 
 pub(super) const SKILLS_REPO_SHEET_KEY: &str = "skills-repo-review-sheet";
-
-fn parse_github_repo_query(raw: &str) -> Option<(String, Option<String>)> {
-    match recognize_paste_input(raw, Capability::Skills) {
-        Ok(RecognizedPaste::SkillRepository { repository, skill }) => Some((repository, skill)),
-        _ => None,
-    }
-}
 
 pub(super) struct RepoSelectionModalState {
     pub(super) repository: String,
@@ -359,30 +352,6 @@ impl SkillsDirectoryState {
         ui.open_dialog(SKILLS_REPO_SHEET_KEY);
         self.discover_into_modal(ui, props, repository.to_string(), None);
     }
-
-    fn discover_repo_from_input(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
-        let raw = self.query.trim().to_string();
-        let Some((repo, skill_hint)) = parse_github_repo_query(&raw) else {
-            self.error = Some("请输入 GitHub 仓库地址（如 anthropics/skills）".into());
-            return;
-        };
-        self.error = None;
-        self.modal = Some(RepoSelectionModalState {
-            repository: repo.clone(),
-            items: Vec::new(),
-            checked: BTreeSet::new(),
-            repo_discovered: None,
-            reviews: BTreeMap::new(),
-            previewing_id: skill_hint.clone(),
-            active_file: "SKILL.md".into(),
-            selected_agents: BTreeSet::new(),
-            busy: true,
-            installing: false,
-            error: None,
-        });
-        ui.open_dialog(SKILLS_REPO_SHEET_KEY);
-        self.discover_into_modal(ui, props, repo, skill_hint);
-    }
 }
 
 impl MatrixWorkbenchState {
@@ -396,7 +365,8 @@ impl MatrixWorkbenchState {
 
         let p = props.palette;
         let query_val = self.skills_directory.query.trim().to_string();
-        let repo_match = parse_github_repo_query(&query_val);
+        let repo_shortcut =
+            props.plugin_ui.is_some() && looks_like_paste_shortcut(&query_val, Capability::Skills);
         let sync_note = self.skills_directory.fetched_at.map(|_| {
             let ago = format_synced_ago(self.skills_directory.fetched_at);
             if self.skills_directory.offline {
@@ -406,7 +376,7 @@ impl MatrixWorkbenchState {
             }
         });
 
-        let mut trigger_discover = false;
+        let mut trigger_paste_import = false;
         let mut trigger_refresh = false;
         let mut trigger_search_now = false;
         let mut open_single: Option<SkillCatalogEntry> = None;
@@ -434,7 +404,7 @@ impl MatrixWorkbenchState {
 
                 if resp.changed() {
                     let q = self.skills_directory.query.trim();
-                    if parse_github_repo_query(q).is_none()
+                    if !looks_like_paste_shortcut(q, Capability::Skills)
                         && (q.is_empty() || q.chars().count() >= 2)
                     {
                         self.skills_directory.debounce_deadline =
@@ -444,8 +414,9 @@ impl MatrixWorkbenchState {
                 }
                 if resp.submitted() {
                     let q = self.skills_directory.query.trim();
-                    if parse_github_repo_query(q).is_some() {
-                        trigger_discover = true;
+                    if props.plugin_ui.is_some() && looks_like_paste_shortcut(q, Capability::Skills)
+                    {
+                        trigger_paste_import = true;
                     } else {
                         trigger_search_now = true;
                     }
@@ -455,8 +426,8 @@ impl MatrixWorkbenchState {
                     label(ui, type_scale::CAPTION, p.text_tertiary, note);
                 }
 
-                if repo_match.is_some() && ui.button("查找仓库技能").primary().clicked() {
-                    trigger_discover = true;
+                if repo_shortcut && ui.button("查找仓库技能").primary().clicked() {
+                    trigger_paste_import = true;
                 }
 
                 if ui
@@ -481,7 +452,7 @@ impl MatrixWorkbenchState {
             .iter()
             .map(|h| enrich_skill_hit(h, None, None, &installed))
             .collect();
-        let local_q = if repo_match.is_none()
+        let local_q = if !repo_shortcut
             && (query_val.chars().count() == 1
                 || (self.skills_directory.loading && !query_val.is_empty()))
         {
@@ -681,8 +652,10 @@ impl MatrixWorkbenchState {
                 }
             });
 
-        if trigger_discover {
-            self.skills_directory.discover_repo_from_input(ui, props);
+        if trigger_paste_import {
+            let prefill = self.skills_directory.query.trim().to_string();
+            self.skills_directory.query.clear();
+            self.open_paste_sheet(ui, props, Some(prefill));
         } else if trigger_refresh {
             self.skills_directory.start_search(ui, props, true);
         } else if trigger_search_now {

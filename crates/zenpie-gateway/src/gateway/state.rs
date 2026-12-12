@@ -308,6 +308,7 @@ pub struct Shared {
     pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
     /// 开发模式：允许 `http://` 与本机回环上的订阅源（仅 `--dev-allow-private-network`）。
     pub(crate) dev_network: bool,
+    pub(crate) allow_stdio_mcp: bool,
     /// 网关统一时钟源（生产下偏移恒为 0）。
     pub(crate) clock: OffsetClock,
 }
@@ -380,6 +381,7 @@ pub(crate) struct SharedInit {
     pub(crate) config: GatewayConfig,
     pub(crate) host_policy: HostPolicy,
     pub(crate) http_policy: HttpPolicy,
+    pub(crate) allow_stdio_mcp: bool,
     pub(crate) guard: Arc<CrashGuard>,
     pub(crate) safe_mode: bool,
 }
@@ -393,6 +395,7 @@ impl Shared {
             config,
             host_policy,
             http_policy,
+            allow_stdio_mcp,
             guard,
             safe_mode,
         } = init;
@@ -439,6 +442,7 @@ impl Shared {
             keypools: Some(keypools.clone()),
             bus: Some(Arc::clone(&bus)),
             local_probe: None,
+            allow_stdio_mcp,
         };
         let protocol_max_instances = config
             .read()
@@ -499,6 +503,7 @@ impl Shared {
             plugin_transport,
             plugin_private_transport,
             dev_network: http_policy.allow_plain_http,
+            allow_stdio_mcp,
             http_policy,
             effort_clamp: Mutex::new(BTreeMap::new()),
             sync_coord: Arc::new(IndexSyncCoordinator::default()),

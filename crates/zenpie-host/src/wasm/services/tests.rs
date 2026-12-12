@@ -69,6 +69,129 @@ fn http_policy_enforces_allowlist_scheme_and_private_ip() {
             .check("http://127.0.0.1:8080/x", &c, &[])
             .is_ok()
     );
+
+    let mut local = caps(&[
+        "127.0.0.1",
+        "::1",
+        "localhost",
+        "sub.localhost",
+        "192.168.1.2",
+        "10.0.0.1",
+        "172.16.0.1",
+        "169.254.169.254",
+        "::ffff:169.254.169.254",
+        "::ffff:127.0.0.1",
+        "0.0.0.0",
+        "fe80::1",
+        "fc00::1",
+    ]);
+    local.allow_local_http = true;
+    for url in ["http://127.0.0.1:17321/mcp", "http://[::1]:17321/mcp"] {
+        assert!(strict.check(url, &local, &[]).is_ok(), "回环 HTTP：{url}");
+    }
+    // 未授予主机时即便声明 allow_local_http 也拒绝
+    assert_eq!(
+        strict
+            .check(
+                "http://127.0.0.1:17321/mcp",
+                &Capabilities {
+                    allow_local_http: true,
+                    ..Capabilities::default()
+                },
+                &[]
+            )
+            .expect_err("ungranted loopback must deny")
+            .code,
+        ErrorCode::CapabilityDenied
+    );
+    // provider 路径不因 allow_local_http 放行回环
+    assert_eq!(
+        strict
+            .check_provider("http://127.0.0.1:17321/mcp", &local, &[])
+            .expect_err("provider must not allow loopback")
+            .code,
+        ErrorCode::CapabilityDenied
+    );
+    for url in [
+        "https://127.0.0.1:17321/mcp",
+        "https://[::1]:17321/mcp",
+        "http://localhost:17321/mcp",
+        "http://sub.localhost:17321/mcp",
+        "http://192.168.1.2/mcp",
+        "http://10.0.0.1/mcp",
+        "http://172.16.0.1/mcp",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::ffff:169.254.169.254]/latest/meta-data",
+        "http://[::ffff:127.0.0.1]:17321/mcp",
+        "http://0.0.0.0:17321/mcp",
+        "http://[fe80::1]/mcp",
+        "http://[fc00::1]/mcp",
+    ] {
+        assert!(
+            strict.check(url, &local, &[]).is_err(),
+            "仅回环 IP 的明文 HTTP 可放行：{url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn loopback_http_transport_succeeds_and_never_follows_redirect_to_metadata() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 1024];
+            let n = sock.read(&mut buf).await.expect("read");
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let resp = if req.starts_with("GET /redirect ") {
+                "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            };
+            sock.write_all(resp.as_bytes()).await.expect("write");
+        }
+    });
+
+    let net = zenpie_core::net::NetConfig {
+        no_proxy: true,
+        native_roots: false,
+        ..zenpie_core::net::NetConfig::default()
+    };
+    let client = zenpie_core::net::plugin_http_client(&net, true).expect("public_only client");
+    let transport = crate::wasm::ReqwestTransport::new(client);
+
+    let ok_resp = transport
+        .send(OutboundRequest {
+            method: "GET".into(),
+            url: format!("http://{addr}/ok"),
+            headers: Vec::new(),
+            body: None,
+            timeout: Some(Duration::from_secs(5)),
+        })
+        .await
+        .expect("loopback ip literal succeeds");
+    assert_eq!(ok_resp.status, 200);
+    assert_eq!(ok_resp.body.collect().await.expect("body"), b"ok");
+
+    let redir_resp = transport
+        .send(OutboundRequest {
+            method: "GET".into(),
+            url: format!("http://{addr}/redirect"),
+            headers: Vec::new(),
+            body: None,
+            timeout: Some(Duration::from_secs(5)),
+        })
+        .await
+        .expect("302 returned directly without following");
+    assert_eq!(
+        redir_resp.status, 302,
+        "不得自动跟随回环 302 重定向到元数据 IP"
+    );
+    server.await.expect("server done");
 }
 
 #[test]
@@ -473,6 +596,126 @@ fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
         probe.probe_binary(&caps, "dsh").expect_err("unlisted").code,
         ErrorCode::CapabilityDenied
     );
+}
+
+#[test]
+fn probe_binary_discovers_arbitrary_new_tools_by_generic_conventions() {
+    let home = tempfile::tempdir().expect("home");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+
+    let cases = [
+        (
+            "nova",
+            home.path()
+                .join(".local")
+                .join("bin")
+                .join(format!("nova{ext}")),
+        ),
+        (
+            "forge",
+            home.path()
+                .join(".bun")
+                .join("bin")
+                .join(format!("forge{ext}")),
+        ),
+        (
+            "spark",
+            home.path()
+                .join(".cargo")
+                .join("bin")
+                .join(format!("spark{ext}")),
+        ),
+        (
+            "bolt",
+            home.path()
+                .join(".bolt")
+                .join("bin")
+                .join(format!("bolt{ext}")),
+        ),
+        (
+            "orbit",
+            home.path()
+                .join(".orbit")
+                .join("agent")
+                .join("bin")
+                .join(format!("orbit{ext}")),
+        ),
+        (
+            "zephyr",
+            home.path()
+                .join(".zephyr")
+                .join("local")
+                .join(format!("zephyr{ext}")),
+        ),
+    ];
+
+    let mut probe_binaries = Vec::new();
+    for (name, path) in &cases {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, name).expect("write bin");
+        probe_binaries.push((*name).to_string());
+    }
+
+    let win_cases = if cfg!(windows) {
+        let list = vec![
+            (
+                "prism",
+                home.path()
+                    .join("AppData")
+                    .join("Local")
+                    .join("prism")
+                    .join("prism.exe"),
+            ),
+            (
+                "atlas",
+                home.path()
+                    .join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("Atlas")
+                    .join("bin")
+                    .join("Atlas.exe"),
+            ),
+            (
+                "vortex",
+                home.path()
+                    .join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("Vortex")
+                    .join("Vortex.exe"),
+            ),
+        ];
+        for (name, path) in &list {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, name).expect("write win bin");
+            probe_binaries.push((*name).to_string());
+        }
+        list
+    } else {
+        Vec::new()
+    };
+
+    // Orphan config for an uninstalled arbitrary tool must still return None
+    std::fs::create_dir_all(home.path().join(".ghost")).expect("mkdir ghost");
+    std::fs::write(home.path().join(".ghost/config.yml"), "theme: dark\n").expect("ghost cfg");
+    probe_binaries.push("ghost".into());
+
+    let caps = Capabilities {
+        probe_binaries,
+        ..Capabilities::default()
+    };
+    let probe = FsLocalProbe::new(home.path()).with_path_env(None);
+
+    for (name, expected) in cases.iter().chain(win_cases.iter()) {
+        let found = probe
+            .probe_binary(&caps, name)
+            .expect("probe")
+            .unwrap_or_else(|| panic!("expected binary `{name}` to be discovered"));
+        assert_eq!(found["name"], *name);
+        assert_eq!(found["path"], expected.display().to_string());
+    }
+    assert!(probe.probe_binary(&caps, "ghost").expect("ghost").is_none());
 }
 
 #[test]

@@ -243,28 +243,26 @@ impl ShellView {
                 ui.column().w_fill().pb(24.0).gap(16.0).children(|ui| {
                     match current_section {
                         RoutingSection::Routes => {
-                            let (availability, has_saved_routes) = self
+                            let availability = self
                                 .live
                                 .as_ref()
                                 .map(|live| {
-                                    let avail = resolve_router_engine_availability(
+                                    resolve_router_engine_availability(
                                         live.router_status.as_ref(),
                                         live.local_plugins.as_ref(),
-                                    );
-                                    let router_cfg = effective_router_config(
-                                        &live.router_config,
-                                        &live.router_settings,
-                                    );
-                                    let saved = !router_cfg.routes.is_empty()
-                                        || !router_cfg.aliases.is_empty()
-                                        || router_cfg.default_route.is_some();
-                                    (avail, saved)
+                                    )
                                 })
-                                .unwrap_or((RouterEngineAvailability::Loading, false));
+                                .unwrap_or(RouterEngineAvailability::Loading);
 
-                            if availability.is_blocked() && !has_saved_routes {
+                            if availability.is_blocked() {
                                 self.render_router_missing_gate(ui, &availability);
                             } else {
+                                if let RouterEngineAvailability::Active(ref plugin_id) =
+                                    availability
+                                    && let Some(live) = self.live.as_mut()
+                                {
+                                    live.ensure_plugin_ui_loaded(plugin_id);
+                                }
                                 self.router_engine_status_banner(ui);
                                 if let Some(live) = self.live.as_ref() {
                                     let caps = effective_provider_capabilities(live);
@@ -280,7 +278,7 @@ impl ShellView {
                                         &p,
                                         &tx,
                                         &snap,
-                                        availability.is_blocked(),
+                                        false,
                                     );
                                 }
                             }
@@ -359,8 +357,8 @@ impl ShellView {
                 )
             }
             _ => (
-                "尚未安装智能路由核心组件（router-core）".to_string(),
-                "在「插件管理 · 插件市场」安装并启用官方智能路由核心组件后，即可配置默认模型、自动备用路线与模型别名。".to_string(),
+                "未安装核心组件 router-core".to_string(),
+                "在「插件管理 · 插件市场」安装并启用官方智能路由核心组件（router-core）后，即可配置默认模型、自动备用路线与模型别名。".to_string(),
                 ("前往插件市场安装", RouterBannerAction::OpenMarketplace),
                 None,
             ),

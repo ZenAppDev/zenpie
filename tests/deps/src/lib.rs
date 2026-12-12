@@ -10,6 +10,7 @@
 
 pub mod hygiene;
 pub mod layers;
+pub mod plugin_boundary;
 pub mod tree;
 
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};

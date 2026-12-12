@@ -203,7 +203,7 @@ impl MatrixWorkbenchState {
         removed_close
     }
 
-    /// 渲染远程 MCP 服务器详情卡片；若用户确认删除服务器返回 `true` 以便关闭抽屉。
+    /// 渲染 MCPs（HTTP / 回环 / stdio）详情卡片；若用户确认删除服务返回 `true` 以便关闭抽屉。
     pub(super) fn render_inspector_mcp_server_card(
         &mut self,
         ui: &mut Ui<'_>,
@@ -212,6 +212,7 @@ impl MatrixWorkbenchState {
         effects: &mut Vec<MatrixSideEffect>,
     ) -> bool {
         let p = &props.palette;
+        let is_stdio = server.command.is_some();
         let confirming = self.pending_delete_mcp.as_deref() == Some(server.id.as_str());
         let mut deleted_close = false;
 
@@ -223,7 +224,16 @@ impl MatrixWorkbenchState {
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "接口连接与访问密钥");
+                    label(
+                        ui,
+                        type_scale::GROUP,
+                        p.text_primary,
+                        if is_stdio {
+                            "启动命令与环境变量"
+                        } else {
+                            "接口连接与访问密钥"
+                        },
+                    );
                     ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                         if ui
                             .button("测试连接")
@@ -255,7 +265,7 @@ impl MatrixWorkbenchState {
                     });
                 });
 
-            mono_text(ui, p.text_primary, &server.url).truncate();
+            mono_text(ui, p.text_primary, server.endpoint()).truncate();
 
             if let Some(res) = props.mcp_test_results.get(&server.id) {
                 let st = if res.ok { Status::Ok } else { Status::Error };
@@ -277,7 +287,72 @@ impl MatrixWorkbenchState {
                 });
             }
 
-            if server.auth_headers.is_empty() {
+            if is_stdio {
+                if server.env.is_empty() {
+                    hairline_h(ui, p);
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "当前没有自定义环境变量",
+                            );
+                            if ui.button("配置环境变量").outline().clicked() {
+                                effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
+                            }
+                        });
+                } else {
+                    for env_item in &server.env {
+                        hairline_h(ui, p);
+                        ui.key(("insp-env", env_item.pool.as_str()), |ui| {
+                            ui.column().w_fill().gap(6.0).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .children(|ui| {
+                                        label(ui, type_scale::BODY, p.text_primary, &env_item.name);
+                                        let btn = ui.button(if env_item.keys.is_empty() {
+                                            "填写值"
+                                        } else {
+                                            "添加值"
+                                        });
+                                        let clicked = if env_item.keys.is_empty() {
+                                            btn.primary().clicked()
+                                        } else {
+                                            btn.outline().clicked()
+                                        };
+                                        if clicked {
+                                            effects.push(MatrixSideEffect::OpenAddKey {
+                                                plugin: server.plugin_id.clone(),
+                                                pool: env_item.pool.clone(),
+                                                title: format!(
+                                                    "设置环境变量 · {} ({})",
+                                                    server.label, env_item.name
+                                                ),
+                                            });
+                                        }
+                                    });
+                                for k in &env_item.keys {
+                                    render_saved_key_row(
+                                        ui,
+                                        props,
+                                        &server.plugin_id,
+                                        &env_item.pool,
+                                        k,
+                                        effects,
+                                    );
+                                }
+                            });
+                        });
+                    }
+                }
+            } else if server.auth_headers.is_empty() {
                 hairline_h(ui, p);
                 ui.row()
                     .w_fill()

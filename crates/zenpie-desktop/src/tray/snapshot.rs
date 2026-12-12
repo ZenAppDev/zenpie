@@ -123,6 +123,7 @@ pub(super) fn build_agent_items(
     let Some(host) = host else {
         return Vec::new();
     };
+    crate::agent_labels::sync_from_local_host(host);
     let states = host.agent_sync_states();
     let detections = host.detect_agents();
     let mut rows = Vec::new();
@@ -142,13 +143,14 @@ pub(super) fn build_agent_items(
             .unwrap_or_else(|| default_route.clone());
         let provider_badge = provider_badge_for_model(&active_model, router);
         let synced = states.contains_key(&p.id);
-        let agent_id = p.id.strip_prefix("agent-").unwrap_or(&p.id).to_string();
+        let agent_id = crate::agent_labels::canonical_agent_key(&p.id);
+        let display_name = crate::agent_labels::resolve_agent_label_with_fallback(&p.id, &p.name);
         let context_cap =
             model_policy.and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
         rows.push(TrayAgentItem {
             id: p.id,
             agent_id,
-            name: p.name,
+            name: display_name,
             active_model,
             provider_badge,
             synced,
@@ -261,7 +263,7 @@ pub(super) fn build_mcp_items(
             servers
                 .iter()
                 .find(|s| s.id == cap.id)
-                .map(|s| s.url.clone())
+                .map(McpServerInfo::endpoint)
                 .unwrap_or_else(|| cap.detail.clone())
         };
         TrayMcpItem {
@@ -372,19 +374,11 @@ fn pretty_agent_label(raw: Option<&str>) -> String {
     let Some(agent) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return "本地客户端".into();
     };
-    let key = agent.strip_prefix("agent-").unwrap_or(agent);
-    match key.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => "Claude Code".into(),
-        "codex" => "Codex".into(),
-        "opencode" => "OpenCode".into(),
-        "pi" => "Pi".into(),
-        "omp" | "oh-my-pi" => "Oh My Pi".into(),
-        "dsh" => "DSH".into(),
-        "zed" => "Zed".into(),
-        "cursor" => "Cursor".into(),
-        "windsurf" => "Windsurf".into(),
-        "cline" => "Cline".into(),
-        _ => key.to_string(),
+    let resolved = crate::agent_labels::resolve_agent_label(agent);
+    if resolved.is_empty() {
+        "本地客户端".into()
+    } else {
+        resolved
     }
 }
 
@@ -460,6 +454,10 @@ pub(super) async fn pull_live_snapshot(
         }
         return false;
     };
+
+    if !lightweight_idle && let Some(h) = host {
+        crate::agent_labels::refresh_from_local_host_async(h).await;
+    }
 
     let traces = admin.requests(None, 400).await.unwrap_or_default();
     let (today_requests, today_tokens, avg_latency_ms) =

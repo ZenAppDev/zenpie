@@ -19,7 +19,7 @@ use crate::matrix::catalog::{
     McpAuthBadge, McpCategory, McpRegistrySource, attribution_display_and_url, filter_mcp_listings,
     mcp_source_badge, resolve_mcp_auth_badge, resolve_mcp_category,
 };
-use crate::matrix::paste::recognize_paste_input;
+use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
 use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::components::{
@@ -310,10 +310,8 @@ impl MatrixWorkbenchState {
 
         let p = props.palette;
         let query_snapshot = self.mcp_directory.query.clone();
-        let paste_detected = (!query_snapshot.trim().is_empty()
-            && (query_snapshot.contains("://") || query_snapshot.trim_start().starts_with('{')))
-        .then(|| recognize_paste_input(&query_snapshot, Capability::Mcp).ok())
-        .flatten();
+        let paste_detected = props.plugin_ui.is_some()
+            && looks_like_paste_shortcut(&query_snapshot, Capability::Mcp);
 
         let mut jump_paste_prefill: Option<String> = None;
         let mut jump_manage_id: Option<String> = None;
@@ -361,8 +359,7 @@ impl MatrixWorkbenchState {
                         }
                     }
 
-                    if paste_detected.is_some()
-                        && ui.button("识别到粘贴地址 · 一键导入").primary().clicked()
+                    if paste_detected && ui.button("识别到粘贴地址 · 一键导入").primary().clicked()
                     {
                         jump_paste_prefill = Some(self.mcp_directory.query.clone());
                         self.mcp_directory.query.clear();

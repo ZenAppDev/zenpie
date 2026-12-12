@@ -43,6 +43,9 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
         plugin_id: "mcp-hub".into(),
         label: "Context7".into(),
         url: "https://mcp.context7.com/mcp".into(),
+        command: None,
+        args: Vec::new(),
+        env: Vec::new(),
         auth_pool: None,
         auth_headers: vec![],
         source: Some(serde_json::json!({ "registry": "curated" })),
@@ -319,36 +322,46 @@ fn matrix_cell_mutations_bulk_toggle_and_paste_secret_scrubbing() {
     let bulk = apply_column_bulk_toggle(&mcp_rows, "codex", &cols, false);
     assert!(!bulk.is_empty());
 
-    // 3. Smart paste recognizes MCP JSON & scrubs plaintext secret immediately
-    let paste = PasteImportState::new(
+    // 3. Smart paste applies plugin-returned MCP parse response & scrubs plaintext secret immediately
+    let mut paste = PasteImportState::new(
         Capability::Mcp,
         "mcp-hub".into(),
         cols,
-        Some(
-            r#"{"mcpServers":{"demo":{"url":"https://mcp.demo.dev/mcp","headers":{"Authorization":"Bearer sk-secret-token-123456"}}}}"#
-                .into(),
-        ),
+        None,
+        Some(r#"{"mcpServers":{"demo":{"url":"https://mcp.demo.dev/mcp"}}}"#.into()),
     );
+    let parsed = crate::matrix::paste::decode_mcp_import_response(&serde_json::json!({
+        "scrubbed_text": r#"{"mcpServers":{"demo":{"url":"https://mcp.demo.dev/mcp","headers":{"Authorization":"<已移入下方加密密钥栏>"}}}}"#,
+        "had_inline_secrets": true,
+        "servers": [{
+            "id": "demo",
+            "label": "Demo",
+            "transport": "http",
+            "url": "https://mcp.demo.dev/mcp",
+            "command": "",
+            "args": [],
+            "secrets": [{
+                "kind": "header",
+                "name": "Authorization",
+                "bearer": true,
+                "value": "sk-secret-token-123456"
+            }]
+        }]
+    }))
+    .expect("decode plugin parse");
+    paste.apply_parsed_mcp_import(parsed);
     assert!(paste.scrubbed_notice, "inline secret must be scrubbed");
     assert!(
-        !paste.paste_text.contains("sk-secret-token-123456"),
+        !paste
+            .paste_form
+            .text
+            .get("raw")
+            .is_some_and(|s| s.contains("sk-secret-token-123456")),
         "plaintext secret must never remain in visible textarea"
     );
     assert_eq!(paste.parsed_mcp_items.len(), 1);
-
-    // 4. Smart paste recognizes GitHub skill repo
-    let mut skill_paste = PasteImportState::new(
-        Capability::Skills,
-        "skills-hub".into(),
-        vec!["claude".into()],
-        Some("anthropics/skills".into()),
-    );
-    assert_eq!(
-        skill_paste.parsed_skill_repo,
-        Some(("anthropics/skills".into(), None))
-    );
-    skill_paste.ingest_paste_text("");
-    assert!(skill_paste.parsed_skill_repo.is_none());
+    assert_eq!(paste.paste_secrets.len(), 1);
+    assert!(!format!("{:?}", paste.paste_secrets[0]).contains("sk-secret-token-123456"));
 
     let _ = drain_commands(&mut rx);
 }
@@ -410,6 +423,9 @@ fn detached_generation_result_row_heals_title_and_renders_offscreen() {
         workspace_is_local: true,
         capability: Capability::Mcp,
         plugin_id: "mcp-hub".into(),
+        plugin_ui: None,
+        plugin_ui_loading: false,
+        plugin_ui_error: None,
         tx: live.tx.clone(),
         rows: live.rows.clone(),
         agent_columns: vec![],
@@ -430,4 +446,386 @@ fn detached_generation_result_row_heals_title_and_renders_offscreen() {
     assert_eq!(rows[0].title, "图像与视频生成");
     assert_eq!(rows[0].health_label, "插件未启用");
     assert!(rows[0].summary_line.contains("未启用"));
+}
+
+fn sample_mcp_plugin_ui() -> zenpie_decl::PluginUiDescribe {
+    use serde_json::json;
+    use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, FieldSpec, SelectOption, VisibleWhen};
+
+    zenpie_decl::PluginUiDescribe {
+        actions: vec![
+            ActionSpec {
+                id: "paste_mcp_import".into(),
+                label: "粘贴导入".into(),
+                description: None,
+                style: ActionStyle::Primary,
+                confirm: None,
+                inputs: vec![FieldSpec {
+                    key: "raw".into(),
+                    label: "粘贴 MCP 配置、地址或命令".into(),
+                    description: None,
+                    kind: FieldKind::MultilineText,
+                    required: true,
+                    default: None,
+                    placeholder: Some("粘贴 JSON / URL / 命令".into()),
+                    group: None,
+                    visible_when: None,
+                    advanced: false,
+                }],
+            },
+            ActionSpec {
+                id: "add_mcp_server".into(),
+                label: "手动添加 MCP".into(),
+                description: None,
+                style: ActionStyle::Primary,
+                confirm: None,
+                inputs: vec![
+                    FieldSpec {
+                        key: "transport".into(),
+                        label: "传输方式".into(),
+                        description: None,
+                        kind: FieldKind::Select {
+                            options: vec![
+                                SelectOption {
+                                    value: "http".into(),
+                                    label: "HTTP / 本机回环".into(),
+                                    description: None,
+                                },
+                                SelectOption {
+                                    value: "stdio".into(),
+                                    label: "本机 stdio 命令".into(),
+                                    description: None,
+                                },
+                            ],
+                        },
+                        required: true,
+                        default: Some(json!("http")),
+                        placeholder: None,
+                        group: None,
+                        visible_when: None,
+                        advanced: false,
+                    },
+                    FieldSpec {
+                        key: "label".into(),
+                        label: "显示名称".into(),
+                        description: None,
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: None,
+                        advanced: false,
+                    },
+                    FieldSpec {
+                        key: "id".into(),
+                        label: "服务 ID".into(),
+                        description: None,
+                        kind: FieldKind::Text,
+                        required: false,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: None,
+                        advanced: true,
+                    },
+                    FieldSpec {
+                        key: "url".into(),
+                        label: "服务地址".into(),
+                        description: None,
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: Some(VisibleWhen {
+                            field: "transport".into(),
+                            equals: json!("http"),
+                        }),
+                        advanced: false,
+                    },
+                    FieldSpec {
+                        key: "command".into(),
+                        label: "启动命令".into(),
+                        description: None,
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: Some(VisibleWhen {
+                            field: "transport".into(),
+                            equals: json!("stdio"),
+                        }),
+                        advanced: false,
+                    },
+                    FieldSpec {
+                        key: "args".into(),
+                        label: "启动参数".into(),
+                        description: None,
+                        kind: FieldKind::StringList,
+                        required: false,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: Some(VisibleWhen {
+                            field: "transport".into(),
+                            equals: json!("stdio"),
+                        }),
+                        advanced: false,
+                    },
+                ],
+            },
+            ActionSpec {
+                id: "edit_mcp_server".into(),
+                label: "编辑 MCP 服务".into(),
+                description: None,
+                style: ActionStyle::Primary,
+                confirm: None,
+                inputs: vec![
+                    FieldSpec {
+                        key: "label".into(),
+                        label: "显示名称".into(),
+                        description: None,
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: None,
+                        advanced: false,
+                    },
+                    FieldSpec {
+                        key: "command".into(),
+                        label: "启动命令".into(),
+                        description: None,
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: Some(VisibleWhen {
+                            field: "transport".into(),
+                            equals: json!("stdio"),
+                        }),
+                        advanced: false,
+                    },
+                    FieldSpec {
+                        key: "args".into(),
+                        label: "启动参数".into(),
+                        description: None,
+                        kind: FieldKind::StringList,
+                        required: false,
+                        default: None,
+                        placeholder: None,
+                        group: None,
+                        visible_when: Some(VisibleWhen {
+                            field: "transport".into(),
+                            equals: json!("stdio"),
+                        }),
+                        advanced: false,
+                    },
+                ],
+            },
+        ],
+        ..zenpie_decl::PluginUiDescribe::default()
+    }
+}
+
+#[test]
+fn generic_action_spec_form_drives_mcp_add_visible_when_and_plugin_paste_import() {
+    let desc = sample_mcp_plugin_ui();
+    let add_inputs = &desc.actions[1].inputs;
+    let mut state = PasteImportState::new(
+        Capability::Mcp,
+        "mcp-hub".into(),
+        vec!["claude".into()],
+        Some(&desc),
+        None,
+    );
+
+    // Default transport from ActionSpec is "http": url visible, command/args hidden
+    assert!(state.manual_form.is_visible(&add_inputs[3], add_inputs));
+    assert!(!state.manual_form.is_visible(&add_inputs[4], add_inputs));
+    assert!(!state.manual_form.is_visible(&add_inputs[5], add_inputs));
+
+    // Switch transport to "stdio" generically -> url hidden, command/args visible
+    state
+        .manual_form
+        .select
+        .insert("transport".into(), "stdio".into());
+    assert!(!state.manual_form.is_visible(&add_inputs[3], add_inputs));
+    assert!(state.manual_form.is_visible(&add_inputs[4], add_inputs));
+    assert!(state.manual_form.is_visible(&add_inputs[5], add_inputs));
+
+    state
+        .manual_form
+        .text
+        .insert("label".into(), "My Stdio".into());
+    state
+        .manual_form
+        .text
+        .insert("command".into(), "uvx".into());
+    state
+        .manual_form
+        .text
+        .insert("args".into(), "mcp-server\n--dir\n/tmp/a b".into());
+    let vals = state
+        .manual_form
+        .build_values(add_inputs)
+        .expect("stdio values");
+    assert_eq!(vals["transport"], serde_json::json!("stdio"));
+    assert_eq!(vals["command"], serde_json::json!("uvx"));
+    assert_eq!(
+        vals["args"],
+        serde_json::json!(["mcp-server", "--dir", "/tmp/a b"])
+    );
+    assert!(!vals.contains_key("url"));
+
+    // Apply plugin parse_mcp_import response with stdio env secret
+    let parsed = crate::matrix::paste::decode_mcp_import_response(&serde_json::json!({
+        "scrubbed_text": "{\"mcpServers\":{\"cli\":{\"command\":\"uvx\"}}}",
+        "had_inline_secrets": true,
+        "servers": [{
+            "id": "cli",
+            "label": "CLI",
+            "transport": "stdio",
+            "url": "",
+            "command": "uvx",
+            "args": ["mcp-git"],
+            "secrets": [{
+                "kind": "env",
+                "name": "API_TOKEN",
+                "bearer": false,
+                "value": "secret-xyz"
+            }]
+        }]
+    }))
+    .expect("decode");
+    state.apply_parsed_mcp_import(parsed);
+    assert!(state.scrubbed_notice);
+    assert_eq!(state.paste_secrets.len(), 1);
+    assert_eq!(state.paste_secrets[0].kind, "env");
+    assert_eq!(state.paste_secrets[0].secret, "secret-xyz");
+    assert!(!format!("{:?}", state.paste_secrets[0]).contains("secret-xyz"));
+}
+
+#[test]
+fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen() {
+    let (mut live, _rx) = sample_live_matrix();
+    live.plugin_ui_cache
+        .insert("mcp-hub".into(), sample_mcp_plugin_ui());
+    live.mcp_servers.push(McpServerInfo {
+        plugin_id: "mcp-hub".into(),
+        id: "local-http".into(),
+        label: "Local HTTP".into(),
+        url: "http://127.0.0.1:17321/mcp".into(),
+        command: None,
+        args: Vec::new(),
+        env: Vec::new(),
+        auth_pool: None,
+        auth_headers: Vec::new(),
+        source: None,
+    });
+    live.mcp_servers.push(McpServerInfo {
+        plugin_id: "mcp-hub".into(),
+        id: "local-stdio".into(),
+        label: "Local Stdio".into(),
+        url: String::new(),
+        command: Some("uvx".into()),
+        args: vec!["mcp-server".into()],
+        env: vec![zenpie_api::McpServerEnvInfo {
+            name: "API_KEY".into(),
+            pool: "mcp-local-stdio-env-0".into(),
+            keys: Vec::new(),
+        }],
+        auth_pool: None,
+        auth_headers: Vec::new(),
+        source: None,
+    });
+    live.rows.push(MatrixRow {
+        capability: Capability::Mcp,
+        plugin_id: "mcp-hub".into(),
+        assignment: Assignment {
+            id: "local-http".into(),
+            label: "Local HTTP".into(),
+            enabled: true,
+            targets: Targets::Global,
+            load_mode: LoadMode::Static,
+        },
+    });
+    live.rows.push(MatrixRow {
+        capability: Capability::Mcp,
+        plugin_id: "mcp-hub".into(),
+        assignment: Assignment {
+            id: "local-stdio".into(),
+            label: "Local Stdio".into(),
+            enabled: true,
+            targets: Targets::Global,
+            load_mode: LoadMode::Static,
+        },
+    });
+
+    let props = super::WorkbenchProps {
+        palette: *ShellView::new(PageId::Mcp, ThemeMode::Light, false).palette(),
+        hide_accounts: false,
+        workspace_is_local: true,
+        capability: Capability::Mcp,
+        plugin_id: "mcp-hub".into(),
+        plugin_ui: Some(sample_mcp_plugin_ui()),
+        plugin_ui_loading: false,
+        plugin_ui_error: None,
+        tx: live.tx.clone(),
+        rows: live
+            .rows
+            .iter()
+            .filter(|r| r.capability == Capability::Mcp)
+            .cloned()
+            .collect(),
+        agent_columns: vec![],
+        mcp_servers: live.mcp_servers.clone(),
+        reflected_tools: vec![],
+        mcp_test_results: Default::default(),
+        keypools: vec![],
+        peers: vec![],
+        skills_checked: Default::default(),
+        external_skills: vec![],
+        external_skills_loading: false,
+        current_entry_id: None,
+        live_status: live.status,
+        live_message: None,
+    };
+    let rows = super::app_grid::compute_display_rows(&props, &[]);
+    let local_http = rows
+        .iter()
+        .find(|r| r.row_id == "local-http")
+        .expect("local-http");
+    assert_eq!(local_http.source_chip, "HTTP");
+    let local_stdio = rows
+        .iter()
+        .find(|r| r.row_id == "local-stdio")
+        .expect("local-stdio");
+    assert_eq!(local_stdio.source_chip, "stdio");
+    assert_eq!(local_stdio.health_label, "待填密钥");
+    assert_eq!(local_stdio.summary_line, "uvx mcp-server");
+
+    // Render stdio inspector drawer + plugin-driven edit sheet + paste sheet offscreen without panics
+    let stdio_srv = live.mcp_servers.last().cloned().expect("stdio server");
+    let mut shell = make_shell(PageId::Mcp, live);
+    shell.matrix_search.workbench.inspected_entry_id = Some("local-stdio".into());
+    shell.open_mcp_server_editor(stdio_srv);
+    let mut off =
+        Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+    ctx.frame(&mut off, &mut shell);
+    assert!(!off.snapshot().pixels.is_empty());
+
+    // When mcp-hub is absent, rendering PageId::Mcp closes open MCP edit/paste sheets
+    shell.capabilities.clear();
+    if let Some(live) = &mut shell.live {
+        live.mcp_enabled = false;
+    }
+    ctx.frame(&mut off, &mut shell);
+    assert!(!shell.models_ui.key_sheets.has_mcp_edit());
+    assert!(shell.matrix_search.workbench.paste_sheet.is_none());
 }

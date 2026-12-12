@@ -13,7 +13,7 @@ use zenpie_decl::{Assignment, LoadMode};
 
 use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::paste::{RecognizedPaste, recognize_paste_input};
+use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::matrix::{
     Capability, MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle,
     assignment_is_unassigned, friendly_tool_plugin_label, is_agent_enabled_on_assignment,
@@ -74,6 +74,8 @@ fn mcp_server_chip(server: Option<&McpServerInfo>) -> (&'static str, bool) {
         .is_some_and(|v| v.eq_ignore_ascii_case("curated"));
     if is_curated {
         ("官方精选", true)
+    } else if server.is_some_and(|s| s.command.is_some()) {
+        ("stdio", false)
     } else {
         ("HTTP", false)
     }
@@ -245,6 +247,9 @@ pub(super) fn compute_display_rows(
                         s.auth_headers
                             .iter()
                             .any(|h| h.keys.is_empty() || h.keys.iter().all(|k| k.health == "dead"))
+                            || s.env.iter().any(|e| {
+                                e.keys.is_empty() || e.keys.iter().all(|k| k.health == "dead")
+                            })
                     });
                     let (health_status, health_label, is_unhealthy) = if has_cell_err {
                         (Status::Error, "同步失败".into(), true)
@@ -264,7 +269,7 @@ pub(super) fn compute_display_rows(
                         (Status::Ok, "正常".into(), false)
                     };
                     let summary_line = srv
-                        .map(|s| s.url.clone())
+                        .map(zenpie_api::McpServerInfo::endpoint)
                         .unwrap_or_else(|| row.assignment.id.clone());
                     out.push(DisplayGridRow {
                         row_id: row.assignment.id.clone(),
@@ -360,23 +365,8 @@ impl MatrixWorkbenchState {
             .cloned()
             .collect();
 
-        let pasted_import_candidate = (!current_query.trim().is_empty()
-            && (current_query.contains("://")
-                || current_query.trim_start().starts_with('{')
-                || current_query.contains('/')))
-        .then(|| {
-            recognize_paste_input(&current_query, cap)
-                .ok()
-                .filter(|res| match cap {
-                    Capability::Skills => {
-                        matches!(res, RecognizedPaste::SkillRepository { .. })
-                    }
-                    Capability::Mcp => {
-                        matches!(res, RecognizedPaste::McpServers { .. })
-                    }
-                })
-        })
-        .flatten();
+        let pasted_import_candidate =
+            props.plugin_ui.is_some() && looks_like_paste_shortcut(&current_query, cap);
 
         let mut open_paste_prefill: Option<Option<String>> = None;
         let mut switch_to_directory = false;
@@ -463,7 +453,7 @@ impl MatrixWorkbenchState {
                             }
                         });
 
-                        if pasted_import_candidate.is_some()
+                        if pasted_import_candidate
                             && ui.button("识别到可导入地址 · 立即导入").primary().clicked()
                         {
                             let prefill = self.active_query_mut(cap).clone();
@@ -593,7 +583,7 @@ impl MatrixWorkbenchState {
                         if cap == Capability::Skills {
                             "前往「市场」一键浏览精选开源技能与 skills.sh，或直接粘贴 owner/repo 仓库地址。"
                         } else {
-                            "默认不预装任何 MCPs。可在「市场」按需添加远程 MCPs、粘贴 mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
+                            "默认不预装任何 MCPs。可在「市场」按需添加远程 MCPs、粘贴 HTTP/stdio mcpServers JSON 配置，或在「插件管理」安装工具插件（如联网搜索、媒体生成）自动反射到此矩阵。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {
@@ -870,7 +860,7 @@ impl MatrixWorkbenchState {
                                             ui,
                                             type_scale::BODY,
                                             p.text_primary,
-                                            "还没有添加外部远程 MCPs",
+                                            "还没有添加外部 MCPs",
                                         )
                                         .font_weight(weight(600));
                                         label(

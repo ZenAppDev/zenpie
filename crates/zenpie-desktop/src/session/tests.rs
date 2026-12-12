@@ -16,8 +16,8 @@ use super::remote::{
     RemoteHealthEntry, build_workspace_summaries, resolve_reachable_inference_url,
 };
 use super::views::{
-    build_plugin_action_call, live_agent_rows, manual_ota_check_feedback, merge_log_files,
-    open_directory_in_explorer, parse_status_view, session_autostart_config,
+    build_plugin_action_call, derive_remote_agent_ids, live_agent_rows, manual_ota_check_feedback,
+    merge_log_files, open_directory_in_explorer, parse_status_view, session_autostart_config,
 };
 use super::worker::{
     SseAction, StartupBackoffOutcome, classify_sse_event, startup_retry_delay_secs,
@@ -870,4 +870,74 @@ probe_binaries = ["{binary}"]
     assert!(missing.binary_path.is_none());
 
     assert_eq!(host.detected_agent_ids(), vec!["present"]);
+}
+
+#[test]
+fn derive_remote_agent_ids_collects_from_matrix_policies_and_plugins_without_hardcoding() {
+    use crate::matrix::{Capability, MatrixRow};
+    use zenpie_api::{AgentPoliciesDto, AgentSyncPolicyDto, PluginInfo, PluginState, SlotInfo};
+    use zenpie_decl::{Assignment, LoadMode, Targets};
+
+    // Empty remote state produces an empty list (never injects a hardcoded default tool list).
+    assert!(derive_remote_agent_ids(&[], None, None, &[]).is_empty());
+
+    let rows = vec![
+        MatrixRow {
+            capability: Capability::Mcp,
+            plugin_id: "mcp-hub".into(),
+            assignment: Assignment {
+                id: "ctx7".into(),
+                label: "Context7".into(),
+                enabled: true,
+                targets: Targets::Specific {
+                    agents: vec!["agent-alpha".into(), "beta".into()],
+                },
+                load_mode: LoadMode::Static,
+            },
+        },
+        MatrixRow {
+            capability: Capability::Skills,
+            plugin_id: "skills-hub".into(),
+            assignment: Assignment {
+                id: "rust".into(),
+                label: "Rust".into(),
+                enabled: true,
+                targets: Targets::Global,
+                load_mode: LoadMode::Dynamic,
+            },
+        },
+    ];
+    let mut policies = BTreeMap::new();
+    policies.insert("agent-gamma".into(), AgentSyncPolicyDto::default());
+    let agent_policies = AgentPoliciesDto {
+        policies,
+        ..AgentPoliciesDto::default()
+    };
+
+    let mut per_agent_ctx = BTreeMap::new();
+    per_agent_ctx.insert("delta".into(), 200_000);
+    let mut per_agent_effort = BTreeMap::new();
+    per_agent_effort.insert("agent-beta".into(), "high".into());
+    let model_policy = ModelPolicyDto {
+        global_max_context_tokens: None,
+        per_agent_max_context_tokens: per_agent_ctx,
+        per_agent_reasoning_effort: per_agent_effort,
+    };
+
+    let plugins = vec![PluginInfo {
+        id: "agent-epsilon".into(),
+        name: "Epsilon Adapter".into(),
+        version: "1.0.0".into(),
+        slots: vec![SlotInfo {
+            slot: "agent".into(),
+            cardinality: "multi".into(),
+        }],
+        state: PluginState::Active { instantiated: true },
+        enabled: true,
+        ..PluginInfo::default()
+    }];
+
+    let derived =
+        derive_remote_agent_ids(&rows, Some(&agent_policies), Some(&model_policy), &plugins);
+    assert_eq!(derived, vec!["alpha", "beta", "delta", "epsilon", "gamma"]);
 }

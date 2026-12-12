@@ -105,6 +105,10 @@ pub struct Capabilities {
     pub http_allow_hosts: Vec<String>,
     /// 是否允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
     pub allow_private_network: bool,
+    /// 是否允许 MCP 插件访问用户明确授权的回环 HTTP 端点。
+    pub allow_local_http: bool,
+    /// 是否允许 MCP 插件经宿主启动用户配置的 stdio MCP 进程。
+    pub mcp_stdio: bool,
     /// 可经能力总线调用的槽位。
     pub use_slots: Vec<Slot>,
     /// 是否开放 `data/` 隔离 KV。
@@ -120,6 +124,8 @@ impl Capabilities {
     pub fn is_empty(&self) -> bool {
         self.http_allow_hosts.is_empty()
             && !self.allow_private_network
+            && !self.allow_local_http
+            && !self.mcp_stdio
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()
@@ -341,6 +347,19 @@ impl Manifest {
                 slot: slot.as_str().to_string(),
                 allowed: vec![Slot::Provider.as_str().to_string()],
             });
+        }
+
+        for (enabled, capability) in [
+            (self.capabilities.allow_local_http, "allow_local_http"),
+            (self.capabilities.mcp_stdio, "mcp_stdio"),
+        ] {
+            if enabled && let Some(slot) = slots.iter().find(|s| **s != Slot::Mcp) {
+                return Err(ManifestError::CapabilityNotAllowedForSlot {
+                    capability: capability.to_string(),
+                    slot: slot.as_str().to_string(),
+                    allowed: vec![Slot::Mcp.as_str().to_string()],
+                });
+            }
         }
 
         if !has_local_slot {

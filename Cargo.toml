@@ -19,7 +19,7 @@ members = [
 default-members = ["crates/zenpie"]
 
 [workspace.package]
-version = "0.0.5"
+version = "0.0.6"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -29,20 +29,20 @@ repository = "https://github.com/ZenAppDev/zenpie"
 publish = false
 
 [workspace.dependencies]
-# 工作区内部 crate：全部跟随 [workspace.package].version（当前 0.0.4），由发版流水线统一改写（scripts/release/releaselib.py）
-zenpie-decl = { version = "0.0.5", path = "crates/zenpie-decl" }
-zenpie-abi = { version = "0.0.5", path = "crates/zenpie-abi" }
-zenpie-plugin = { version = "0.0.5", path = "crates/zenpie-plugin" }
-zenpie-api = { version = "0.0.5", path = "crates/zenpie-api" }
-zenpie-x = { version = "0.0.5", path = "crates/zenpie-x" }
-zenpie-host = { version = "0.0.5", path = "crates/zenpie-host" }
-zenpie-core = { version = "0.0.5", path = "crates/zenpie-core" }
-zenpie-gateway = { version = "0.0.5", path = "crates/zenpie-gateway" }
-zenpie-agent = { version = "0.0.5", path = "crates/zenpie-agent" }
-zenpie-desktop = { version = "0.0.5", path = "crates/zenpie-desktop" }
+# 工作区内部 crate：全部跟随 [workspace.package].version（当前 0.0.6），由发版流水线统一改写（scripts/release/releaselib.py）
+zenpie-decl = { version = "0.0.6", path = "crates/zenpie-decl" }
+zenpie-abi = { version = "0.0.6", path = "crates/zenpie-abi" }
+zenpie-plugin = { version = "0.0.6", path = "crates/zenpie-plugin" }
+zenpie-api = { version = "0.0.6", path = "crates/zenpie-api" }
+zenpie-x = { version = "0.0.6", path = "crates/zenpie-x" }
+zenpie-host = { version = "0.0.6", path = "crates/zenpie-host" }
+zenpie-core = { version = "0.0.6", path = "crates/zenpie-core" }
+zenpie-gateway = { version = "0.0.6", path = "crates/zenpie-gateway" }
+zenpie-agent = { version = "0.0.6", path = "crates/zenpie-agent" }
+zenpie-desktop = { version = "0.0.6", path = "crates/zenpie-desktop" }
 
 # 异步与 HTTP（§7：全部纯 Rust）
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "socks"] }
 

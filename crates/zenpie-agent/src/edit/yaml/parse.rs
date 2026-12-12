@@ -1,4 +1,6 @@
-//! YAML 块映射行解析、注释拆分与单行流式映射解析。
+//! YAML 块映射行解析、注释拆分与流式映射解析。
+
+use std::collections::HashSet;
 
 use super::YamlEditError;
 
@@ -58,6 +60,7 @@ pub(super) fn flow_bracket_balance(s: &str) -> isize {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
+    let mut prev_ws = true;
     for ch in s.chars() {
         if in_double {
             if escaped {
@@ -67,21 +70,36 @@ pub(super) fn flow_bracket_balance(s: &str) -> isize {
             } else if ch == '"' {
                 in_double = false;
             }
+            prev_ws = false;
             continue;
         }
         if in_single {
             if ch == '\'' {
                 in_single = false;
             }
+            prev_ws = false;
             continue;
         }
         match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '[' | '{' => depth += 1,
-            ']' | '}' => depth -= 1,
-            '#' => break,
-            _ => {}
+            '"' => {
+                in_double = true;
+                prev_ws = false;
+            }
+            '\'' => {
+                in_single = true;
+                prev_ws = false;
+            }
+            '[' | '{' => {
+                depth += 1;
+                prev_ws = false;
+            }
+            ']' | '}' => {
+                depth -= 1;
+                prev_ws = false;
+            }
+            '#' if prev_ws => break,
+            ' ' | '\t' => prev_ws = true,
+            _ => prev_ws = false,
         }
     }
     depth
@@ -123,6 +141,12 @@ pub(super) fn parse_mapping_line(
         }
         (decoded, 1 + end_rel + ws_len)
     } else {
+        if rest.starts_with(['{', '}', '[', ']', ',']) {
+            return Err(YamlEditError::Parse(format!(
+                "第 {} 行不是合法的 YAML 块映射键",
+                line_idx + 1
+            )));
+        }
         let colon_pos = find_plain_key_colon(rest).ok_or_else(|| {
             YamlEditError::Parse(format!("第 {} 行不是合法的 YAML 映射项", line_idx + 1))
         })?;
@@ -285,7 +309,7 @@ fn split_value_and_comment(remainder: &str) -> (&str, &str) {
     (trimmed, "")
 }
 
-/// 解析单行流式映射 `{ k1: v1, k2: v2 }` 为 `(解码键, 原始值片段)` 列表。
+/// 解析流式映射 `{ k1: v1, k2: v2 }` 为 `(解码键, 原始值片段)` 列表；拒绝未闭合引号/括号与重复键。
 pub(super) fn parse_flow_mapping(
     inline: &str,
     line_idx: usize,
@@ -300,7 +324,8 @@ pub(super) fn parse_flow_mapping(
     }
 
     let mut items = Vec::new();
-    let mut depth = 0usize;
+    let mut seen_keys = HashSet::new();
+    let mut stack: Vec<char> = Vec::new();
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
@@ -326,25 +351,43 @@ pub(super) fn parse_flow_mapping(
         match ch {
             '"' => in_double = true,
             '\'' => in_single = true,
-            '{' | '[' => depth += 1,
+            '{' | '[' => stack.push(ch),
             '}' | ']' => {
-                depth = depth.checked_sub(1).ok_or_else(|| {
-                    YamlEditError::Parse(format!("第 {} 行流式映射括号不匹配", line_idx + 1))
-                })?;
+                let expected = if ch == '}' { '{' } else { '[' };
+                if stack.pop() != Some(expected) {
+                    return Err(YamlEditError::Parse(format!(
+                        "第 {} 行流式映射括号不匹配",
+                        line_idx + 1
+                    )));
+                }
             }
-            ',' if depth == 0 => {
+            ',' if stack.is_empty() => {
                 let piece = inner[seg_start..idx].trim();
                 if !piece.is_empty() {
-                    items.push(parse_flow_pair(piece, line_idx)?);
+                    let pair = parse_flow_pair(piece, line_idx)?;
+                    if !seen_keys.insert(pair.0.clone()) {
+                        return Err(YamlEditError::DuplicateKey(pair.0));
+                    }
+                    items.push(pair);
                 }
                 seg_start = idx + 1;
             }
             _ => {}
         }
     }
+    if in_double || in_single || !stack.is_empty() {
+        return Err(YamlEditError::Parse(format!(
+            "第 {} 行流式映射未闭合",
+            line_idx + 1
+        )));
+    }
     let last = inner[seg_start..].trim();
     if !last.is_empty() {
-        items.push(parse_flow_pair(last, line_idx)?);
+        let pair = parse_flow_pair(last, line_idx)?;
+        if !seen_keys.insert(pair.0.clone()) {
+            return Err(YamlEditError::DuplicateKey(pair.0));
+        }
+        items.push(pair);
     }
     Ok(items)
 }

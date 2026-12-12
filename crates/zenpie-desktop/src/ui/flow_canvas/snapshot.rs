@@ -10,6 +10,7 @@ use super::{
     LIVE_RETENTION_WINDOW_MS, LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES,
     METER_TICK_COUNT,
 };
+use crate::agent_labels::{canonical_agent_key as registry_canonical_agent_key, snapshot_registry};
 use crate::federation::TraceRow;
 use crate::session::{LiveAgentRow, LiveOverview};
 use crate::ui::state::LiveMatrix;
@@ -128,87 +129,23 @@ impl FlowSnapshot {
     }
 }
 
-fn strip_agent_adapter_suffix(raw: &str) -> &str {
-    let mut s = raw.trim();
-    loop {
-        if s.eq_ignore_ascii_case("adapter") {
-            return "";
-        }
-        let mut next_val = None;
-        for suffix in [" adapter", "-adapter", "_adapter"] {
-            let n = suffix.len();
-            if s.len() >= n
-                && s.is_char_boundary(s.len() - n)
-                && s[s.len() - n..].eq_ignore_ascii_case(suffix)
-            {
-                next_val = Some(s[..s.len() - n].trim_end());
-                break;
-            }
-        }
-        if let Some(next) = next_val {
-            s = next;
-        } else {
-            break;
-        }
-    }
-    s
-}
-
 /// Canonicalize a raw agent string (`"agent-claude"`, `"OpenCode Adapter"`, `""`) into a stable key.
 pub(crate) fn canonical_agent_key(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "direct".into();
-    }
-    let stripped = trimmed
-        .strip_prefix("agent-")
-        .or_else(|| trimmed.strip_prefix("agent_"))
-        .unwrap_or(trimmed);
-    let cleaned = strip_agent_adapter_suffix(stripped);
-    if cleaned.is_empty() {
-        return "direct".into();
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    match lower.as_str() {
-        "claude" | "claude-code" | "claude code" | "claudecode" => "claude".into(),
-        "opencode" | "open-code" | "open code" => "opencode".into(),
-        "codex" | "codex-cli" => "codex".into(),
-        "zed" | "zed-editor" => "zed".into(),
-        "pi" => "pi".into(),
-        "omp" | "oh-my-pi" | "oh my pi" => "omp".into(),
-        "dsh" => "dsh".into(),
-        "cursor" => "cursor".into(),
-        "windsurf" => "windsurf".into(),
-        _ => lower,
-    }
+    let key = registry_canonical_agent_key(raw);
+    if key.is_empty() { "direct".into() } else { key }
 }
 
-/// Friendly display label for an Agent node matching ZenPie conventions.
+/// Friendly display label for an Agent node resolved from the dynamic Agent label registry.
+#[cfg(test)]
 pub(crate) fn friendly_agent_label(raw: &str) -> String {
-    match canonical_agent_key(raw).as_str() {
-        "claude" => "Claude Code".into(),
-        "opencode" => "OpenCode".into(),
-        "codex" => "Codex".into(),
-        "zed" => "Zed".into(),
-        "pi" => "Pi".into(),
-        "omp" => "Oh My Pi".into(),
-        "dsh" => "DSH".into(),
-        "cursor" => "Cursor".into(),
-        "windsurf" => "Windsurf".into(),
-        "direct" => "直接调用".into(),
-        _ => {
-            let trimmed = raw.trim();
-            let stripped = trimmed
-                .strip_prefix("agent-")
-                .or_else(|| trimmed.strip_prefix("agent_"))
-                .unwrap_or(trimmed);
-            let cleaned = strip_agent_adapter_suffix(stripped);
-            if cleaned.is_empty() {
-                "直接调用".into()
-            } else {
-                cleaned.to_string()
-            }
-        }
+    if canonical_agent_key(raw) == "direct" {
+        return "直接调用".into();
+    }
+    let resolved = crate::agent_labels::resolve_agent_label(raw);
+    if resolved.is_empty() {
+        "直接调用".into()
+    } else {
+        resolved
     }
 }
 
@@ -468,16 +405,23 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         now_ms,
     } = input;
 
-    let mut installed_agent_labels: BTreeMap<String, String> = BTreeMap::new();
-    for row in agent_rows {
-        let key = canonical_agent_key(&row.plugin_id);
-        let label = if row.name.trim().is_empty() {
-            friendly_agent_label(&row.plugin_id)
+    let mut agent_registry = snapshot_registry();
+    agent_registry.register_live_agent_rows(agent_rows);
+    let canon_agent = |raw: &str| -> String {
+        let k = agent_registry.canonical_key(raw);
+        if k.is_empty() { "direct".into() } else { k }
+    };
+    let label_agent = |raw: &str| -> String {
+        if canon_agent(raw) == "direct" {
+            return "直接调用".into();
+        }
+        let resolved = agent_registry.resolve_label(raw);
+        if resolved.is_empty() {
+            "直接调用".into()
         } else {
-            friendly_agent_label(&row.name)
-        };
-        installed_agent_labels.entry(key).or_insert(label);
-    }
+            resolved
+        }
+    };
 
     // Completion-anchored 10-second retention window: traces finished within the last 10s
     // (or still held in active_flights) remain visible on the topology stage.
@@ -499,36 +443,24 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     let mut agent_map: BTreeMap<String, AgentNode> = BTreeMap::new();
     let mut agent_recency: BTreeMap<String, u64> = BTreeMap::new();
     for tr in &live_traces {
-        let key = canonical_agent_key(&tr.agent);
-        let entry = agent_map.entry(key.clone()).or_insert_with(|| {
-            let label = installed_agent_labels
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| friendly_agent_label(&tr.agent));
-            AgentNode {
-                key: key.clone(),
-                label,
-                detected: true,
-                recent_requests: 0,
-            }
+        let key = canon_agent(&tr.agent);
+        let entry = agent_map.entry(key.clone()).or_insert_with(|| AgentNode {
+            key: key.clone(),
+            label: label_agent(&tr.agent),
+            detected: true,
+            recent_requests: 0,
         });
         entry.recent_requests += 1;
         let ts = agent_recency.entry(key).or_insert(0);
         *ts = (*ts).max(trace_activity_at_ms(tr));
     }
     for fl in active_flights {
-        let key = fl.agent_key.clone();
-        let entry = agent_map.entry(key.clone()).or_insert_with(|| {
-            let label = installed_agent_labels
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| friendly_agent_label(&key));
-            AgentNode {
-                key: key.clone(),
-                label,
-                detected: true,
-                recent_requests: 0,
-            }
+        let key = canon_agent(&fl.agent_key);
+        let entry = agent_map.entry(key.clone()).or_insert_with(|| AgentNode {
+            key: key.clone(),
+            label: label_agent(&key),
+            detected: true,
+            recent_requests: 0,
         });
         if entry.recent_requests == 0 {
             entry.recent_requests = 1;
@@ -619,7 +551,7 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         }
         entry.recent_requests += 1;
 
-        let akey = canonical_agent_key(&tr.agent);
+        let akey = canon_agent(&tr.agent);
         if seen_edges.insert((akey.clone(), pkey.clone())) {
             recent_edges.push((akey, pkey));
         }
@@ -690,7 +622,7 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             TickerItem {
                 request_id: tr.request_id.clone(),
                 time_hms,
-                agent_label: friendly_agent_label(&tr.agent),
+                agent_label: label_agent(&tr.agent),
                 provider_label,
                 target_label,
                 latency_label: format_duration_ms_compact(tr.total_ms),

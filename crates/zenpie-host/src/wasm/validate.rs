@@ -234,6 +234,9 @@ pub fn validate_module(
         }
     }
     let local_allowed = !required.is_empty() && required.iter().all(|(_, w)| w.local);
+    let mcp_stdio_allowed = !required.is_empty()
+        && required.iter().all(|(slot, _)| *slot == Slot::Mcp)
+        && manifest.capabilities.mcp_stdio;
 
     // §7 第 2 条：导入白名单与签名
     for import in module.imports() {
@@ -243,6 +246,9 @@ pub fn validate_module(
             name: n.to_string(),
         };
         if generation.is_local_probe(m) && !local_allowed {
+            return Err(unknown());
+        }
+        if m == generation.host_module && n == "mcp-stdio-call" && !mcp_stdio_allowed {
             return Err(unknown());
         }
         let entry = generation.import(m, n).ok_or_else(unknown)?;

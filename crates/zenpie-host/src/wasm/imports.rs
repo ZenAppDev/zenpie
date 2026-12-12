@@ -23,6 +23,7 @@ use zenpie_abi::core::{
 };
 
 use super::body::{Body, BodyTable};
+use super::mcp_stdio::StdioRequest;
 use super::services::{HostServices, KeyOutcome, LogRecord, OutboundRequest, validate_storage_key};
 use crate::Capabilities;
 use crate::bus::{CallContext, ErrorCode, PluginError};
@@ -60,6 +61,7 @@ pub(crate) struct PluginEnv {
     pub(crate) plugin_id: String,
     pub(crate) caps: Capabilities,
     pub(crate) is_provider: bool,
+    pub(crate) is_mcp: bool,
     pub(crate) services: HostServices,
 }
 
@@ -74,6 +76,7 @@ pub(crate) struct CallScope {
 pub(crate) enum Op {
     Sleep(Duration),
     Http(OutboundRequest),
+    McpStdio(StdioRequest),
     ReadChunk {
         body: u32,
         ptr: u32,
@@ -382,6 +385,29 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                     timeout,
                 }),
             )
+        },
+    )?;
+
+    l.func_wrap(
+        HOST_MODULE,
+        "mcp-stdio-call",
+        |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
+            let args = read_json(&c, p, n)?;
+            if !c.data().env.is_mcp || !c.data().env.caps.mcp_stdio {
+                let err = PluginError::capability_denied(
+                    "仅声明 capabilities.mcp_stdio = true 的 mcp 槽位可调用 stdio MCP",
+                );
+                return Ok(c.data_mut().put_json(&err_env(&err)));
+            }
+            if !c.data().env.services.allow_stdio_mcp {
+                let err = unsupported("stdio MCP（远程无头需显式 --allow-stdio-mcp）");
+                return Ok(c.data_mut().put_json(&err_env(&err)));
+            }
+            let req = match StdioRequest::parse(field(&args, "req")?) {
+                Ok(req) => req,
+                Err(err) => return Ok(c.data_mut().put_json(&err_env(&err))),
+            };
+            suspend(&mut c, Op::McpStdio(req))
         },
     )?;
 

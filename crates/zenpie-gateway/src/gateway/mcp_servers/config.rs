@@ -1,12 +1,17 @@
-//! 远程 MCP 服务配置与 KeyPool 变更落盘实现。
+//! MCP 服务配置与 KeyPool 变更落盘实现。
+
+mod env;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path};
 
 use axum::http::HeaderValue;
 use serde_json::{Value, json};
 use zenpie_api::{
     AddMcpServerRequest, Assignment, LoadMode, McpAuthHeaderInput, McpServerAuthHeaderInfo,
-    McpServerInfo, Targets, UpdateMcpServerRequest,
+    McpServerEnvInfo, McpServerInfo, Targets, UpdateMcpServerRequest,
 };
 use zenpie_core::config::{GatewayConfig, NewPoolKey, UpdatePoolKey};
 use zenpie_core::crypto::MasterKey;
@@ -17,6 +22,11 @@ use super::{
 };
 use crate::gateway::GatewayError;
 use crate::gateway::admin::pool_key_statuses;
+
+use self::env::{
+    EnvTarget, add_env_to_config, apply_server_env_fields, extract_server_env_refs,
+    update_env_in_config,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HeaderRef {
@@ -126,6 +136,31 @@ pub(super) fn server_record_to_info(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let command = record
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .map(str::to_string);
+    let args = record
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|args| {
+            args.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut env = Vec::new();
+    for item in extract_server_env_refs(record) {
+        let keys = pool_key_statuses(s, cfg, plugin_id, &item.pool)?;
+        env.push(McpServerEnvInfo {
+            name: item.name,
+            pool: item.pool,
+            keys,
+        });
+    }
     let auth_pool = record
         .get("auth_pool")
         .and_then(Value::as_str)
@@ -147,6 +182,9 @@ pub(super) fn server_record_to_info(
         id: id.to_string(),
         label,
         url,
+        command,
+        args,
+        env,
         auth_pool,
         auth_headers,
         source: record.get("source").cloned(),
@@ -188,6 +226,9 @@ fn referenced_pools_in_settings(
             }
             for h in extract_server_header_refs(srv) {
                 pools.insert(h.pool);
+            }
+            for item in extract_server_env_refs(srv) {
+                pools.insert(item.pool);
             }
         }
     }
@@ -298,17 +339,65 @@ fn apply_server_auth_fields(record: &mut Value, headers: &[HeaderRef]) {
     obj.insert("auth_headers".into(), Value::Array(json_headers));
 }
 
+fn is_batch_command(command: &str) -> bool {
+    Path::new(command)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+}
+
+fn normalize_stdio(command: &str, args: &[String]) -> Result<(String, Vec<String>), GatewayError> {
+    let command = command.trim();
+    if command.is_empty()
+        || command.len() > 4096
+        || command.chars().any(char::is_control)
+        || Path::new(command)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(GatewayError::Invalid(
+            "stdio command 不能为空、过长、包含控制字符或 `..` 路径穿越".into(),
+        ));
+    }
+    let is_batch = is_batch_command(command);
+    if args.len() > 128
+        || args.iter().any(|arg| {
+            arg.len() > 16 * 1024 || arg.contains('\0') || (is_batch && arg.contains(['\r', '\n']))
+        })
+    {
+        return Err(GatewayError::Invalid(
+            "stdio args 最多 128 项，单项不超过 16 KiB 且不能包含非法控制字符".into(),
+        ));
+    }
+    Ok((command.to_string(), args.to_vec()))
+}
+
 pub(super) fn add_server_to_config(
     cfg: &mut GatewayConfig,
     master_key: &MasterKey,
     plugin_id: &str,
     req: &AddMcpServerRequest,
-    url: &str,
-    host: &str,
+    url_host: Option<(&str, &str)>,
 ) -> Result<String, McpMutateError> {
     let label = clean_label(&req.label);
     if label.is_empty() {
         return Err(GatewayError::Invalid("服务名称不能为空".into()).into());
+    }
+    let stdio = req
+        .command
+        .as_deref()
+        .map(|command| normalize_stdio(command, &req.args))
+        .transpose()?;
+    if stdio.is_some() && (!req.url.trim().is_empty() || !req.auth_headers.is_empty()) {
+        return Err(
+            GatewayError::Invalid("stdio MCP 的 command 与 url/auth_headers 互斥".into()).into(),
+        );
+    }
+    if stdio.is_none() && (!req.args.is_empty() || !req.env.is_empty()) {
+        return Err(GatewayError::Invalid("HTTP MCP 不能设置 args 或 env".into()).into());
+    }
+    if stdio.is_none() && url_host.is_none() {
+        return Err(GatewayError::Invalid("HTTP MCP 必须填写 url".into()).into());
     }
     let headers = validate_header_inputs(&req.auth_headers)?;
     let mut settings = cfg.settings(plugin_id, MODULE);
@@ -323,7 +412,13 @@ pub(super) fn add_server_to_config(
         ))
         .into());
     }
-    if let Some((_, msg)) = find_duplicate_server(&settings, custom_id, Some(url), None, None) {
+    if let Some((_, msg)) = find_duplicate_server(
+        &settings,
+        custom_id,
+        url_host.map(|(url, _)| url),
+        None,
+        None,
+    ) {
         return Err(McpMutateError::Conflict(msg));
     }
 
@@ -358,7 +453,7 @@ pub(super) fn add_server_to_config(
             }
             custom.to_string()
         }
-        None => generate_server_id(&label, host, |cand| {
+        None => generate_server_id(&label, url_host.map_or("stdio", |(_, host)| host), |cand| {
             let lower = cand.to_ascii_lowercase();
             existing_server_ids.contains(&lower) || existing_assignment_ids.contains(&lower)
         }),
@@ -400,9 +495,17 @@ pub(super) fn add_server_to_config(
     let mut record = json!({
         "id": id,
         "label": label,
-        "url": url,
         "source": {"kind": "manual"},
     });
+    if let Some((url, _)) = url_host {
+        record["url"] = json!(url);
+    }
+    if let Some((command, args)) = stdio {
+        record["command"] = json!(command);
+        record["args"] = json!(args);
+        let env = add_env_to_config(cfg, master_key, plugin_id, &id, &req.env, &mut used_pools)?;
+        apply_server_env_fields(&mut record, &env);
+    }
     apply_server_auth_fields(&mut record, &header_refs);
 
     if let Some(servers) = settings["servers"].as_array_mut() {
@@ -426,7 +529,9 @@ pub(super) fn add_server_to_config(
             load_mode: LoadMode::Dynamic,
         }));
     }
-    grant_host(cfg, plugin_id, host);
+    if let Some((_, host)) = url_host {
+        grant_host(cfg, plugin_id, host);
+    }
     cfg.plugin_settings
         .entry(plugin_id.to_string())
         .or_default()
@@ -464,6 +569,22 @@ pub(super) fn update_server_in_config(
         return Err(GatewayError::NotFound(format!("MCP 服务 `{id}`")).into());
     };
 
+    let is_stdio = settings["servers"][server_idx]
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some();
+    if is_stdio && (new_url_host.is_some() || req.auth_headers.is_some()) {
+        return Err(GatewayError::Invalid(
+            "stdio MCP 不能设置 url 或 auth_headers；如需更换传输类型请删除后重新添加".into(),
+        )
+        .into());
+    }
+    if !is_stdio && (req.command.is_some() || req.args.is_some() || req.env.is_some()) {
+        return Err(GatewayError::Invalid(
+            "HTTP MCP 不能设置 command/args/env；如需更换传输类型请删除后重新添加".into(),
+        )
+        .into());
+    }
     let old_headers = extract_server_header_refs(&settings["servers"][server_idx]);
     let old_pools_by_name: BTreeMap<String, String> = old_headers
         .iter()
@@ -495,10 +616,17 @@ pub(super) fn update_server_in_config(
                 .pool
                 .as_deref()
                 .map(str::trim)
-                .filter(|p| !p.is_empty() && old_pool_set.contains(*p))
+                .filter(|p| {
+                    !p.is_empty() && old_pool_set.contains(*p) && !next_pool_set.contains(*p)
+                })
                 .map(str::to_string);
             let pool = requested_pool
-                .or_else(|| old_pools_by_name.get(&name).cloned())
+                .or_else(|| {
+                    old_pools_by_name
+                        .get(&name)
+                        .filter(|p| !next_pool_set.contains(*p))
+                        .cloned()
+                })
                 .unwrap_or_else(|| {
                     let allocated = allocate_pool_name(id, idx, prefer_single_id, &used_pools);
                     used_pools.insert(allocated.clone());
@@ -571,6 +699,53 @@ pub(super) fn update_server_in_config(
         }
     }
 
+    if is_stdio {
+        if let Some(command) = req.command.as_deref() {
+            let existing_args;
+            let args = match req.args.as_deref() {
+                Some(args) => args,
+                None => {
+                    existing_args = settings["servers"][server_idx]["args"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    &existing_args
+                }
+            };
+            let (command, args) = normalize_stdio(command, args)?;
+            settings["servers"][server_idx]["command"] = json!(command);
+            settings["servers"][server_idx]["args"] = json!(args);
+        } else if let Some(args) = req.args.as_deref() {
+            let existing = settings["servers"][server_idx]["command"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let (_, args) = normalize_stdio(&existing, args)?;
+            settings["servers"][server_idx]["args"] = json!(args);
+        }
+        if let Some(inputs) = req.env.as_deref() {
+            let env_rotated = update_env_in_config(
+                cfg,
+                master_key,
+                EnvTarget {
+                    plugin_id,
+                    server_id: id,
+                },
+                &mut settings["servers"][server_idx],
+                inputs,
+                &other_referenced,
+                &mut used_pools,
+            )?;
+            rotated_keys.extend(env_rotated);
+        }
+    }
+
     if let Some(label) = new_label {
         if let Some(obj) = settings["servers"][server_idx].as_object_mut() {
             obj.insert("label".into(), json!(label));
@@ -619,6 +794,11 @@ pub(super) fn delete_server_from_config(
         extract_server_header_refs(&settings["servers"][server_idx])
             .into_iter()
             .map(|h| h.pool)
+            .chain(
+                extract_server_env_refs(&settings["servers"][server_idx])
+                    .into_iter()
+                    .map(|item| item.pool),
+            )
             .collect();
     let other_referenced = referenced_pools_in_settings(&settings, Some(id));
 
@@ -662,208 +842,4 @@ pub(super) fn list_servers_for(
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::gateway::mcp_servers::{canonical_mcp_slug, normalize_mcp_url, validate_mcp_url};
-
-    #[test]
-    fn custom_underscore_header_name_is_accepted_and_transport_headers_rejected() {
-        assert!(safe_header_name("context7_api_key"));
-        assert!(safe_header_name("x-api-key"));
-        assert!(safe_header_name("authorization"));
-        assert!(!safe_header_name("host"));
-        assert!(!safe_header_name("mcp-session-id"));
-        assert!(!safe_header_name("bad header"));
-    }
-
-    #[test]
-    fn manual_add_update_rotate_and_delete_preserves_encryption_and_cleans_pools() {
-        let key = MasterKey::generate().expect("key");
-        let mut cfg = GatewayConfig::default();
-
-        // Add Context7 with custom header CONTEXT7_API_KEY
-        let add_req = AddMcpServerRequest {
-            id: Some("context7".into()),
-            label: "Context7".into(),
-            url: "https://mcp.context7.com/mcp".into(),
-            auth_headers: vec![McpAuthHeaderInput {
-                name: "CONTEXT7_API_KEY".into(),
-                bearer: false,
-                pool: None,
-                secret: Some("ctx7sk-initial-1111".into()),
-                label: Some("main".into()),
-            }],
-            agents: vec!["claude".into()],
-            ..AddMcpServerRequest::default()
-        };
-        let Ok((url, host)) = validate_mcp_url(&add_req.url, false) else {
-            panic!("valid https");
-        };
-        let id =
-            add_server_to_config(&mut cfg, &key, "mcp-hub", &add_req, &url, &host).expect("add");
-        assert_eq!(id, "context7");
-        assert!(
-            cfg.granted_hosts["mcp-hub"]
-                .iter()
-                .any(|h| h == "mcp.context7.com")
-        );
-        let settings = cfg.settings("mcp-hub", MODULE);
-        assert!(
-            !settings.to_string().contains("ctx7sk-initial-1111"),
-            "明文不得落入 plugin_settings"
-        );
-        let pool_name = settings["servers"][0]["auth_headers"][0]["pool"]
-            .as_str()
-            .expect("pool")
-            .to_string();
-        let plain = cfg.pool_keys(&key, "mcp-hub", &pool_name).expect("plain");
-        assert_eq!(plain.len(), 1);
-        assert_eq!(plain[0].secret, "ctx7sk-initial-1111");
-
-        // Update: rotate secret in place and rename label
-        let upd_req = UpdateMcpServerRequest {
-            label: Some("Context7 Docs".into()),
-            url: None,
-            auth_headers: Some(vec![McpAuthHeaderInput {
-                name: "CONTEXT7_API_KEY".into(),
-                bearer: false,
-                pool: Some(pool_name.clone()),
-                secret: Some("ctx7sk-rotated-2222".into()),
-                label: Some("rotated".into()),
-            }]),
-            ..UpdateMcpServerRequest::default()
-        };
-        let rotated =
-            update_server_in_config(&mut cfg, &key, "mcp-hub", "context7", &upd_req, None)
-                .expect("update");
-        assert_eq!(rotated.len(), 1);
-        assert_eq!(rotated[0].1, pool_name);
-        let plain = cfg.pool_keys(&key, "mcp-hub", &pool_name).expect("plain");
-        assert_eq!(plain[0].secret, "ctx7sk-rotated-2222");
-        assert_eq!(plain[0].label, "rotated");
-        assert_eq!(
-            cfg.settings("mcp-hub", MODULE)["assignments"][0]["label"],
-            "Context7 Docs"
-        );
-
-        // Update: switch to single Bearer Authorization writes only auth_headers + cleans old pool
-        let bearer_req = UpdateMcpServerRequest {
-            auth_headers: Some(vec![McpAuthHeaderInput {
-                name: "Authorization".into(),
-                bearer: true,
-                pool: None,
-                secret: Some("ctx7sk-bearer-3333".into()),
-                label: None,
-            }]),
-            ..UpdateMcpServerRequest::default()
-        };
-        update_server_in_config(&mut cfg, &key, "mcp-hub", "context7", &bearer_req, None)
-            .expect("switch to bearer");
-        assert!(
-            !cfg.has_pool_keys("mcp-hub", &pool_name),
-            "旧孤立池应被清理"
-        );
-        let srv = &cfg.settings("mcp-hub", MODULE)["servers"][0];
-        assert!(srv.get("auth_pool").is_none());
-        assert_eq!(srv["auth_headers"][0]["pool"], "context7");
-        assert_eq!(
-            cfg.pool_keys(&key, "mcp-hub", "context7").expect("plain")[0].secret,
-            "ctx7sk-bearer-3333"
-        );
-
-        // Delete removes server, assignment, and dedicated keypool
-        delete_server_from_config(&mut cfg, "mcp-hub", "context7").expect("delete");
-        let settings = cfg.settings("mcp-hub", MODULE);
-        assert!(settings["servers"].as_array().expect("servers").is_empty());
-        assert!(
-            settings["assignments"]
-                .as_array()
-                .expect("assignments")
-                .is_empty()
-        );
-        assert!(!cfg.has_pool_keys("mcp-hub", "context7"));
-    }
-
-    #[test]
-    fn legacy_auth_pool_extracts_as_bearer_authorization() {
-        let legacy = json!({
-            "id": "context7",
-            "label": "Context7",
-            "url": "https://mcp.context7.com/mcp",
-            "auth_pool": "context7"
-        });
-        let refs = extract_server_header_refs(&legacy);
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].name, "authorization");
-        assert_eq!(refs[0].pool, "context7");
-        assert!(refs[0].bearer);
-    }
-
-    #[test]
-    fn duplicate_url_and_canonical_id_are_rejected_with_conflict() {
-        assert_eq!(
-            normalize_mcp_url("HTTPS://MCP.Context7.com:443/mcp/"),
-            "https://mcp.context7.com/mcp"
-        );
-        assert_eq!(canonical_mcp_slug("io.github.upstash/context7"), "context7");
-        assert_eq!(canonical_mcp_slug("mcp-context7"), "context7");
-        assert_eq!(canonical_mcp_slug("com.notion/mcp"), "notion");
-
-        let key = MasterKey::generate().expect("key");
-        let mut cfg = GatewayConfig::default();
-        let req1 = AddMcpServerRequest {
-            id: Some("context7".into()),
-            label: "Context7".into(),
-            url: "https://mcp.context7.com/mcp".into(),
-            ..AddMcpServerRequest::default()
-        };
-        let Ok((u1, h1)) = validate_mcp_url(&req1.url, false) else {
-            panic!("valid url");
-        };
-        add_server_to_config(&mut cfg, &key, "mcp-hub", &req1, &u1, &h1).expect("first add");
-
-        // 同地址（大小写与末尾斜杠不同）即使未指定 id 也应返回 Conflict
-        let req_dup_url = AddMcpServerRequest {
-            id: None,
-            label: "Another Label".into(),
-            url: "HTTPS://MCP.CONTEXT7.COM/mcp/".into(),
-            ..AddMcpServerRequest::default()
-        };
-        let Ok((u2, h2)) = validate_mcp_url(&req_dup_url.url, false) else {
-            panic!("valid url");
-        };
-        let err = add_server_to_config(&mut cfg, &key, "mcp-hub", &req_dup_url, &u2, &h2)
-            .expect_err("duplicate url must conflict");
-        assert!(matches!(err, McpMutateError::Conflict(_)));
-
-        // 同规范 ID（mcp-context7 vs context7）应返回 Conflict
-        let req_dup_id = AddMcpServerRequest {
-            id: Some("mcp-context7".into()),
-            label: "Context7 Alt".into(),
-            url: "https://alt.example.com/mcp".into(),
-            ..AddMcpServerRequest::default()
-        };
-        let Ok((u3, h3)) = validate_mcp_url(&req_dup_id.url, false) else {
-            panic!("valid url");
-        };
-        let err = add_server_to_config(&mut cfg, &key, "mcp-hub", &req_dup_id, &u3, &h3)
-            .expect_err("canonical id must conflict");
-        assert!(matches!(err, McpMutateError::Conflict(_)));
-
-        // Registry 名称 io.github.upstash/context7 与手动安装的 context7 亦命中去重
-        let settings = cfg.settings("mcp-hub", MODULE);
-        assert!(
-            find_duplicate_server(
-                &settings,
-                None,
-                Some("https://other.example.com/mcp"),
-                Some("io.github.upstash/context7"),
-                None
-            )
-            .is_some()
-        );
-    }
 }

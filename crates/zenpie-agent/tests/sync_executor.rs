@@ -245,22 +245,22 @@ fn unsync_removes_only_owned_content() {
 fn yaml_preview_apply_idempotent_and_unsync() {
     let home = tempfile::tempdir().expect("home");
     let h = home.path();
-    let omp_dir = h.join(".omp/agent");
-    std::fs::create_dir_all(&omp_dir).expect("mkdir omp");
-    let orig_cfg = "# OMP 配置\nmodelRoles:\n  smol: openai/gpt-4o-mini\n";
-    std::fs::write(omp_dir.join("config.yml"), orig_cfg).expect("seed config.yml");
+    let agent_dir = h.join(".acme/agent");
+    std::fs::create_dir_all(&agent_dir).expect("mkdir agent");
+    let orig_cfg = "# Agent 配置\nmodelRoles:\n  smol: openai/gpt-4o-mini\n";
+    std::fs::write(agent_dir.join("config.yml"), orig_cfg).expect("seed config.yml");
 
-    let omp_caps = Capabilities {
+    let agent_caps = Capabilities {
         agent_paths: vec![
-            "~/.omp/agent/models.yml".into(),
-            "~/.omp/agent/config.yml".into(),
+            "~/.acme/agent/models.yml".into(),
+            "~/.acme/agent/config.yml".into(),
         ],
         ..Capabilities::default()
     };
     let ex = executor(h);
-    let sync = SyncPlan::new("agent-omp")
+    let sync = SyncPlan::new("agent-acme")
         .push(SyncOp::EditStructured {
-            path: "~/.omp/agent/models.yml".into(),
+            path: "~/.acme/agent/models.yml".into(),
             format: StructuredFormat::Yaml,
             edits: vec![KeyEdit {
                 keys: vec!["providers".into(), "zenpie".into()],
@@ -273,7 +273,7 @@ fn yaml_preview_apply_idempotent_and_unsync() {
             }],
         })
         .push(SyncOp::EditStructured {
-            path: "~/.omp/agent/config.yml".into(),
+            path: "~/.acme/agent/config.yml".into(),
             format: StructuredFormat::Yaml,
             edits: vec![KeyEdit {
                 keys: vec!["modelRoles".into(), "default".into()],
@@ -281,24 +281,28 @@ fn yaml_preview_apply_idempotent_and_unsync() {
             }],
         });
 
-    let preview = ex.preview(&sync, &omp_caps).expect("yaml preview");
+    let preview = ex.preview(&sync, &agent_caps).expect("yaml preview");
     assert_eq!(preview.changes.len(), 2);
     let snap = ex.apply(&preview, &preview.digest).expect("yaml apply");
 
-    let models_yml = read(h, ".omp/agent/models.yml");
+    let models_yml = read(h, ".acme/agent/models.yml");
     assert!(models_yml.contains("providers:\n  zenpie:\n"));
     assert!(models_yml.contains("baseUrl: http://127.0.0.1:3625/v1"));
-    let cfg_yml = read(h, ".omp/agent/config.yml");
+    let cfg_yml = read(h, ".acme/agent/config.yml");
     assert!(cfg_yml.starts_with(orig_cfg));
     assert!(cfg_yml.contains("default: zenpie/claude-sonnet-4"));
 
     // 幂等再预览为空
-    assert!(ex.preview(&sync, &omp_caps).expect("idempotent").is_empty());
+    assert!(
+        ex.preview(&sync, &agent_caps)
+            .expect("idempotent")
+            .is_empty()
+    );
 
     // 解绑仅移除 ZenPie 自有键，保留用户原有 smol 角色与注释
-    let unsync = SyncPlan::new("agent-omp")
+    let unsync = SyncPlan::new("agent-acme")
         .push(SyncOp::EditStructured {
-            path: "~/.omp/agent/models.yml".into(),
+            path: "~/.acme/agent/models.yml".into(),
             format: StructuredFormat::Yaml,
             edits: vec![KeyEdit {
                 keys: vec!["providers".into(), "zenpie".into()],
@@ -306,21 +310,65 @@ fn yaml_preview_apply_idempotent_and_unsync() {
             }],
         })
         .push(SyncOp::EditStructured {
-            path: "~/.omp/agent/config.yml".into(),
+            path: "~/.acme/agent/config.yml".into(),
             format: StructuredFormat::Yaml,
             edits: vec![KeyEdit {
                 keys: vec!["modelRoles".into(), "default".into()],
                 value: None,
             }],
         });
-    let up = ex.preview(&unsync, &omp_caps).expect("unsync preview");
+    let up = ex.preview(&unsync, &agent_caps).expect("unsync preview");
     let up_snap = ex.apply(&up, &up.digest).expect("unsync apply");
-    assert_eq!(read(h, ".omp/agent/config.yml"), orig_cfg);
-    assert_eq!(read(h, ".omp/agent/models.yml"), "providers: {}\n");
+    assert_eq!(read(h, ".acme/agent/config.yml"), orig_cfg);
+    assert_eq!(read(h, ".acme/agent/models.yml"), "providers: {}\n");
 
     // 按后进先出顺序回滚快照可还原到首次同步前的原始状态
     ex.rollback(&up_snap).expect("rollback unsync");
     ex.rollback(&snap).expect("rollback sync");
-    assert_eq!(read(h, ".omp/agent/config.yml"), orig_cfg);
-    assert!(!omp_dir.join("models.yml").exists());
+    assert_eq!(read(h, ".acme/agent/config.yml"), orig_cfg);
+    assert!(!agent_dir.join("models.yml").exists());
+}
+
+#[test]
+fn yaml_parse_or_edit_errors_never_corrupt_original_files() {
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    let agent_dir = h.join(".acme");
+    std::fs::create_dir_all(&agent_dir).expect("mkdir");
+
+    let valid_orig = "theme: light\n";
+    let broken_orig = "\u{feff}providers: { a: 1, a: 2 }\r\n";
+    std::fs::write(agent_dir.join("good.yml"), valid_orig).expect("seed good");
+    std::fs::write(agent_dir.join("bad.yml"), broken_orig).expect("seed bad");
+
+    let caps = Capabilities {
+        agent_paths: vec!["~/.acme/good.yml".into(), "~/.acme/bad.yml".into()],
+        ..Capabilities::default()
+    };
+    let ex = executor(h);
+    let plan = SyncPlan::new("agent-acme")
+        .push(SyncOp::EditStructured {
+            path: "~/.acme/good.yml".into(),
+            format: StructuredFormat::Yaml,
+            edits: vec![KeyEdit {
+                keys: vec!["theme".into()],
+                value: Some(json!("dark")),
+            }],
+        })
+        .push(SyncOp::EditStructured {
+            path: "~/.acme/bad.yml".into(),
+            format: StructuredFormat::Yaml,
+            edits: vec![KeyEdit {
+                keys: vec!["providers".into(), "zenpie".into()],
+                value: Some(json!({"api": "openai"})),
+            }],
+        });
+
+    assert!(matches!(
+        ex.preview(&plan, &caps),
+        Err(SyncError::Edit { ref path, .. }) if path == "~/.acme/bad.yml"
+    ));
+    // 任一编辑出错时，磁盘上的原始文件（包括同计划中先执行通过的文件）字节原样未动
+    assert_eq!(read(h, ".acme/good.yml"), valid_orig);
+    assert_eq!(read(h, ".acme/bad.yml"), broken_orig);
 }

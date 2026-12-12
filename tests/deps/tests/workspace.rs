@@ -237,3 +237,74 @@ fn workspace_enforces_hygiene_and_file_size_redlines() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn workspace_enforces_plugin_boundary_frozen_abi_and_gateway_modules() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut violations = Vec::new();
+
+    // Rule B: Frozen Core WIT package version & `interface host` import allowlist.
+    let wit_path = repo_root.join("wit/zenpie-plugin.wit");
+    let wit_src = std::fs::read_to_string(&wit_path).expect("必须能读取 wit/zenpie-plugin.wit");
+    for v in zenpie_deps_guard::plugin_boundary::check_wit_contract(&wit_src) {
+        violations.push(format!("[{}] {}", v.rule, v.detail));
+    }
+
+    // Rule C: Frozen `crates/zenpie-gateway/src/gateway/` top-level module allowlist.
+    let gw_dir = repo_root.join("crates/zenpie-gateway/src/gateway");
+    let gw_files: Vec<String> = std::fs::read_dir(&gw_dir)
+        .expect("必须能列举 crates/zenpie-gateway/src/gateway")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let gw_refs: Vec<&str> = gw_files.iter().map(String::as_str).collect();
+    for v in zenpie_deps_guard::plugin_boundary::check_gateway_modules(&gw_refs) {
+        violations.push(format!("[{}] {}", v.rule, v.detail));
+    }
+
+    // Rule A1, A2 & A3: Zero plugin-specific/browser-extension coupling, zero MCP protocol leaks in
+    // host, and zero hardcoded agent tool names in core production code.
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo_root)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "crates/",
+        ])
+        .output()
+        .expect("无法运行 git ls-files crates/");
+    assert!(
+        out.status.success(),
+        "git ls-files 失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for raw in out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        let rel = std::str::from_utf8(raw).expect("有效 UTF-8 路径");
+        if !zenpie_deps_guard::plugin_boundary::is_core_production_rust(rel) {
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(repo_root.join(rel)) else {
+            continue;
+        };
+        for v in zenpie_deps_guard::plugin_boundary::check_core_plugin_coupling(rel, &src)
+            .into_iter()
+            .chain(zenpie_deps_guard::plugin_boundary::check_host_wasm_protocol_leak(rel, &src))
+            .chain(zenpie_deps_guard::plugin_boundary::check_agent_hardcoding(
+                rel, &src,
+            ))
+        {
+            violations.push(format!("[{}] {}", v.rule, v.detail));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "仓库违反插件边界 / 冻结 ABI / 网关模块白名单红线：\n{}",
+        violations.join("\n")
+    );
+}

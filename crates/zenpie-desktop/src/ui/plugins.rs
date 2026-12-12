@@ -5,6 +5,7 @@
 //!   实时精确统计（0 已安装即显示 `0`，消除旧版 `+2` 幽灵计数与孤儿槽位）。
 //! - 右侧 `520px` 滑出式插件详情与配置抽屉 + 原生权限确认与卸载弹窗。
 
+pub(in crate::ui) mod decl_action_form;
 mod decl_actions;
 mod decl_form;
 pub(in crate::ui) mod decl_merge;

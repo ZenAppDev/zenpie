@@ -29,6 +29,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     McpServerInfo, McpServerTestResult, PeerInfo, PoolKeyStatus, PoolStatus, ReflectedToolInfo,
 };
+use zenpie_decl::PluginUiDescribe;
 
 use super::components::{c, hairline_h, label, segmented_control};
 use crate::matrix::{Capability, MatrixFilter, MatrixRow};
@@ -72,6 +73,9 @@ pub(super) struct WorkbenchProps {
     pub(super) workspace_is_local: bool,
     pub(super) capability: Capability,
     pub(super) plugin_id: String,
+    pub(super) plugin_ui: Option<PluginUiDescribe>,
+    pub(super) plugin_ui_loading: bool,
+    pub(super) plugin_ui_error: Option<String>,
     pub(super) tx: UnboundedSender<Command>,
     pub(super) rows: Vec<MatrixRow>,
     pub(super) agent_columns: Vec<AgentColumnSpec>,
@@ -280,6 +284,12 @@ impl MatrixWorkbenchState {
         self.pending_delete_skill = None;
     }
 
+    pub(super) fn close_paste_sheet(&mut self, ui: &mut Ui<'_>) {
+        if self.paste_sheet.take().is_some() {
+            ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
+        }
+    }
+
     pub(super) fn open_paste_sheet(
         &mut self,
         ui: &mut Ui<'_>,
@@ -296,6 +306,7 @@ impl MatrixWorkbenchState {
             props.capability,
             props.plugin_id.clone(),
             agents,
+            props.plugin_ui.as_ref(),
             prefill,
         ));
         self.bulk_popover_col = None;

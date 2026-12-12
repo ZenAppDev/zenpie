@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use cpui::Ui;
 use cpui_icons::IconName;
 
-use super::skill_meta::{friendly_tool_label, short_tool_column_label};
 use super::{AgentColumnSpec, MatrixSideEffect, WorkbenchProps};
+use crate::agent_labels::snapshot_registry;
 use crate::agent_sync::AgentOwnershipMode;
 use crate::matrix::{Capability, MatrixRow, canonical_agent_id};
 use crate::session::{Command, LiveAgentRow};
@@ -50,6 +50,9 @@ pub(super) fn build_agent_columns(
     agent_rows: &[LiveAgentRow],
     rows: &[MatrixRow],
 ) -> Vec<AgentColumnSpec> {
+    let mut registry = snapshot_registry();
+    registry.register_live_agent_rows(agent_rows);
+
     let mut out: Vec<AgentColumnSpec> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
@@ -59,27 +62,26 @@ pub(super) fn build_agent_columns(
             if norm.is_empty() || !seen.insert(norm.clone()) {
                 continue;
             }
+            let display = registry.resolve_label_with_fallback(&ar.plugin_id, &ar.name);
+            let short = registry.resolve_short_label_with_fallback(&ar.plugin_id, &ar.name);
             let incompatible_reason = if ar.policy.mode == AgentOwnershipMode::Private {
                 Some(format!(
-                    "{} 当前设为「仅保留本地」，请在「AI 工具」页切换为「合并同步」",
-                    friendly_tool_label(&norm)
+                    "{display} 当前设为「仅保留本地」，请在「AI 工具」页切换为「合并同步」"
                 ))
             } else if capability == Capability::Mcp && !ar.policy.sync_mcp {
                 Some(format!(
-                    "{} 已关闭 MCPs 同步，请在「AI 工具」页开启 MCPs 同步开关",
-                    friendly_tool_label(&norm)
+                    "{display} 已关闭 MCPs 同步，请在「AI 工具」页开启 MCPs 同步开关"
                 ))
             } else if capability == Capability::Skills && !ar.policy.sync_skills {
                 Some(format!(
-                    "{} 已关闭技能同步，请在「AI 工具」页开启技能同步开关",
-                    friendly_tool_label(&norm)
+                    "{display} 已关闭技能同步，请在「AI 工具」页开启技能同步开关"
                 ))
             } else {
                 None
             };
             out.push(AgentColumnSpec {
-                label: friendly_tool_label(&norm),
-                short_label: short_tool_column_label(&norm),
+                label: display,
+                short_label: short,
                 id: norm,
                 stale_uninstalled: false,
                 incompatible_reason,
@@ -92,8 +94,8 @@ pub(super) fn build_agent_columns(
                 continue;
             }
             out.push(AgentColumnSpec {
-                label: friendly_tool_label(&norm),
-                short_label: short_tool_column_label(&norm),
+                label: registry.resolve_label(&norm),
+                short_label: registry.resolve_short_label(&norm),
                 id: norm,
                 stale_uninstalled: false,
                 incompatible_reason: None,
@@ -109,8 +111,8 @@ pub(super) fn build_agent_columns(
                     continue;
                 }
                 out.push(AgentColumnSpec {
-                    label: format!("{}（未安装）", friendly_tool_label(&norm)),
-                    short_label: short_tool_column_label(&norm),
+                    label: format!("{}（未安装）", registry.resolve_label(&norm)),
+                    short_label: registry.resolve_short_label(&norm),
                     id: norm,
                     stale_uninstalled: true,
                     incompatible_reason: None,
@@ -173,6 +175,10 @@ impl ShellView {
         if !hub_active {
             let is_skills = cap == Capability::Skills;
             let mut open_marketplace = false;
+            self.matrix_search.workbench.close_paste_sheet(ui);
+            if !is_skills {
+                self.models_ui.key_sheets.close_mcp_edit(ui);
+            }
             ui.column().fill().children(|ui| {
                 ui.row().w_fill().px(24.0).py(16.0).children(|ui| {
                     label(ui, type_scale::H1, p.text_primary, cap.page_title());
@@ -195,7 +201,7 @@ impl ShellView {
                         if is_skills {
                             "在「插件管理 · 插件市场」一键安装官方「技能库（skills-hub）」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
                         } else {
-                            "在「插件管理 · 插件市场」一键安装官方「MCPs（mcp-hub）」核心组件后，即可浏览市场、接入远程 MCPs，并按 AI 工具统一分配联网搜索等扩展工具。"
+                            "在「插件管理 · 插件市场」一键安装官方「MCPs（mcp-hub）」核心组件后，即可浏览市场、接入远程或本机 MCPs，并按 AI 工具统一分配联网搜索等扩展工具。"
                         },
                         |ui| {
                             if ui
@@ -222,6 +228,11 @@ impl ShellView {
             return;
         }
 
+        live.ensure_plugin_ui_loaded(&plugin_id);
+        let plugin_ui = live.plugin_describe(&plugin_id).cloned();
+        let plugin_ui_loading = live.plugin_ui_loading.contains(&plugin_id);
+        let plugin_ui_error = live.plugin_ui_errors.get(&plugin_id).cloned();
+
         let effective_rows: Vec<MatrixRow> = live
             .rows
             .iter()
@@ -246,6 +257,9 @@ impl ShellView {
             workspace_is_local: live.active_workspace.is_local(),
             capability: cap,
             plugin_id,
+            plugin_ui,
+            plugin_ui_loading,
+            plugin_ui_error,
             tx: tx.clone(),
             rows: effective_rows,
             agent_columns,

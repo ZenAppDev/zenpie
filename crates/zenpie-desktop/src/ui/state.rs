@@ -175,6 +175,23 @@ impl LiveMatrix {
         let id = self.active_workspace.remote_id()?;
         self.workspace_servers.iter().find(|s| s.id == id)
     }
+
+    /// Look up cached `PluginUiDescribe` for any active gateway/local plugin (e.g. `mcp-hub`,
+    /// `skills-hub`, `router-core`).
+    pub(in crate::ui) fn plugin_describe(&self, plugin_id: &str) -> Option<&PluginUiDescribe> {
+        self.plugin_ui_cache.get(plugin_id)
+    }
+
+    /// Trigger `Command::LoadPluginUi` once if `plugin_id` is not yet cached, loading, or errored.
+    pub(in crate::ui) fn ensure_plugin_ui_loaded(&self, plugin_id: &str) {
+        if !plugin_id.is_empty()
+            && !self.plugin_ui_cache.contains_key(plugin_id)
+            && !self.plugin_ui_loading.contains(plugin_id)
+            && !self.plugin_ui_errors.contains_key(plugin_id)
+        {
+            let _ = self.tx.send(Command::LoadPluginUi(plugin_id.to_string()));
+        }
+    }
 }
 
 pub(super) const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
@@ -663,8 +680,14 @@ impl ShellView {
                 live.message = Some(msg.clone());
                 toast_event = Some((msg, false));
             }
-            Update::LocalPlugins(local) => live.local_plugins = Some(local),
-            Update::RemoteCatalog(remote) => live.remote_catalog = Some(remote),
+            Update::LocalPlugins(local) => {
+                crate::agent_labels::sync_from_local_plugins(&local);
+                live.local_plugins = Some(local);
+            }
+            Update::RemoteCatalog(remote) => {
+                crate::agent_labels::sync_from_remote_catalog(&remote);
+                live.remote_catalog = Some(remote);
+            }
             Update::CatalogSyncing(syncing) => live.catalog_syncing = syncing,
             Update::Storage(stats) => live.storage = Some(stats),
             Update::Sync(sync) => live.sync = Some(sync),
@@ -725,6 +748,7 @@ impl ShellView {
                         r
                     })
                     .collect();
+                crate::agent_labels::sync_from_live_agent_rows(&live.agent_rows);
             }
             Update::GlobalRules(snap) => live.global_rules = snap,
             Update::AgentPreview { plugin_id, preview } => {

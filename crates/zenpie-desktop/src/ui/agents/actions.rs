@@ -309,6 +309,8 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
     for srv in &live.mcp_servers {
         srv.id.hash(&mut h);
         srv.url.hash(&mut h);
+        srv.command.hash(&mut h);
+        srv.args.hash(&mut h);
         srv.label.hash(&mut h);
         srv.auth_pool.hash(&mut h);
     }

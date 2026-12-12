@@ -82,6 +82,18 @@ impl ApprovalDialogModel {
                     .into(),
             });
         }
+        if diff.added.allow_local_http {
+            permission_diffs.push(PermissionDiffLine {
+                category: "本机网络访问",
+                value: "允许访问用户添加的 127.0.0.1 / ::1 明文 HTTP MCP 端点".into(),
+            });
+        }
+        if diff.added.mcp_stdio {
+            permission_diffs.push(PermissionDiffLine {
+                category: "运行本机命令",
+                value: "允许启动用户在 MCP 配置中明确填写的 stdio 命令与参数".into(),
+            });
+        }
         if let Some(slots) = join_unique_items(&diff.added.use_slots) {
             permission_diffs.push(PermissionDiffLine {
                 category: "调用的系统能力",
@@ -174,6 +186,12 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
             "内网访问",
             "允许访问局域网地址（如 192.168.x.x / 10.x.x.x）；仍禁止访问本机 127.0.0.1".into(),
         ));
+    }
+    if caps.get("allow_local_http").and_then(Value::as_bool) == Some(true) {
+        rows.push(("本机网络访问", "允许用户添加的回环 HTTP MCP 端点".into()));
+    }
+    if caps.get("mcp_stdio").and_then(Value::as_bool) == Some(true) {
+        rows.push(("运行本机命令", "允许用户配置的 stdio MCP 进程".into()));
     }
     let use_slots = list("use_slots");
     if !use_slots.is_empty() {

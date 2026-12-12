@@ -7,14 +7,15 @@ mod provider_router;
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::client::AdminClient;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, skills_discovery as skills};
 use zenpie_api::{
-    AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpServerInfo,
+    AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpEnvInput, McpServerInfo,
     ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
     mcp_registry as mcp,
 };
@@ -25,23 +26,81 @@ pub(crate) use provider_router::{
     router_routes_from_settings, upsert_provider_std_instance,
 };
 
+/// Plaintext secret input kept strictly local between desktop and gateway KeyPool storage;
+/// only non-secret metadata (`kind`, `name`, `bearer`, `has_value`, `keep_existing`) is ever sent
+/// to plugin validation actions (`prepare_mcp_server`).
+#[derive(Clone)]
+pub(crate) struct PreparedMcpSecret {
+    /// `"header"` or `"env"`.
+    pub(crate) kind: String,
+    pub(crate) name: String,
+    pub(crate) bearer: bool,
+    pub(crate) secret: Option<String>,
+    pub(crate) existing_pool: Option<String>,
+    pub(crate) has_existing_secret: bool,
+}
+
+impl fmt::Debug for PreparedMcpSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedMcpSecret")
+            .field("kind", &self.kind)
+            .field("name", &self.name)
+            .field("bearer", &self.bearer)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("existing_pool", &self.existing_pool)
+            .field("has_existing_secret", &self.has_existing_secret)
+            .finish()
+    }
+}
+
+impl PreparedMcpSecret {
+    /// Non-secret metadata payload safe to pass to `mcp-hub`'s `prepare_mcp_server` action.
+    pub(crate) fn metadata_json(&self) -> Value {
+        let has_value = self.secret.as_deref().is_some_and(|s| !s.is_empty());
+        json!({
+            "kind": self.kind,
+            "name": self.name,
+            "bearer": self.bearer,
+            "has_value": has_value,
+            "keep_existing": self.existing_pool.is_some() && self.has_existing_secret && !has_value,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Request {
     McpSearch(mcp::Search),
     McpPreview(mcp::PreviewRequest),
     McpConfirm(mcp::Confirm),
-    /// Manually add a remote HTTP MCP server.
+    /// Manually add an HTTP (HTTPS or loopback HTTP) or stdio MCP server.
     McpAddManual(AddMcpServerRequest),
-    /// Batch-import remote MCP servers parsed from an `mcpServers` JSON snippet.
+    /// Batch-import MCP servers returned by `mcp-hub`'s `parse_mcp_import` plugin action.
     McpImportBatch(Vec<AddMcpServerRequest>),
-    /// Update an existing MCP server's label, URL, or auth headers.
-    McpUpdateServer {
-        id: String,
-        req: UpdateMcpServerRequest,
+    /// Validate non-secret MCP fields via `mcp-hub`'s `prepare_mcp_server` action, then add server
+    /// with encrypted KeyPool secrets on gateway.
+    McpPrepareAndAdd {
+        plugin_id: String,
+        values: Map<String, Value>,
+        secrets: Vec<PreparedMcpSecret>,
+        agents: Vec<String>,
     },
-    /// Delete a remote MCP server.
+    /// Validate non-secret MCP fields via `mcp-hub`'s `prepare_mcp_server` action, then update
+    /// server with encrypted KeyPool secrets on gateway.
+    McpPrepareAndUpdate {
+        plugin_id: String,
+        server_id: String,
+        values: Map<String, Value>,
+        secrets: Vec<PreparedMcpSecret>,
+    },
+    /// Delete an MCP server and clean up its orphaned KeyPool secrets.
     McpDeleteServer {
         id: String,
+    },
+    /// Invoke any `ui-decl#invoke-action` on a gateway or local plugin (read-only / parse / validate).
+    PluginUiAction {
+        plugin_id: String,
+        module: String,
+        call: Value,
     },
     /// Add an encrypted key under `(plugin, pool)`.
     AddPoolKey {
@@ -81,8 +140,12 @@ pub(crate) enum Request {
         plugin_id: String,
         id: String,
     },
-    /// Save `router-core` routes, `default_route`, and `aliases`.
-    SaveRouterSettings(Value),
+    /// Validate route or alias via `router-core`'s `ui-decl#invoke-action`, then persist settings.
+    ValidateAndSaveRouterSettings {
+        plugin_id: String,
+        validate_call: Value,
+        next: Value,
+    },
     SkillsSearch {
         query: String,
         force: bool,
@@ -107,6 +170,7 @@ pub(crate) enum Response {
     McpPage(mcp::SearchPage),
     McpPreview(mcp::Preview),
     McpServerSaved(McpServerInfo),
+    PluginUiAction(Value),
     ProviderAuthorized(Value),
     SkillsPage(Option<skills::SearchPage>),
     SkillsCandidates(Arc<skills::RepositorySkills>),
@@ -123,14 +187,15 @@ pub(crate) fn is_mutating(request: &Request) -> bool {
         Request::McpConfirm(_)
             | Request::McpAddManual(_)
             | Request::McpImportBatch(_)
-            | Request::McpUpdateServer { .. }
+            | Request::McpPrepareAndAdd { .. }
+            | Request::McpPrepareAndUpdate { .. }
             | Request::McpDeleteServer { .. }
             | Request::AddPoolKey { .. }
             | Request::UpdatePoolKey { .. }
             | Request::ProviderFinish { .. }
             | Request::SaveProviderStdInstance { .. }
             | Request::DeleteProviderStdInstance { .. }
-            | Request::SaveRouterSettings(_)
+            | Request::ValidateAndSaveRouterSettings { .. }
             | Request::SkillsConfirm { .. }
     )
 }
@@ -256,109 +321,195 @@ pub(crate) fn find_installed_mcp_server<'a>(
     })
 }
 
-/// Parse remote HTTP MCP server entries from a standard `mcpServers` JSON snippet.
-///
-/// Accepts `{"mcpServers": { ... }}`, `{"servers": { ... }}`, or a direct top-level object
-/// `{ "context7": { "url": "...", "headers": {...} } }`.
-pub(crate) fn parse_mcp_servers_json(
-    raw: &str,
-    plugin_id: Option<String>,
-    agents: Vec<String>,
-) -> Result<Vec<AddMcpServerRequest>, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("请粘贴 JSON 配置内容".into());
+/// Invoke a plugin's `ui-decl#invoke-action` on either `LocalHost` (for local slots such as
+/// `skills-hub`) or gateway `AdminClient` (for gateway slots such as `mcp-hub` / `router-core`).
+pub(crate) async fn invoke_plugin_ui_action(
+    admin: &AdminClient,
+    host: &LocalHost,
+    plugin_id: &str,
+    module: &str,
+    call: &Value,
+) -> Result<Value, String> {
+    let is_local = host.plugins().iter().any(|p| p.id == plugin_id);
+    if is_local {
+        match host
+            .ui_call(
+                plugin_id,
+                "invoke-action",
+                json!({ "module": module, "call": call }),
+            )
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(local_err) => admin
+                .plugin_ui_invoke_action(plugin_id, module, call)
+                .await
+                .map_err(|_| local_err.to_string()),
+        }
+    } else {
+        match admin.plugin_ui_invoke_action(plugin_id, module, call).await {
+            Ok(v) => Ok(v),
+            Err(gw_err) => host
+                .ui_call(
+                    plugin_id,
+                    "invoke-action",
+                    json!({ "module": module, "call": call }),
+                )
+                .await
+                .map_err(|_| gw_err.to_string()),
+        }
     }
-    let root: Value = serde_json::from_str(trimmed).map_err(|e| format!("JSON 解析失败：{e}"))?;
-    let map = root
-        .get("mcpServers")
-        .or_else(|| root.get("servers"))
-        .and_then(Value::as_object)
-        .or_else(|| root.as_object())
-        .ok_or_else(|| {
-            "JSON 顶层应为对象，例如 {\"mcpServers\": {\"context7\": {\"url\": \"https://...\"}}}"
-                .to_string()
-        })?;
-    if map.is_empty() {
-        return Err("未在 JSON 中找到任何 MCPs 条目".into());
-    }
+}
 
-    let mut out = Vec::new();
-    let mut skipped_stdio = Vec::new();
-    for (key, val) in map {
-        let Some(obj) = val.as_object() else {
-            continue;
-        };
-        let url = obj
-            .get("url")
-            .or_else(|| obj.get("httpUrl"))
-            .or_else(|| obj.get("serverUrl"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let Some(url) = url else {
-            if obj.get("command").is_some() {
-                skipped_stdio.push(key.clone());
-            }
-            continue;
-        };
-        let label = obj
-            .get("label")
-            .or_else(|| obj.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(key)
-            .to_string();
-        let mut auth_headers = Vec::new();
-        if let Some(headers) = obj.get("headers").and_then(Value::as_object) {
-            for (hname, hval) in headers {
-                let Some(raw_val) = hval.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let lower = hname.trim().to_ascii_lowercase();
-                let (bearer, secret) = if lower == "authorization" {
-                    if let Some(rest) = raw_val
-                        .strip_prefix("Bearer ")
-                        .or_else(|| raw_val.strip_prefix("bearer "))
-                    {
-                        (true, rest.trim().to_string())
-                    } else {
-                        (false, raw_val.to_string())
-                    }
-                } else {
-                    (false, raw_val.to_string())
-                };
-                if !secret.is_empty() {
-                    auth_headers.push(McpAuthHeaderInput {
-                        name: hname.trim().to_string(),
-                        bearer,
-                        pool: None,
-                        secret: Some(secret),
-                        label: Some(hname.trim().to_string()),
-                    });
-                }
-            }
+/// Build `prepare_mcp_server` plugin call payload using strictly non-secret metadata.
+pub(crate) fn build_prepare_mcp_call(
+    mode: &str,
+    values: &Map<String, Value>,
+    secrets: &[PreparedMcpSecret],
+) -> Value {
+    let secret_meta: Vec<Value> = secrets
+        .iter()
+        .map(PreparedMcpSecret::metadata_json)
+        .collect();
+    json!({
+        "action": "prepare_mcp_server",
+        "input": {
+            "mode": mode,
+            "values": Value::Object(values.clone()),
+            "secrets": secret_meta,
         }
-        out.push(AddMcpServerRequest {
-            plugin_id: plugin_id.clone(),
-            id: Some(key.trim().to_ascii_lowercase()),
+    })
+}
+
+fn non_empty_str(obj: &Map<String, Value>, key: &str) -> Option<String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn string_vec(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn split_prepared_secrets(
+    secrets: &[PreparedMcpSecret],
+) -> (Vec<McpAuthHeaderInput>, Vec<McpEnvInput>) {
+    let mut headers = Vec::new();
+    let mut env = Vec::new();
+    for s in secrets {
+        let name = s.name.trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        if s.kind == "env" {
+            env.push(McpEnvInput {
+                label: Some(name.clone()),
+                name,
+                pool: s.existing_pool.clone(),
+                secret: s.secret.as_ref().filter(|v| !v.is_empty()).cloned(),
+            });
+        } else {
+            headers.push(McpAuthHeaderInput {
+                label: Some(name.clone()),
+                name,
+                bearer: s.bearer,
+                pool: s.existing_pool.clone(),
+                secret: s
+                    .secret
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string),
+            });
+        }
+    }
+    (headers, env)
+}
+
+/// Convert normalized `prepare_mcp_server` output + local secrets into `AddMcpServerRequest`.
+pub(crate) fn add_request_from_prepared(
+    plugin_id: &str,
+    prepared: &Value,
+    secrets: &[PreparedMcpSecret],
+    agents: Vec<String>,
+) -> Result<AddMcpServerRequest, String> {
+    let obj = prepared
+        .as_object()
+        .ok_or_else(|| "插件返回的 MCPs 配置格式无效".to_string())?;
+    let transport = non_empty_str(obj, "transport").unwrap_or_else(|| "http".to_string());
+    let id = non_empty_str(obj, "id");
+    let label = non_empty_str(obj, "label").unwrap_or_default();
+    let url = non_empty_str(obj, "url").unwrap_or_default();
+    let command = non_empty_str(obj, "command");
+    let args = string_vec(obj, "args");
+    let (auth_headers, env) = split_prepared_secrets(secrets);
+    if transport == "stdio" {
+        Ok(AddMcpServerRequest {
+            plugin_id: Some(plugin_id.to_string()),
+            id,
             label,
-            url: url.to_string(),
+            url: String::new(),
+            command,
+            args,
+            env,
+            auth_headers: Vec::new(),
+            agents,
+        })
+    } else {
+        Ok(AddMcpServerRequest {
+            plugin_id: Some(plugin_id.to_string()),
+            id,
+            label,
+            url,
+            command: None,
+            args: Vec::new(),
+            env: Vec::new(),
             auth_headers,
-            agents: agents.clone(),
-        });
+            agents,
+        })
     }
-    if out.is_empty() {
-        if !skipped_stdio.is_empty() {
-            return Err(format!(
-                "检测到仅含本机命令行（stdio）的服务（{}），此处仅支持填写带 `url` 的远程 HTTP MCPs",
-                skipped_stdio.join(", ")
-            ));
-        }
-        return Err("未在 JSON 中找到包含 `url` 字段的远程 MCPs".into());
+}
+
+/// Convert normalized `prepare_mcp_server` output + local secrets into `UpdateMcpServerRequest`.
+pub(crate) fn update_request_from_prepared(
+    plugin_id: &str,
+    prepared: &Value,
+    secrets: &[PreparedMcpSecret],
+) -> Result<UpdateMcpServerRequest, String> {
+    let obj = prepared
+        .as_object()
+        .ok_or_else(|| "插件返回的 MCPs 配置格式无效".to_string())?;
+    let transport = non_empty_str(obj, "transport").unwrap_or_else(|| "http".to_string());
+    let label = non_empty_str(obj, "label");
+    let (auth_headers, env) = split_prepared_secrets(secrets);
+    if transport == "stdio" {
+        Ok(UpdateMcpServerRequest {
+            plugin_id: Some(plugin_id.to_string()),
+            label,
+            command: non_empty_str(obj, "command"),
+            args: Some(string_vec(obj, "args")),
+            env: Some(env),
+            ..UpdateMcpServerRequest::default()
+        })
+    } else {
+        Ok(UpdateMcpServerRequest {
+            plugin_id: Some(plugin_id.to_string()),
+            label,
+            url: non_empty_str(obj, "url"),
+            auth_headers: Some(auth_headers),
+            ..UpdateMcpServerRequest::default()
+        })
     }
-    Ok(out)
 }
 
 pub(crate) async fn ensure_hosts_granted(
@@ -429,9 +580,7 @@ pub(crate) async fn run(
         Request::McpAddManual(req) => admin
             .add_mcp_server(&req)
             .await
-            .map(|info| {
-                Response::Added(format!("已添加远程 MCPs「{}」（{}）", info.label, info.id))
-            })
+            .map(|info| Response::Added(format!("已添加 MCPs「{}」（{}）", info.label, info.id)))
             .map_err(|e| e.to_string()),
         Request::McpImportBatch(list) => {
             let mut added_ids = Vec::new();
@@ -461,16 +610,64 @@ pub(crate) async fn run(
                 )))
             }
         }
-        Request::McpUpdateServer { id, req } => admin
-            .update_mcp_server(&id, &req)
-            .await
-            .map(Response::McpServerSaved)
-            .map_err(|e| e.to_string()),
+        Request::McpPrepareAndAdd {
+            plugin_id,
+            values,
+            secrets,
+            agents,
+        } => {
+            let call = build_prepare_mcp_call("add", &values, &secrets);
+            match invoke_plugin_ui_action(admin, host, &plugin_id, "default", &call).await {
+                Ok(prepared) => {
+                    match add_request_from_prepared(&plugin_id, &prepared, &secrets, agents) {
+                        Ok(req) => admin
+                            .add_mcp_server(&req)
+                            .await
+                            .map(|info| {
+                                Response::Added(format!(
+                                    "已添加 MCPs「{}」（{}）",
+                                    info.label, info.id
+                                ))
+                            })
+                            .map_err(|e| e.to_string()),
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Request::McpPrepareAndUpdate {
+            plugin_id,
+            server_id,
+            values,
+            secrets,
+        } => {
+            let call = build_prepare_mcp_call("edit", &values, &secrets);
+            match invoke_plugin_ui_action(admin, host, &plugin_id, "default", &call).await {
+                Ok(prepared) => match update_request_from_prepared(&plugin_id, &prepared, &secrets)
+                {
+                    Ok(req) => admin
+                        .update_mcp_server(&server_id, &req)
+                        .await
+                        .map(Response::McpServerSaved)
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            }
+        }
         Request::McpDeleteServer { id } => admin
             .delete_mcp_server(&id)
             .await
             .map(|_| Response::Added(format!("已移除 MCPs「{id}」并清理已保存的密钥")))
             .map_err(|e| e.to_string()),
+        Request::PluginUiAction {
+            plugin_id,
+            module,
+            call,
+        } => invoke_plugin_ui_action(admin, host, &plugin_id, &module, &call)
+            .await
+            .map(Response::PluginUiAction),
         Request::AddPoolKey { plugin, pool, req } => admin
             .add_pool_key(&plugin, &pool, &req)
             .await
@@ -561,11 +758,25 @@ pub(crate) async fn run(
                 .map(|_| Response::Added(format!("已删除自定义接口「{id}」")))
                 .map_err(|e| e.to_string())
         }
-        Request::SaveRouterSettings(next) => admin
-            .put_settings("router-core", "default", &next)
-            .await
-            .map(|_| Response::Added("模型路线与默认模型已保存".into()))
-            .map_err(|e| e.to_string()),
+        Request::ValidateAndSaveRouterSettings {
+            plugin_id,
+            validate_call,
+            next,
+        } => {
+            let pid = if plugin_id.trim().is_empty() {
+                "router-core"
+            } else {
+                plugin_id.trim()
+            };
+            match invoke_plugin_ui_action(admin, host, pid, "default", &validate_call).await {
+                Ok(_) => admin
+                    .put_settings(pid, "default", &next)
+                    .await
+                    .map(|_| Response::Added("模型路线与默认模型已保存".into()))
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            }
+        }
         Request::SkillsSearch { query, force } => {
             if let Ok(page) = host.cached_skill_search(&query).await
                 && reply.send((false, Ok(Response::SkillsPage(page)))).is_err()

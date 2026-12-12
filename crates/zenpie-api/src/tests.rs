@@ -346,6 +346,9 @@ fn provider_and_mcp_server_dtos_roundtrip() {
         id: "context7".into(),
         label: "Context7".into(),
         url: "https://mcp.context7.com/mcp".into(),
+        command: None,
+        args: Vec::new(),
+        env: Vec::new(),
         auth_pool: Some("context7".into()),
         auth_headers: vec![McpServerAuthHeaderInfo {
             name: "authorization".into(),
@@ -368,6 +371,20 @@ fn provider_and_mcp_server_dtos_roundtrip() {
             .expect("de server"),
         server
     );
+
+    let env_in = McpEnvInput {
+        name: "API_TOKEN".into(),
+        secret: Some("super-secret-env".into()),
+        ..McpEnvInput::default()
+    };
+    let hdr_in = McpAuthHeaderInput {
+        name: "authorization".into(),
+        bearer: true,
+        secret: Some("super-secret-header".into()),
+        ..McpAuthHeaderInput::default()
+    };
+    assert!(!format!("{env_in:?}").contains("super-secret-env"));
+    assert!(!format!("{hdr_in:?}").contains("super-secret-header"));
 }
 
 #[test]

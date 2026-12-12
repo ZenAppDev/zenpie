@@ -1,6 +1,6 @@
 //! 会话视图快照、运行时状态推送、日志文件聚合与插件 `zenpie-decl 1.1` UI 读取。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::client::{AdminClient, InstanceConfig, InstanceManager};
@@ -18,7 +18,7 @@ use super::models::{
 };
 use super::{LiveAgentRow, LiveOverview, OtaSnapshot, Update};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
-use crate::matrix::{Capability, Matrix};
+use crate::matrix::{Capability, Matrix, MatrixRow};
 use crate::shell::CapabilityPlugin;
 use crate::updater::DesktopUpdater;
 
@@ -34,6 +34,52 @@ fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
             matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "mcp")
         })
         .map(|p| p.id.clone())
+}
+
+/// Derive known agent IDs dynamically in remote-workspace mode (`local_host.is_none()`)
+/// from remote capability matrix targets, agent sync policies, per-agent model policies,
+/// and any `agent`-slot plugins reported by the remote server.
+pub(super) fn derive_remote_agent_ids(
+    rows: &[MatrixRow],
+    agent_policies: Option<&AgentPoliciesDto>,
+    model_policy: Option<&ModelPolicyDto>,
+    plugins: &[zenpie_api::PluginInfo],
+) -> Vec<String> {
+    let mut ids = BTreeSet::new();
+    let mut insert = |raw: &str| {
+        let key = crate::agent_labels::canonical_agent_key(raw);
+        if !key.is_empty() && key != "direct" {
+            ids.insert(key);
+        }
+    };
+
+    for row in rows {
+        if let zenpie_decl::Targets::Specific { agents } = &row.assignment.targets {
+            for raw in agents {
+                insert(raw);
+            }
+        }
+    }
+    if let Some(policies) = agent_policies {
+        for plugin_id in policies.policies.keys() {
+            insert(plugin_id);
+        }
+    }
+    if let Some(mp) = model_policy {
+        for key in mp
+            .per_agent_max_context_tokens
+            .keys()
+            .chain(mp.per_agent_reasoning_effort.keys())
+        {
+            insert(key);
+        }
+    }
+    for plugin in plugins {
+        if plugin.slots.iter().any(|s| s.slot == "agent") {
+            insert(&plugin.id);
+        }
+    }
+    ids.into_iter().collect()
 }
 
 pub(super) async fn snapshot(
@@ -96,15 +142,14 @@ pub(super) async fn snapshot(
         rows.retain(|r| r.capability != Capability::Skills);
     }
     if local_host.is_none() && agents.is_empty() {
-        agents = vec![
-            "claude".into(),
-            "codex".into(),
-            "opencode".into(),
-            "zed".into(),
-            "pi".into(),
-            "omp".into(),
-            "dsh".into(),
-        ];
+        let (agent_policies, model_policy) =
+            tokio::join!(admin.agent_policies(), admin.model_policy());
+        agents = derive_remote_agent_ids(
+            &rows,
+            agent_policies.ok().as_ref(),
+            model_policy.ok().as_ref(),
+            &gw_plugins,
+        );
     }
     Ok(Update::Snapshot(caps, rows, agents, reflected_tools))
 }
@@ -338,11 +383,13 @@ pub(super) fn live_agent_rows(
     config_dir: &Path,
     data_dir: &Path,
 ) -> Vec<LiveAgentRow> {
+    crate::agent_labels::sync_from_local_host(host);
     let states = host.agent_sync_states();
     let detections = host.detect_agents();
     let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
     let plugins_dir = data_dir.join("plugins");
-    host.plugins()
+    let rows: Vec<LiveAgentRow> = host
+        .plugins()
         .into_iter()
         .filter(|p| p.slots.iter().any(|s| s == "agent"))
         .map(|p| {
@@ -364,7 +411,9 @@ pub(super) fn live_agent_rows(
                 policy,
             }
         })
-        .collect()
+        .collect();
+    crate::agent_labels::sync_from_live_agent_rows(&rows);
+    rows
 }
 
 pub(super) fn push_global_rules(config_dir: &Path, tx: &UnboundedSender<Update>) {
@@ -425,6 +474,7 @@ pub(super) async fn remote_agent_rows(
     host: &LocalHost,
     data_dir: &Path,
 ) -> Vec<LiveAgentRow> {
+    crate::agent_labels::refresh_from_local_host_async(host).await;
     let policies_dto: AgentPoliciesDto = admin.agent_policies().await.unwrap_or_default();
     let plugins_dir = data_dir.join("plugins");
     let mut rows = Vec::new();
@@ -472,6 +522,7 @@ pub(super) async fn remote_agent_rows(
             });
         }
     }
+    crate::agent_labels::sync_from_live_agent_rows(&rows);
     rows
 }
 

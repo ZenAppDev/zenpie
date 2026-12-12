@@ -8,7 +8,7 @@ use zenpie_api::{
     RouterCandidateDto, RouterConfigDto, RouterRouteDto,
 };
 
-use super::catalog::strip_suffix_ci;
+use crate::agent_labels::snapshot_registry;
 use crate::hub::{
     RouterCandidateDraft, RouterRouteDraft, apply_router_settings, router_aliases_from_settings,
     router_routes_from_settings,
@@ -451,66 +451,38 @@ pub(in crate::ui) fn normalize_policy_dto(dto: &ModelPolicyDto) -> ModelPolicyDt
     }
 }
 
-fn friendly_policy_tool_label(id: &str, raw_name: &str) -> String {
-    match id.trim().to_ascii_lowercase().as_str() {
-        "claude" => return "Claude Code".to_string(),
-        "codex" => return "Codex".to_string(),
-        "opencode" => return "OpenCode".to_string(),
-        "zed" => return "Zed".to_string(),
-        "pi" => return "Pi".to_string(),
-        "omp" => return "Oh My Pi".to_string(),
-        "dsh" => return "DSH".to_string(),
-        _ => {}
-    }
-    let mut cleaned = raw_name.trim().to_string();
-    for suffix in [" Adapter", " adapter", " 适配器"] {
-        if let Some(stripped) = strip_suffix_ci(&cleaned, suffix) {
-            cleaned = stripped.trim().to_string();
-            break;
-        }
-    }
-    if cleaned.is_empty() {
-        id.trim().to_string()
-    } else {
-        cleaned
-    }
-}
-
 pub(super) fn collect_policy_tools_from_parts(
     agent_rows: &[LiveAgentRow],
     agents: &[String],
     policy: &ModelPolicyDto,
 ) -> Vec<PolicyToolRow> {
+    let mut registry = snapshot_registry();
+    registry.register_live_agent_rows(agent_rows);
+
     let mut active_map: BTreeMap<String, String> = BTreeMap::new();
     let mut inactive_ids: BTreeSet<String> = BTreeSet::new();
     for row in agent_rows {
-        let short = row
-            .plugin_id
-            .strip_prefix("agent-")
-            .unwrap_or(&row.plugin_id)
-            .trim()
-            .to_ascii_lowercase();
+        let short = registry.canonical_key(&row.plugin_id);
         if short.is_empty() {
             continue;
         }
         if row.active && row.detected {
-            active_map.insert(short.clone(), friendly_policy_tool_label(&short, &row.name));
+            active_map.insert(
+                short.clone(),
+                registry.resolve_label_with_fallback(&row.plugin_id, &row.name),
+            );
         } else {
             inactive_ids.insert(short);
         }
     }
     for agent_id in agents {
-        let short = agent_id
-            .strip_prefix("agent-")
-            .unwrap_or(agent_id)
-            .trim()
-            .to_ascii_lowercase();
+        let short = registry.canonical_key(agent_id);
         if short.is_empty() || inactive_ids.contains(&short) {
             continue;
         }
         active_map
             .entry(short.clone())
-            .or_insert_with(|| friendly_policy_tool_label(&short, &short));
+            .or_insert_with(|| registry.resolve_label(&short));
     }
 
     let mut out = Vec::new();
@@ -528,9 +500,9 @@ pub(super) fn collect_policy_tools_from_parts(
         .keys()
         .chain(policy.per_agent_reasoning_effort.keys())
     {
-        let norm = k.trim().to_ascii_lowercase();
+        let norm = registry.canonical_key(k);
         if !norm.is_empty() && seen.insert(norm.clone()) {
-            let label = friendly_policy_tool_label(&norm, &norm);
+            let label = registry.resolve_label(&norm);
             out.push(PolicyToolRow {
                 id: norm,
                 label,

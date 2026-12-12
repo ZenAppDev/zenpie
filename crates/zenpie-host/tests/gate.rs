@@ -130,6 +130,8 @@ fn capability_expansion_lists_only_new_items() {
         vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
             http_allow_hosts: vec!["api.b.com".to_string()],
             allow_private_network: false,
+            allow_local_http: false,
+            mcp_stdio: false,
             use_slots: vec![Slot::Skills],
             storage: true,
             agent_paths: vec![],
@@ -153,6 +155,32 @@ fn private_network_expansion_requires_reconfirmation() {
         })]
     );
     assert!(ledger.evaluate(&c).is_empty());
+}
+
+#[test]
+fn local_http_and_stdio_expansion_require_reconfirmation_and_legacy_delta_deserializes() {
+    let c = candidate("mcp-hub", "mcp");
+    let ledger = trusted(&[&c]);
+    let mut grown = c.clone();
+    grown.manifest.capabilities.allow_local_http = true;
+    grown.manifest.capabilities.mcp_stdio = true;
+
+    assert_eq!(
+        ledger.evaluate(&grown),
+        vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
+            allow_local_http: true,
+            mcp_stdio: true,
+            ..CapabilityDelta::default()
+        })]
+    );
+
+    // 兼容旧版未包含 allow_local_http/mcp_stdio 字段的持久化 JSON
+    let legacy: CapabilityDelta = serde_json::from_str(
+        r#"{"http_allow_hosts":[],"allow_private_network":false,"use_slots":[],"storage":false,"agent_paths":[],"probe_binaries":[]}"#,
+    )
+    .expect("legacy CapabilityDelta deserializes");
+    assert!(!legacy.allow_local_http);
+    assert!(!legacy.mcp_stdio);
 }
 
 #[test]

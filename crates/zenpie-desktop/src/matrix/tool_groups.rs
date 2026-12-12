@@ -415,9 +415,8 @@ pub fn active_mcp_capabilities(
                 id.clone()
             };
             let detail = srv
-                .map(|s| s.url.trim())
-                .filter(|u| !u.is_empty())
-                .map(str::to_string)
+                .map(McpServerInfo::endpoint)
+                .filter(|endpoint| !endpoint.trim().is_empty())
                 .unwrap_or_else(|| id.clone());
             out.push(ActiveMcpCapability {
                 id,
@@ -564,6 +563,9 @@ mod tests {
                 plugin_id: "mcp-hub".into(),
                 label: "Context7".into(),
                 url: "https://mcp.context7.com/mcp".into(),
+                command: None,
+                args: Vec::new(),
+                env: Vec::new(),
                 auth_pool: None,
                 auth_headers: Vec::new(),
                 source: None,

@@ -46,6 +46,9 @@ pub(crate) enum Command {
         /// 允许插件访问本机回环 / 私有地址与明文 HTTP（仅开发调试）。
         #[arg(long, hide = true)]
         dev_allow_private_network: bool,
+        /// 允许启动用户配置的 stdio MCP 进程（无头模式默认关闭）。
+        #[arg(long, env = "ZENPIE_ALLOW_STDIO_MCP")]
+        allow_stdio_mcp: bool,
     },
     /// 等待当前请求完成后停止服务。
     Stop,
@@ -607,16 +610,20 @@ pub(crate) fn run_command(home: Option<&PathBuf>, command: Command) -> ExitCode 
             zone,
             env,
             dev_allow_private_network,
+            allow_stdio_mcp,
         } => {
             process_memory::register_gateway_hooks();
             serve_ota::serve(
                 home,
                 inference_addr,
                 admin_addr,
-                headless,
+                serve_ota::ServeFlags {
+                    headless,
+                    dev_allow_private_network,
+                    allow_stdio_mcp,
+                },
                 zone,
                 env,
-                dev_allow_private_network,
             )
         }
         Command::Stop => ipc_print(home, serde_json::json!({"cmd": "stop"})),

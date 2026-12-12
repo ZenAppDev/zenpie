@@ -70,6 +70,19 @@ pub struct FsLocalProbe {
 /// （opencode、zed 等 CLI 工具在 macOS 上同样使用 `~/.config`）。
 use zenpie_x::default_os_config_dir as default_config_dir;
 
+fn title_case_ascii(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => {
+            let mut out = String::with_capacity(s.len());
+            out.push(first.to_ascii_uppercase());
+            out.push_str(chars.as_str());
+            out
+        }
+    }
+}
+
 fn default_local_app_data_dir(home: &Path) -> PathBuf {
     if cfg!(windows)
         && let Some(a) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())
@@ -110,62 +123,60 @@ impl FsLocalProbe {
         }
     }
 
-    /// Standard non-PATH executable install locations for whitelisted binaries.
+    /// Generic convention-based non-PATH executable install locations for whitelisted binaries.
     ///
+    /// Works automatically for any binary name with zero tool-specific hardcoding.
     /// Strictly checks executable binary files only — NEVER inspects config directories or
     /// config files so leftover/third-party configs can never trigger false positives.
     fn standard_binary_candidates(&self, binary: &str, exts: &[String]) -> Vec<PathBuf> {
+        if binary.is_empty() || binary == "." || binary == ".." || binary.contains(['/', '\\']) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let push_in = |out: &mut Vec<PathBuf>, dir: PathBuf| {
             for ext in exts {
                 out.push(dir.join(format!("{binary}{ext}")));
             }
         };
-        match binary {
-            "zed" => {
-                if cfg!(windows) {
-                    out.push(
-                        self.local_app_data
-                            .join("Programs")
-                            .join("Zed")
-                            .join("bin")
-                            .join("Zed.exe"),
-                    );
-                    out.push(
-                        self.local_app_data
-                            .join("Programs")
-                            .join("Zed")
-                            .join("Zed.exe"),
-                    );
-                } else if cfg!(target_os = "macos") && self.allow_system_app_dirs {
-                    out.push(PathBuf::from("/Applications/Zed.app/Contents/MacOS/cli"));
-                }
-                push_in(&mut out, self.home.join(".local").join("bin"));
-            }
-            "pi" => {
-                push_in(&mut out, self.home.join(".pi").join("agent").join("bin"));
-                push_in(&mut out, self.home.join(".local").join("bin"));
-            }
-            "omp" => {
-                if cfg!(windows) {
-                    out.push(self.local_app_data.join("omp").join("omp.exe"));
-                }
-                push_in(&mut out, self.home.join(".local").join("bin"));
-                push_in(&mut out, self.home.join(".bun").join("bin"));
-            }
-            "claude" => {
-                push_in(&mut out, self.home.join(".local").join("bin"));
-                push_in(&mut out, self.home.join(".claude").join("local"));
-            }
-            "opencode" => {
-                push_in(&mut out, self.home.join(".opencode").join("bin"));
-                push_in(&mut out, self.home.join(".local").join("bin"));
-            }
-            "codex" | "dsh" => {
-                push_in(&mut out, self.home.join(".local").join("bin"));
-            }
-            _ => {}
+
+        // Generic user bin directories.
+        push_in(&mut out, self.home.join(".local").join("bin"));
+        push_in(&mut out, self.home.join(".bun").join("bin"));
+        push_in(&mut out, self.home.join(".cargo").join("bin"));
+
+        // Generic tool-specific home directories.
+        let dot_dir = self.home.join(format!(".{binary}"));
+        push_in(&mut out, dot_dir.join("bin"));
+        push_in(&mut out, dot_dir.join("agent").join("bin"));
+        push_in(&mut out, dot_dir.join("local"));
+
+        // Platform-specific application install conventions.
+        let title = title_case_ascii(binary);
+        if cfg!(windows) {
+            out.push(
+                self.local_app_data
+                    .join(binary)
+                    .join(format!("{binary}.exe")),
+            );
+            out.push(
+                self.local_app_data
+                    .join("Programs")
+                    .join(&title)
+                    .join("bin")
+                    .join(format!("{title}.exe")),
+            );
+            out.push(
+                self.local_app_data
+                    .join("Programs")
+                    .join(&title)
+                    .join(format!("{title}.exe")),
+            );
+        } else if cfg!(target_os = "macos") && self.allow_system_app_dirs {
+            out.push(PathBuf::from(format!(
+                "/Applications/{title}.app/Contents/MacOS/cli"
+            )));
         }
+
         out
     }
 

@@ -405,3 +405,119 @@ async fn tools_slot_wasm_enforces_and_executes_ui_decl_exports() {
         .expect("call tools#discover-tools");
     assert_eq!(disc.value.expect("json")["ok"]["title"], "Plugin Cleaner");
 }
+
+#[tokio::test]
+async fn mcp_stdio_import_requires_mcp_slot_capability_and_runtime_opt_in() {
+    use zenpie_host::bus::{CallContext, ErrorCode};
+    use zenpie_host::wasm::{HostServices, unwrap_result};
+
+    let wat_for = |abi: &str, wit_ver: &str, world: &str, iface: &str, funcs: &[&str]| {
+        let exports: String = funcs
+            .iter()
+            .map(|f| {
+                format!(
+                    r#"(func (export "zenpie:plugin/{iface}@{wit_ver}#{f}") (param i32 i32) (result i64) i64.const 0)"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n  ");
+        let wat = format!(
+            r#"(module
+  (@custom "zenpie:abi" "{{\"abi\":\"{abi}\",\"wit\":\"zenpie:plugin@{wit_ver}\",\"worlds\":[\"{world}\"]}}")
+  (import "zenpie:plugin/host@{wit_ver}" "mcp-stdio-call" (func (param i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  {exports}
+)"#
+        );
+        wat::parse_str(&wat).unwrap_or_else(|e| panic!("WAT invalid: {e}\n{wat}"))
+    };
+
+    let rt = WasmRuntime::default();
+    let mcp_funcs = &["discover-catalog", "load-tool-schema", "call-tool"];
+
+    // 1. 非 mcp 槽位（observer）即便尝试导入 mcp-stdio-call 也在 Stage 4 被拒绝
+    let obs_bytes = wat_for(
+        "1.0",
+        "1.0.0",
+        "observer-plugin",
+        "observer",
+        &["on-event", "flush"],
+    );
+    let mut obs_m = manifest("observer");
+    obs_m.capabilities.mcp_stdio = true;
+    assert_eq!(
+        rt.compile(&obs_bytes, &obs_m)
+            .expect_err("non-mcp must be rejected")
+            .code(),
+        "abi_import_unknown"
+    );
+
+    // 2. mcp 槽位未声明 capabilities.mcp_stdio = true 时在 Stage 4 被拒绝
+    let mcp_1_0_bytes = wat_for("1.0", "1.0.0", "mcp-hub-plugin", "mcp-hub", mcp_funcs);
+    let mcp_without_cap = manifest("mcp");
+    assert_eq!(
+        rt.compile(&mcp_1_0_bytes, &mcp_without_cap)
+            .expect_err("undeclared mcp_stdio must be rejected")
+            .code(),
+        "abi_import_unknown"
+    );
+
+    // 3. 声明 capabilities.mcp_stdio = true 后，ABI 1.0 与 ABI 1.1 均通过 Stage 4
+    let mut mcp_1_0 = manifest("mcp");
+    mcp_1_0.capabilities.mcp_stdio = true;
+    rt.compile(&mcp_1_0_bytes, &mcp_1_0)
+        .expect("ABI 1.0 mcp with mcp_stdio compiles");
+
+    let mcp_1_1_bytes = wat_for("1.1", "1.1.0", "mcp-hub-plugin", "mcp-hub", mcp_funcs);
+    let mut mcp_1_1 = manifest_with_abi("mcp", "1.1");
+    mcp_1_1.capabilities.mcp_stdio = true;
+    rt.compile(&mcp_1_1_bytes, &mcp_1_1)
+        .expect("ABI 1.1 mcp with mcp_stdio compiles");
+
+    // 4. 运行期未开启 allow_stdio_mcp（如无头默认）时返回 Unsupported 而不启动子进程
+    let req_json = r#"{"req":{"command":"echo","args":[],"env":{},"steps":[{"write":{"id":0},"expect_id":0}]}}"#;
+    let call_wat = format!(
+        r#"(module
+  (@custom "zenpie:abi" "{{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@1.0.0\",\"worlds\":[\"mcp-hub-plugin\"]}}")
+  (import "zenpie:plugin/host@1.0.0" "mcp-stdio-call" (func $stdio (param i32 i32) (result i64)))
+  (import "zenpie:abi@1.0" "take" (func $take (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 64) "{escaped}")
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 2048)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/mcp-hub@1.0.0#discover-catalog") (param i32 i32) (result i64)
+    (local $n i32)
+    (local.set $n (i32.wrap_i64 (call $stdio (i32.const 64) (i32.const {req_len}))))
+    (call $take (i32.const 4096) (local.get $n))
+    (i64.or (i64.shl (i64.const 4096) (i64.const 32)) (i64.extend_i32_u (local.get $n)))
+  )
+  (func (export "zenpie:plugin/mcp-hub@1.0.0#load-tool-schema") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/mcp-hub@1.0.0#call-tool") (param i32 i32) (result i64) i64.const 0)
+)"#,
+        escaped = req_json.replace('"', "\\\""),
+        req_len = req_json.len(),
+    );
+    let call_bytes = wat::parse_str(&call_wat).expect("call wat");
+    let compiled = rt.compile(&call_bytes, &mcp_1_0).expect("compile call wat");
+    let plugin = rt.plugin(
+        compiled,
+        &mcp_1_0,
+        HostServices {
+            allow_stdio_mcp: false,
+            ..HostServices::default()
+        },
+    );
+    let out = plugin
+        .call(
+            &CallContext::host(),
+            "mcp-hub",
+            "discover-catalog",
+            b"{}".to_vec(),
+        )
+        .await
+        .expect("call returns envelope");
+    let err = unwrap_result(out.value.expect("json")).expect_err("headless must deny stdio");
+    assert_eq!(err.code, ErrorCode::Unsupported);
+}

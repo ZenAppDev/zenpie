@@ -225,6 +225,7 @@ pub const HOST_IMPORTS: &[CoreFn] = &[
     json("emit"),
     json("sleep-ms"),
     json("http-send"),
+    json("mcp-stdio-call"),
     raw("body-from-bytes", &[I32, I32], &[I32]),
     raw("body-read-chunk", &[I32, I32, I32], &[I64]),
     raw("body-new-pipe", &[], &[I64]),

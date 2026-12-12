@@ -1,0 +1,516 @@
+//! Unit and offscreen rendering tests for `ui-decl 1.1` pluginized `PageId::Routing` (`router-core`).
+
+use std::collections::BTreeMap;
+
+use cpui::{Context, Offscreen, Theme};
+use serde_json::{Value, json};
+use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto, RouterStatus};
+use zenpie_decl::{
+    ActionSpec, ActionStyle, FieldKind, FieldSpec, PageLayout, PluginUiDescribe, SelectOption,
+};
+
+use super::RoutingSection;
+use super::catalog::effective_provider_capabilities;
+use super::route_catalog::effective_router_config;
+use super::route_composer::CandidateDraftRow;
+use super::route_editor::{PendingRouterValidationKind, RouteEditorState};
+use super::route_schema::{RouterUiSchema, build_validate_alias_call, build_validate_route_call};
+use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
+use crate::hub::{Request, Response};
+use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
+use crate::session::Command;
+use crate::shell::PageId;
+use crate::tokens::ThemeMode;
+use crate::ui::ShellView;
+use crate::ui::state::LiveMatrix;
+
+fn render_routing_offscreen(shell: &mut ShellView, dark: bool) -> Vec<u32> {
+    let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("cpui offscreen");
+    let theme = if dark { Theme::dark() } else { Theme::light() };
+    let mut ctx = Context::new(theme);
+    ctx.frame(&mut off, shell);
+    let snap = off.snapshot();
+    assert!(!snap.pixels.is_empty());
+    assert!(snap.pixels.iter().any(|&px| px != snap.pixels[0]));
+    snap.pixels.clone()
+}
+
+fn sample_router_describe() -> PluginUiDescribe {
+    PluginUiDescribe {
+        layout: Some(PageLayout::GridCards),
+        nodes: Vec::new(),
+        status: None,
+        config_schema: None,
+        actions: vec![
+            ActionSpec {
+                id: "edit_route".into(),
+                label: "编辑模型路线".into(),
+                description: None,
+                style: ActionStyle::Primary,
+                confirm: None,
+                inputs: vec![
+                    FieldSpec {
+                        key: "name".into(),
+                        label: "模型别名 / 路线名".into(),
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: Some("例如 fast、coding 或 gpt-5".into()),
+                        description: Some("供工具调用的逻辑路线名".into()),
+                        advanced: false,
+                        visible_when: None,
+                        group: None,
+                    },
+                    FieldSpec {
+                        key: "strategy".into(),
+                        label: "分配方式".into(),
+                        kind: FieldKind::Select {
+                            options: vec![
+                                SelectOption {
+                                    value: "failover".into(),
+                                    label: "按顺序故障转移".into(),
+                                    description: Some("优先第一项，异常自动切下一项".into()),
+                                },
+                                SelectOption {
+                                    value: "round_robin".into(),
+                                    label: "轮询分摊".into(),
+                                    description: Some("在多个候选之间轮流分配".into()),
+                                },
+                                SelectOption {
+                                    value: "random".into(),
+                                    label: "随机分配".into(),
+                                    description: Some("从可用候选中随机选取".into()),
+                                },
+                                SelectOption {
+                                    value: "latency_weighted".into(),
+                                    label: "低延迟优先".into(),
+                                    description: Some("插件扩展策略测试项".into()),
+                                },
+                            ],
+                        },
+                        required: true,
+                        default: Some(Value::String("failover".into())),
+                        placeholder: None,
+                        description: None,
+                        advanced: false,
+                        visible_when: None,
+                        group: None,
+                    },
+                    FieldSpec {
+                        key: "allow_cross_zone_fallback".into(),
+                        label: "允许切换到远程服务器备用".into(),
+                        kind: FieldKind::Bool,
+                        required: false,
+                        default: Some(Value::Bool(false)),
+                        placeholder: None,
+                        description: Some("仅在显式开启时允许跨节点切换".into()),
+                        advanced: false,
+                        visible_when: None,
+                        group: None,
+                    },
+                ],
+            },
+            ActionSpec {
+                id: "edit_alias".into(),
+                label: "编辑模型别名".into(),
+                description: None,
+                style: ActionStyle::Primary,
+                confirm: None,
+                inputs: vec![
+                    FieldSpec {
+                        key: "alias".into(),
+                        label: "模型别名".into(),
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: Some("例如 default-chat".into()),
+                        description: None,
+                        advanced: false,
+                        visible_when: None,
+                        group: None,
+                    },
+                    FieldSpec {
+                        key: "target".into(),
+                        label: "目标路线或模型".into(),
+                        kind: FieldKind::Text,
+                        required: true,
+                        default: None,
+                        placeholder: Some("例如 claude-sonnet-4".into()),
+                        description: None,
+                        advanced: false,
+                        visible_when: None,
+                        group: None,
+                    },
+                ],
+            },
+            ActionSpec {
+                id: "set_default_route".into(),
+                label: "默认路线".into(),
+                description: None,
+                style: ActionStyle::Primary,
+                confirm: None,
+                inputs: vec![FieldSpec {
+                    key: "default_route".into(),
+                    label: "默认模型路线".into(),
+                    kind: FieldKind::Text,
+                    required: false,
+                    default: None,
+                    placeholder: Some("未指定模型时使用的默认路线".into()),
+                    description: None,
+                    advanced: false,
+                    visible_when: None,
+                    group: None,
+                }],
+            },
+        ],
+    }
+}
+
+fn active_router_status() -> RouterStatus {
+    RouterStatus {
+        plugin_id: Some("router-core".into()),
+        ..RouterStatus::default()
+    }
+}
+
+#[core::prelude::v1::test]
+fn missing_router_plugin_always_shows_install_card_even_with_saved_routes() {
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    // No router plugin installed, yet saved routes exist in gateway config:
+    live.local_plugins = Some(LocalPluginsSnapshot::default());
+    live.router_status = None;
+    live.router_config = RouterConfigDto {
+        default_route: Some("coding".into()),
+        aliases: BTreeMap::from([("fast".into(), "coding".into())]),
+        routes: vec![RouterRouteDto {
+            name: "coding".into(),
+            strategy: "failover".into(),
+            candidates: vec![RouterCandidateDto {
+                model: "gpt-5".into(),
+                ..RouterCandidateDto::default()
+            }],
+            ..RouterRouteDto::default()
+        }],
+    };
+
+    assert_eq!(
+        resolve_router_engine_availability(
+            live.router_status.as_ref(),
+            live.local_plugins.as_ref()
+        ),
+        RouterEngineAvailability::Uninstalled
+    );
+
+    let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
+    shell.live = Some(live);
+    shell.models_ui.routing_section = RoutingSection::Routes;
+    let uninstalled_px = render_routing_offscreen(&mut shell, false);
+
+    // Activating `router-core` replaces the empty-state install card with the live route editor.
+    if let Some(l) = shell.live.as_mut() {
+        l.router_status = Some(active_router_status());
+        l.plugin_ui_cache
+            .insert("router-core".into(), sample_router_describe());
+    }
+    let active_px = render_routing_offscreen(&mut shell, false);
+    assert_ne!(
+        uninstalled_px, active_px,
+        "uninstalled router-core must render install gate instead of route forms"
+    );
+
+    // Disabled router plugin must also block and render the gate card.
+    if let Some(l) = shell.live.as_mut() {
+        l.router_status = None;
+        l.local_plugins = Some(LocalPluginsSnapshot {
+            installed: vec![InstalledPluginRow {
+                id: "router-core".into(),
+                name: "智能路由".into(),
+                version: "0.0.5".into(),
+                kind: "wasm".into(),
+                slots: vec!["router".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: false,
+                active: false,
+                state_label: "已停用".into(),
+                sha256: None,
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: vec![],
+                capabilities: Value::Null,
+            }],
+            ..LocalPluginsSnapshot::default()
+        });
+    }
+    let disabled_px = render_routing_offscreen(&mut shell, false);
+    assert_ne!(disabled_px, active_px);
+}
+
+#[core::prelude::v1::test]
+fn router_schema_drives_edit_route_edit_alias_and_triggers_describe_load() {
+    let describe = sample_router_describe();
+    let schema = RouterUiSchema::from_describe(Some("router-core".into()), Some(&describe));
+
+    assert!(schema.describe_loaded);
+    assert_eq!(schema.edit_route_title, "编辑模型路线");
+    assert_eq!(schema.edit_alias_title, "编辑模型别名");
+    assert_eq!(schema.alias_key_label, "模型别名");
+    assert_eq!(schema.alias_key_placeholder, "例如 default-chat");
+    assert_eq!(schema.alias_target_label, "目标路线或模型");
+    assert_eq!(schema.alias_target_placeholder, "例如 claude-sonnet-4");
+    assert_eq!(schema.default_route_label, "默认模型路线");
+    assert_eq!(
+        schema.default_route_placeholder,
+        "未指定模型时使用的默认路线"
+    );
+    assert_eq!(schema.strategy_options().len(), 4);
+    assert_eq!(schema.strategy_label("failover"), "按顺序故障转移");
+    assert_eq!(schema.strategy_label("round_robin"), "轮询分摊");
+    assert_eq!(schema.strategy_label("random"), "随机分配");
+    assert_eq!(schema.strategy_label("latency_weighted"), "低延迟优先");
+    assert_eq!(
+        schema.route_field_description("allow_cross_zone_fallback"),
+        Some("仅在显式开启时允许跨节点切换")
+    );
+
+    // Entering `PageId::Routing` with active `router-core` triggers `Command::LoadPluginUi`.
+    let (mut live, mut rx) = LiveMatrix::new_for_test();
+    live.router_status = Some(active_router_status());
+    let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
+    shell.live = Some(live);
+    let _ = render_routing_offscreen(&mut shell, true);
+
+    let mut requested_load = false;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, Command::LoadPluginUi(ref id) if id == "router-core") {
+            requested_load = true;
+        }
+    }
+    assert!(
+        requested_load,
+        "active router-core without cached describe must dispatch Command::LoadPluginUi"
+    );
+
+    // Once describe arrives, composer initializes and renders all schema-declared fields cleanly.
+    if let Some(l) = shell.live.as_mut() {
+        l.plugin_ui_cache
+            .insert("router-core".into(), sample_router_describe());
+    }
+    let snap = {
+        let live_ref = shell.live.as_ref().expect("live");
+        let caps = effective_provider_capabilities(live_ref);
+        let cfg = effective_router_config(&live_ref.router_config, &live_ref.router_settings);
+        RouteEditorState::build_snapshot(live_ref, &caps, &cfg)
+    };
+    shell.models_ui.route_editor.open_new_composer(&snap);
+    assert_eq!(
+        shell
+            .models_ui
+            .route_editor
+            .composer_form
+            .select
+            .get("strategy")
+            .map(String::as_str),
+        Some("failover")
+    );
+    let _ = render_routing_offscreen(&mut shell, true);
+}
+
+#[core::prelude::v1::test]
+fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
+    let (mut live, mut rx) = LiveMatrix::new_for_test();
+    live.router_status = Some(active_router_status());
+    live.plugin_ui_cache
+        .insert("router-core".into(), sample_router_describe());
+    live.router_config = RouterConfigDto {
+        default_route: Some("existing".into()),
+        aliases: BTreeMap::from([("a1".into(), "existing".into())]),
+        routes: vec![RouterRouteDto {
+            name: "existing".into(),
+            strategy: "failover".into(),
+            candidates: vec![RouterCandidateDto {
+                model: "gpt-5".into(),
+                ..RouterCandidateDto::default()
+            }],
+            ..RouterRouteDto::default()
+        }],
+    };
+    let caps = effective_provider_capabilities(&live);
+    let cfg = effective_router_config(&live.router_config, &live.router_settings);
+    let snap = RouteEditorState::build_snapshot(&live, &caps, &cfg);
+
+    let mut editor = RouteEditorState::default();
+    editor.open_new_composer(&snap);
+    editor
+        .composer_form
+        .text
+        .insert("name".into(), " coding-new ".into());
+    editor
+        .composer_form
+        .select
+        .insert("strategy".into(), "random".into());
+    editor
+        .composer_form
+        .bools
+        .insert("allow_cross_zone_fallback".into(), true);
+    editor.composer_candidates = vec![CandidateDraftRow {
+        dto: RouterCandidateDto {
+            target: Some("provider".into()),
+            plugin: Some("provider-openai".into()),
+            provider: Some("openai".into()),
+            model: "gpt-5".into(),
+            ..RouterCandidateDto::default()
+        },
+    }];
+
+    // 1. Submitting dispatches `validate_route` plugin action (does NOT save directly yet).
+    editor.save_composed_route(&live.tx, &snap);
+    assert!(editor.is_validating_route());
+    match rx.try_recv().expect("hub command") {
+        Command::Hub { request, .. } => match *request {
+            Request::PluginUiAction {
+                plugin_id,
+                module,
+                call,
+            } => {
+                assert_eq!(plugin_id, "router-core");
+                assert_eq!(module, "default");
+                assert_eq!(call["action"], "validate_route");
+                assert_eq!(call["input"]["name"], "coding-new");
+                assert_eq!(call["input"]["strategy"], "random");
+                assert_eq!(call["input"]["allow_cross_zone_fallback"], true);
+                assert_eq!(call["input"]["existing_names"], json!(["existing"]));
+            }
+            other => panic!("expected Request::PluginUiAction, got {other:?}"),
+        },
+        other => panic!("expected Command::Hub, got {other:?}"),
+    }
+    assert!(
+        rx.try_recv().is_err(),
+        "must not save before plugin validates"
+    );
+
+    // 2. Plugin validation error keeps composer open, sets error, and never saves.
+    let err_kind = PendingRouterValidationKind::Route {
+        next_cfg: snap.router_cfg.clone(),
+        editing_original: None,
+        fallback_name: "coding-new".into(),
+        legacy_persisted: false,
+    };
+    editor.apply_validation_result(err_kind, Err("路线名已存在".into()), &live.tx);
+    assert!(editor.composer_open);
+    assert_eq!(editor.composer_error.as_deref(), Some("路线名已存在"));
+    assert!(rx.try_recv().is_err());
+
+    // 3. Plugin validation success applies normalized values and dispatches SaveRouterConfig.
+    let mut staged_cfg = snap.router_cfg.clone();
+    staged_cfg.routes.insert(
+        0,
+        RouterRouteDto {
+            name: "coding-new".into(),
+            strategy: "failover".into(),
+            allow_cross_zone_fallback: false,
+            ..RouterRouteDto::default()
+        },
+    );
+    let ok_kind = PendingRouterValidationKind::Route {
+        next_cfg: staged_cfg,
+        editing_original: None,
+        fallback_name: "coding-new".into(),
+        legacy_persisted: false,
+    };
+    editor.apply_validation_result(
+        ok_kind,
+        Ok(Response::PluginUiAction(json!({
+            "name": "coding-normalized",
+            "strategy": "random",
+            "allow_cross_zone_fallback": true
+        }))),
+        &live.tx,
+    );
+    assert!(!editor.composer_open);
+    assert!(editor.composer_error.is_none());
+    match rx.try_recv().expect("save router config") {
+        Command::SaveRouterConfig(saved) => {
+            assert_eq!(saved.routes[0].name, "coding-normalized");
+            assert_eq!(saved.routes[0].strategy, "random");
+            assert!(saved.routes[0].allow_cross_zone_fallback);
+        }
+        other => panic!("expected Command::SaveRouterConfig, got {other:?}"),
+    }
+
+    // 4. Alias submission validates via `validate_alias` and handles both error and success.
+    editor.alias_key_text = "fast".into();
+    editor.alias_target_text = "a1".into();
+    editor.save_alias(&live.tx, &snap);
+    assert!(editor.is_validating_alias());
+    match rx.try_recv().expect("alias validation hub command") {
+        Command::Hub { request, .. } => match *request {
+            Request::PluginUiAction {
+                plugin_id, call, ..
+            } => {
+                assert_eq!(plugin_id, "router-core");
+                assert_eq!(call["action"], "validate_alias");
+                assert_eq!(call["input"]["alias"], "fast");
+                assert_eq!(call["input"]["target"], "a1");
+                assert_eq!(call["input"]["existing_aliases"]["a1"], "existing");
+            }
+            other => panic!("expected Request::PluginUiAction, got {other:?}"),
+        },
+        other => panic!("expected Command::Hub, got {other:?}"),
+    }
+
+    let alias_err_kind = PendingRouterValidationKind::Alias {
+        next_cfg: snap.router_cfg.clone(),
+        editing_original: None,
+        fallback_alias: "fast".into(),
+        fallback_target: "a1".into(),
+        legacy_persisted: false,
+    };
+    editor.apply_validation_result(alias_err_kind, Err("检测到循环别名".into()), &live.tx);
+    assert_eq!(editor.alias_error.as_deref(), Some("检测到循环别名"));
+    assert_eq!(editor.alias_key_text, "fast");
+    assert!(rx.try_recv().is_err());
+
+    let alias_ok_kind = PendingRouterValidationKind::Alias {
+        next_cfg: snap.router_cfg.clone(),
+        editing_original: None,
+        fallback_alias: "fast".into(),
+        fallback_target: "a1".into(),
+        legacy_persisted: false,
+    };
+    editor.apply_validation_result(
+        alias_ok_kind,
+        Ok(Response::PluginUiAction(json!({
+            "alias": "fast-chat",
+            "target": "existing"
+        }))),
+        &live.tx,
+    );
+    assert!(editor.alias_error.is_none());
+    assert!(editor.alias_key_text.is_empty());
+    match rx.try_recv().expect("save alias config") {
+        Command::SaveRouterConfig(saved) => {
+            assert_eq!(
+                saved.aliases.get("fast-chat").map(String::as_str),
+                Some("existing")
+            );
+        }
+        other => panic!("expected Command::SaveRouterConfig, got {other:?}"),
+    }
+
+    // 5. Payload builders exclude `editing_original` when updating in place.
+    let edit_route_call = build_validate_route_call(
+        "existing",
+        "failover",
+        false,
+        &[],
+        &snap.router_cfg.routes,
+        Some("existing"),
+    );
+    assert_eq!(edit_route_call["input"]["existing_names"], json!([]));
+    let edit_alias_call =
+        build_validate_alias_call("a1", "coding", &snap.router_cfg.aliases, Some("a1"));
+    assert_eq!(edit_alias_call["input"]["existing_aliases"], json!({}));
+}

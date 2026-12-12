@@ -111,11 +111,12 @@ impl AutoResyncScope {
             | Request::ProviderFinish { .. }
             | Request::SaveProviderStdInstance { .. }
             | Request::DeleteProviderStdInstance { .. }
-            | Request::SaveRouterSettings(_) => Some(Self::models()),
+            | Request::ValidateAndSaveRouterSettings { .. } => Some(Self::models()),
             Request::McpConfirm(_)
             | Request::McpAddManual(_)
             | Request::McpImportBatch(_)
-            | Request::McpUpdateServer { .. }
+            | Request::McpPrepareAndAdd { .. }
+            | Request::McpPrepareAndUpdate { .. }
             | Request::McpDeleteServer { .. } => Some(Self::mcp()),
             Request::SkillsConfirm { .. } => Some(Self::skills()),
             _ => None,

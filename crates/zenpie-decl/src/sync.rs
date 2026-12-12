@@ -43,7 +43,7 @@ pub struct KeyEdit {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SyncOp {
-    /// 结构化编辑：保注释、缩进、BOM 与 CRLF（TOML / JSONC）。
+    /// 结构化编辑：保注释、缩进、BOM 与 CRLF（TOML / JSONC / YAML）。
     EditStructured {
         /// 目标文件虚拟路径，必须落在插件声明的 `agent_paths` 白名单内。
         path: String,
