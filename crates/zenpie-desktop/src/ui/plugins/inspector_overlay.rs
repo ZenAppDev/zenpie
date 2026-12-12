@@ -67,6 +67,8 @@ impl ShellView {
                 .plugin_action_results
                 .get(&(plugin_id.clone(), "test_redact".to_string()))
                 .cloned();
+            let running_action_id = live.plugin_action_running.get(&plugin_id).cloned();
+            let latest_action_result = live.plugin_action_latest.get(&plugin_id).cloned();
             let can_report_source_unavailable = should_report_source_unavailable(
                 live.remote_catalog.as_ref(),
                 live.catalog_syncing,
@@ -99,6 +101,8 @@ impl ShellView {
                     keypools,
                     diagnostic,
                     test_redact_result,
+                    running_action_id,
+                    latest_action_result,
                     can_report_source_unavailable,
                 });
                 Some(insp)
@@ -143,11 +147,17 @@ impl ShellView {
         });
         record_debug_bounds(self, "inspector-panel", panel_resp.rect());
 
-        // Put inspector state back before handling close/navigation actions
-        if let Some(insp) = inspector_slot {
+        // Put inspector state back before handling close/navigation actions,
+        // and surface any save/validation toast globally.
+        let mut pending_toast = None;
+        if let Some(mut insp) = inspector_slot {
+            pending_toast = insp.pending_toast.take();
             with_plugins_ui_mut(self, |st| {
                 st.inspector = Some(insp);
             });
+        }
+        if let Some((msg, is_error)) = pending_toast {
+            self.push_toast(msg, is_error);
         }
 
         if is_open && !self.palette_open && !self.remote_sheet_open && ui.take_key(Key::Escape) {

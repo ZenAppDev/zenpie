@@ -19,13 +19,13 @@ use super::auth::{
 use super::catalog::{attach_pipeline_exhausted, attach_pipeline_request_id, supports_any};
 use super::dispatch_peer::dispatch_peer_candidate;
 use super::dispatch_provider::dispatch_provider_candidate;
-use super::reasoning::extract_inbound_reasoning_effort;
+use super::reasoning::{body_mentions_reasoning, inspect_inbound};
 use super::route_resolve::{
-    OutcomeSession, RouteCandidate, RouteQuery, ask_router, collect_forward_headers, ms_since,
+    OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers, ms_since,
     report_clear_affinity, resolve_provider_qualified_candidates, resolve_route_candidates,
 };
 use super::telemetry::{summarize_error_text, wrap_telemetry_body};
-use super::{GeminiTarget, InferenceProtocol, web_search};
+use super::{InboundProtocol, PathModelTarget, web_search};
 use crate::gateway::Shared;
 use crate::gateway::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, b64,
@@ -41,9 +41,9 @@ pub(super) async fn proxy(
     s: Arc<Shared>,
     headers: HeaderMap,
     body: Bytes,
-    protocol: InferenceProtocol,
+    protocol: InboundProtocol,
     path: &str,
-    gemini: Option<GeminiTarget>,
+    path_target: Option<PathModelTarget>,
 ) -> Response {
     let mut tb = TraceBuilder::new_at(s.instance_id(), "inference", s.now_ms());
     tb.trace.protocol = Some(protocol.as_str().to_string());
@@ -53,9 +53,9 @@ pub(super) async fn proxy(
         headers,
         body,
         ProxyTarget {
-            protocol,
+            protocol: &protocol,
             path,
-            gemini: gemini.as_ref(),
+            path_target: path_target.as_ref(),
         },
         &mut tb,
         &mut trace_pushed,
@@ -85,9 +85,49 @@ pub(super) struct DispatchMeta {
 }
 
 struct ProxyTarget<'a> {
-    protocol: InferenceProtocol,
+    protocol: &'a InboundProtocol,
     path: &'a str,
-    gemini: Option<&'a GeminiTarget>,
+    path_target: Option<&'a PathModelTarget>,
+}
+
+fn is_multipart_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("multipart/"))
+}
+
+fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+    let ct = headers.get("content-type")?.to_str().ok()?;
+    let boundary = ct.split(';').find_map(|part| {
+        let trimmed = part.trim();
+        let (k, v) = trimmed.split_once('=')?;
+        k.trim()
+            .eq_ignore_ascii_case("boundary")
+            .then(|| v.trim().trim_matches('"'))
+            .filter(|b| !b.is_empty())
+    })?;
+    let delim = format!("--{boundary}");
+    let text = String::from_utf8_lossy(body);
+    for section in text.split(&delim).skip(1) {
+        if section.starts_with("--") {
+            break;
+        }
+        let Some((hdrs, rest)) = section
+            .split_once("\r\n\r\n")
+            .or_else(|| section.split_once("\n\n"))
+        else {
+            continue;
+        };
+        let lower_hdrs = hdrs.to_ascii_lowercase();
+        if lower_hdrs.contains("name=\"model\"") || lower_hdrs.contains("name=model") {
+            let val = rest.trim_matches(|c| matches!(c, '\r' | '\n' | ' ' | '\t'));
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
 }
 
 async fn proxy_inner(
@@ -101,9 +141,9 @@ async fn proxy_inner(
     let ProxyTarget {
         protocol,
         path,
-        gemini,
+        path_target,
     } = target;
-    let query_key = gemini.and_then(|g| g.query_api_key.as_deref());
+    let query_key = path_target.and_then(|g| g.query_api_key.as_deref());
     let caller = match authenticate_for(&s, &headers, query_key, protocol) {
         Ok(c) => c,
         Err(r) => return r,
@@ -121,8 +161,11 @@ async fn proxy_inner(
     tb.trace.via = fed.via.clone();
     tb.trace.agent = effective_agent.clone();
 
-    let orig_model = match gemini {
+    let orig_model = match path_target {
         Some(g) => Some(g.model.clone()),
+        None if protocol.is_passthrough() && is_multipart_content_type(&headers) => {
+            extract_multipart_model(&headers, &body)
+        }
         None => serde_json::from_slice::<Value>(&body)
             .ok()
             .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string)),
@@ -256,7 +299,7 @@ async fn proxy_inner(
             body: &body,
             protocol,
             path,
-            gemini,
+            path_target,
             mw_rewrote_request,
             orig_model: orig_model.as_deref(),
             tb,
@@ -347,7 +390,7 @@ async fn proxy_inner(
     let final_resp = wrap_telemetry_body(
         Arc::clone(&s),
         fed.request_id.clone(),
-        protocol,
+        protocol.clone(),
         hint_sse,
         req_t0,
         final_resp,
@@ -450,9 +493,9 @@ pub(super) struct ProxyDispatchArgs<'a> {
     pub(super) effective_agent: Option<&'a str>,
     pub(super) headers: &'a HeaderMap,
     pub(super) body: &'a Bytes,
-    pub(super) protocol: InferenceProtocol,
+    pub(super) protocol: &'a InboundProtocol,
     pub(super) path: &'a str,
-    pub(super) gemini: Option<&'a GeminiTarget>,
+    pub(super) path_target: Option<&'a PathModelTarget>,
     pub(super) mw_rewrote_request: bool,
     pub(super) orig_model: Option<&'a str>,
     pub(super) tb: &'a mut TraceBuilder,
@@ -484,13 +527,14 @@ pub(super) struct DispatchState<'a> {
     pub(super) request: Value,
     pub(super) raw_body_model: Option<String>,
     pub(super) is_recursive_search: bool,
+    pub(super) needs_synthetic_search_sanitize: bool,
     pub(super) inbound_web_search: Option<web_search::InboundWebSearchInfo>,
     pub(super) inbound_effort: Option<String>,
-    pub(super) protocol: InferenceProtocol,
-    pub(super) protocol_str: &'static str,
+    pub(super) protocol: &'a InboundProtocol,
+    pub(super) protocol_str: &'a str,
     pub(super) translatable_protocols: Vec<String>,
     pub(super) path: &'a str,
-    pub(super) gemini: Option<&'a GeminiTarget>,
+    pub(super) path_target: Option<&'a PathModelTarget>,
     pub(super) model: String,
     pub(super) stream: bool,
     pub(super) forward: Vec<Value>,
@@ -518,7 +562,7 @@ pub(super) async fn proxy_dispatch(
         body,
         protocol,
         path,
-        gemini,
+        path_target,
         mw_rewrote_request,
         orig_model,
         tb,
@@ -537,39 +581,32 @@ pub(super) async fn proxy_dispatch(
         stream: false,
     };
 
-    let mut request: Value = match serde_json::from_slice(body) {
-        Ok(v @ Value::Object(_)) => v,
-        _ => {
-            return (
-                pipeline_error_for(
-                    protocol,
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "请求体必须是 JSON 对象",
-                ),
-                default_meta,
-            );
-        }
+    let (request, raw_body_model_owned) = if is_passthrough && is_multipart_content_type(headers) {
+        (Value::Null, extract_multipart_model(headers, body))
+    } else {
+        let req_val: Value = match serde_json::from_slice(body) {
+            Ok(v @ Value::Object(_)) => v,
+            _ => {
+                return (
+                    pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "请求体必须是 JSON 对象",
+                    ),
+                    default_meta,
+                );
+            }
+        };
+        let raw_model = req_val
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        (req_val, raw_model)
     };
     let is_recursive_search = headers.get(federation_headers::SEARCHING).is_some();
-    let sanitized_body_owned: Option<Bytes> = if !is_passthrough
-        && web_search::body_mentions_synthetic_search(body)
-        && web_search::sanitize_synthetic_search_history(protocol, &mut request)
-    {
-        serde_json::to_vec(&request).ok().map(Bytes::from)
-    } else {
-        None
-    };
-    let body: &Bytes = sanitized_body_owned.as_ref().unwrap_or(body);
-    let inbound_web_search = if !is_passthrough && web_search::body_mentions_web_search(body) {
-        web_search::extract_inbound_web_search(protocol, &request)
-    } else {
-        None
-    };
-    let raw_body_model_owned = request
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let needs_synthetic_search_sanitize =
+        !is_passthrough && web_search::body_mentions_synthetic_search(body);
     let raw_body_model = raw_body_model_owned.as_deref();
     if is_passthrough && raw_body_model.is_none_or(|m| m.trim().is_empty()) {
         return (
@@ -582,7 +619,7 @@ pub(super) async fn proxy_dispatch(
             default_meta,
         );
     }
-    let model = match gemini {
+    let model = match path_target {
         Some(g) => g.model.clone(),
         None if is_passthrough => raw_body_model.unwrap_or_default().trim().to_string(),
         None => raw_body_model.unwrap_or_default().to_string(),
@@ -627,7 +664,7 @@ pub(super) async fn proxy_dispatch(
     let stream = if is_passthrough {
         false
     } else {
-        match gemini {
+        match path_target {
             Some(g) => g.is_stream(),
             None => request
                 .get("stream")
@@ -635,11 +672,16 @@ pub(super) async fn proxy_dispatch(
                 .unwrap_or(false),
         }
     };
-    let inbound_effort = if is_passthrough {
-        None
+    let inspect_ctx = CallContext::host().with_budget(fed.budget);
+    let inspection = if !is_passthrough
+        && (body_mentions_reasoning(body) || web_search::body_mentions_web_search(body))
+    {
+        inspect_inbound(&s, &inspect_ctx, protocol, path, body).await
     } else {
-        extract_inbound_reasoning_effort(protocol, &request)
+        super::reasoning::InboundInspection::default()
     };
+    let inbound_effort = inspection.reasoning_effort;
+    let inbound_web_search = inspection.web_search;
     tb.trace.reasoning_effort = inbound_effort.clone();
     tb.trace.tools_offered = if is_passthrough {
         None
@@ -655,33 +697,37 @@ pub(super) async fn proxy_dispatch(
     tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, protocol = %protocol_str, req_id = %fed.request_id, "模型请求");
 
     // Resolution priority:
-    // 1. Exact route / alias / route-candidate provider-qualified match (without falling back to default_route)
-    // 2. Discovered enabled provider-qualified `{provider_id}/{model_id}` match
-    // 3. Direct peer-qualified `{peer_id}/{remote_model}` match
-    // 4. Built-in `default_route` fallback
-    let has_external_router = s.bus.active(Slot::Router).is_some();
+    // 1. Active `Slot::Router` plugin exact route / alias / smart-rule match (`exact_only = true`)
+    // 2. Discovered enabled provider-qualified `{provider_id}/{model_id}` direct passthrough
+    // 3. Direct peer-qualified `{peer_id}/{remote_model}` passthrough
+    // 4. Active `Slot::Router` plugin `default_route` fallback (only if model wasn't a known disabled/incompatible model)
+    let has_router_plugin = s.bus.active(Slot::Router).is_some();
     let route_now_ms = s.now_ms();
     let features = if is_passthrough {
         passthrough_route_features(headers, &caller.key_id, &model)
     } else {
         extract_route_features(&request, headers, protocol_str, &caller.key_id, &model)
     };
-    let (mut candidates, decision_trace) = resolve_route_candidates(
-        &s,
-        RouteQuery {
-            request: &request,
-            protocol,
-            translatable_protocols: &translatable_protocols,
-            model: &model,
-            agent: effective_agent,
-            stream,
-            exact_only: !has_external_router,
-            now_ms: route_now_ms,
-            features: &features,
-        },
-    )
-    .await;
-    tb.trace.decision = decision_trace;
+    let (mut candidates, mut decision_trace) = if has_router_plugin {
+        resolve_route_candidates(
+            &s,
+            RouteQuery {
+                request: &request,
+                protocol,
+                translatable_protocols: &translatable_protocols,
+                model: &model,
+                agent: effective_agent,
+                stream,
+                exact_only: true,
+                default_only: false,
+                now_ms: route_now_ms,
+                features: &features,
+            },
+        )
+        .await
+    } else {
+        (Vec::new(), None)
+    };
     if candidates.is_empty() {
         candidates = resolve_provider_qualified_candidates(
             &s,
@@ -708,16 +754,9 @@ pub(super) async fn proxy_dispatch(
             allow_cross_zone_fallback: false,
         });
     }
-    if candidates.is_empty() && !has_external_router {
-        let router_cfg_for_exact = if !cfg_snapshot.router.is_empty() {
-            cfg_snapshot.router.clone()
-        } else {
-            zenpie_core::router::RouterConfig::from_legacy_value(
-                &cfg_snapshot.settings("router-core", "default"),
-            )
-        };
+    if candidates.is_empty() && has_router_plugin {
         let active_plugins = active_provider_plugins(&s);
-        let matched_known_model = router_cfg_for_exact.resolve_route_exact(&model).is_some()
+        let matched_known_model = cfg_snapshot.router.resolve_route_exact(&model).is_some()
             || s.provider_models
                 .find_by_provider_qualified_for_active_plugins(
                     &cfg_snapshot,
@@ -735,22 +774,63 @@ pub(super) async fn proxy_dispatch(
                 .iter()
                 .any(|e| e.models.iter().any(|m| m.enabled && m.id == model));
         if !matched_known_model {
-            let default_ctx = json!({
-                "op": "route",
-                "model": model,
-                "protocol": protocol.router_compat_str(),
-                "canonical_protocol": protocol_str,
-                "translatable_protocols": translatable_protocols,
-                "agent": effective_agent,
-                "stream": stream,
-                "default_only": true,
-            });
-            if let Ok(v) = ask_router(&s, default_ctx).await {
-                candidates = serde_json::from_value(v).unwrap_or_default();
+            let (default_cands, default_trace) = resolve_route_candidates(
+                &s,
+                RouteQuery {
+                    request: &request,
+                    protocol,
+                    translatable_protocols: &translatable_protocols,
+                    model: &model,
+                    agent: effective_agent,
+                    stream,
+                    exact_only: false,
+                    default_only: true,
+                    now_ms: route_now_ms,
+                    features: &features,
+                },
+            )
+            .await;
+            candidates = default_cands;
+            if decision_trace.is_none() {
+                decision_trace = default_trace;
             }
         }
     }
+    tb.trace.decision = decision_trace;
     if candidates.is_empty() {
+        if !has_router_plugin {
+            let has_router_rules = cfg_snapshot.router.resolve_route(&model).is_some()
+                || !cfg_snapshot.router.is_empty();
+            if has_router_rules {
+                let msg = if s.has_installed_slot(Slot::Router) {
+                    format!(
+                        "模型路由（{model}）需要启用路由插件：检测到已安装但未启用，请在「插件管理」中启用 router-core，或使用「供应商/模型」直连名称"
+                    )
+                } else {
+                    format!(
+                        "模型路由（{model}）需要路由插件（如 router-core）：请在「插件管理」中安装并启用 router-core，或使用「供应商/模型」直连名称"
+                    )
+                };
+                tb.trace.error_summary = Some(msg.clone());
+                return (
+                    pipeline_error_for(
+                        protocol,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "router_plugin_required",
+                        msg,
+                    ),
+                    default_meta,
+                );
+            }
+            let msg = format!(
+                "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中安装并启用 router-core）"
+            );
+            tb.trace.error_summary = Some(msg.clone());
+            return (
+                pipeline_error_for(protocol, StatusCode::NOT_FOUND, "model_not_found", msg),
+                default_meta,
+            );
+        }
         tb.trace.error_summary = Some(format!("没有可用路由：{model}"));
         return (
             pipeline_error_for(
@@ -780,17 +860,18 @@ pub(super) async fn proxy_dispatch(
         request,
         raw_body_model: raw_body_model_owned,
         is_recursive_search,
+        needs_synthetic_search_sanitize,
         inbound_web_search,
         inbound_effort,
         protocol,
         protocol_str,
         translatable_protocols,
         path,
-        gemini,
+        path_target,
         model: model.clone(),
         stream,
         forward,
-        ctx: CallContext::host().with_budget(fed.budget),
+        ctx: inspect_ctx,
         outcome_session: OutcomeSession {
             session_key: features.session_key.clone(),
             route_model: model.clone(),

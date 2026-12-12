@@ -36,7 +36,7 @@ pub struct KeyEdit {
 
 /// 一类落盘操作。
 ///
-/// 四类操作对应四种保格式策略，具体由 `zenpie-edit` 与受管区块引擎实现。
+/// 四类操作对应四种保格式策略，具体由 `zenpie-agent` 与受管区块引擎实现。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]

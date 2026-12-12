@@ -61,7 +61,7 @@ impl ShellView {
                                             ui,
                                             type_scale::SUB,
                                             p.text_primary,
-                                            "当前正在管理远程服务器的全局规则与同步策略；为保护本机 AI 工具配置不被误改，本机一键写入/预览已锁定，如需写入本机工具请先切回本机。",
+                                            "当前正在管理远程服务器的同步策略；为保护本机 AI 工具配置不被误改，本机一键写入/预览已锁定，如需写入本机工具请先切回本机。",
                                         );
                                     });
                                     if ui.button("切回本机").outline().clicked() {
@@ -89,6 +89,7 @@ impl ShellView {
                     let pid = self.resolve_capability_plugin_id("skills");
                     self.live_matrix(ui, &pid);
                 }
+                PageId::GlobalRules => self.live_global_rules(ui),
                 PageId::Capability(plugin) => self.live_matrix(ui, &plugin),
                 PageId::Providers | PageId::Routing => self.live_models(ui),
                 PageId::Gateway => self.live_gateway_bridge(ui),
@@ -405,6 +406,7 @@ impl ShellView {
                     ui.grid_cols(cols.max(1))
                         .w_fill()
                         .gap(size::GRID_GAP)
+                        .items_stretch()
                         .children(|ui| {
                             for card in &g.cards {
                                 if self.demo_card(ui, card) && self.page == PageId::Agents {
@@ -440,6 +442,7 @@ impl ShellView {
             .w_fill()
             .px(18.0)
             .py(16.0)
+            .justify_between()
             .gap(10.0)
             .rounded(size::CARD_RADIUS)
             .bg(c(p.surface_container))

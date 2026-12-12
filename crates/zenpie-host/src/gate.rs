@@ -73,7 +73,7 @@ impl TrustRecord {
     }
 }
 
-/// 本地信任账本：用户经原生对话框或 `zenpied plugins confirm` 放行过的插件快照。
+/// 本地信任账本：用户经原生对话框或 `zenpie plugins confirm` 放行过的插件快照。
 ///
 /// 持久化格式是 TOML（[`TrustLedger::to_toml`]），落盘的原子写由调用方负责。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

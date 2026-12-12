@@ -5,7 +5,7 @@
 //!   按本机时区日期跨天自动轮转并保留最近 7 个同前缀 `.log` 文件；
 //! - 落盘文本禁用 ANSI 转义序列，通过 `ZENPIE_LOG`（默认 `info`，基于零正则 `filter::Targets`）控制过滤级别；
 //! - 内置轻量 [`RuntimeLogBridgeLayer`]，可将网关运行期 `INFO` / `WARN` / `ERROR` 事件实时转发至结构化日志汇；
-//! - 借助 `tracing-subscriber` 启用的 `tracing-log` 桥接，自动捕获 `gpui` / `keyring` 等 `log::*` 事件；
+//! - 借助 `tracing-subscriber` 启用的 `tracing-log` 桥接，自动捕获第三方依赖发出的 `log::*` 事件；
 //! - 目录不可写时静默降级，绝不因日志初始化失败阻塞主进程启动。
 
 use std::cell::Cell;
@@ -21,12 +21,11 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use tracing::field::{Field, Visit};
-use tracing::subscriber::Interest;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::FormatTime;
-use tracing_subscriber::layer::{Context, Filter, Layer};
+use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::prelude::*;
 
 /// 使用本机时区的 RFC 3339 毫秒时间戳格式化器（`YYYY-MM-DDTHH:MM:SS.mmm+HH:MM`）。
@@ -50,9 +49,6 @@ const LOG_CHANNEL_CAP: usize = 4096;
 const MAX_TAIL_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// 尾部读取的最小窗口（64 KiB）。
 const MIN_TAIL_READ_BYTES: u64 = 64 * 1024;
-/// `gpui-component` 0.13.0 启动期探测 Windows 字体回退行为时故意请求的哨兵字体名。
-const GPUI_FONT_PROBE_TARGET: &str = "gpui::text_system";
-const GPUI_FONT_PROBE_SENTINEL: &str = "gpui-kit-font-that-is-not-installed";
 
 enum LogCommand {
     Write(Vec<u8>),
@@ -260,7 +256,7 @@ where
             _ => return,
         };
         let target = event.metadata().target();
-        if target == "zenpie_host::wasm::imports" || is_benign_gpui_font_probe(event) {
+        if target == "zenpie_host::wasm::imports" {
             return;
         }
         let sink = match &self.local_sink {
@@ -547,94 +543,6 @@ fn is_valid_target_path(target: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
 }
 
-struct GpuiFontProbeVisitor {
-    target_matches: bool,
-    has_sentinel: bool,
-}
-
-impl Visit for GpuiFontProbeVisitor {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "log.target" && value == GPUI_FONT_PROBE_TARGET {
-            self.target_matches = true;
-        }
-        if value.contains(GPUI_FONT_PROBE_SENTINEL) {
-            self.has_sentinel = true;
-        }
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if field.name() == "log.target" {
-            let formatted = format!("{value:?}");
-            if formatted.trim_matches('"') == GPUI_FONT_PROBE_TARGET {
-                self.target_matches = true;
-            }
-            return;
-        }
-        if !self.has_sentinel && format!("{value:?}").contains(GPUI_FONT_PROBE_SENTINEL) {
-            self.has_sentinel = true;
-        }
-    }
-}
-
-/// 识别 `gpui-component` 0.13.0 启动期主动探测哨兵字体产生的无害 `gpui::text_system` 告警
-/// （同时兼容原生 `tracing` 事件与经 `tracing-log` 桥接的 `log::*` 事件）。
-fn is_benign_gpui_font_probe(event: &tracing::Event<'_>) -> bool {
-    let raw_target = event.metadata().target();
-    if raw_target != GPUI_FONT_PROBE_TARGET && raw_target != "log" {
-        return false;
-    }
-    let mut visitor = GpuiFontProbeVisitor {
-        target_matches: raw_target == GPUI_FONT_PROBE_TARGET,
-        has_sentinel: false,
-    };
-    event.record(&mut visitor);
-    visitor.target_matches && visitor.has_sentinel
-}
-
-/// 包装任意 `tracing_subscriber::layer::Filter`，仅静默已知无害的 `gpui::text_system` 哨兵字体探测告警，
-/// 其余真实缺失字体警告与全部事件原样保留。
-#[derive(Clone)]
-struct BenignLogFilter<F> {
-    inner: F,
-}
-
-impl<F> BenignLogFilter<F> {
-    fn new(inner: F) -> Self {
-        Self { inner }
-    }
-}
-
-impl<S, F> Filter<S> for BenignLogFilter<F>
-where
-    S: tracing::Subscriber,
-    F: Filter<S>,
-{
-    fn enabled(&self, meta: &tracing::Metadata<'_>, cx: &Context<'_, S>) -> bool {
-        self.inner.enabled(meta, cx)
-    }
-
-    fn callsite_enabled(&self, meta: &'static tracing::Metadata<'static>) -> Interest {
-        let inner = self.inner.callsite_enabled(meta);
-        if inner.is_never() {
-            return Interest::never();
-        }
-        let target = meta.target();
-        if target == GPUI_FONT_PROBE_TARGET || target == "log" {
-            Interest::sometimes()
-        } else {
-            inner
-        }
-    }
-
-    fn event_enabled(&self, event: &tracing::Event<'_>, cx: &Context<'_, S>) -> bool {
-        !is_benign_gpui_font_probe(event) && self.inner.event_enabled(event, cx)
-    }
-
-    fn max_level_hint(&self) -> Option<LevelFilter> {
-        self.inner.max_level_hint()
-    }
-}
-
 fn default_log_targets() -> Targets {
     std::env::var("ZENPIE_LOG")
         .ok()
@@ -659,17 +567,16 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
                 .with_writer(non_blocking)
                 .with_ansi(false)
                 .with_target(true)
-                .with_filter(BenignLogFilter::new(filter.clone()));
+                .with_filter(filter.clone());
             let stderr_layer = also_stderr.then(|| {
                 tracing_subscriber::fmt::layer()
                     .with_timer(LocalRfc3339Timer)
                     .with_writer(std::io::stderr)
                     .with_ansi(false)
                     .with_target(true)
-                    .with_filter(BenignLogFilter::new(filter))
+                    .with_filter(filter)
             });
-            let bridge_layer = RuntimeLogBridgeLayer::global()
-                .with_filter(BenignLogFilter::new(LevelFilter::INFO));
+            let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
             let init_ok = tracing_subscriber::registry()
                 .with(file_layer)
                 .with(stderr_layer)
@@ -691,10 +598,9 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
                     .with_writer(std::io::stderr)
                     .with_ansi(false)
                     .with_target(true)
-                    .with_filter(BenignLogFilter::new(filter))
+                    .with_filter(filter)
             });
-            let bridge_layer = RuntimeLogBridgeLayer::global()
-                .with_filter(BenignLogFilter::new(LevelFilter::INFO));
+            let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
             let init_ok = tracing_subscriber::registry()
                 .with(stderr_layer)
                 .with(bridge_layer)

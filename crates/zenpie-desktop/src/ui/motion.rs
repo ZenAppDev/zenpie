@@ -3,18 +3,10 @@
 
 use cpui::{Color, Motion, Ui};
 
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, grid_columns, size, type_scale};
 
 pub use super::components::state_layer_hover;
 use super::components::{c, label, tonal_section};
-
-/// Brisk cubic deceleration curve (strictly monotonic ease-out, zero overshoot).
-#[inline]
-pub fn m3_ease_out(t: f32) -> f32 {
-    let clamped = t.clamp(0.0, 1.0);
-    let inv = 1.0 - clamped;
-    1.0 - inv * inv * inv
-}
 
 /// Build a CPUI [`Motion`] curve honoring `reduce_motion` (`0.0s` instant snap when reduced).
 #[inline]
@@ -72,21 +64,30 @@ pub fn mount_gated_skeleton_cards(
         return;
     }
     let n = count.clamp(1, 12);
-    ui.flow().w_fill().gap(size::GRID_GAP).children(|ui| {
-        for _ in 0..n {
-            tonal_section(ui, p)
-                .w(card_width)
-                .p(16.0)
-                .gap(10.0)
-                .border(1.0, c(p.hairline))
-                .children(|ui| {
-                    ui.skeleton().w(120.0).h(16.0).rounded(5.0);
-                    ui.skeleton().w_fill().h(12.0).rounded(4.0);
-                    ui.skeleton()
-                        .w((card_width * 0.65).max(80.0))
-                        .h(12.0)
-                        .rounded(4.0);
-                });
-        }
-    });
+    let (vp_w, _) = ui.window_size();
+    let cols = if card_width > 0.0 {
+        let approx_avail = (vp_w - size::SIDEBAR_W - 2.0 * size::CONTENT_PAD.1).max(card_width);
+        let raw = ((approx_avail + size::GRID_GAP) / (card_width + size::GRID_GAP)).floor() as u32;
+        raw.clamp(1, 3)
+    } else {
+        grid_columns(vp_w).clamp(1, 3) as u32
+    };
+    ui.grid_cols(cols)
+        .w_fill()
+        .gap(size::GRID_GAP)
+        .items_stretch()
+        .children(|ui| {
+            for _ in 0..n {
+                tonal_section(ui, p)
+                    .w_fill()
+                    .p(16.0)
+                    .gap(10.0)
+                    .border(1.0, c(p.hairline))
+                    .children(|ui| {
+                        ui.skeleton().w(120.0).h(16.0).rounded(5.0);
+                        ui.skeleton().w_fill().h(12.0).rounded(4.0);
+                        ui.skeleton().w(180.0).h(12.0).rounded(4.0);
+                    });
+            }
+        });
 }

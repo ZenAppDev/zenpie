@@ -8,7 +8,6 @@
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
-- [ADR-0005](adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md) Keep node admin keys in the OS keyring with a 0600 file fallback · 重查：keyring switches its Linux backend to libdbus, zbus or secret-service gains a C build dependency, or cpui drops zbus
 - [ADR-0006](adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) Defer Track B rust-dylib out of 1.0 ABI scope · 重查：a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
 - [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
 - [ADR-0008](adr/0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
@@ -16,9 +15,10 @@
 - [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, or contract crates split out into an independent repository
 - [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0017](adr/0017-Redact-then-restore-with-host-local-detection.md) Redact then restore with host local detection · 重查：the host adds a random-number import, a pure Rust ONNX runtime passes CC=/bin/false, or PRODUCT.md admits GB-scale local inference
-- [ADR-0019](adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md) Remove built-in hubs and yellow-pages fetchers with hybrid WebSearch · 重查：local stdio MCP subprocess pool requires new host RPC primitives, protocol_codec.rs is retired once core/protocol-bridge ships by default, or Windows adopts MSI/MSIX signing
 - [ADR-0020](adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) Unify desktop and gateway into a single zenpie binary · 重查：macOS or Windows packaging requires separate executable signatures, or desktop and gateway release cadences diverge
 - [ADR-0021](adr/0021-Use-CPUI-with-zero-C-guard.md) Use CPUI with zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, cpui adds new desktop C sources, or core/host requires a C dependency
+- [ADR-0022](adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md) Store all secrets as 0600 files under .zenpie/data without OS keyring · 重查：hardware-backed non-exportable credential storage or enterprise policy requires OS keyring
+- [ADR-0023](adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) Pluginize gateway routing and protocol codecs with dynamic table · 重查：local stdio MCP subprocess pool requires new host RPC primitives, ABI 2.0 splits protocol control ops into dedicated WIT exports, or Windows adopts MSI/MSIX signing
 
 ## 按代码位置
 
@@ -30,51 +30,58 @@
   - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0020、ADR-0021
   - `deny.toml`：ADR-0021
   - `Dockerfile`：ADR-0020、ADR-0021
-  - `PRODUCT.md`：ADR-0019
+  - `PRODUCT.md`：ADR-0023
 - `crates/**`：ADR-0021
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011
 - `crates/zenpie-agent/src/`
-  - `host.rs`：ADR-0019
-  - `skills_discovery.rs`：ADR-0019
-  - `skills_library.rs`：ADR-0019
+  - `host.rs`：ADR-0023
+  - `skills_discovery.rs`：ADR-0023
+  - `skills_library.rs`：ADR-0023
 - `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-core/src/`
-  - `config.rs`：ADR-0019
-  - `router.rs`：ADR-0019
-- `crates/zenpie-decl/src/schema.rs`：ADR-0019
-- `crates/zenpie-desktop/Cargo.toml`：ADR-0005、ADR-0020
+  - `config.rs`：ADR-0023
+  - `router.rs`：ADR-0023
+- `crates/zenpie-decl/src/schema.rs`：ADR-0023
+- `crates/zenpie-desktop/Cargo.toml`：ADR-0020
+- `crates/zenpie-desktop/src/agent_sync/keys.rs`：ADR-0022
 - `crates/zenpie-desktop/src/`
-  - `federation.rs`：ADR-0005
-  - `win_install.rs`：ADR-0019
+  - `federation.rs`：ADR-0022
+  - `win_install.rs`：ADR-0023
 - `crates/zenpie-gateway/Cargo.toml`：ADR-0020
 - `crates/zenpie-gateway/src/gateway/`
   - `discovery.rs`：ADR-0013
-  - `inference.rs`：ADR-0010、ADR-0019
-  - `mcp_registry.rs`：ADR-0019
-  - `protocol_codec.rs`：ADR-0019
+  - `inference.rs`：ADR-0010、ADR-0023
+  - `mcp_registry.rs`：ADR-0023
+  - `protocol.rs`：ADR-0023
+  - `sync.rs`：ADR-0022
+- `crates/zenpie-gateway/src/gateway/discovery/stage.rs`：ADR-0023
+- `crates/zenpie-gateway/src/gateway/inference/`
+  - `reasoning.rs`：ADR-0023
+  - `web_search.rs`：ADR-0023
+- `crates/zenpie-gateway/src/gateway/protocol/table.rs`：ADR-0023
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-host/src/`
   - `discovery.rs`：ADR-0013
-  - `manifest.rs`：ADR-0011、ADR-0019
+  - `manifest.rs`：ADR-0011、ADR-0023
   - `package.rs`：ADR-0013
   - `slot.rs`：ADR-0010
 - `crates/zenpie-host/src/wasm/`
   - `**`：ADR-0011
-  - `services.rs`：ADR-0019
+  - `services.rs`：ADR-0023
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
 - `crates/zenpie-x/src/ota/**`：ADR-0020
 - `crates/zenpie/src/main.rs`：ADR-0020
 - `docs/architecture/`
-  - `01-architecture.md`：ADR-0019
-  - `03-plugin-abi.md`：ADR-0002、ADR-0003、ADR-0006、ADR-0011、ADR-0017
-  - `07-websearch.md`：ADR-0019
-  - `09-mcp-hub.md`：ADR-0019
-  - `10-skills-hub.md`：ADR-0019
-  - `11-persistence-and-caching.md`：ADR-0007、ADR-0019
+  - `01-architecture.md`：ADR-0023
+  - `03-plugin-abi.md`：ADR-0002、ADR-0003、ADR-0006、ADR-0011、ADR-0017、ADR-0023
+  - `07-websearch.md`：ADR-0023
+  - `09-mcp-hub.md`：ADR-0023
+  - `10-skills-hub.md`：ADR-0023
+  - `11-persistence-and-caching.md`：ADR-0007、ADR-0023
   - `12-middleware-and-observer.md`：ADR-0017
-  - `13-cross-device-sync.md`：ADR-0007
-  - `14-protocol-translation.md`：ADR-0010
+  - `13-cross-device-sync.md`：ADR-0007、ADR-0022
+  - `14-protocol-translation.md`：ADR-0010、ADR-0023
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008、ADR-0020
   - `package.py`：ADR-0008、ADR-0020

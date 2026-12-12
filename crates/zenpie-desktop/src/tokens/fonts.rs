@@ -44,47 +44,44 @@ pub fn format_text_scale(scale: f32) -> String {
     format!("{}%", (clamp_text_scale(scale) * 100.0).round() as u32)
 }
 
-/// Seven curated UI + Mono font pairings: 5 built-in OS schemes (zero download required)
-/// plus 2 curated open-source schemes (`Developer` and `WenKai`) downloadable on demand.
+/// Six curated UI + Mono font pairings: explicit OS System Default + 2 clean built-in OS
+/// schemes (zero download required) + 3 curated open-source schemes (`Developer`, `PlexPro`,
+/// `WenKai`) downloadable on demand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontScheme {
-    /// 现代清晰 · Platform default UI + Mono (pre-installed).
-    SystemModern,
-    /// 中文雅致 · Refined OS CJK sans + pre-installed mono.
-    CjkRefined,
-    /// 几何极简 · Clean OS geometric sans + pre-installed mono.
-    Geometric,
-    /// 硬朗工程 · Crisp OS technical/engineering sans + pre-installed mono.
-    Technical,
-    /// 书卷人文 · OS editorial serif + pre-installed mono.
-    Editorial,
+    /// 系统默认 · OS native default UI + Mono (zero override).
+    SystemDefault,
+    /// 现代中文 · Clean OS CJK UI sans + modern pre-installed mono.
+    CjkModern,
+    /// 清晰经典 · Crisp OS neutral sans + classic developer mono.
+    CleanSans,
     /// 极客代码 · Inter + JetBrains Mono (open-source, downloadable on demand).
     Developer,
+    /// 专业工程 · IBM Plex Sans + IBM Plex Mono (open-source, downloadable on demand).
+    PlexPro,
     /// 霞鹜文楷 · LXGW WenKai + JetBrains Mono (open-source CJK, downloadable on demand).
     WenKai,
 }
 
 impl FontScheme {
-    /// Ordered list of all 7 curated font schemes.
+    /// Ordered list of all 6 curated font schemes (`3 × 2` balanced grid).
     pub const ALL: &'static [Self] = &[
-        Self::SystemModern,
-        Self::CjkRefined,
-        Self::Geometric,
-        Self::Technical,
-        Self::Editorial,
+        Self::SystemDefault,
+        Self::CjkModern,
+        Self::CleanSans,
         Self::Developer,
+        Self::PlexPro,
         Self::WenKai,
     ];
 
     /// Stable UI element / key identifier.
     pub const fn as_key(self) -> &'static str {
         match self {
-            Self::SystemModern => "system_modern",
-            Self::CjkRefined => "cjk_refined",
-            Self::Geometric => "geometric",
-            Self::Technical => "technical",
-            Self::Editorial => "editorial",
+            Self::SystemDefault => "system_default",
+            Self::CjkModern => "cjk_modern",
+            Self::CleanSans => "clean_sans",
             Self::Developer => "developer",
+            Self::PlexPro => "plex_pro",
             Self::WenKai => "wenkai",
         }
     }
@@ -92,71 +89,56 @@ impl FontScheme {
     /// Concise Chinese display label.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::SystemModern => "现代清晰",
-            Self::CjkRefined => "中文雅致",
-            Self::Geometric => "几何极简",
-            Self::Technical => "硬朗工程",
-            Self::Editorial => "书卷人文",
+            Self::SystemDefault => "系统默认",
+            Self::CjkModern => "现代中文",
+            Self::CleanSans => "清晰经典",
             Self::Developer => "极客代码",
+            Self::PlexPro => "专业工程",
             Self::WenKai => "霞鹜文楷",
         }
     }
 
-    /// Whether this scheme uses downloadable open-source fonts (`Developer` / `WenKai`)
+    /// Whether this scheme uses downloadable open-source fonts (`Developer` / `PlexPro` / `WenKai`)
     /// rather than OS pre-installed fonts.
     pub const fn is_downloadable_scheme(self) -> bool {
-        matches!(self, Self::Developer | Self::WenKai)
+        matches!(self, Self::Developer | Self::PlexPro | Self::WenKai)
     }
 
     /// Concise pairing subtitle showing the active platform's UI + Mono families.
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::SystemModern => {
+            Self::SystemDefault => {
                 #[cfg(target_os = "windows")]
                 {
-                    "Segoe UI Variable · Cascadia Mono"
+                    "跟随 Windows 原生默认"
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    "SF Pro Text · SF Mono"
+                    "跟随 macOS 原生默认"
                 }
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 {
-                    "Noto Sans · JetBrains Mono"
+                    "跟随系统原生默认"
                 }
             }
-            Self::CjkRefined => {
+            Self::CjkModern => {
                 #[cfg(target_os = "windows")]
                 {
-                    "微软雅黑 UI · Consolas"
+                    "微软雅黑 UI · Cascadia Mono"
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    "苹方 · Menlo"
+                    "苹方 · SF Mono"
                 }
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 {
-                    "Noto Sans CJK SC · DejaVu Sans Mono"
+                    "思源黑体 · Noto Sans Mono"
                 }
             }
-            Self::Geometric => {
+            Self::CleanSans => {
                 #[cfg(target_os = "windows")]
                 {
-                    "等线 DengXian · Consolas"
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    "Avenir Next · SF Mono"
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    "Ubuntu · Ubuntu Mono"
-                }
-            }
-            Self::Technical => {
-                #[cfg(target_os = "windows")]
-                {
-                    "Bahnschrift · Consolas"
+                    "Segoe UI · Consolas"
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -164,33 +146,20 @@ impl FontScheme {
                 }
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 {
-                    "DejaVu Sans · Liberation Mono"
-                }
-            }
-            Self::Editorial => {
-                #[cfg(target_os = "windows")]
-                {
-                    "Sitka Text · Consolas"
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    "Georgia · Menlo"
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    "Noto Serif · DejaVu Sans Mono"
+                    "Noto Sans · DejaVu Sans Mono"
                 }
             }
             Self::Developer => "Inter · JetBrains Mono",
+            Self::PlexPro => "IBM Plex Sans · IBM Plex Mono",
             Self::WenKai => "霞鹜文楷 · JetBrains Mono",
         }
     }
 
-    /// Optional UI sans font override (`None` = platform default).
+    /// Optional UI sans font override (`None` = true OS native default).
     pub const fn ui_font(self) -> Option<&'static str> {
         match self {
-            Self::SystemModern => None,
-            Self::CjkRefined => {
+            Self::SystemDefault => None,
+            Self::CjkModern => {
                 #[cfg(target_os = "windows")]
                 {
                     Some("Microsoft YaHei UI")
@@ -204,24 +173,10 @@ impl FontScheme {
                     Some("Noto Sans CJK SC")
                 }
             }
-            Self::Geometric => {
+            Self::CleanSans => {
                 #[cfg(target_os = "windows")]
                 {
-                    Some("DengXian")
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    Some("Avenir Next")
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    Some("Ubuntu")
-                }
-            }
-            Self::Technical => {
-                #[cfg(target_os = "windows")]
-                {
-                    Some("Bahnschrift")
+                    Some("Segoe UI")
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -229,50 +184,23 @@ impl FontScheme {
                 }
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 {
-                    Some("DejaVu Sans")
-                }
-            }
-            Self::Editorial => {
-                #[cfg(target_os = "windows")]
-                {
-                    Some("Sitka Text")
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    Some("Georgia")
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    Some("Noto Serif")
+                    Some("Noto Sans")
                 }
             }
             Self::Developer => Some("Inter"),
+            Self::PlexPro => Some("IBM Plex Sans"),
             Self::WenKai => Some("LXGW WenKai"),
         }
     }
 
-    /// Optional monospace font override (`None` = platform default).
+    /// Optional monospace font override (`None` = true OS native default).
     pub const fn mono_font(self) -> Option<&'static str> {
         match self {
-            Self::SystemModern => None,
-            Self::CjkRefined => {
+            Self::SystemDefault => None,
+            Self::CjkModern => {
                 #[cfg(target_os = "windows")]
                 {
-                    Some("Consolas")
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    Some("Menlo")
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    Some("DejaVu Sans Mono")
-                }
-            }
-            Self::Geometric => {
-                #[cfg(target_os = "windows")]
-                {
-                    Some("Consolas")
+                    Some("Cascadia Mono")
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -280,42 +208,16 @@ impl FontScheme {
                 }
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 {
-                    Some("Ubuntu Mono")
+                    Some("Noto Sans Mono")
                 }
             }
-            Self::Technical => {
-                #[cfg(target_os = "windows")]
-                {
-                    Some("Consolas")
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    Some("Menlo")
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    Some("Liberation Mono")
-                }
-            }
-            Self::Editorial => {
-                #[cfg(target_os = "windows")]
-                {
-                    Some("Consolas")
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    Some("Menlo")
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    Some("DejaVu Sans Mono")
-                }
-            }
+            Self::CleanSans => Some(classic_mono_font()),
             Self::Developer | Self::WenKai => Some("JetBrains Mono"),
+            Self::PlexPro => Some("IBM Plex Mono"),
         }
     }
 
-    /// Concrete UI font family for live preview rendering.
+    /// Concrete UI font family for display and preview lookup.
     pub const fn resolved_ui_font(self) -> &'static str {
         match self.ui_font() {
             Some(f) => f,
@@ -323,7 +225,7 @@ impl FontScheme {
         }
     }
 
-    /// Concrete monospace font family for live preview rendering.
+    /// Concrete monospace font family for display and preview lookup.
     pub const fn resolved_mono_font(self) -> &'static str {
         match self.mono_font() {
             Some(f) => f,
@@ -339,7 +241,8 @@ impl FontScheme {
         let cur_ui = norm(ui_font);
         let cur_mono = norm(mono_font);
         let same_family = |cur: Option<&str>, target: Option<&str>, default_fam: &str| {
-            cur.unwrap_or(default_fam) == target.unwrap_or(default_fam)
+            cur.unwrap_or(default_fam)
+                .eq_ignore_ascii_case(target.unwrap_or(default_fam))
         };
         same_family(cur_ui, self.ui_font(), default_ui_font())
             && same_family(cur_mono, self.mono_font(), default_mono_font())
@@ -349,64 +252,51 @@ impl FontScheme {
 /// Curated UI sans font options: `(family_value_or_empty_for_default, display_label)`.
 #[cfg(target_os = "windows")]
 pub const UI_PRESETS: &[(&str, &str)] = &[
-    ("", "系统默认（Segoe UI Variable）"),
-    ("Segoe UI Variable Text", "Segoe UI Variable Text"),
+    ("", "系统默认"),
     ("Microsoft YaHei UI", "微软雅黑 UI"),
-    ("DengXian", "等线（DengXian）"),
-    ("Bahnschrift", "Bahnschrift"),
-    ("Sitka Text", "Sitka Text"),
-    ("Georgia", "Georgia"),
-    ("KaiTi", "楷体（KaiTi）"),
     ("Segoe UI", "Segoe UI"),
+    ("Segoe UI Variable Text", "Segoe UI Variable"),
     ("Inter", "Inter"),
     ("IBM Plex Sans", "IBM Plex Sans"),
-    ("LXGW WenKai", "霞鹜文楷（LXGW WenKai）"),
-    ("Noto Sans SC", "Noto Sans SC"),
-    ("Noto Serif SC", "思源宋体（Noto Serif SC）"),
-    ("HarmonyOS Sans SC", "鸿蒙黑体（HarmonyOS Sans）"),
-    ("MiSans", "小米兰亭（MiSans）"),
+    ("LXGW WenKai", "霞鹜文楷"),
+    ("Noto Sans SC", "思源黑体"),
+    ("HarmonyOS Sans SC", "鸿蒙黑体"),
+    ("MiSans", "小米兰亭"),
 ];
 
 /// Curated UI sans font options for macOS.
 #[cfg(target_os = "macos")]
 pub const UI_PRESETS: &[(&str, &str)] = &[
-    ("", "系统默认（SF Pro Text）"),
-    ("SF Pro Text", "SF Pro Text"),
-    ("PingFang SC", "苹方（PingFang SC）"),
-    ("Avenir Next", "Avenir Next"),
+    ("", "系统默认"),
+    ("PingFang SC", "苹方"),
+    ("SF Pro", "SF Pro"),
     ("Helvetica Neue", "Helvetica Neue"),
-    ("Georgia", "Georgia"),
-    ("Songti SC", "宋体（Songti SC）"),
-    ("Kaiti SC", "楷体（Kaiti SC）"),
+    ("Hiragino Sans GB", "冬青黑体"),
     ("Inter", "Inter"),
     ("IBM Plex Sans", "IBM Plex Sans"),
-    ("LXGW WenKai", "霞鹜文楷（LXGW WenKai）"),
-    ("Noto Sans SC", "Noto Sans SC"),
-    ("Noto Serif SC", "思源宋体（Noto Serif SC）"),
-    ("MiSans", "小米兰亭（MiSans）"),
+    ("LXGW WenKai", "霞鹜文楷"),
+    ("Noto Sans SC", "思源黑体"),
+    ("MiSans", "小米兰亭"),
 ];
 
 /// Curated UI sans font options for Linux / other Unix platforms.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const UI_PRESETS: &[(&str, &str)] = &[
-    ("", "系统默认（Noto Sans）"),
+    ("", "系统默认"),
+    ("Noto Sans CJK SC", "思源黑体"),
     ("Noto Sans", "Noto Sans"),
-    ("Noto Sans CJK SC", "思源黑体（Noto Sans CJK SC）"),
-    ("Noto Serif", "Noto Serif"),
-    ("Noto Serif CJK SC", "思源宋体（Noto Serif CJK SC）"),
     ("Ubuntu", "Ubuntu"),
-    ("IBM Plex Sans", "IBM Plex Sans"),
     ("Inter", "Inter"),
-    ("LXGW WenKai", "霞鹜文楷（LXGW WenKai）"),
-    ("DejaVu Sans", "DejaVu Sans"),
-    ("HarmonyOS Sans SC", "鸿蒙黑体（HarmonyOS Sans）"),
-    ("MiSans", "小米兰亭（MiSans）"),
+    ("IBM Plex Sans", "IBM Plex Sans"),
+    ("LXGW WenKai", "霞鹜文楷"),
+    ("HarmonyOS Sans SC", "鸿蒙黑体"),
+    ("MiSans", "小米兰亭"),
 ];
 
 /// Curated monospace font options (strictly for IDs, keys, endpoints, and logs).
 #[cfg(target_os = "windows")]
 pub const MONO_PRESETS: &[(&str, &str)] = &[
-    ("", "系统默认（Cascadia Mono）"),
+    ("", "系统默认"),
     ("Cascadia Mono", "Cascadia Mono"),
     ("Cascadia Code", "Cascadia Code"),
     ("Consolas", "Consolas"),
@@ -414,46 +304,45 @@ pub const MONO_PRESETS: &[(&str, &str)] = &[
     ("Fira Code", "Fira Code"),
     ("IBM Plex Mono", "IBM Plex Mono"),
     ("Maple Mono", "Maple Mono"),
-    ("Sarasa Mono SC", "更纱黑体（Sarasa Mono SC）"),
+    ("Sarasa Mono SC", "更纱黑体等宽"),
 ];
 
 /// Curated monospace font options for macOS.
 #[cfg(target_os = "macos")]
 pub const MONO_PRESETS: &[(&str, &str)] = &[
-    ("", "系统默认（SF Mono）"),
+    ("", "系统默认"),
     ("SF Mono", "SF Mono"),
     ("Menlo", "Menlo"),
-    ("Monaco", "Monaco"),
     ("JetBrains Mono", "JetBrains Mono"),
     ("Fira Code", "Fira Code"),
     ("IBM Plex Mono", "IBM Plex Mono"),
     ("Maple Mono", "Maple Mono"),
-    ("Sarasa Mono SC", "更纱黑体（Sarasa Mono SC）"),
+    ("Sarasa Mono SC", "更纱黑体等宽"),
 ];
 
 /// Curated monospace font options for Linux / other Unix platforms.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const MONO_PRESETS: &[(&str, &str)] = &[
-    ("", "系统默认（JetBrains Mono）"),
+    ("", "系统默认"),
+    ("Noto Sans Mono", "Noto Sans Mono"),
     ("JetBrains Mono", "JetBrains Mono"),
     ("Fira Code", "Fira Code"),
     ("IBM Plex Mono", "IBM Plex Mono"),
     ("Ubuntu Mono", "Ubuntu Mono"),
     ("DejaVu Sans Mono", "DejaVu Sans Mono"),
-    ("Liberation Mono", "Liberation Mono"),
     ("Maple Mono", "Maple Mono"),
-    ("Sarasa Mono SC", "更纱黑体（Sarasa Mono SC）"),
+    ("Sarasa Mono SC", "更纱黑体等宽"),
 ];
 
-/// Platform-smart default UI sans font family.
+/// Platform-smart default UI sans font family (matches CPUI native platform defaults).
 pub const fn default_ui_font() -> &'static str {
     #[cfg(target_os = "windows")]
     {
-        "Segoe UI Variable Text"
+        "Segoe UI"
     }
     #[cfg(target_os = "macos")]
     {
-        "SF Pro Text"
+        "SF Pro"
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -461,7 +350,7 @@ pub const fn default_ui_font() -> &'static str {
     }
 }
 
-/// Platform-smart default monospace font family.
+/// Platform-smart default monospace font family (matches CPUI native platform defaults).
 pub const fn default_mono_font() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -474,6 +363,22 @@ pub const fn default_mono_font() -> &'static str {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         "JetBrains Mono"
+    }
+}
+
+/// Secondary built-in classic monospace font per platform (pre-registered for live switching).
+pub const fn classic_mono_font() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "DejaVu Sans Mono"
     }
 }
 
@@ -495,6 +400,28 @@ pub fn resolve_mono_font(custom: Option<&str>) -> String {
         .to_string()
 }
 
+/// Human-friendly display label for the active UI font (`"系统默认"` when unset).
+pub fn display_ui_font(custom: Option<&str>) -> String {
+    match custom.map(str::trim).filter(|s| !s.is_empty()) {
+        None => "系统默认".to_string(),
+        Some(fam) => UI_PRESETS
+            .iter()
+            .find(|&&(val, _)| !val.is_empty() && val.eq_ignore_ascii_case(fam))
+            .map_or_else(|| fam.to_string(), |&(_, label)| label.to_string()),
+    }
+}
+
+/// Human-friendly display label for the active monospace font (`"系统默认"` when unset).
+pub fn display_mono_font(custom: Option<&str>) -> String {
+    match custom.map(str::trim).filter(|s| !s.is_empty()) {
+        None => "系统默认".to_string(),
+        Some(fam) => MONO_PRESETS
+            .iter()
+            .find(|&&(val, _)| !val.is_empty() && val.eq_ignore_ascii_case(fam))
+            .map_or_else(|| fam.to_string(), |&(_, label)| label.to_string()),
+    }
+}
+
 /// Layout dimension & concentric radius constants in logical pixels.
 pub mod size {
     /// Single-line TopBar height.
@@ -508,7 +435,7 @@ pub mod size {
     /// Minimum window dimensions.
     pub const MIN_WINDOW: (f32, f32) = (960.0, 640.0);
     /// Default window dimensions.
-    pub const DEFAULT_WINDOW: (f32, f32) = (1400.0, 880.0);
+    pub const DEFAULT_WINDOW: (f32, f32) = (1560.0, 960.0);
     /// macOS traffic-light inset clearance.
     pub const MACOS_TRAFFIC_LIGHTS: f32 = 76.0;
     /// Centered command-bar pill width range.
@@ -534,11 +461,9 @@ pub mod size {
     /// Slim active remote server sub-banner height.
     pub const REMOTE_BANNER_H: f32 = 28.0;
     /// Generous centered max reading width inside the workspace sheet.
-    pub const CONTENT_MAX_W: f32 = 1200.0;
+    pub const CONTENT_MAX_W: f32 = 1360.0;
     /// Workspace content padding `(vertical, horizontal)`.
     pub const CONTENT_PAD: (f32, f32) = (24.0, 32.0);
-    /// Scope / anomaly banner height.
-    pub const BANNER_H: f32 = 36.0;
     /// MasterDetail left list width.
     pub const MASTER_LIST_W: f32 = 280.0;
     /// MasterDetail row height.
@@ -565,8 +490,8 @@ pub mod size {
 
 /// Strict typography scale: `(font_size_px, weight, line_height_px)`.
 ///
-/// Rendering maps these via `rems(px / 16.0)` so `window.set_rem_size(16.0 * text_scale)` scales
-/// every page smoothly without mutating call sites.
+/// Rendering applies these base logical sizes so `ui.set_text_scale(...)` scales every page
+/// smoothly without mutating call sites.
 pub mod type_scale {
     /// Page title (`20px`, SemiBold).
     pub const H1: (f32, u16, f32) = (20.0, 600, 28.0);

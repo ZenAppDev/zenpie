@@ -101,11 +101,6 @@ impl Dirs {
         self.config.join("update-prefs.json")
     }
 
-    /// 对等节点订阅配置：`<config>/peers.toml`。
-    pub fn peers_config_path(&self) -> PathBuf {
-        self.config.join("peers.toml")
-    }
-
     /// 跨设备同步配置：`<config>/sync.toml`（13-cross-device-sync.md §8.1）。
     pub fn sync_config_path(&self) -> PathBuf {
         self.config.join("sync.toml")
@@ -126,9 +121,14 @@ impl Dirs {
         self.data.join("sync-repo")
     }
 
-    /// 无头模式下 `SyncKey` 降级文件（`0600`）：`<data>/sync.key`（13 规范 §4.1）。
+    /// 跨设备同步加密密钥文件（`0600`）：`<data>/sync.key`（13 规范 §4.1）。
     pub fn sync_key_path(&self) -> PathBuf {
         self.data.join("sync.key")
+    }
+
+    /// 可选 HTTPS Git 同步令牌文件（`0600`，仅本机读取，严禁入仓）：`<data>/sync-git.token`。
+    pub fn sync_git_token_path(&self) -> PathBuf {
+        self.data.join("sync-git.token")
     }
 
     /// 跨设备同步基线与冲突状态账本：`<state>/sync-state.json`（13 规范 §6.1）。
@@ -159,11 +159,6 @@ impl Dirs {
     /// KeyPool 冷却与失效状态：`<state>/keypool-health.json`。
     pub fn keypool_health_path(&self) -> PathBuf {
         self.state.join("keypool-health.json")
-    }
-
-    /// 待用户确认的暂存包元数据目录：`<state>/staged`。
-    pub fn staged_dir(&self) -> PathBuf {
-        self.state.join("staged")
     }
 
     /// 本地插件扫描快检索引：`<cache>/scan-index.json`。

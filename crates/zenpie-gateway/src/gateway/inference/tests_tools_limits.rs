@@ -15,9 +15,9 @@ use zenpie_host::{HostPolicy, Slot};
 use zenpie_x::dirs::Dirs;
 
 use super::dispatch_provider::is_confirmed_quota_exhaustion;
-use super::reasoning::clamp_request_token_limits;
 use super::router;
 use crate::gateway::provider_models::ProviderMeta;
+use crate::gateway::tools_reflect::available_media_models_for_caller;
 use crate::gateway::{Shared, SharedInit};
 
 fn make_shared_with_keys() -> (tempfile::TempDir, Arc<Shared>, String, String) {
@@ -86,90 +86,225 @@ fn quota_exhaustion_detector_separates_billing_quota_from_transient_rate_limit()
 }
 
 #[test]
-fn universal_clamp_request_token_limits_covers_all_four_protocols_and_thinking_budgets() {
-    // 1. OpenAI Chat: clamps both max_tokens and max_completion_tokens via min(req, real_limit), never inflates
-    let mut oai = json!({"model": "m", "max_tokens": 300_000, "max_completion_tokens": 100_000, "thinking_budget": 90_000});
-    assert!(clamp_request_token_limits(
-        "openai_chat",
-        &mut oai,
-        Some(65_536),
-        Some(200_000)
-    ));
-    assert_eq!(oai["max_tokens"], 65_536);
-    assert_eq!(oai["max_completion_tokens"], 65_536);
-    assert_eq!(oai["thinking_budget"], 65_535);
+fn available_media_models_includes_multimodal_and_filters_zero_usable_key_pools() {
+    let (_tmp, shared, _, _) = make_shared_with_keys();
 
-    let mut small = json!({"model": "m", "max_tokens": 4_096});
-    assert!(!clamp_request_token_limits(
-        "openai_chat",
-        &mut small,
-        Some(65_536),
-        Some(200_000)
-    ));
-    assert_eq!(small["max_tokens"], 4_096);
-
-    // 2. OpenAI Responses: clamps max_output_tokens using min(model_output, context_cap)
-    let mut resp = json!({"model": "m", "max_output_tokens": 328_000});
-    assert!(clamp_request_token_limits(
-        "openai_responses",
-        &mut resp,
-        Some(328_000),
-        Some(200_000)
-    ));
-    assert_eq!(resp["max_output_tokens"], 200_000);
-
-    // 3. Anthropic: clamps max_tokens AND ensures thinking.budget_tokens < max_tokens
-    let mut anth = json!({
-        "model": "claude-sonnet-4-5",
-        "max_tokens": 64_000,
-        "thinking": {"type": "enabled", "budget_tokens": 32_000}
-    });
-    assert!(clamp_request_token_limits(
-        "anthropic",
-        &mut anth,
-        Some(16_384),
-        Some(200_000)
-    ));
-    assert_eq!(anth["max_tokens"], 16_384);
-    assert_eq!(anth["thinking"]["budget_tokens"], 16_383);
-
-    // Anthropic max_tokens <= 1024 removes legacy enabled thinking cleanly
-    let mut anth_tiny = json!({
-        "model": "claude-sonnet-4-5",
-        "max_tokens": 512,
-        "thinking": {"type": "enabled", "budget_tokens": 2048}
-    });
-    assert!(clamp_request_token_limits(
-        "anthropic",
-        &mut anth_tiny,
-        Some(16_384),
-        None
-    ));
-    assert!(anth_tiny.get("thinking").is_none());
-
-    // 4. Gemini: clamps generationConfig.maxOutputTokens and thinkingBudget < maxOutputTokens
-    let mut gem = json!({
-        "generationConfig": {
-            "maxOutputTokens": 128_000,
-            "thinkingConfig": {"thinkingBudget": 80_000}
-        }
-    });
-    assert!(clamp_request_token_limits(
-        "gemini",
-        &mut gem,
-        Some(65_536),
-        Some(200_000)
-    ));
-    assert_eq!(gem["generationConfig"]["maxOutputTokens"], 65_536);
-    assert_eq!(
-        gem["generationConfig"]["thinkingConfig"]["thinkingBudget"],
-        65_535
+    // Configure real usable keys for openai + zenmux, and disable xai's only key (0 usable).
+    shared
+        .mutate_config("test.media_keys", |cfg| {
+            let key = shared.key.clone();
+            cfg.add_pool_key(
+                &key,
+                "provider-std",
+                "openai",
+                zenpie_core::config::NewPoolKey {
+                    label: "oai",
+                    secret: "sk-oai-live",
+                    weight: 1,
+                    priority: 0,
+                },
+            )
+            .expect("add openai key");
+            cfg.add_pool_key(
+                &key,
+                "provider-zenmux",
+                "zenmux",
+                zenpie_core::config::NewPoolKey {
+                    label: "zm",
+                    secret: "sk-zm-live",
+                    weight: 1,
+                    priority: 0,
+                },
+            )
+            .expect("add zenmux key");
+            cfg.add_pool_key(
+                &key,
+                "provider-xai",
+                "xai",
+                zenpie_core::config::NewPoolKey {
+                    label: "xai-dead",
+                    secret: "sk-xai-dead",
+                    weight: 1,
+                    priority: 0,
+                },
+            )
+            .expect("add xai key");
+            Ok(())
+        })
+        .expect("mutate_config");
+    shared.rebuild_keypools().expect("rebuild_keypools");
+    // Mark xai's only key invalid so `s.keypools` has 0 usable keys for xai.
+    let xai_kid = shared
+        .keypools
+        .snapshot("provider-xai", "xai")
+        .into_iter()
+        .next()
+        .expect("xai key")
+        .id
+        .0;
+    shared.keypools.restore_health(
+        &[zenpie_host::wasm::PersistedKeyHealth {
+            plugin_id: "provider-xai".into(),
+            pool_id: "xai".into(),
+            key_id: xai_kid,
+            status: "invalid".into(),
+            cooldown_until_unix_ms: None,
+            consecutive_failures: 1,
+        }],
+        1_000,
     );
+
+    // 1) Configured OpenAI with dedicated image model
+    shared.provider_models.record_result(
+        ProviderMeta {
+            plugin_id: "provider-std",
+            provider_id: "openai",
+            label: "OpenAI",
+            pool: "openai",
+            protocols: &["openai".into()],
+        },
+        Ok(vec![ProviderModelItem {
+            id: "gpt-image-1".into(),
+            name: "GPT Image 1".into(),
+            protocols: vec!["images".into()],
+            supported_apis: vec!["images".into()],
+            capabilities: Some(json!({
+                "output_modalities": ["image"],
+                "output": {"text": false, "image": true, "video": false}
+            })),
+            ..ProviderModelItem::default()
+        }]),
+        5,
+        1_000,
+    );
+    // 2) Configured ZenMux with multimodal `["text", "image"]` model (`google/gemini-nano-banana-3`)
+    shared.provider_models.record_result(
+        ProviderMeta {
+            plugin_id: "provider-zenmux",
+            provider_id: "zenmux",
+            label: "ZenMux",
+            pool: "zenmux",
+            protocols: &["openai".into(), "gemini".into()],
+        },
+        Ok(vec![
+            ProviderModelItem {
+                id: "google/gemini-nano-banana-3".into(),
+                name: "Gemini Nano Banana 3".into(),
+                protocols: vec!["gemini".into(), "openai_chat".into()],
+                preferred_api: Some("gemini".into()),
+                capabilities: Some(json!({
+                    "output_modalities": ["text", "image"],
+                    "output": {"text": true, "image": true, "video": false}
+                })),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "anthropic/claude-opus-4-7".into(),
+                name: "Claude Opus 4.7".into(),
+                protocols: vec!["anthropic".into()],
+                capabilities: Some(json!({
+                    "output_modalities": ["text"],
+                    "output": {"text": true, "image": false, "video": false}
+                })),
+                ..ProviderModelItem::default()
+            },
+        ]),
+        5,
+        1_000,
+    );
+    // 3) Dead-key xAI provider (0 usable keys) -> MUST be filtered out
+    shared.provider_models.record_result(
+        ProviderMeta {
+            plugin_id: "provider-xai",
+            provider_id: "xai",
+            label: "xAI",
+            pool: "xai",
+            protocols: &["images".into()],
+        },
+        Ok(vec![ProviderModelItem {
+            id: "grok-imagine".into(),
+            name: "Grok Imagine".into(),
+            protocols: vec!["images".into()],
+            capabilities: Some(json!({"output_modalities": ["image"]})),
+            ..ProviderModelItem::default()
+        }]),
+        5,
+        1_000,
+    );
+    // 4) Unconfigured provider (0 keys in cfg + keypools) -> MUST be filtered out
+    shared.provider_models.record_result(
+        ProviderMeta {
+            plugin_id: "provider-volcengine",
+            provider_id: "volcengine",
+            label: "Volcengine",
+            pool: "volcengine",
+            protocols: &["images".into()],
+        },
+        Ok(vec![ProviderModelItem {
+            id: "seedream-4".into(),
+            name: "Seedream 4".into(),
+            protocols: vec!["images".into()],
+            capabilities: Some(json!({"output_modalities": ["image"]})),
+            ..ProviderModelItem::default()
+        }]),
+        5,
+        1_000,
+    );
+
+    let models = available_media_models_for_caller(&shared, None);
+    let ids: Vec<&str> = models
+        .iter()
+        .filter_map(|m| m.get("id").and_then(Value::as_str))
+        .collect();
+    assert!(ids.contains(&"openai/gpt-image-1"), "{ids:?}");
+    assert!(
+        ids.contains(&"zenmux/google/gemini-nano-banana-3"),
+        "multimodal [text, image] model must be exposed to media-gen: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"zenmux/anthropic/claude-opus-4-7"),
+        "text-only model must not be exposed: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"xai/grok-imagine"),
+        "provider with 0 usable keys must be filtered out: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"volcengine/seedream-4"),
+        "unconfigured provider must be filtered out: {ids:?}"
+    );
+
+    let nano = models
+        .iter()
+        .find(|m| m["id"] == "zenmux/google/gemini-nano-banana-3")
+        .expect("nano banana");
+    assert_eq!(nano["output_modalities"], json!(["text", "image"]));
+    assert_eq!(nano["protocols"], json!(["gemini", "openai_chat"]));
+    assert_eq!(nano["preferred_api"], json!("gemini"));
 }
 
 #[tokio::test]
 async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewrites_blobs() {
     let (_tmp, shared, full_key, scoped_key) = make_shared_with_keys();
+    shared
+        .mutate_config("test.openai_key", |cfg| {
+            let key = shared.key.clone();
+            cfg.add_pool_key(
+                &key,
+                "provider-std",
+                "openai",
+                zenpie_core::config::NewPoolKey {
+                    label: "oai",
+                    secret: "sk-oai-media",
+                    weight: 1,
+                    priority: 0,
+                },
+            )
+            .expect("add openai key");
+            Ok(())
+        })
+        .expect("add openai key");
+    shared.rebuild_keypools().expect("rebuild_keypools");
 
     // Seed two media-only models in provider_models store
     shared.provider_models.record_result(

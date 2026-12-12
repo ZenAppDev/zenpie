@@ -54,6 +54,12 @@ const WASM_PAGE: u64 = 64 * 1024;
 pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
 /// `protocol` 独占槽位并发实例池宿主硬上限。
 pub const MAX_PROTOCOL_INSTANCES: usize = 128;
+/// 默认闲置实例回收时间（60 秒，缩短空闲 Wasm 实例线性内存滞留）。
+pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(60);
+/// 归还实例池时的线性内存上限（4 MiB）：调用过程中膨胀超过该阈值的实例直接丢弃。
+pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
+/// 长期闲置 `lazy` 插件的 `WasmModule` 冷淘汰阈值（300 秒）。
+pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(300);
 
 /// 运行时配置（宿主硬上限；插件 `[limits]` 只能在这之内收窄或声明期望）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +89,12 @@ pub struct RuntimeConfig {
     pub max_instances: usize,
     /// `protocol` 独占槽位最大并发实例数（默认 32，硬上限 128）。
     pub protocol_max_instances: usize,
-    /// 默认闲置回收时间（`[limits].idle_reclaim_secs` 缺省时）。
+    /// 默认闲置回收时间（`[limits].idle_reclaim_secs` 缺省时，默认 60 秒）。
     pub default_idle_reclaim: Duration,
+    /// 归还实例池时允许保留的最大线性内存字节数（默认 4 MiB，超出直接丢弃）。
+    pub max_pooled_instance_memory_bytes: usize,
+    /// 长期闲置 `lazy` 插件的 `WasmModule` 冷淘汰时间（默认 300 秒）。
+    pub lazy_module_evict_after: Duration,
 }
 
 impl Default for RuntimeConfig {
@@ -101,16 +111,20 @@ impl Default for RuntimeConfig {
             max_memory_mb: 256,
             max_instances: 8,
             protocol_max_instances: DEFAULT_PROTOCOL_MAX_INSTANCES,
-            default_idle_reclaim: Duration::from_secs(300),
+            default_idle_reclaim: DEFAULT_IDLE_RECLAIM,
+            max_pooled_instance_memory_bytes: MAX_POOLED_INSTANCE_MEMORY_BYTES,
+            lazy_module_evict_after: DEFAULT_LAZY_MODULE_EVICT_AFTER,
         }
     }
 }
 
-/// `wasmi` 引擎 + 共享链接器。一个进程一个即可。
+/// `wasmi` 运行时工厂：保存统一宿主配置与编译计数。
+///
+/// 每个已编译 [`WasmModule`] 持有独立的 `wasmi::Engine` 与 `Linker`：
+/// `wasmi` 的 `Engine::code_map` 是追加式 Arena，只有随 `Engine` 一同析构才会把已翻译字节码归还给分配器。
+/// 独立 `Engine` 可确保临时元数据探测、Stage 6 热重载与长期闲置 `lazy` 模块冷淘汰实现真正的 100% 内存回收。
 #[derive(Clone)]
 pub struct WasmRuntime {
-    engine: Engine,
-    linker: Arc<Linker<HostState>>,
     config: RuntimeConfig,
     compiles: Arc<AtomicU64>,
 }
@@ -131,8 +145,16 @@ impl Default for WasmRuntime {
 }
 
 impl WasmRuntime {
-    /// 新建运行时：`LazyTranslation`（§7 第 6 条）+ fuel 计量。
+    /// 新建运行时配置句柄。
     pub fn new(config: RuntimeConfig) -> Self {
+        Self {
+            config,
+            compiles: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// 构造一个带 `LazyTranslation` 与 fuel 计量的独立 `wasmi::Engine` 与宿主 `Linker`。
+    fn new_engine_and_linker() -> (Engine, Linker<HostState>) {
         let mut c = Config::default();
         c.consume_fuel(true)
             .compilation_mode(CompilationMode::LazyTranslation)
@@ -148,12 +170,7 @@ impl WasmRuntime {
         // 链接器只注册固定的宿主函数，失败属于宿主自身缺陷。
         let linker =
             imports::build_linker(&engine).unwrap_or_else(|e| panic!("宿主导入注册失败：{e}"));
-        Self {
-            engine,
-            linker: Arc::new(linker),
-            config,
-            compiles: Arc::new(AtomicU64::new(0)),
-        }
+        (engine, linker)
     }
 
     /// 运行时配置。
@@ -174,17 +191,19 @@ impl WasmRuntime {
             .min(self.config.max_memory_mb)
     }
 
-    /// Stage 3 + Stage 4 前半：编译为常驻字节码并做静态校验。不执行任何插件代码。
+    /// Stage 3 + Stage 4 前半：编译为独立 `Engine` 下的常驻字节码并做静态校验。不执行任何插件代码。
     pub fn compile(&self, bytes: &[u8], manifest: &Manifest) -> Result<WasmModule, LoadError> {
         let started = std::time::Instant::now();
-        let module =
-            Module::new(&self.engine, bytes).map_err(|e| LoadError::Compile(e.to_string()))?;
+        let (engine, linker) = Self::new_engine_and_linker();
+        let module = Module::new(&engine, bytes).map_err(|e| LoadError::Compile(e.to_string()))?;
         self.compiles.fetch_add(1, Ordering::Relaxed);
         let compile_time = started.elapsed();
         let pages = u64::from(self.memory_limit_mb(manifest)) * 1024 * 1024 / WASM_PAGE;
         let abi = validate_module(&module, bytes, manifest, pages)?;
         Ok(WasmModule {
             inner: Arc::new(ModuleInner {
+                engine,
+                linker,
                 module,
                 abi,
                 compile_time,
@@ -239,6 +258,7 @@ impl WasmRuntime {
             pool: Mutex::new(Vec::new()),
             max_permits,
             permits: Arc::new(Semaphore::new(max_permits)),
+            created_at: Instant::now(),
             stats: Stats::default(),
         })
     }
@@ -274,6 +294,8 @@ fn call_timeout(
 }
 
 struct ModuleInner {
+    engine: Engine,
+    linker: Linker<HostState>,
     module: Module,
     abi: AbiSection,
     compile_time: Duration,
@@ -340,7 +362,7 @@ struct Stats {
     instantiations: AtomicU64,
     calls: AtomicU64,
     traps: AtomicU64,
-    last_used_ms: AtomicU64,
+    last_used_offset_ms: AtomicU64,
 }
 
 struct Idle {
@@ -360,6 +382,7 @@ pub struct WasmPlugin {
     pool: Mutex<Vec<Idle>>,
     max_permits: usize,
     permits: Arc<Semaphore>,
+    created_at: Instant,
     stats: Stats,
 }
 
@@ -413,10 +436,6 @@ pub fn unwrap_result(value: Value) -> Result<Value, PluginError> {
         ),
         other => Ok(other),
     }
-}
-
-fn epoch_ms() -> u64 {
-    zenpie_x::now_unix_ms()
 }
 
 impl WasmPlugin {
@@ -479,6 +498,28 @@ impl WasmPlugin {
         self.idle_reclaim
     }
 
+    /// 距离最近一次调用（或初始化）已经过的单调时长，供 `lazy` 模块冷淘汰判定。
+    pub fn idle_since_last_use(&self) -> Duration {
+        let now_offset = self
+            .created_at
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        let last = self.stats.last_used_offset_ms.load(Ordering::Relaxed);
+        Duration::from_millis(now_offset.saturating_sub(last))
+    }
+
+    fn touch_used(&self) {
+        let now_offset = self
+            .created_at
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        self.stats
+            .last_used_offset_ms
+            .store(now_offset, Ordering::Relaxed);
+    }
+
     /// Stage 5 闲置回收：释放空闲超过 `idle` 的实例，保留 `Arc<Module>` 以便瞬时重新实例化。
     pub fn reclaim_idle(&self, idle: Duration) -> usize {
         let now = Instant::now();
@@ -497,8 +538,8 @@ impl WasmPlugin {
 
     fn instantiate(&self) -> Result<Instance, CallError> {
         let inst = Instance::new(
-            &self.runtime.engine,
-            &self.runtime.linker,
+            &self.module.inner.engine,
+            &self.module.inner.linker,
             &self.module.inner.module,
             Arc::clone(&self.env),
             self.memory_limit,
@@ -509,6 +550,11 @@ impl WasmPlugin {
     }
 
     fn release(&self, instance: Instance) {
+        if instance.memory_size() > self.runtime.config.max_pooled_instance_memory_bytes {
+            // 线性内存已超过保留上限：直接丢弃实例释放线性内存，避免高水位常驻空闲池。
+            drop(instance);
+            return;
+        }
         self.pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -594,7 +640,7 @@ impl WasmPlugin {
             stream_idle_timeout: self.runtime.config.stream_idle_timeout,
         };
         self.stats.calls.fetch_add(1, Ordering::Relaxed);
-        self.stats.last_used_ms.store(epoch_ms(), Ordering::Relaxed);
+        self.touch_used();
 
         let (tx, rx) = oneshot::channel();
         let this = Arc::clone(self);
@@ -626,6 +672,7 @@ impl WasmPlugin {
             } else {
                 this.release(inst);
             }
+            this.touch_used();
             drop(permit);
             // 先归还实例、释放许可，再交付结果：调用方恢复执行时，池状态已经确定。
             // 提前返回的调用早在 §5.6 的 `return` 处交付过结果，这里 `early` 已为空。

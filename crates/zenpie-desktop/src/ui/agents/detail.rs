@@ -57,6 +57,7 @@ impl AgentDetailTab {
 
 pub(super) struct AgentDetailViewFlags<'a> {
     pub(super) gateway_default_model: Option<&'a str>,
+    pub(super) router_blocked: bool,
     pub(super) mcp_enabled: bool,
     pub(super) skills_enabled: bool,
     pub(super) active_tab: AgentDetailTab,
@@ -386,30 +387,50 @@ fn render_config_tab(
                         .px(12.0)
                         .rounded_full()
                         .bg(c(p.surface_container_high()))
-                        .hover(|s| s.bg(hover_bg))
+                        .when(!flags.router_blocked, |r| r.hover(|s| s.bg(hover_bg)))
                         .items_center()
                         .justify_between()
                         .gap(8.0)
                         .children_with_response(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, &model_pill_text)
-                                .font_weight(weight(500))
-                                .truncate();
+                            let pill_label = if flags.router_blocked {
+                                "请先启用路由核心组件"
+                            } else {
+                                model_pill_text.as_str()
+                            };
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                if flags.router_blocked {
+                                    p.text_tertiary()
+                                } else {
+                                    p.text_primary
+                                },
+                                pill_label,
+                            )
+                            .font_weight(weight(500))
+                            .truncate();
                             ui.icon(IconName::ChevronDown)
                                 .size(12.0)
-                                .text_color(c(p.text_secondary));
+                                .text_color(c(if flags.router_blocked {
+                                    p.text_tertiary()
+                                } else {
+                                    p.text_secondary
+                                }));
                         });
-                    pointer_on_hover(ui, &model_resp);
-                    if model_resp.clicked() {
-                        actions.push(AgentUiAction::OpenModelSheet {
-                            plugin_id: pid.clone(),
-                            agent_name: display_name.to_string(),
-                            policy: policy.clone(),
-                            model_policy: live.model_policy.clone(),
-                            gateway_default: flags
-                                .gateway_default_model
-                                .map(ToString::to_string),
-                            entries: entries.to_vec(),
-                        });
+                    if !flags.router_blocked {
+                        pointer_on_hover(ui, &model_resp);
+                        if model_resp.clicked() {
+                            actions.push(AgentUiAction::OpenModelSheet {
+                                plugin_id: pid.clone(),
+                                agent_name: display_name.to_string(),
+                                policy: policy.clone(),
+                                model_policy: live.model_policy.clone(),
+                                gateway_default: flags
+                                    .gateway_default_model
+                                    .map(ToString::to_string),
+                                entries: entries.to_vec(),
+                            });
+                        }
                     }
                 });
 
@@ -1231,7 +1252,7 @@ fn render_history_tab(
                         ui,
                         type_scale::SUB,
                         p.text_tertiary(),
-                        "Zed 同步时会自动写入系统钥匙串，重启 Zed 后生效。",
+                        "API Key 保存在 .zenpie/data/desktop-agent-keys.json（0600 文件）。",
                     );
                 }
             });

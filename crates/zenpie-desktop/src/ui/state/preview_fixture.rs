@@ -1,9 +1,9 @@
 //! Offline deterministic [`LiveMatrix`] fixture for `zenpie-preview` and offscreen visual tests.
 //!
-//! Populates realistic demo data across all 16 live desktop views (Overview, AI Tools, MCP/Skills
-//! 2D Matrix, Model Providers, Routing & 4×4 Protocol Bridge, Gateway Keys/Zones/Pipeline,
-//! Usage/Requests/Logs, Plugins Installed & Marketplace, and all 5 Settings sub-pages) with zero
-//! network or disk I/O.
+//! Populates realistic demo data across all 17 live desktop views (Overview, AI Tools,
+//! Global Rules, MCP/Skills 2D Matrix, Model Providers, Routing & 4×4 Protocol Bridge,
+//! Gateway Keys/Zones/Pipeline, Usage/Requests/Logs, Plugins Installed & Marketplace,
+//! and all 5 Settings sub-pages) with zero network or disk I/O.
 
 mod data;
 
@@ -323,7 +323,6 @@ impl ShellView {
         let selected_trace_id = (self.drawer && self.page == PageId::Requests)
             .then(|| tel.traces.first().map(|t| t.request_id.clone()))
             .flatten();
-        let pending_open_agents_md = self.drawer && self.page == PageId::Agents;
         if self.drawer && self.page == PageId::Plugins {
             self.inspected_plugin_id = Some(s("middleware-redact"));
         }
@@ -365,6 +364,10 @@ impl ShellView {
             pending_delete_mcp: None,
             router_settings: serde_json::Value::Null,
             router_config,
+            router_status: Some(zenpie_api::RouterStatus {
+                plugin_id: Some(s("router-core")),
+                ..zenpie_api::RouterStatus::default()
+            }),
             provider_std_settings: serde_json::Value::Null,
             peers,
             api_keys,
@@ -386,6 +389,7 @@ impl ShellView {
             network_test_result: None,
             network_testing: false,
             provider_quotas: Some(tel.quotas),
+            provider_quotas_fetched_at: Some(PREVIEW_NOW_SECS),
             provider_quotas_loading: false,
             sse_connected: true,
             usage_last_refreshed: Some(PREVIEW_NOW_SECS),
@@ -429,7 +433,6 @@ impl ShellView {
             marketplace_plugin_category: PluginCategory::All,
             snapshot_loaded: true,
             pending_focus_agent: None,
-            pending_open_agents_md,
             mcp_enabled: true,
             skills_enabled: true,
             plugin_ui_cache: BTreeMap::new(),
@@ -437,6 +440,8 @@ impl ShellView {
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
             plugin_action_results: BTreeMap::new(),
+            plugin_action_latest: BTreeMap::new(),
+            plugin_action_running: BTreeMap::new(),
             install_info: initial_install_info(),
             approval: None,
             approval_request_seq: 0,

@@ -12,21 +12,29 @@
 //! **M0 范围**：只实现 Track A（`wasm`）。`declarative` 无需运行时，`rust-dylib`（Track B）返回
 //! [`LoadError::UnsupportedKind`]，其 `abi_stable` 加载器随 `zenpie-abi::sabi` 契约另行落地。
 
+mod metadata_cache;
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-use tokio::sync::OnceCell;
+use serde_json::Value;
 
-use crate::bus::{BusError, ErrorCode, PluginError, Retired, SlotBus};
+use crate::bus::{BusError, CallContext, ErrorCode, PluginError, Retired, SlotBus};
 use crate::probe::CrashGuard;
 use crate::wasm::{
-    HostServices, LoadError, PluginStorage, VOLATILE_KEY_PREFIX, WasmModule, WasmPlugin,
-    WasmRuntime, WeakModule,
+    HostServices, LoadError, PluginStorage, SettingsProvider, VOLATILE_KEY_PREFIX, WasmModule,
+    WasmPlugin, WasmRuntime, WeakModule, unwrap_result,
 };
 use crate::{Activation, Candidate, Cardinality, Manifest, PluginKind, Slot, digest_dir};
+use metadata_cache::{
+    MetadataCache, MetadataCacheEntry, RecordingSettings, default_settings_deps,
+    normalize_args_hash,
+};
 
 /// 默认排空上限（Stage 6）。
 pub const DEFAULT_DRAIN_LIMIT: Duration = Duration::from_secs(30);
@@ -76,13 +84,65 @@ impl PluginStorage for GenerationStorage {
     }
 }
 
+/// 支持单飞初始化与冷淘汰清零的插件槽位（替代不可逆的 `OnceCell`）。
+struct LazyPluginSlot {
+    init_lock: tokio::sync::Mutex<()>,
+    plugin: RwLock<Option<Arc<WasmPlugin>>>,
+}
+
+impl LazyPluginSlot {
+    fn empty() -> Self {
+        Self {
+            init_lock: tokio::sync::Mutex::new(()),
+            plugin: RwLock::new(None),
+        }
+    }
+
+    fn ready(plugin: Arc<WasmPlugin>) -> Self {
+        Self {
+            init_lock: tokio::sync::Mutex::new(()),
+            plugin: RwLock::new(Some(plugin)),
+        }
+    }
+
+    fn get(&self) -> Option<Arc<WasmPlugin>> {
+        self.plugin
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn initialized(&self) -> bool {
+        self.plugin
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    async fn get_or_try_init<F>(&self, build: F) -> Result<Arc<WasmPlugin>, LoadError>
+    where
+        F: FnOnce() -> Result<Arc<WasmPlugin>, LoadError>,
+    {
+        if let Some(existing) = self.get() {
+            return Ok(existing);
+        }
+        let _guard = self.init_lock.lock().await;
+        if let Some(existing) = self.get() {
+            return Ok(existing);
+        }
+        let plugin = build()?;
+        *self.plugin.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&plugin));
+        Ok(plugin)
+    }
+}
+
 /// 一个已上线（或待命）的插件。
 struct Loaded {
     dir: PathBuf,
     manifest: Manifest,
     sha256: String,
     generation: u64,
-    cell: Arc<OnceCell<Arc<WasmPlugin>>>,
+    cell: Arc<LazyPluginSlot>,
     volatile_active: Arc<RwLock<bool>>,
 }
 
@@ -118,6 +178,11 @@ struct Shared {
     services: HostServices,
     guard: Option<Arc<CrashGuard>>,
     modules: Mutex<BTreeMap<(String, String), WasmModule>>,
+    metadata_cache: MetadataCache,
+    metadata_flights: zenpie_x::SingleFlight<Value>,
+    /// 串行化未命中缓存时的临时冷探测，避免并发编译 N 个冷插件造成瞬时峰值内存翻倍。
+    ephemeral_probe_gate: tokio::sync::Semaphore,
+    allocator_collect_hook: Option<fn()>,
 }
 
 /// 插件加载器。
@@ -201,6 +266,45 @@ impl Shared {
         Ok(plugin)
     }
 
+    /// 一次性编译并构造临时插件（仅用于静态元数据缓存未命中时的冷探测，不写入 `modules` 缓存）。
+    fn build_ephemeral(
+        &self,
+        dir: &Path,
+        manifest: &Manifest,
+        sha256: &str,
+        volatile_active: Arc<RwLock<bool>>,
+        settings_override: Option<Arc<dyn SettingsProvider>>,
+    ) -> Result<Arc<WasmPlugin>, LoadError> {
+        let probe = match &self.guard {
+            Some(g) => Some(
+                g.begin_loading(&manifest.id, &manifest.version, sha256)
+                    .map_err(|e| LoadError::Io {
+                        path: g.dir().display().to_string(),
+                        reason: e.to_string(),
+                    })?,
+            ),
+            None => None,
+        };
+        let bytes = read_entry(dir, "plugin.wasm")?;
+        let module = self.runtime.compile(&bytes, manifest)?;
+        let mut services = self.services.clone();
+        services.bus = Some(Arc::clone(&self.bus));
+        if let Some(s) = settings_override {
+            services.settings = Some(s);
+        }
+        if let Some(inner) = services.storage.take() {
+            services.storage = Some(Arc::new(GenerationStorage {
+                inner,
+                active: volatile_active,
+            }));
+        }
+        let plugin = self.runtime.plugin(module, manifest, services);
+        if let Some(p) = probe {
+            let _ = p.complete();
+        }
+        Ok(plugin)
+    }
+
     fn forget_module(&self, id: &str, sha256: &str) {
         self.modules
             .lock()
@@ -219,6 +323,10 @@ impl Loader {
                 services,
                 guard: None,
                 modules: Mutex::new(BTreeMap::new()),
+                metadata_cache: MetadataCache::in_memory(),
+                metadata_flights: zenpie_x::SingleFlight::default(),
+                ephemeral_probe_gate: tokio::sync::Semaphore::new(1),
+                allocator_collect_hook: None,
             }),
             plugins: Mutex::new(BTreeMap::new()),
             next_generation: Mutex::new(0),
@@ -231,6 +339,24 @@ impl Loader {
     pub fn with_crash_guard(mut self, guard: Arc<CrashGuard>) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.guard = Some(guard);
+        }
+        self
+    }
+
+    /// 启用磁盘持久化的静态元数据缓存（如 `<cache>/plugin-metadata.json`），跨重启免编译冷插件。
+    #[must_use]
+    pub fn with_metadata_cache(mut self, path: PathBuf) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.metadata_cache = MetadataCache::open(path);
+        }
+        self
+    }
+
+    /// 注册临时元数据探测释放后的分配器回收回调（如 `mi_collect(true)`）。
+    #[must_use]
+    pub fn with_allocator_collect_hook(mut self, hook: fn()) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.allocator_collect_hook = Some(hook);
         }
         self
     }
@@ -346,23 +472,27 @@ impl Loader {
         self.preflight(dir, candidate)?;
         let manifest = candidate.manifest.clone();
         let eager = manifest.activation == Activation::Eager;
-        let cell = Arc::new(OnceCell::new());
         let volatile_active = Arc::new(RwLock::new(true));
-        if manifest.kind == PluginKind::Wasm && eager {
+        let cell = if manifest.kind == PluginKind::Wasm && eager {
             let plugin = self.shared.build(
                 dir,
                 &manifest,
                 &candidate.sha256,
                 Arc::clone(&volatile_active),
             )?;
-            let _ = cell.set(plugin);
-        }
+            Arc::new(LazyPluginSlot::ready(plugin))
+        } else {
+            Arc::new(LazyPluginSlot::empty())
+        };
         let generation = self.generation();
         let retired =
             self.install_routes(dir, &manifest, &candidate.sha256, &cell, &volatile_active)?;
         self.shared
             .bus
             .grant(&manifest.id, &manifest.capabilities.use_slots);
+        self.shared
+            .metadata_cache
+            .retain_sha(&manifest.id, &candidate.sha256);
         let previous = self
             .plugins
             .lock()
@@ -402,7 +532,7 @@ impl Loader {
         dir: &Path,
         manifest: &Manifest,
         sha256: &str,
-        cell: &Arc<OnceCell<Arc<WasmPlugin>>>,
+        cell: &Arc<LazyPluginSlot>,
         volatile_active: &Arc<RwLock<bool>>,
     ) -> Result<Vec<Retired>, LoadError> {
         let mut retired = Vec::new();
@@ -430,38 +560,15 @@ impl Loader {
                     }
                 }
                 None => {
-                    let shared = Arc::clone(&self.shared);
-                    let cell = Arc::clone(cell);
-                    let dir: PathBuf = dir.to_path_buf();
-                    let owned = manifest.clone();
-                    let sha = sha256.to_string();
-                    let active = Arc::clone(volatile_active);
-                    let factory: crate::bus::HandlerFactory = Box::new(move || {
-                        let (shared, cell, dir, manifest, sha, active) = (
-                            Arc::clone(&shared),
-                            Arc::clone(&cell),
-                            dir.clone(),
-                            owned.clone(),
-                            sha.clone(),
-                            Arc::clone(&active),
-                        );
-                        Box::pin(async move {
-                            let plugin = cell
-                                .get_or_try_init(|| async {
-                                    shared.build(&dir, &manifest, &sha, active)
-                                })
-                                .await
-                                .map_err(|e| {
-                                    PluginError::new(ErrorCode::Internal, e.to_string())
-                                })?;
-                            plugin.handler(slot).ok_or_else(|| {
-                                PluginError::new(
-                                    ErrorCode::Unsupported,
-                                    format!("插件不支持槽位 {}", slot.as_str()),
-                                )
-                            })
-                        })
-                    });
+                    let factory = Self::make_lazy_factory(
+                        Arc::clone(&self.shared),
+                        Arc::clone(cell),
+                        dir.to_path_buf(),
+                        manifest.clone(),
+                        sha256.to_string(),
+                        Arc::clone(volatile_active),
+                        slot,
+                    );
                     if is_exclusive {
                         self.shared.bus.activate_lazy(slot, &manifest.id, factory)
                     } else {
@@ -474,6 +581,85 @@ impl Loader {
             retired.extend(old.map_err(|e: BusError| LoadError::Instantiate(e.to_string()))?);
         }
         Ok(retired)
+    }
+
+    fn make_lazy_factory(
+        shared: Arc<Shared>,
+        cell: Arc<LazyPluginSlot>,
+        dir: PathBuf,
+        manifest: Manifest,
+        sha: String,
+        active: Arc<RwLock<bool>>,
+        slot: Slot,
+    ) -> crate::bus::HandlerFactory {
+        Box::new(move || {
+            let (shared, cell, dir, manifest, sha, active) = (
+                Arc::clone(&shared),
+                Arc::clone(&cell),
+                dir.clone(),
+                manifest.clone(),
+                sha.clone(),
+                Arc::clone(&active),
+            );
+            Box::pin(async move {
+                let plugin = cell
+                    .get_or_try_init(|| shared.build(&dir, &manifest, &sha, active))
+                    .await
+                    .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
+                plugin.handler(slot).ok_or_else(|| {
+                    PluginError::new(
+                        ErrorCode::Unsupported,
+                        format!("插件不支持槽位 {}", slot.as_str()),
+                    )
+                })
+            })
+        })
+    }
+
+    /// 冷淘汰时将已占用的总线路由复位为 Dormant 懒加载路由，释放总线持有的旧 `WasmSlotHandler`。
+    fn reset_lazy_routes_for_cold_eviction(
+        &self,
+        dir: &Path,
+        manifest: &Manifest,
+        sha256: &str,
+        cell: &Arc<LazyPluginSlot>,
+        volatile_active: &Arc<RwLock<bool>>,
+    ) {
+        if manifest.kind != PluginKind::Wasm {
+            return;
+        }
+        for module in &manifest.modules {
+            let slot = module.slot;
+            let is_exclusive = slot.cardinality() == Cardinality::Exclusive;
+            if !is_exclusive && zenpie_abi::core::slot_interface(slot.as_str()).is_none() {
+                continue;
+            }
+            if is_exclusive
+                && !self
+                    .shared
+                    .bus
+                    .active(slot)
+                    .is_some_and(|r| r.plugin_id == manifest.id)
+            {
+                continue;
+            }
+            let factory = Self::make_lazy_factory(
+                Arc::clone(&self.shared),
+                Arc::clone(cell),
+                dir.to_path_buf(),
+                manifest.clone(),
+                sha256.to_string(),
+                Arc::clone(volatile_active),
+                slot,
+            );
+            let _ = if is_exclusive {
+                self.shared.bus.activate_lazy(slot, &manifest.id, factory)
+            } else {
+                self.shared
+                    .bus
+                    .activate_multi_lazy(slot, &manifest.id, factory)
+            };
+        }
     }
 
     async fn retire(&self, retired: Vec<Retired>, previous: Option<Loaded>) -> bool {
@@ -511,9 +697,8 @@ impl Loader {
         };
         // 同一摘要重载也要重新编译与实例化（例如上一代实例状态异常）
         self.shared.forget_module(&manifest.id, &candidate.sha256);
-        let cell = Arc::new(OnceCell::new());
         let new_active = Arc::new(RwLock::new(true));
-        if manifest.kind == PluginKind::Wasm {
+        let cell = if manifest.kind == PluginKind::Wasm {
             let plugin =
                 self.shared
                     .build(dir, &manifest, &candidate.sha256, Arc::clone(&new_active))?;
@@ -526,8 +711,10 @@ impl Loader {
                     });
                 }
             }
-            let _ = cell.set(plugin);
-        }
+            Arc::new(LazyPluginSlot::ready(plugin))
+        } else {
+            Arc::new(LazyPluginSlot::empty())
+        };
         let new_generation = self.generation();
         // 切流临界点：先持写锁封锁旧代 mem.* 写回，再清空易失键，最后原子切到新一代
         *old_active.write().unwrap_or_else(PoisonError::into_inner) = false;
@@ -556,6 +743,9 @@ impl Loader {
         if old_sha != candidate.sha256 {
             self.shared.forget_module(&candidate.manifest.id, &old_sha);
         }
+        self.shared
+            .metadata_cache
+            .retain_sha(&candidate.manifest.id, &candidate.sha256);
         let drained = self.retire(retired, previous).await;
         Ok(ReloadReport {
             old_generation,
@@ -598,6 +788,7 @@ impl Loader {
         self.shared.bus.revoke(plugin_id);
         self.shared.bus.entities().unregister_plugin(plugin_id);
         self.shared.forget_module(plugin_id, &loaded.sha256);
+        self.shared.metadata_cache.remove_plugin(plugin_id);
         if let Some(st) = &self.shared.services.storage {
             st.clear_volatile(plugin_id);
         }
@@ -625,24 +816,238 @@ impl Loader {
             ));
         }
         let shared = Arc::clone(&self.shared);
-        cell.get_or_try_init(|| async move { shared.build(&dir, &manifest, &sha, active) })
+        cell.get_or_try_init(|| shared.build(&dir, &manifest, &sha, active))
             .await
-            .map(Arc::clone)
     }
 
-    /// Stage 5 闲置回收：按各插件生效的 `idle_reclaim_secs` 回收实例池。返回回收的实例数。
+    /// 带 `(plugin_id, sha256)` 静态元数据缓存的只读探测调用（用于 `list-providers` / `discover-tools`）。
+    ///
+    /// - 命中缓存时直接返回，不编译也不实例化任何 `lazy` 插件；
+    /// - 未命中且目标 `lazy` 插件尚未实例化时，通过一次性临时模块完成探测并立刻释放，保持插件 `Dormant`；
+    /// - 自动追踪插件读取过的 `settings` 指纹与归一化入参指纹，配置或摘要变更时自动刷新缓存。
+    pub async fn call_cached_metadata(
+        &self,
+        plugin_id: &str,
+        ctx: &CallContext,
+        interface: &str,
+        function: &str,
+        args: &[u8],
+    ) -> Result<Value, LoadError> {
+        let (cell, manifest, sha, dir, active) = {
+            let plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
+            let l = plugins
+                .get(plugin_id)
+                .ok_or_else(|| LoadError::Instantiate(format!("插件 `{plugin_id}` 未上线")))?;
+            (
+                Arc::clone(&l.cell),
+                l.manifest.clone(),
+                l.sha256.clone(),
+                l.dir.clone(),
+                Arc::clone(&l.volatile_active),
+            )
+        };
+        if manifest.kind != PluginKind::Wasm {
+            return Err(LoadError::UnsupportedKind(
+                manifest.kind.as_str().to_string(),
+            ));
+        }
+        let args_hash = normalize_args_hash(args);
+        if let Some(hit) = self.shared.metadata_cache.get(
+            plugin_id,
+            &sha,
+            interface,
+            function,
+            &args_hash,
+            self.shared.services.settings.as_deref(),
+        ) {
+            return Ok(hit);
+        }
+        let flight_key = format!("{plugin_id}::{sha}::{interface}#{function}::{args_hash}");
+        let shared = Arc::clone(&self.shared);
+        let ctx = ctx.clone();
+        let plugin_id_owned = plugin_id.to_string();
+        let interface_owned = interface.to_string();
+        let function_owned = function.to_string();
+        let args_vec = args.to_vec();
+        self.shared
+            .metadata_flights
+            .run_str(&flight_key, async move {
+                if let Some(hit) = shared.metadata_cache.get(
+                    &plugin_id_owned,
+                    &sha,
+                    &interface_owned,
+                    &function_owned,
+                    &args_hash,
+                    shared.services.settings.as_deref(),
+                ) {
+                    return Ok(hit);
+                }
+                let (value, settings_deps) = if let Some(warm) = cell.get() {
+                    let out = warm
+                        .call(&ctx, &interface_owned, &function_owned, args_vec)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let val = unwrap_result(out.value.unwrap_or(Value::Null))
+                        .map_err(|e| e.to_string())?;
+                    let deps = default_settings_deps(
+                        &plugin_id_owned,
+                        shared.services.settings.as_deref(),
+                    );
+                    (val, deps)
+                } else {
+                    let _probe_permit = shared
+                        .ephemeral_probe_gate
+                        .acquire()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let recorder = shared
+                        .services
+                        .settings
+                        .as_ref()
+                        .map(|s| Arc::new(RecordingSettings::new(Arc::clone(s))));
+                    let settings_override = recorder
+                        .as_ref()
+                        .map(|r| Arc::clone(r) as Arc<dyn SettingsProvider>);
+                    let ephemeral = shared
+                        .build_ephemeral(&dir, &manifest, &sha, active, settings_override)
+                        .map_err(|e| e.to_string())?;
+                    let out = ephemeral
+                        .call(&ctx, &interface_owned, &function_owned, args_vec)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let val = unwrap_result(out.value.unwrap_or(Value::Null))
+                        .map_err(|e| e.to_string())?;
+                    drop(ephemeral);
+                    if let Some(collect) = shared.allocator_collect_hook {
+                        collect();
+                    }
+                    let deps = recorder
+                        .as_ref()
+                        .map_or_else(Vec::new, |r| r.recorded_deps());
+                    (val, deps)
+                };
+                shared.metadata_cache.put(
+                    &plugin_id_owned,
+                    &interface_owned,
+                    &function_owned,
+                    MetadataCacheEntry {
+                        sha256: sha,
+                        args_hash,
+                        settings_deps,
+                        value: value.clone(),
+                    },
+                );
+                Ok(value)
+            })
+            .await
+            .map_err(LoadError::Instantiate)
+    }
+
+    /// Stage 5 闲置回收：先按各插件 `idle_reclaim_secs` 回收实例池，再对长期闲置的 `lazy` 插件执行
+    /// `WasmModule` 冷淘汰。返回累计回收的实例与冷淘汰模块总数。
     pub fn reclaim_idle(&self) -> usize {
         let plugins: Vec<Arc<WasmPlugin>> = self
             .plugins
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .filter_map(|l| l.cell.get().cloned())
+            .filter_map(|l| l.cell.get())
             .collect();
-        plugins
+        let reclaimed_instances: usize = plugins
             .iter()
             .map(|p| p.reclaim_idle(p.idle_reclaim()))
-            .sum()
+            .sum();
+        drop(plugins);
+        let evicted_modules =
+            self.evict_cold_lazy_modules(self.shared.runtime.config().lazy_module_evict_after);
+        reclaimed_instances + evicted_modules
+    }
+
+    /// 对闲置超过 `cold_after`、无在途调用且实例池已空的 `lazy` 插件执行 `WasmModule` 冷淘汰。
+    ///
+    /// 淘汰后模块编译缓存与总线强引用同步释放，后续命中时自动单飞重新编译加载。
+    pub fn evict_cold_lazy_modules(&self, cold_after: Duration) -> usize {
+        struct ColdEvictCandidate {
+            id: String,
+            dir: PathBuf,
+            manifest: Manifest,
+            sha256: String,
+            cell: Arc<LazyPluginSlot>,
+            volatile_active: Arc<RwLock<bool>>,
+        }
+
+        let candidates: Vec<ColdEvictCandidate> = self
+            .plugins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, l)| {
+                l.manifest.kind == PluginKind::Wasm
+                    && l.manifest.activation == Activation::Lazy
+                    && l.cell.initialized()
+            })
+            .map(|(id, l)| ColdEvictCandidate {
+                id: id.clone(),
+                dir: l.dir.clone(),
+                manifest: l.manifest.clone(),
+                sha256: l.sha256.clone(),
+                cell: Arc::clone(&l.cell),
+                volatile_active: Arc::clone(&l.volatile_active),
+            })
+            .collect();
+
+        let mut evicted = 0usize;
+        for cand in candidates {
+            let ColdEvictCandidate {
+                id,
+                dir,
+                manifest,
+                sha256,
+                cell,
+                volatile_active,
+            } = cand;
+            let Ok(_init_guard) = cell.init_lock.try_lock() else {
+                continue;
+            };
+            let should_evict = {
+                let guard = cell.plugin.read().unwrap_or_else(PoisonError::into_inner);
+                guard.as_ref().is_some_and(|p| {
+                    p.active_calls() == 0
+                        && p.idle_instances() == 0
+                        && p.idle_since_last_use() >= cold_after
+                })
+            };
+            if !should_evict {
+                continue;
+            }
+            let still_current = self
+                .plugins
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .is_some_and(|l| Arc::ptr_eq(&l.cell, &cell));
+            if !still_current {
+                continue;
+            }
+            let taken = cell
+                .plugin
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if taken.is_some() {
+                self.reset_lazy_routes_for_cold_eviction(
+                    &dir,
+                    &manifest,
+                    &sha256,
+                    &cell,
+                    &volatile_active,
+                );
+                self.shared.forget_module(&id, &sha256);
+                drop(taken);
+                evicted += 1;
+            }
+        }
+        evicted
     }
 
     /// 起一个后台任务，按 `every` 周期做闲置回收。

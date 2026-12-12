@@ -352,7 +352,6 @@ fn route_sync_prunes_disabled_auto_discovered_routes_but_preserves_user_routes()
         ]
     });
     cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
-    cfg.sync_router_legacy_mirror();
 
     let entries = vec![ProviderModelsEntry {
         plugin_id: "provider-std".into(),
@@ -424,7 +423,6 @@ fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
         ]
     });
     cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
-    cfg.sync_router_legacy_mirror();
 
     let entries = vec![ProviderModelsEntry {
         plugin_id: "provider-std".into(),
@@ -465,7 +463,10 @@ fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
     assert_eq!(auto_gpt5.candidates[0].id, None);
     assert_eq!(auto_gpt5.candidates[0].description, None);
 
-    let legacy = cfg.settings(ROUTER_CORE_ID, "default");
+    // Task 3: route sync MUST NOT write orphaned `plugin_settings["router-core"]` mirrors,
+    // while `cfg.router.to_legacy_value()` preserves all fields for live `Slot::Router` views.
+    assert!(!cfg.plugin_settings.contains_key(ROUTER_CORE_ID));
+    let legacy = cfg.router.to_legacy_value();
     let legacy_routes = legacy["routes"].as_array().expect("routes array");
     let legacy_smart = legacy_routes
         .iter()
@@ -715,20 +716,14 @@ fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing()
         json!(["openai", "openai_responses"])
     );
 
-    // Verify RouterEngine selects the promoted route as Tier-1 native passthrough on `/v1/responses`
+    // Verify RouterConfig stores the promoted route with both `openai` and `openai_responses`.
     let router_cfg = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
-    let mut engine = zenpie_core::router::RouterEngine::default();
-    let selected = engine.select_candidates(
-        &router_cfg,
-        "zenmux-gpt-5",
-        "openai_responses",
-        &["openai_chat".to_string()],
-    );
-    assert_eq!(selected.len(), 1);
+    let route = router_cfg
+        .resolve_route_exact("zenmux-gpt-5")
+        .expect("route resolved");
     assert_eq!(
-        selected[0].protocol.as_deref(),
-        Some("openai_responses"),
-        "must route natively via Tier-1 openai_responses without falling back to openai_chat translation"
+        route.candidates[0].protocols,
+        vec!["openai".to_string(), "openai_responses".to_string()]
     );
 
     let dir = tempfile::tempdir().expect("tempdir");

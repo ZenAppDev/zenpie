@@ -53,7 +53,7 @@ docker run -d --name zenpie \
 ```
 
 - **One-paste desktop pairing.** On first boot, `zenpie serve` automatically creates `/data/master.key` (when `ZENPIE_MASTER_KEY` is unset), mints an initial **Management Key** and **AI Access Key**, and prints a connection box **once** in `docker logs zenpie` containing a `zenpie://connect?url=...&key=...` pairing code.
-- **Direct workspace management.** Click **`Local ▾ → + Connect Remote Server…`** (`本机 ▾ → + 连接远程服务器…`) in the desktop TopBar (or paste into `Ctrl/Cmd + K`) to pair in one step. Switch the TopBar workspace between **Local** and any **Remote Server** to manage its providers, keys, fallback routes, plugins, MCP services, and logs directly from your desktop, while forwarding local AI requests in a single hop.
+- **Direct workspace management.** Click **`Local ▾ → + Connect Remote Server…`** (`本机 ▾ → + 连接远程服务器…`) in the desktop TopBar (or paste into `Ctrl/Cmd + K`) to pair in one step. Switch the TopBar workspace between **Local** and any **Remote Server** to manage its providers, keys, routes, plugins, MCP services, and logs directly from your desktop, while forwarding local AI requests in a single hop.
 - **Manage keys anytime via CLI.** Issue new pairing codes or rotate keys inside the container or on any local gateway:
 
 ```bash
@@ -64,19 +64,19 @@ zenpie key add --api --label laptop
 
 ## What you can do
 
-### Share model providers, multi-key rotation, and 4×4 format compatibility
+### Share model providers, multi-key rotation, and gateway protocol endpoints
 
 - **Providers & inline multi-key rotation.** Organize providers by brand, add and test multiple API keys inline with automatic round-robin or priority failover and rate-limit cooldown, browse full model catalogs with capability filters, and check subscription or pay-as-you-go quotas on demand.
-- **Automatic fallback routes & 4×4 format translation.** Route across **OpenAI Chat** (`/v1/chat/completions`), **OpenAI Responses** (`/v1/responses`), **Anthropic Messages** (`/v1/messages`), and **Gemini** (`/v1beta/models/...`)—same-format requests stream zero-copy, cross-format requests translate automatically, and non-chat endpoints (`/v1/embeddings`, `/v1/rerank`, `/v1/systemone`) pass through intact.
+- **Gateway endpoints & plugin translation.** The host serves OpenAI Chat (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), and Gemini (`/v1beta/models/...`) endpoints and passes same-format requests through zero-copy. Routing and cross-format translation run in the `router-core` and `protocol-bridge` plugins ([ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)); without them, direct `{provider}/{model}` calls still work. Non-chat endpoints (`/v1/embeddings`, `/v1/rerank`, `/v1/systemone`) pass through intact.
 
 ### Toggle MCP services & Skills in a 2D matrix with built-in Yellow Pages
 
-- **2D per-tool activation matrix.** Install the core `mcp-hub` and `skills-hub` components to assign remote HTTP MCP servers, web search (`web_search` / `fetch`), and `SKILL.md` skills across your installed AI coding tools in a single full-width grid—with one-click column bulk actions and always-on (`static`) or on-demand (`dynamic`) loading.
+- **2D per-tool activation matrix & progressive disclosure.** Install the core `mcp-hub` and `skills-hub` components to assign remote HTTP MCP servers, web search (`web_search` / `fetch`), media generation, and `SKILL.md` skills across your installed AI coding tools in a single full-width grid—with one-click column bulk actions and always-on (`static`) or on-demand (`dynamic`) loading backed by dynamic MCP capability instructions, ranked bilingual tool search, per-tool MCP summaries, and an on-demand `zenpie-skills` router skill.
 - **In-page Yellow Pages & paste-anywhere import.** Browse 4 MCP directories (Official Curated, Official Registry, Glama, Smithery) and curated / `skills.sh` / multi-skill GitHub repositories right inside the page, or paste `mcpServers` JSON, MCP URLs, and `owner/repo` links directly with automatic secret masking and pinned-commit safety checks.
 
 ### Quiet graphite workspace, system tray, and private Git sync
 
-- **Graphite-neutral UI & system tray.** Features a crisp `GraphiteLight` / `GraphiteDark` default palette alongside 12+ themes and WCAG AA verified accents, 7 font schemes with on-demand open-source font downloads, `0%` idle CPU/GPU spring motion, a `440px` tray quick-status popover, close-to-tray low-memory mode, and single-binary OTA updates. [Layout guide](docs/architecture/02-layout.md)
+- **Graphite-neutral UI, live flow topology & system tray.** Features a crisp `GraphiteLight` / `GraphiteDark` default palette alongside 12+ themes and WCAG AA verified accents, an Overview live flow topology card with 10-second post-completion retention and `0%` idle CPU usage, 6 curated OS-aware font schemes (`System Default` first, live runtime switching via CPUI `0.3.0`, and on-demand open-source font downloads), a `440px` tray quick-status popover, close-to-tray low-memory mode, and single-binary OTA updates. [Layout guide](docs/architecture/02-layout.md)
 - **Cross-device sync via your own private Git repo.** Sync routes, provider layouts, profiles, and optional end-to-end encrypted keys (`enc:sync:v1:`) across your personal Macs and PCs using system `git` with three-way conflict review—no cloud account required. [Cross-device sync](docs/architecture/13-cross-device-sync.md)
 
 ## Architecture
@@ -93,7 +93,7 @@ zenpie key add --api --label laptop
 | Runtime mode | Responsibility |
 | --- | --- |
 | **`zenpie --gui`** (`zenpie-desktop`) | Hosts `zenpie-agent` for local `skills` and `agent.*` plugins (read-only `$ZENPIE_SKILLS/**`, pinned-commit safety review, format-preserving `SyncExecutor`), renders `zenpie-decl 1.1` plugin views, switches seamlessly between Local and Remote Server workspaces, and spawns local `zenpie serve` from the same binary. |
-| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. Ships built-in routing, 4-format fallback translation, encrypted multi-key pools, and bounded WebSearch emulation, and runs 7 gateway plugin slots (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Zero-C ADR](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
+| **`zenpie serve`** (`zenpie-gateway`) | Serves the AI API & `/mcp` on `:3625` and the authenticated management API on `:3626`. The host is a thin shell: dynamic protocol table, same-protocol zero-copy passthrough, `{provider}/{model}` direct calls, and encrypted multi-key pools. Route selection and cross-format translation run in plugins (`router-core`, `protocol-bridge`); missing plugins return `503 router_plugin_required` / `503 protocol_plugin_required`. Seven gateway plugin slots run here (`router`, `mcp`, `protocol`, `provider`, `tools`, `middleware`, `observer`). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` remain strictly 100% zero-C; the `zenpie` binary opts into audited `mimalloc` (plus Windows MSVC `vc-ltl`) and builds headless via `--no-default-features`. [Gateway pluginization ADR](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) · [Zero-C ADR](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## Plugin ecosystem (9 slots · 7 categories)
 

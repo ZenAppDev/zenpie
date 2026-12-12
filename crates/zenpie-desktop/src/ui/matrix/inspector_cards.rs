@@ -1,41 +1,96 @@
-//! 右侧详情抽屉的动态反射 `Slot::Tools` 工具插件卡片与远程 MCP 服务连接/密钥轮换面板。
+//! 右侧详情抽屉的扩展工具能力卡片与远程 MCP 服务连接/密钥轮换面板。
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{McpServerInfo, PoolKeyStatus, ReflectedToolInfo};
 
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::{MatrixRow, TOOL_PREFIX};
+use crate::matrix::{MatrixRow, tool_plugin_id};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::type_scale;
 use crate::ui::components::{
-    dot, hairline_h, info_pill, label, mask_account, mono_chip, mono_text, status_color,
-    subtle_pill, tonal_section,
+    dot, hairline_h, info_pill, label, mask_account, mono_text, status_color, subtle_pill,
+    tonal_section, weight,
 };
 
+fn friendly_category_label(cat: &str) -> &'static str {
+    match cat.trim().to_ascii_lowercase().as_str() {
+        "search" => "联网搜索与抓取",
+        "media" => "图像与视频生成",
+        _ => "扩展工具",
+    }
+}
+
+fn friendly_capability_item(tool: &ReflectedToolInfo) -> (String, String) {
+    match tool.name.trim() {
+        "web_search" => (
+            "实时网页搜索".to_string(),
+            "按关键词检索最新网页信息、标题链接与精选摘要".to_string(),
+        ),
+        "fetch" => (
+            "网页正文抓取".to_string(),
+            "提取指定网页的正文内容，便于 AI 阅读完整资料".to_string(),
+        ),
+        "generate_image" => {
+            let desc = tool.description.trim();
+            (
+                "AI 图像生成".to_string(),
+                if desc.is_empty() {
+                    "调用已配置密钥的生图模型生成图片".to_string()
+                } else {
+                    desc.to_string()
+                },
+            )
+        }
+        "generate_video" => {
+            let desc = tool.description.trim();
+            (
+                "AI 视频生成".to_string(),
+                if desc.is_empty() {
+                    "调用已配置密钥的视频模型生成视频片段".to_string()
+                } else {
+                    desc.to_string()
+                },
+            )
+        }
+        "generation_result" => (
+            "异步生成结果查询".to_string(),
+            "轮询查询尚未完成的图像或视频异步生成任务状态，并获取最终结果链接".to_string(),
+        ),
+        other => {
+            let title = tool
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(other)
+                .to_string();
+            (title, tool.description.trim().to_string())
+        }
+    }
+}
+
 impl MatrixWorkbenchState {
-    /// 渲染动态反射 `Slot::Tools` 插件工具详情卡片，并提供直达该插件通用 `ui-decl` 配置抽屉的入口。
+    /// 渲染扩展工具插件能力详情卡片，并提供直达该插件配置抽屉的入口；若用户移除失效条目则返回 `true` 关闭抽屉。
     pub(super) fn render_inspector_reflected_tool_card(
         &self,
         ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         row: &MatrixRow,
-        tool: Option<&ReflectedToolInfo>,
+        tools: &[&ReflectedToolInfo],
         effects: &mut Vec<MatrixSideEffect>,
-    ) {
+    ) -> bool {
         let p = &props.palette;
-        let inferred_plugin = row
-            .assignment
-            .id
-            .strip_prefix(TOOL_PREFIX)
-            .and_then(|rest| rest.split("::").next())
-            .filter(|s| !s.is_empty());
-        let plugin_id = tool
+        let inferred_plugin = tool_plugin_id(&row.assignment.id);
+        let plugin_id = tools
+            .first()
             .map(|t| t.plugin_id.as_str())
+            .filter(|s| !s.trim().is_empty())
             .or(inferred_plugin)
             .unwrap_or_default()
             .to_string();
+        let mut removed_close = false;
 
         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
             ui.row()
@@ -45,7 +100,7 @@ impl MatrixWorkbenchState {
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "工具插件来源与配置");
+                    label(ui, type_scale::GROUP, p.text_primary, "包含能力与插件设置");
                     if !plugin_id.is_empty()
                         && ui
                             .button("配置插件与密钥…")
@@ -59,53 +114,71 @@ impl MatrixWorkbenchState {
                     }
                 });
 
-            if let Some(info) = tool {
+            if let Some(first) = tools.first().copied() {
+                let any_read_only = tools.iter().any(|info| {
+                    info.annotations
+                        .as_ref()
+                        .and_then(|a| a.get("readOnlyHint"))
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                });
+                let any_open_world = tools.iter().any(|info| {
+                    info.annotations
+                        .as_ref()
+                        .and_then(|a| a.get("openWorldHint"))
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                });
+
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
                     .children(|ui| {
-                        mono_chip(ui, p, &info.plugin_id);
-                        if !info.plugin_name.trim().is_empty() {
-                            subtle_pill(ui, p, info.plugin_name.trim());
+                        if !first.plugin_name.trim().is_empty() {
+                            subtle_pill(ui, p, first.plugin_name.trim());
                         }
-                        if let Some(cat) = info
+                        if let Some(cat) = first
                             .category
                             .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                         {
-                            info_pill(ui, p, cat);
+                            info_pill(ui, p, friendly_category_label(cat));
                         }
-                        if info
-                            .annotations
-                            .as_ref()
-                            .and_then(|a| a.get("readOnlyHint"))
-                            .and_then(serde_json::Value::as_bool)
-                            == Some(true)
-                        {
-                            subtle_pill(ui, p, "只读");
+                        if tools.len() > 1 {
+                            subtle_pill(ui, p, format!("共 {} 项能力", tools.len()));
                         }
-                        if info
-                            .annotations
-                            .as_ref()
-                            .and_then(|a| a.get("openWorldHint"))
-                            .and_then(serde_json::Value::as_bool)
-                            == Some(true)
-                        {
+                        if any_read_only {
+                            subtle_pill(ui, p, "只读查询");
+                        }
+                        if any_open_world {
                             subtle_pill(ui, p, "联网访问");
                         }
                     });
-                if !info.description.trim().is_empty() {
-                    label(ui, type_scale::SUB, p.text_primary, info.description.trim()).w_fill();
+
+                for tool in tools {
+                    let (cap_title, cap_desc) = friendly_capability_item(tool);
+                    ui.column().w_fill().gap(2.0).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, &cap_title)
+                            .font_weight(weight(600));
+                        if !cap_desc.is_empty() {
+                            label(ui, type_scale::SUB, p.text_secondary, &cap_desc).w_fill();
+                        }
+                    });
                 }
+
                 hairline_h(ui, p);
                 label(
                     ui,
                     type_scale::CAPTION,
                     p.text_secondary,
-                    "此工具由活跃的 Slot::Tools 工具插件动态反射到 MCPs 网关；参数、密钥池、自定义端点与允许域名均在对应插件的通用配置抽屉中统一管理。",
+                    if tools.len() > 1 {
+                        "开启本条目并勾选 AI 工具后，以上能力会一并提供给对应工具，无需分别开关。服务商密钥、接口地址与允许访问的域名可在「配置插件与密钥…」中统一设置。"
+                    } else {
+                        "服务商密钥、自定义接口地址与允许访问的域名可在上方「配置插件与密钥…」中统一设置。"
+                    },
                 )
                 .w_fill();
             } else {
@@ -113,11 +186,21 @@ impl MatrixWorkbenchState {
                     ui,
                     type_scale::SUB,
                     p.text_secondary,
-                    "对应工具插件当前未启用或已卸载。可点击上方「配置插件与密钥…」检查插件状态，或关闭本条目的启用开关。",
+                    "对应工具插件当前未启用或已卸载。可点击上方「配置插件与密钥…」安装或启用该插件，或点击下方按钮移除此失效条目。",
                 )
                 .w_fill();
+                ui.row().w_fill().justify_end().children(|ui| {
+                    if ui.button("移除旧条目").danger().small().clicked() {
+                        let _ = props.tx.send(Command::RemoveMatrixEntry {
+                            capability: row.capability,
+                            entry_id: row.assignment.id.clone(),
+                        });
+                        removed_close = true;
+                    }
+                });
             }
         });
+        removed_close
     }
 
     /// 渲染远程 MCP 服务器详情卡片；若用户确认删除服务器返回 `true` 以便关闭抽屉。

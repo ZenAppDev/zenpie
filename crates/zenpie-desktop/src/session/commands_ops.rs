@@ -14,12 +14,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::plugin_sync::{push_plugins_local, run_safe_plugin_updates};
+use super::quota_cache::mark_quota_fetched;
 use super::views::{
-    live_agent_rows, manual_ota_check_feedback, ota_snapshot, policy_to_dto, push_runtime_views,
-    remote_agent_rows, rules_snapshot_from_dto, snapshot,
+    fetch_plugin_ui, live_agent_rows, manual_ota_check_feedback, ota_snapshot, policy_to_dto,
+    push_runtime_views, remote_agent_rows, rules_snapshot_from_dto, snapshot,
 };
 use super::worker::{OtaBgEvent, WorkspaceRuntime};
-use super::{Command, IssuedKeyBanner, Update, ZedCredentialUpdate};
+use super::{Command, IssuedKeyBanner, Update};
 use crate::autostart::{self, EnableOutcome};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::matrix::Matrix;
@@ -286,7 +287,16 @@ pub(super) async fn dispatch_ops_command(
                     "已从 {plugin}/{pool} 移除密钥 #{key_id}"
                 )));
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                if let Ok(quotas) = rt.admin.provider_quotas_configured().await {
+                let (describe, status_view, error) =
+                    fetch_plugin_ui(&rt.admin, rt.active_local_host(), &plugin).await;
+                let _ = tx.send(Update::PluginUiLoaded {
+                    plugin_id: plugin,
+                    describe,
+                    status_view,
+                    error,
+                });
+                if let Ok(quotas) = rt.admin.provider_quotas_configured_with_force(true).await {
+                    mark_quota_fetched(&rt.last_quota_fetch, std::time::Instant::now());
                     let _ = tx.send(Update::ProviderQuotas(quotas));
                 }
                 if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
@@ -614,46 +624,15 @@ pub(super) async fn dispatch_ops_command(
             match rt.host.apply(&preview, &digest) {
                 Ok(snap_id) => {
                     let mut notice = format!("{plugin_id} 配置已保存并写入");
-                    if let Some(action) = crate::agent_sync::zed_credential_sync_for_preview(
-                        &plugin_id,
-                        &preview,
-                        &rt.local_inference_url,
-                    ) {
-                        match action {
-                            crate::agent_sync::ZedCredentialSync::Write { api_url } => {
-                                let store =
-                                    crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
-                                match crate::agent_sync::ensure_agent_api_key(
-                                    &rt.local_admin,
-                                    &store,
-                                    "zed",
-                                )
-                                .await
-                                {
-                                    Ok(key) => {
-                                        let _ =
-                                            tx.send(Update::ZedCredentials(ZedCredentialUpdate {
-                                                api_url,
-                                                api_key: Some(key),
-                                            }));
-                                        notice = format!(
-                                            "{plugin_id} 配置已保存并写入，并已同步 Zed 系统钥匙串密钥（重启 Zed 即可看到全部 ZenPie 模型）"
-                                        );
-                                    }
-                                    Err(err) => {
-                                        notice = format!(
-                                            "{plugin_id} 配置已保存并写入，但同步 Zed 钥匙串密钥失败：{err}"
-                                        );
-                                    }
-                                }
-                            }
-                            crate::agent_sync::ZedCredentialSync::Delete { api_url } => {
-                                let _ = tx.send(Update::ZedCredentials(ZedCredentialUpdate {
-                                    api_url,
-                                    api_key: None,
-                                }));
-                                notice = format!("{plugin_id} 已解除同步并清理 Zed 系统钥匙串密钥");
-                            }
+                    if plugin_id == "agent-zed" {
+                        let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
+                        if crate::agent_sync::ensure_agent_api_key(&rt.local_admin, &store, "zed")
+                            .await
+                            .is_ok()
+                        {
+                            notice = format!(
+                                "{plugin_id} 配置已保存并写入（API Key 已保存在 .zenpie/data/desktop-agent-keys.json，如 Zed 提示认证请粘贴填入）"
+                            );
                         }
                     }
                     let _ = tx.send(Update::AgentSynced {

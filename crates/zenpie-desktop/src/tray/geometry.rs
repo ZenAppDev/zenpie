@@ -15,7 +15,7 @@ pub const POPOVER_FIXED_HEIGHT: f32 = 392.0;
 pub const POPOVER_DEFAULT_HEIGHT: f32 = POPOVER_FIXED_HEIGHT;
 /// Maximum height of the mini popover window (logical pixels).
 pub const POPOVER_MAX_HEIGHT: f32 = 500.0;
-/// Fixed width of the GPUI-rendered Google Material 3 frosted right-click quick menu (logical pixels).
+/// Fixed width of the CPUI-rendered Material 3 frosted right-click quick menu (logical pixels).
 pub const QUICK_MENU_WIDTH: f32 = 248.0;
 /// Minimum height of the frosted right-click quick menu (logical pixels).
 pub const QUICK_MENU_MIN_HEIGHT: f32 = 220.0;
@@ -26,7 +26,7 @@ pub const POPOVER_EDGE_GAP: f32 = 6.0;
 /// Safe breathing margin from screen edges so popups never clip off-screen.
 pub const POPOVER_SCREEN_MARGIN: f32 = 8.0;
 
-/// Axis-aligned rectangle in GPUI logical pixels.
+/// Axis-aligned rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RectF {
     /// Left X coordinate.
@@ -58,11 +58,6 @@ impl RectF {
     /// Bottom edge (`y + height`).
     pub fn bottom(self) -> f32 {
         self.y + self.height.max(0.0)
-    }
-
-    /// Horizontal center.
-    pub fn center_x(self) -> f32 {
-        self.x + self.width.max(0.0) * 0.5
     }
 
     /// Vertical center.
@@ -118,7 +113,7 @@ pub struct TrayAnchor {
     pub edge: PopoverAnchorEdge,
     /// Monitor DPI scale factor (`1.0` at 96 DPI, `1.5` at 144 DPI, etc.).
     pub scale_factor: f32,
-    /// Optional platform display handle (`HMONITOR` cast on Windows) for exact GPUI display pinning.
+    /// Optional platform display handle (`HMONITOR` cast on Windows) for exact display pinning.
     pub display_id_raw: Option<u64>,
 }
 
@@ -140,7 +135,7 @@ pub fn normalize_scale_factor(scale: f32) -> f32 {
     }
 }
 
-/// Convert a physical-pixel rectangle `(x, y, width, height)` to GPUI logical pixels at `scale`.
+/// Convert a physical-pixel rectangle `(x, y, width, height)` to logical pixels at `scale`.
 pub fn physical_rect_to_logical(rect: (f64, f64, f64, f64), scale: f32) -> RectF {
     let s = normalize_scale_factor(scale);
     RectF::new(
@@ -330,7 +325,7 @@ pub fn compute_popover_placement(anchor: &TrayAnchor, desired_height: f32) -> Po
     )
 }
 
-/// Compute clamped logical bounds for the `248px` GPUI-rendered frosted right-click quick menu.
+/// Compute clamped logical bounds for the `248px` CPUI-rendered frosted right-click quick menu.
 pub fn compute_quick_menu_placement(anchor: &TrayAnchor, desired_height: f32) -> PopoverPlacement {
     compute_anchored_popup_placement(
         anchor,

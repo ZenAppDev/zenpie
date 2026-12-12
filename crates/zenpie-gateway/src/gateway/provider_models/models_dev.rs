@@ -1,6 +1,7 @@
 //! 宿主侧 `models.dev` 推理能力目录缓存与多供应商模型档位富化。
 
 mod keys;
+mod parser;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use zenpie_x::{SingleFlight, now_unix_secs};
 use self::keys::{
     build_vendor_catalog_keys, infer_maker_from_bare, maker_catalog_keys, normalize_maker_catalog,
 };
+use self::parser::parse_models_dev_catalog_slice;
 use super::reasoning::{
     OfflineReasoningProfile, bare_model_id, capabilities_disables_reasoning,
     capabilities_has_reasoning, efforts_vec, is_pure_passthrough_protocols, normalize_effort_list,
@@ -105,106 +107,12 @@ pub(super) struct ModelsDevCache {
     flights: SingleFlight<()>,
 }
 
-fn parse_models_dev_limit(model_val: &Value) -> Option<ProviderModelLimit> {
-    let lim = model_val.get("limit")?.as_object()?;
-    let context = lim
-        .get("context")
-        .and_then(Value::as_u64)
-        .filter(|&v| v > 0);
-    let raw_out = lim.get("output").and_then(Value::as_u64).filter(|&v| v > 0);
-    let output = raw_out.map(|o| context.map_or(o, |c| o.min(c)));
-    (context.is_some() || output.is_some()).then_some(ProviderModelLimit { context, output })
-}
-
+#[cfg(test)]
 pub(super) fn parse_models_dev_catalog(raw: &Value) -> ParsedModelsDevCatalog {
-    let mut out = ParsedModelsDevCatalog::default();
-    let Some(root) = raw.as_object() else {
-        return out;
-    };
-    for (prov_key, prov_val) in root {
-        let Some(models_obj) = prov_val.get("models").and_then(Value::as_object) else {
-            continue;
-        };
-        let mut prov_models = BTreeMap::new();
-        let mut prov_limits = BTreeMap::new();
-        for (model_key, model_val) in models_obj {
-            let key_lower = model_key.trim().to_ascii_lowercase();
-            let id_lower = model_val
-                .get("id")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
-            if let Some(lim) = parse_models_dev_limit(model_val) {
-                if !key_lower.is_empty() {
-                    prov_limits.insert(key_lower.clone(), lim.clone());
-                }
-                if let Some(ref id_l) = id_lower
-                    && id_l != &key_lower
-                {
-                    prov_limits.insert(id_l.clone(), lim);
-                }
-            }
-            let Some(reasoning) = model_val.get("reasoning").and_then(Value::as_bool) else {
-                continue;
-            };
-            let entry = if !reasoning {
-                ModelsDevReasoning::Disabled
-            } else {
-                let mut effort_values: Vec<String> = Vec::new();
-                let mut has_toggle = false;
-                let mut has_budget = false;
-                if let Some(opts) = model_val.get("reasoning_options").and_then(Value::as_array) {
-                    for opt in opts {
-                        match opt.get("type").and_then(Value::as_str) {
-                            Some("effort") => {
-                                if let Some(vals) = opt.get("values").and_then(Value::as_array) {
-                                    let raw_vals: Vec<String> = vals
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                        .map(str::to_string)
-                                        .collect();
-                                    let norm = normalize_effort_list(&raw_vals);
-                                    if !norm.is_empty() {
-                                        effort_values = norm;
-                                    }
-                                }
-                            }
-                            Some("toggle") => has_toggle = true,
-                            Some("budget") => has_budget = true,
-                            _ => {}
-                        }
-                    }
-                }
-                if !effort_values.is_empty() {
-                    ModelsDevReasoning::Effort {
-                        values: effort_values,
-                    }
-                } else if has_budget {
-                    ModelsDevReasoning::BudgetOnly { toggle: has_toggle }
-                } else if has_toggle {
-                    ModelsDevReasoning::ToggleOnly
-                } else {
-                    ModelsDevReasoning::Levelless
-                }
-            };
-            if !key_lower.is_empty() {
-                prov_models.insert(key_lower.clone(), entry.clone());
-            }
-            if let Some(id_l) = id_lower
-                && id_l != key_lower
-            {
-                prov_models.insert(id_l, entry);
-            }
-        }
-        let prov_norm = prov_key.trim().to_ascii_lowercase();
-        if !prov_models.is_empty() {
-            out.providers.insert(prov_norm.clone(), prov_models);
-        }
-        if !prov_limits.is_empty() {
-            out.limits.insert(prov_norm, prov_limits);
-        }
-    }
-    out
+    serde_json::to_vec(raw)
+        .ok()
+        .and_then(|bytes| parse_models_dev_catalog_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// Normalize any `provider_id` into ordered `models.dev` catalog keys, stripping trailing
@@ -466,13 +374,17 @@ impl ModelsDevCache {
                 if !resp.status().is_success() {
                     return Err(format!("models.dev HTTP {}", resp.status()));
                 }
-                let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-                let raw: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                let parsed = parse_models_dev_catalog(&raw);
-                if parsed.providers.is_empty() && parsed.limits.is_empty() {
-                    return Err("models.dev catalog empty".to_string());
+                {
+                    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                    let parsed =
+                        parse_models_dev_catalog_slice(&bytes).map_err(|e| e.to_string())?;
+                    drop(bytes);
+                    if parsed.providers.is_empty() && parsed.limits.is_empty() {
+                        return Err("models.dev catalog empty".to_string());
+                    }
+                    self.save_catalog(parsed, now_unix_secs());
                 }
-                self.save_catalog(parsed, now_unix_secs());
+                crate::gateway::collect_allocator_memory();
                 Ok(())
             })
             .await

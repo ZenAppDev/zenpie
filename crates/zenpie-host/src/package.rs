@@ -9,10 +9,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use thiserror::Error;
-use zenpie_x::archive::{ArchiveError, ExtractTarget, TarGzExtractOptions, extract_tar_gz_with};
+use zenpie_x::archive::{
+    ArchiveError, ExtractTarget, TarGzExtractOptions, extract_tar_gz_with,
+    pack_tar_gz_deterministic,
+};
 pub use zenpie_x::crypto::sha256_hex;
 
 use crate::{HostPolicy, Manifest};
@@ -110,28 +111,22 @@ pub fn pack(dir: &Path) -> Result<(Vec<u8>, String), PackageError> {
     if files.len() > MAX_FILES {
         return Err(PackageError::TooLarge(format!("{} 个文件", files.len())));
     }
-    // flate2 的 GzEncoder 默认头部不含时间戳与文件名，输出只取决于输入。
-    let gz = GzEncoder::new(Vec::new(), Compression::best());
-    let mut tar = tar::Builder::new(gz);
-    tar.mode(tar::HeaderMode::Deterministic);
+    let mut payloads: Vec<(&str, Vec<u8>, u32)> = Vec::with_capacity(files.len());
     for (rel, path) in &files {
         let data = std::fs::read(path).map_err(io)?;
-        let mut header = tar::Header::new_gnu();
-        header.set_size(data.len() as u64);
-        header.set_mode(if rel.starts_with("lib/") {
+        let mode = if rel.starts_with("lib/") {
             0o755
         } else {
             0o644
-        });
-        header.set_mtime(0);
-        header.set_uid(0);
-        header.set_gid(0);
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_cksum();
-        tar.append_data(&mut header, rel, data.as_slice())
-            .map_err(io)?;
+        };
+        payloads.push((rel.as_str(), data, mode));
     }
-    let bytes = tar.into_inner().map_err(io)?.finish().map_err(io)?;
+    let bytes = pack_tar_gz_deterministic(
+        payloads
+            .iter()
+            .map(|(rel, data, mode)| (*rel, data.as_slice(), *mode)),
+    )
+    .map_err(map_archive_error)?;
     let sha = sha256_hex(&bytes);
     Ok((bytes, sha))
 }
@@ -264,6 +259,9 @@ cardinality = "multi"
     }
 
     fn raw_tar(entries: &[(&str, &[u8], tar::EntryType)]) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+
         let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         for (path, data, ty) in entries {
             let mut h = tar::Header::new_gnu();

@@ -27,6 +27,7 @@ mod chrome;
 pub mod components;
 mod flow_canvas;
 mod font_store;
+mod global_rules;
 mod hub_drawer;
 mod key_sheet;
 mod matrix;
@@ -72,12 +73,17 @@ pub struct ShellView {
     accent: AccentPreset,
     ui_font: Option<String>,
     mono_font: Option<String>,
-    custom_fonts_expanded: bool,
+    startup_ui_font: Option<String>,
+    startup_mono_font: Option<String>,
+    startup_fonts_captured: bool,
     fonts_initialized: bool,
     installed_fonts: BTreeSet<String>,
+    startup_registered_fonts: BTreeSet<String>,
     downloading_fonts: BTreeSet<String>,
     font_download_error: Option<String>,
+    font_restart_notice: Option<String>,
     font_download_rx: Option<mpsc::Receiver<FontDownloadOutcome>>,
+    font_probe_rx: Option<mpsc::Receiver<BTreeSet<String>>>,
     text_scale: f32,
     close_to_tray: bool,
     reduce_motion: bool,
@@ -103,7 +109,6 @@ pub struct ShellView {
     wake_slot: SessionWakeSlot,
     waker_attached: bool,
     pending_quit: bool,
-    zed_cred_err_rx: Option<mpsc::Receiver<String>>,
     external_skills: Vec<ExternalSkill>,
     external_skills_loading: bool,
     ota_hint: Option<String>,
@@ -171,12 +176,17 @@ impl ShellView {
             accent,
             ui_font: None,
             mono_font: None,
-            custom_fonts_expanded: false,
+            startup_ui_font: None,
+            startup_mono_font: None,
+            startup_fonts_captured: false,
             fonts_initialized: false,
             installed_fonts: BTreeSet::new(),
+            startup_registered_fonts: BTreeSet::new(),
             downloading_fonts: BTreeSet::new(),
             font_download_error: None,
+            font_restart_notice: None,
             font_download_rx: None,
+            font_probe_rx: None,
             text_scale: DEFAULT_TEXT_SCALE,
             close_to_tray: true,
             reduce_motion: false,
@@ -202,7 +212,6 @@ impl ShellView {
             wake_slot: Arc::new(RwLock::new(None)),
             waker_attached: false,
             pending_quit: false,
-            zed_cred_err_rx: None,
             external_skills: Vec::new(),
             external_skills_loading: false,
             ota_hint: None,
@@ -340,8 +349,9 @@ impl ShellView {
         }
         self.poll_updates();
         if !self.fonts_initialized {
-            self.load_cached_fonts_once();
+            self.load_cached_fonts_once(ui.waker());
         }
+        self.poll_font_probe();
         self.sync_window_theme(ui);
         self.record_window_bounds(ui);
         self.handle_global_shortcuts(ui);
@@ -349,10 +359,13 @@ impl ShellView {
         let p = *self.palette();
         let (width, _) = ui.window_size();
         let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(width);
+        let active_ui_font = self.active_ui_font_kind();
 
-        // Root shell chrome (solid sidebar tone or translucent glass gradient)
+        // Root shell chrome (solid sidebar tone or translucent glass gradient) with live UI font
+        // inheritance across all pages, TopBar, and Sidebar.
         ui.column()
             .fill()
+            .font(active_ui_font)
             .when_some(p.shell_gradient, |col, grad| {
                 col.bg_gradient(gradient_from_spec(grad))
             })
@@ -405,6 +418,7 @@ impl App for ShellView {
             self.attach_waker(app.waker());
         }
         self.poll_updates();
+        self.poll_font_probe();
         if self.take_quit_request() {
             app.quit();
         }

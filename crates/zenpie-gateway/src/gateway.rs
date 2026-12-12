@@ -20,7 +20,6 @@ mod mcp_servers;
 pub(crate) mod media;
 pub(crate) mod pipeline;
 pub(crate) mod protocol;
-pub(crate) mod protocol_codec;
 pub(crate) mod provider_models;
 pub(crate) mod remote_agent;
 pub(crate) mod routing;
@@ -47,8 +46,8 @@ use zenpie_host::wasm::HttpPolicy;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::{Endpoint, IpcServer};
 
-pub use state::Shared;
-pub(crate) use state::{SharedInit, lock};
+pub use state::{Shared, register_allocator_collect_hook};
+pub(crate) use state::{SharedInit, collect_allocator_memory, lock};
 
 /// 网关错误。
 #[derive(Debug, Error)]
@@ -435,6 +434,7 @@ async fn start_inner(
         }
     }
     shared.refresh_plugins().await?;
+    collect_allocator_memory();
     if boot_cancelled.load(Ordering::SeqCst) {
         return Err(GatewayError::Invalid("启动过程中收到停机请求".into()));
     }
@@ -508,7 +508,7 @@ async fn start_inner(
                 .await;
         }));
     }
-    // Stage 5 闲置回收
+    // Stage 5 闲置回收（回收实例池或冷淘汰懒加载模块后归还 mimalloc 空闲页）
     let s = Arc::clone(&shared);
     tasks.push(tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(30));
@@ -517,7 +517,11 @@ async fn start_inner(
         loop {
             tokio::select! {
                 () = &mut stop => break,
-                _ = tick.tick() => { s.loader.reclaim_idle(); }
+                _ = tick.tick() => {
+                    if s.loader.reclaim_idle() > 0 {
+                        collect_allocator_memory();
+                    }
+                }
             }
         }
     }));
@@ -541,6 +545,10 @@ async fn start_inner(
     tasks.push(tokio::spawn(provider_models::auto_refresh_loop(
         Arc::clone(&shared),
         Arc::clone(&shared.provider_models),
+    )));
+    // 供应商配额 60 秒后台保鲜循环（仅在已有客户端查询过配额且存在已绑 Key 活跃 provider 时刷新）
+    tasks.push(tokio::spawn(admin::background_quota_refresh_loop(
+        Arc::clone(&shared),
     )));
     if !zenpie_x::logging::is_runtime_log_bridge_active() {
         shared.logs.record_gateway(

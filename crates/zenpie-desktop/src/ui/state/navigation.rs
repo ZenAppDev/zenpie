@@ -127,9 +127,15 @@ impl ShellView {
                     mark_seen: false,
                 });
             }
-            PageId::Usage if live.provider_quotas.is_none() && !live.provider_quotas_loading => {
-                live.provider_quotas_loading = true;
-                let _ = live.tx.send(Command::RefreshProviderQuotas);
+            PageId::Usage | PageId::Overview => {
+                let now = zenpie_x::now_unix_secs();
+                let cache_stale = live.provider_quotas.is_none()
+                    || live.provider_quotas_fetched_at.is_none_or(|ts| {
+                        now.saturating_sub(ts) >= crate::session::quota_cache::QUOTA_CACHE_TTL_SECS
+                    });
+                if cache_stale && !live.provider_quotas_loading {
+                    let _ = live.tx.send(Command::EnsureProviderQuotasFresh);
+                }
             }
             PageId::Logs => {
                 let _ = live.tx.send(Command::LoadLogFiles);

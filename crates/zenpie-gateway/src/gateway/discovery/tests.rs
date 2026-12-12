@@ -48,13 +48,17 @@ async fn remove_plugin_cleans_config_pipeline_grants_and_staging() {
         .expect("apply_staged");
     gw.shared.set_enabled(id, true).await.expect("enable");
 
-    // 构造关联配置项、回滚快照与暂存目录，同时放一个前缀相近的其它插件暂存目录验证不被误删
+    // 构造关联配置项、plugin_settings、回滚快照与暂存目录，同时放一个前缀相近的其它插件暂存目录验证不被误删
     gw.shared
         .mutate_config("test.seed", |cfg| {
             cfg.pipeline.ensure_observer(id);
             cfg.pipeline.ensure_middleware(id);
             cfg.granted_hosts
                 .insert(id.into(), vec!["example.com".into()]);
+            cfg.plugin_settings
+                .entry(id.into())
+                .or_default()
+                .insert("default".into(), serde_json::json!({"mode": "strict"}));
             Ok(())
         })
         .expect("seed config");
@@ -99,7 +103,75 @@ async fn remove_plugin_cleans_config_pipeline_grants_and_staging() {
     assert!(!cfg.pipeline.observers.iter().any(|o| o.plugin_id == id));
     assert!(!cfg.pipeline.middlewares.iter().any(|m| m.plugin_id == id));
     assert!(!cfg.granted_hosts.contains_key(id));
+    assert!(
+        !cfg.plugin_settings.contains_key(id),
+        "remove_plugin must clean plugin_settings entry for removed plugin"
+    );
     assert!(gw.shared.plugin_infos().iter().all(|p| p.id != id));
+
+    gw.shutdown();
+    gw.wait().await;
+}
+
+#[tokio::test]
+async fn remove_router_core_cleans_plugin_settings_and_preserves_router_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dev = tempfile::tempdir().expect("dev");
+    let id = "router-core";
+    std::fs::write(
+        dev.path().join("plugin.toml"),
+        decl_manifest(id, "router", "exclusive"),
+    )
+    .expect("write manifest");
+
+    let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
+    opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.ipc = false;
+    let gw = start(opts).await.expect("start gateway");
+
+    // First install of exclusive core slot (router) auto-enables when slot is unoccupied.
+    let diff = gw.shared.preview_dev(dev.path()).expect("preview_dev");
+    gw.shared
+        .apply_staged(id, &diff.new_combined_sha256)
+        .await
+        .expect("apply_staged");
+    assert!(
+        gw.shared.config().active_plugins.iter().any(|p| p == id),
+        "first-installed Slot::Router plugin should auto-enable when slot is empty"
+    );
+
+    gw.shared
+        .mutate_config("test.seed_router", |cfg| {
+            cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&serde_json::json!({
+                "routes": [{
+                    "name": "keep-me",
+                    "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "gpt-5"}]
+                }]
+            }));
+            cfg.plugin_settings
+                .entry(id.into())
+                .or_default()
+                .insert("default".into(), serde_json::json!({"routes": []}));
+            Ok(())
+        })
+        .expect("seed router");
+
+    gw.shared
+        .remove_plugin(id)
+        .await
+        .expect("remove router-core");
+    let cfg = gw.shared.config();
+    assert!(
+        !cfg.plugin_settings.contains_key(id),
+        "plugin_settings[\"router-core\"] must be wiped on uninstall"
+    );
+    assert_eq!(
+        cfg.router.routes.len(),
+        1,
+        "cfg.router user routes must be preserved on router-core uninstall"
+    );
+    assert_eq!(cfg.router.routes[0].name, "keep-me");
 
     gw.shutdown();
     gw.wait().await;

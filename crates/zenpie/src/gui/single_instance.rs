@@ -5,21 +5,11 @@ use std::time::Duration;
 
 use zenpie_desktop::win_install::{self, WindowCommand};
 
-#[expect(
-    unsafe_code,
-    reason = "Invokes linked mimalloc mi_collect to reclaim freed allocator arenas when idle in the system tray"
-)]
 pub(super) mod process_memory {
-    unsafe extern "C" {
-        fn mi_collect(force: bool);
-    }
-
     fn collect_allocator() {
-        // SAFETY: `mimalloc::MiMalloc` is this binary's `#[global_allocator]` and
-        // `libmimalloc-sys` compiles `mi_collect` unconditionally in `static.c`.
         // On Windows, pass `force = false` so warm pages stay mapped and opening the tray
         // popup never stalls on hard page faults.
-        unsafe { mi_collect(!cfg!(windows)) };
+        crate::cli::process_memory::collect_allocator_force(!cfg!(windows));
     }
 
     fn trim_working_set() {

@@ -1,15 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use serde_json::json;
-use zenpie_agent::Preview;
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, ProviderModelFetchStatus, ProviderModelsEntry,
     ProviderModelsResponse,
 };
-
-use crate::federation::{AdminKeyStorage, FileOnly, MemorySecrets};
 
 use super::keys::AGENT_KEYS_FILE;
 use super::*;
@@ -189,35 +184,37 @@ fn read_and_save_global_rules_and_parse_manifest_rules_support() {
 }
 
 #[test]
-fn agent_key_store_uses_secret_backend_and_falls_back_to_0600_file() {
+fn agent_key_store_persists_directly_in_0600_file() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mem = Arc::new(MemorySecrets::default());
-    let store = AgentKeyStore::with_backend(dir.path(), mem);
+    let store = AgentKeyStore::in_data_dir(dir.path());
     assert_eq!(store.get("opencode").expect("empty"), None);
 
-    let storage = store
+    store
         .save("opencode", "key_1", "zpk_super_secret_123")
-        .expect("save system");
-    assert_eq!(storage, AdminKeyStorage::System);
+        .expect("save key");
     let on_disk = std::fs::read_to_string(dir.path().join(AGENT_KEYS_FILE)).expect("read json");
-    assert!(
-        !on_disk.contains("zpk_super_secret_123"),
-        "系统安全存储可用时明文不得落盘：{on_disk}"
-    );
+    assert!(on_disk.contains("zpk_super_secret_123"));
     assert_eq!(
-        store.get("opencode").expect("get system"),
+        store.get("opencode").expect("get key"),
         Some(("key_1".into(), "zpk_super_secret_123".into()))
     );
 
-    let fallback_dir = tempfile::tempdir().expect("fallback dir");
-    let file_store = AgentKeyStore::with_backend(fallback_dir.path(), Arc::new(FileOnly));
-    let fallback_storage = file_store
-        .save("pi", "key_2", "zpk_fallback_456")
-        .expect("save file");
-    assert_eq!(fallback_storage, AdminKeyStorage::File);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join(AGENT_KEYS_FILE))
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    store
+        .save("pi", "key_2", "zpk_second_456")
+        .expect("save second key");
     assert_eq!(
-        file_store.get("pi").expect("get file"),
-        Some(("key_2".into(), "zpk_fallback_456".into()))
+        store.get("pi").expect("get second key"),
+        Some(("key_2".into(), "zpk_second_456".into()))
     );
 }
 
@@ -395,53 +392,6 @@ fn per_agent_default_model_promotes_or_prepends_and_collects_available_models() 
     let legacy: AgentSyncPolicy =
         serde_json::from_str(r#"{"mode":"merge","sync_models":true}"#).expect("legacy policy");
     assert_eq!(legacy.default_model, None);
-}
-
-#[test]
-fn zed_credential_sync_detects_write_delete_and_non_zed_skip() {
-    let sync_preview = Preview {
-        agent: "agent-zed".into(),
-        digest: "d1".into(),
-        changes: vec![zenpie_agent::FileChange {
-            path: "$CONFIG_DIR/zed/settings.json".into(),
-            real: PathBuf::from("settings.json"),
-            before: Some("{}".into()),
-            after: Some(
-                r#"{"language_models":{"openai_compatible":{"ZenPie":{"api_url":"http://127.0.0.1:3625/v1"}}}}"#
-                    .into(),
-            ),
-        }],
-    };
-    assert_eq!(
-        zed_credential_sync_for_preview("agent-opencode", &sync_preview, "http://127.0.0.1:3625"),
-        None
-    );
-    assert_eq!(
-        zed_credential_sync_for_preview("agent-zed", &sync_preview, "http://127.0.0.1:3625"),
-        Some(ZedCredentialSync::Write {
-            api_url: "http://127.0.0.1:3625/v1".into(),
-        })
-    );
-
-    let unsync_preview = Preview {
-        agent: "agent-zed".into(),
-        digest: "d2".into(),
-        changes: vec![zenpie_agent::FileChange {
-            path: "$CONFIG_DIR/zed/settings.json".into(),
-            real: PathBuf::from("settings.json"),
-            before: Some(
-                r#"{"language_models":{"openai_compatible":{"ZenPie":{"api_url":"http://127.0.0.1:3625/v1"}}}}"#
-                    .into(),
-            ),
-            after: Some(r#"{"language_models":{"openai_compatible":{}}}"#.into()),
-        }],
-    };
-    assert_eq!(
-        zed_credential_sync_for_preview("agent-zed", &unsync_preview, "http://127.0.0.1:3625"),
-        Some(ZedCredentialSync::Delete {
-            api_url: "http://127.0.0.1:3625/v1".into(),
-        })
-    );
 }
 
 #[test]
@@ -632,4 +582,384 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
     };
     let (_, avail) = available_agent_models(&json!({}), &pm);
     assert_eq!(avail, vec!["gpt-5".to_string()]);
+}
+
+#[test]
+fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
+    use zenpie_api::{McpServerInfo, ReflectedToolInfo};
+
+    use super::plan::{
+        MCP_DESCRIPTION_MAX_CHARS, build_agent_mcp_description, normalize_and_clamp_mcp_description,
+    };
+
+    let mcp_settings = json!({
+        "servers": [
+            {"id": "github", "label": "GitHub"},
+            {"id": "context7", "label": "Context7"}
+        ],
+        "assignments": [
+            {"id": "tool:tools-media-gen", "enabled": true, "targets": {"mode": "global"}},
+            {"id": "tool:tools-web-search", "enabled": true, "targets": {"mode": "global"}},
+            {"id": "tool:tools-web-search::fetch", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
+            {"id": "tool:tools-removed", "enabled": true, "targets": {"mode": "global"}},
+            {"id": "github", "enabled": true, "targets": {"mode": "global"}},
+            {"id": "context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
+            {"id": "peer:corp-gpu", "enabled": true, "targets": {"mode": "specific", "agents": ["pi"]}},
+            {"id": "peer:removed-node", "enabled": true, "targets": {"mode": "global"}}
+        ]
+    });
+    let servers = vec![
+        McpServerInfo {
+            id: "github".into(),
+            plugin_id: "mcp-hub".into(),
+            label: "GitHub".into(),
+            url: "https://api.githubcopilot.com/mcp".into(),
+            auth_pool: None,
+            auth_headers: Vec::new(),
+            source: None,
+        },
+        McpServerInfo {
+            id: "context7".into(),
+            plugin_id: "mcp-hub".into(),
+            label: "Context7".into(),
+            url: "https://mcp.context7.com/mcp".into(),
+            auth_pool: None,
+            auth_headers: Vec::new(),
+            source: None,
+        },
+    ];
+    let peers = vec![("corp-gpu".to_string(), "Corp GPU".to_string())];
+    let reflected_tools = vec![
+        ReflectedToolInfo {
+            tool_id: "tool:tools-media-gen::generate_image".into(),
+            plugin_id: "tools-media-gen".into(),
+            plugin_name: "生图与生视频".into(),
+            name: "generate_image".into(),
+            title: Some("Generate Image".into()),
+            description: "Generate images".into(),
+            category: Some("media".into()),
+            input_schema: None,
+            annotations: None,
+        },
+        ReflectedToolInfo {
+            tool_id: "tool:tools-media-gen::generate_video".into(),
+            plugin_id: "tools-media-gen".into(),
+            plugin_name: "生图与生视频".into(),
+            name: "generate_video".into(),
+            title: Some("Generate Video".into()),
+            description: "Generate videos".into(),
+            category: Some("media".into()),
+            input_schema: None,
+            annotations: None,
+        },
+        ReflectedToolInfo {
+            tool_id: "tool:tools-web-search::web_search".into(),
+            plugin_id: "tools-web-search".into(),
+            plugin_name: "联网搜索".into(),
+            name: "web_search".into(),
+            title: Some("Web Search".into()),
+            description: "Search web".into(),
+            category: Some("search".into()),
+            input_schema: None,
+            annotations: None,
+        },
+        ReflectedToolInfo {
+            tool_id: "tool:tools-web-search::fetch".into(),
+            plugin_id: "tools-web-search".into(),
+            plugin_name: "联网搜索".into(),
+            name: "fetch".into(),
+            title: Some("Web Fetch".into()),
+            description: "Fetch page".into(),
+            category: Some("search".into()),
+            input_schema: None,
+            annotations: None,
+        },
+    ];
+
+    let pi_desc = build_agent_mcp_description(
+        "pi",
+        "mcp-hub",
+        &mcp_settings,
+        &servers,
+        &peers,
+        &reflected_tools,
+    )
+    .expect("pi mcp description");
+    assert_eq!(
+        pi_desc,
+        "ZenPie MCP: generate_image, generate_video, web_search, GitHub, Corp GPU"
+    );
+    assert!(
+        !pi_desc.contains("Context7") && !pi_desc.contains("fetch") && !pi_desc.contains("removed"),
+        "agent-scoped and detached entries must be filtered out: {pi_desc}"
+    );
+
+    let claude_desc = build_agent_mcp_description(
+        "claude",
+        "mcp-hub",
+        &mcp_settings,
+        &servers,
+        &peers,
+        &reflected_tools,
+    )
+    .expect("claude mcp description");
+    assert_eq!(
+        claude_desc,
+        "ZenPie MCP: generate_image, generate_video, web_search, fetch, GitHub, Context7"
+    );
+
+    // Empty / disabled MCP returns None and omits `gateway.mcp_description`.
+    let empty_desc = build_agent_mcp_description("pi", "mcp-hub", &json!({}), &[], &[], &[]);
+    assert_eq!(empty_desc, None);
+
+    let policy = AgentSyncPolicy::default();
+    let payload_with = build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url: "http://127.0.0.1:3625",
+        api_key: Some("zpk_pi"),
+        models: &["claude-sonnet-4".into()],
+        model_details: &[],
+        reasoning_effort: None,
+        mcp_description: Some(&pi_desc),
+        rules: None,
+        skills: &[],
+        dynamic_skills: &[],
+        remove_skills: &[],
+        prune_files: &[],
+        policy: &policy,
+    });
+    assert_eq!(payload_with["gateway"]["mcp_description"], pi_desc);
+
+    let no_mcp_policy = AgentSyncPolicy {
+        sync_mcp: false,
+        ..AgentSyncPolicy::default()
+    };
+    let payload_no_mcp = build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url: "http://127.0.0.1:3625",
+        api_key: Some("zpk_pi"),
+        models: &[],
+        model_details: &[],
+        reasoning_effort: None,
+        mcp_description: Some(&pi_desc),
+        rules: None,
+        skills: &[],
+        dynamic_skills: &[],
+        remove_skills: &[],
+        prune_files: &[],
+        policy: &no_mcp_policy,
+    });
+    assert!(payload_no_mcp["gateway"].get("mcp_description").is_none());
+
+    // Overflow clamping keeps whole items + remaining counter strictly <= 250 chars.
+    let many_servers: Vec<McpServerInfo> = (0..40)
+        .map(|i| McpServerInfo {
+            id: format!("srv-{i:02}"),
+            plugin_id: "mcp-hub".into(),
+            label: format!("EnterpriseServerCatalog-{i:02}"),
+            url: format!("https://mcp-{i}.example.com/mcp"),
+            auth_pool: None,
+            auth_headers: Vec::new(),
+            source: None,
+        })
+        .collect();
+    let clamped = build_agent_mcp_description("pi", "mcp-hub", &json!({}), &many_servers, &[], &[])
+        .expect("clamped desc");
+    assert!(
+        clamped.chars().count() <= MCP_DESCRIPTION_MAX_CHARS,
+        "clamped len {} > 250: {clamped}",
+        clamped.chars().count()
+    );
+    assert!(clamped.starts_with("ZenPie MCP: EnterpriseServerCatalog-00"));
+    assert!(
+        clamped.contains("more)"),
+        "expected overflow suffix: {clamped}"
+    );
+
+    // Direct raw normalization & clamping handles multiline whitespace and >250-char strings.
+    let raw_huge = format!("  ZenPie\n  MCP:\t{}  ", "x".repeat(300));
+    let norm = normalize_and_clamp_mcp_description(&raw_huge, MCP_DESCRIPTION_MAX_CHARS)
+        .expect("normalized huge");
+    assert_eq!(norm.chars().count(), MCP_DESCRIPTION_MAX_CHARS);
+    assert!(norm.ends_with('…'));
+    assert_eq!(
+        normalize_and_clamp_mcp_description("   \n\t ", MCP_DESCRIPTION_MAX_CHARS),
+        None
+    );
+}
+
+#[test]
+fn dynamic_skills_extraction_disk_loading_and_router_keep_names() {
+    use super::plan::{
+        DYNAMIC_SKILLS_ROUTER_NAME, collect_managed_skill_keep_names, extract_dynamic_skills,
+        extract_dynamic_skills_with_root,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let skills_root = dir.path().join("skills");
+    std::fs::create_dir_all(skills_root.join("sql-tune/refs")).expect("mkdir sql-tune");
+    std::fs::write(
+        skills_root.join("sql-tune/SKILL.md"),
+        "---\nname: sql-tune\ndescription: Optimize Postgres queries.\n---\n# SQL Tune\n",
+    )
+    .expect("write sql-tune SKILL.md");
+    std::fs::write(
+        skills_root.join("sql-tune/refs/checklist.md"),
+        "- Run EXPLAIN ANALYZE\n",
+    )
+    .expect("write ref");
+    std::fs::write(
+        skills_root.join("sql-tune/.zenpie-managed.json"),
+        r#"{"ignored": true}"#,
+    )
+    .expect("write hidden file");
+
+    let index = json!({
+        "skills": [
+            {
+                "id": "static-review",
+                "name": "Static Review",
+                "load_mode": "static",
+                "files": {"SKILL.md": "# Static\n"}
+            },
+            {
+                "id": "pdf-extract",
+                "name": "PDF Extract",
+                "summary": "Extract text and tables from PDF documents.",
+                "load_mode": "dynamic",
+                "files": {
+                    "SKILL.md": "# PDF Extract\n",
+                    "../escape.md": "bad"
+                }
+            },
+            {
+                "id": "sql-tune",
+                "name": "SQL Tune",
+                "summary": "  Tune   Postgres\nindexes  ",
+                "path": "sql-tune",
+                "load_mode": "dynamic"
+            },
+            {
+                "id": "remote-only",
+                "name": "Remote Only",
+                "summary": "External path only.",
+                "path": "remote-only",
+                "load_mode": "dynamic"
+            },
+            {
+                "id": "zenpie-skills",
+                "name": "Reserved Router Collision",
+                "load_mode": "dynamic",
+                "files": {"SKILL.md": "# Collision\n"}
+            }
+        ]
+    });
+
+    // Without skills_root: inline files sanitized, disk-only entries keep `path`.
+    let pure_dyn = extract_dynamic_skills(&index);
+    assert_eq!(pure_dyn.len(), 3);
+    assert_eq!(pure_dyn[0]["name"], "pdf-extract");
+    assert_eq!(
+        pure_dyn[0]["description"],
+        "Extract text and tables from PDF documents."
+    );
+    assert_eq!(pure_dyn[0]["files"], json!({"SKILL.md": "# PDF Extract\n"}));
+    assert_eq!(pure_dyn[1]["name"], "sql-tune");
+    assert_eq!(pure_dyn[1]["description"], "Tune Postgres indexes");
+    assert_eq!(pure_dyn[1]["path"], "sql-tune");
+    assert!(pure_dyn[1].get("files").is_none());
+
+    // With skills_root: `sql-tune` loads local bundle (excluding dotfiles) into `files`,
+    // while `remote-only` (missing on disk) falls back to resolved SKILL.md path.
+    let disk_dyn = extract_dynamic_skills_with_root(&index, Some(&skills_root));
+    assert_eq!(disk_dyn.len(), 3);
+    assert_eq!(
+        disk_dyn[1]["files"]["SKILL.md"],
+        "---\nname: sql-tune\ndescription: Optimize Postgres queries.\n---\n# SQL Tune\n"
+    );
+    assert_eq!(
+        disk_dyn[1]["files"]["refs/checklist.md"],
+        "- Run EXPLAIN ANALYZE\n"
+    );
+    assert!(
+        disk_dyn[1]["files"]
+            .as_object()
+            .is_some_and(|m| !m.contains_key(".zenpie-managed.json"))
+    );
+    assert!(disk_dyn[1].get("path").is_none());
+    assert!(
+        disk_dyn[2]["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("/remote-only/SKILL.md"))
+    );
+
+    // Payload wiring: emits `dynamic_skills` when sync_skills is enabled, omits when empty or disabled.
+    let static_skills = extract_static_skills(&index);
+    let policy = AgentSyncPolicy::default();
+    let payload = build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url: "http://127.0.0.1:3625",
+        api_key: Some("zpk_pi"),
+        models: &["claude-sonnet-4".into()],
+        model_details: &[],
+        reasoning_effort: None,
+        mcp_description: None,
+        rules: None,
+        skills: &static_skills,
+        dynamic_skills: &disk_dyn,
+        remove_skills: &[],
+        prune_files: &[],
+        policy: &policy,
+    });
+    assert_eq!(payload["dynamic_skills"], Value::Array(disk_dyn.clone()));
+    assert_eq!(payload["skills"].as_array().map(Vec::len), Some(1));
+
+    let no_skills_policy = AgentSyncPolicy {
+        sync_skills: false,
+        ..AgentSyncPolicy::default()
+    };
+    let payload_disabled = build_agent_sync_input_for(AgentSyncInputSpec {
+        base_url: "http://127.0.0.1:3625",
+        api_key: None,
+        models: &[],
+        model_details: &[],
+        reasoning_effort: None,
+        mcp_description: None,
+        rules: None,
+        skills: &static_skills,
+        dynamic_skills: &disk_dyn,
+        remove_skills: &[],
+        prune_files: &[],
+        policy: &no_skills_policy,
+    });
+    assert!(payload_disabled.get("dynamic_skills").is_none());
+
+    // `keep_names` retains `zenpie-skills` when dynamic_skills is non-empty,
+    // and drops it when empty so stale `zenpie-skills` gets queued for removal!
+    let keep_with_dyn = collect_managed_skill_keep_names(&static_skills, &disk_dyn);
+    assert!(keep_with_dyn.contains("static-review"));
+    assert!(keep_with_dyn.contains(DYNAMIC_SKILLS_ROUTER_NAME));
+
+    let keep_without_dyn = collect_managed_skill_keep_names(&static_skills, &[]);
+    assert!(keep_without_dyn.contains("static-review"));
+    assert!(!keep_without_dyn.contains(DYNAMIC_SKILLS_ROUTER_NAME));
+
+    let previously_managed = [
+        "static-review".to_string(),
+        DYNAMIC_SKILLS_ROUTER_NAME.to_string(),
+        "stale-old".to_string(),
+    ];
+    let remove_with_dyn: Vec<String> = previously_managed
+        .iter()
+        .filter(|name| !keep_with_dyn.contains(name.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(remove_with_dyn, vec!["stale-old"]);
+
+    let remove_without_dyn: Vec<String> = previously_managed
+        .iter()
+        .filter(|name| !keep_without_dyn.contains(name.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(
+        remove_without_dyn,
+        vec![DYNAMIC_SKILLS_ROUTER_NAME, "stale-old"]
+    );
 }

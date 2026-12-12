@@ -1,6 +1,7 @@
 //! Right workspace Tab 2 (`可用模型 (enabled/total)`) on `模型供应商`:
-//! - Full-height inline model list with search, capability chips (`全部 | 已启用 | 深度思考 | 视觉理解 | 联网搜索`),
-//!   `全选 / 仅推荐 / 清空` batch buttons, context/format tags (`128K`, `1M`), and 1-click switches.
+//! - Full-height inline model list with search, capability chips
+//!   (`全部 | 已启用 | 深度思考 | 视觉理解 | 图像生成 | 视频生成 | 联网搜索`),
+//!   `全选 / 仅推荐 / 清空` batch buttons, context/modality/format tags, and 1-click switches.
 
 use std::collections::BTreeSet;
 
@@ -9,16 +10,19 @@ use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
 
-use super::catalog::{
-    ModelCapabilityFilter, ProviderBrandGroup, model_has_reasoning, model_has_vision,
-    model_has_web_search, recommended_model_ids,
+use super::capabilities::{
+    ModelCapabilityFilter, model_has_image_gen, model_has_reasoning, model_has_video_gen,
+    model_has_vision, model_has_web_search, recommended_model_ids,
 };
+use super::catalog::ProviderBrandGroup;
+use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
 use crate::pages::Status;
+use crate::plugins::PluginHost;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, dot, hairline_h, info_pill, label, mono_text, pointer_on_hover, scroll_column,
-    state_layer_hover, subtle_pill, tonal_section, weight,
+    state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::{
     compute_model_selection_request, format_context_tokens, format_protocol_name,
@@ -39,6 +43,7 @@ pub(super) struct ModelsTabSnapshot {
     pub(super) fetch_status: Option<ProviderModelFetchStatus>,
     pub(super) fetch_error: Option<String>,
     pub(super) refreshing: bool,
+    pub(super) router_availability: RouterEngineAvailability,
 }
 
 pub(super) enum ModelsTabAction {
@@ -47,6 +52,12 @@ pub(super) enum ModelsTabAction {
         provider_id: String,
     },
     GotoKeysTab,
+    OpenRouterMarketplace,
+    EnableRouterPlugin {
+        id: String,
+        host: PluginHost,
+    },
+    OpenCorePlugins,
 }
 
 /// Persistent immediate-mode state for Tab 2 (`可用模型`).
@@ -114,6 +125,8 @@ impl ProviderModelsTabState {
                     ModelCapabilityFilter::Enabled => is_on,
                     ModelCapabilityFilter::Reasoning => model_has_reasoning(m),
                     ModelCapabilityFilter::Vision => model_has_vision(m),
+                    ModelCapabilityFilter::ImageGen => model_has_image_gen(m),
+                    ModelCapabilityFilter::VideoGen => model_has_video_gen(m),
                     ModelCapabilityFilter::WebSearch => model_has_web_search(m),
                 };
                 if !cap_ok {
@@ -149,6 +162,7 @@ impl ProviderModelsTabState {
             .filter(|m| self.enabled_set.contains(&m.id))
             .count();
         let filtered = self.filtered_indices(&snap.models);
+        let router_locked = snap.router_availability.is_blocked();
 
         let mut action: Option<ModelsTabAction> = None;
         let mut selection_dirty = false;
@@ -162,6 +176,71 @@ impl ProviderModelsTabState {
                 .pb(10.0)
                 .gap(10.0)
                 .children(|ui| {
+                    if router_locked {
+                        let (pill, title, detail, primary_lbl, primary_act, secondary) =
+                            match &snap.router_availability {
+                                RouterEngineAvailability::Disabled {
+                                    id,
+                                    host,
+                                    needs_confirm,
+                                } => (
+                                    if *needs_confirm { "待确认权限" } else { "已停用" },
+                                    format!("路由核心组件（{id}）当前未启用，已锁定模型配置"),
+                                    "未启用核心路由组件时无法启用或切换模型，请先启用智能路由后再配置可用模型。",
+                                    if *needs_confirm {
+                                        "前往插件管理"
+                                    } else {
+                                        "立即启用"
+                                    },
+                                    if *needs_confirm {
+                                        ModelsTabAction::OpenCorePlugins
+                                    } else {
+                                        ModelsTabAction::EnableRouterPlugin {
+                                            id: id.clone(),
+                                            host: *host,
+                                        }
+                                    },
+                                    (!*needs_confirm)
+                                        .then_some(("插件管理", ModelsTabAction::OpenCorePlugins)),
+                                ),
+                                _ => (
+                                    "未安装",
+                                    "未安装智能路由核心组件（router-core），已锁定模型配置"
+                                        .to_string(),
+                                    "请先在「插件管理 · 插件市场」安装并启用官方智能路由核心组件，之后即可配置可用模型并同步至 AI 工具。",
+                                    "前往插件市场安装",
+                                    ModelsTabAction::OpenRouterMarketplace,
+                                    None,
+                                ),
+                            };
+                        tonal_section(ui, p)
+                            .p(12.0)
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .children(|ui| {
+                                ui.column().w_fill().gap(3.0).children(|ui| {
+                                    ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                                        dot(ui, p, Status::Warn);
+                                        label(ui, type_scale::BODY, p.text_primary, &title)
+                                            .font_weight(weight(600));
+                                        status_pill(ui, p, Status::Warn, pill);
+                                    });
+                                    label(ui, type_scale::SUB, p.text_secondary, detail).w_fill();
+                                });
+                                ui.row().items_center().gap(6.0).children(|ui| {
+                                    if let Some((sec_lbl, sec_act)) = secondary
+                                        && ui.button(sec_lbl).outline().small().clicked()
+                                    {
+                                        action = Some(sec_act);
+                                    }
+                                    if ui.button(primary_lbl).primary().small().clicked() {
+                                        action = Some(primary_act);
+                                    }
+                                });
+                            });
+                    }
                     // Optional multi-plan selector strip
                     if snap.variants.len() > 1 {
                         ui.flow().w_fill().gap(6.0).children(|ui| {
@@ -296,7 +375,7 @@ impl ProviderModelsTabState {
                                 if ui
                                     .button("全选")
                                     .outline()
-                                    .disabled(total == 0)
+                                    .disabled(total == 0 || router_locked)
                                     .clicked()
                                 {
                                     self.prefer_allowlist = false;
@@ -307,7 +386,7 @@ impl ProviderModelsTabState {
                                 if ui
                                     .button("仅推荐")
                                     .outline()
-                                    .disabled(total == 0)
+                                    .disabled(total == 0 || router_locked)
                                     .clicked()
                                 {
                                     self.prefer_allowlist = true;
@@ -317,7 +396,7 @@ impl ProviderModelsTabState {
                                 if ui
                                     .button("清空")
                                     .ghost()
-                                    .disabled(total == 0)
+                                    .disabled(total == 0 || router_locked)
                                     .clicked()
                                 {
                                     self.prefer_allowlist = true;
@@ -389,6 +468,8 @@ impl ProviderModelsTabState {
                                 .map(format_context_tokens);
                             let has_think = model_has_reasoning(m);
                             let has_vis = model_has_vision(m);
+                            let has_img_gen = model_has_image_gen(m);
+                            let has_vid_gen = model_has_video_gen(m);
                             let has_web = model_has_web_search(m);
                             let reasoning_note = format_reasoning_summary(&m.reasoning_efforts);
 
@@ -458,6 +539,12 @@ impl ProviderModelsTabState {
                                                             format_protocol_name(proto),
                                                         );
                                                     }
+                                                    if has_img_gen {
+                                                        info_pill(ui, p, "图像生成");
+                                                    }
+                                                    if has_vid_gen {
+                                                        info_pill(ui, p, "视频生成");
+                                                    }
                                                     if has_think {
                                                         subtle_pill(ui, p, "深度思考");
                                                     }
@@ -478,7 +565,13 @@ impl ProviderModelsTabState {
                                                 });
                                         });
 
-                                        if ui.switch(&mut is_on, "").changed() {
+                                        if router_locked {
+                                            subtle_pill(
+                                                ui,
+                                                p,
+                                                if is_on { "已启用 · 锁定" } else { "已锁定" },
+                                            );
+                                        } else if ui.switch(&mut is_on, "").changed() {
                                             if is_on {
                                                 self.enabled_set.insert(m.id.clone());
                                             } else {
@@ -494,7 +587,7 @@ impl ProviderModelsTabState {
             });
         });
 
-        if selection_dirty {
+        if selection_dirty && !router_locked {
             self.persist_selection(tx, snap);
         }
         action
@@ -557,5 +650,9 @@ pub(super) fn build_models_tab_snapshot(
         fetch_status: entry.map(|e| e.status),
         fetch_error: entry.and_then(|e| e.error.clone()),
         refreshing: live.provider_models_refreshing,
+        router_availability: resolve_router_engine_availability(
+            live.router_status.as_ref(),
+            live.local_plugins.as_ref(),
+        ),
     }
 }

@@ -102,17 +102,6 @@ pub(crate) struct MediaStore {
     index: Mutex<MediaIndex>,
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    std::hint::black_box(diff) == 0
-}
-
 fn is_safe_segment(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 160
@@ -252,7 +241,7 @@ impl MediaStore {
             &self.secret,
             msg.as_bytes(),
         ));
-        constant_time_eq(sig_hex.as_bytes(), expected_hex.as_bytes())
+        zenpie_x::crypto::constant_time_eq(sig_hex.as_bytes(), expected_hex.as_bytes())
     }
 
     fn evict_expired_blobs(idx: &mut MediaIndex, now: u64) -> Vec<PathBuf> {

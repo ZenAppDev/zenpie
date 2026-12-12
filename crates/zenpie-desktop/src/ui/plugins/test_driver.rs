@@ -7,27 +7,22 @@ use std::time::Duration;
 use cpui::Rect;
 use serde_json::Value;
 use zenpie_api::{
-    LogEntry, LogFileInfo, McpServerInfo, ModelPolicyDto, NetworkConfigDto, PipelineStatus,
-    ProtocolCapabilities, ProtocolPair, ProtocolStatus, ProviderModelsResponse, RouterConfigDto,
-    WebSearchPolicyDto,
+    ModelPolicyDto, NetworkConfigDto, PipelineStatus, ProtocolStatus, ProviderModelsResponse,
+    RouterConfigDto, WebSearchPolicyDto,
 };
-use zenpie_decl::{Assignment, LoadMode, PluginUiDescribe, StatusView, Targets};
+use zenpie_decl::{PluginUiDescribe, StatusView};
 use zenpie_x::dirs::Dirs;
 
 use super::inspector::DETAIL_ACTION_TIMEOUT;
 use super::search::{TestTapBridge, pump_test_tap, read_plugins_ui, with_plugins_ui_mut};
-use crate::agent_sync::{
-    AgentOwnershipMode, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
-};
-use crate::federation::TraceRow;
-use crate::matrix::{Capability, MatrixRow};
+use crate::agent_sync::GlobalRulesSnapshot;
 use crate::pages::Status;
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginDispatchedEvent, PluginInspectorDebugSnapshot,
     PluginSessionTap, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
-use crate::session::{Command, LiveAgentRow, Update, WorkspaceTarget};
+use crate::session::{Command, Update, WorkspaceTarget};
 use crate::shell::{CapabilityPlugin, PluginCategory, PluginSection};
 use crate::ui::ShellView;
 use crate::ui::state::{ApprovalModalState, LiveMatrix};
@@ -77,6 +72,7 @@ impl ShellView {
             pending_delete_mcp: None,
             router_settings: Value::Null,
             router_config: RouterConfigDto::default(),
+            router_status: None,
             provider_std_settings: Value::Null,
             peers: Vec::new(),
             api_keys: Vec::new(),
@@ -95,6 +91,7 @@ impl ShellView {
             network_test_result: None,
             network_testing: false,
             provider_quotas: None,
+            provider_quotas_fetched_at: None,
             provider_quotas_loading: false,
             sse_connected: true,
             usage_last_refreshed: None,
@@ -115,7 +112,6 @@ impl ShellView {
             marketplace_plugin_category: PluginCategory::All,
             snapshot_loaded: true,
             pending_focus_agent: None,
-            pending_open_agents_md: false,
             mcp_enabled: true,
             skills_enabled: true,
             plugin_ui_cache: BTreeMap::new(),
@@ -123,6 +119,8 @@ impl ShellView {
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
             plugin_action_results: BTreeMap::new(),
+            plugin_action_latest: BTreeMap::new(),
+            plugin_action_running: BTreeMap::new(),
             install_info,
             approval: None,
             approval_request_seq: 0,
@@ -228,17 +226,80 @@ impl ShellView {
         }
     }
 
-    /// 注入指定插件快捷动作的返回值载荷（用于验证 `test_redact` 等对比预览界面）。
+    /// 注入指定插件快捷动作的返回值载荷（同时更新通用最新结果与分动作结果缓存）。
     pub fn set_plugin_action_result(
         &mut self,
         plugin_id: impl Into<String>,
         action_id: impl Into<String>,
         result: Value,
     ) {
+        let plugin_id = plugin_id.into();
+        let action_id = action_id.into();
         if let Some(live) = &mut self.live {
+            live.plugin_action_running.remove(&plugin_id);
             live.plugin_action_results
-                .insert((plugin_id.into(), action_id.into()), result);
+                .insert((plugin_id.clone(), action_id.clone()), result.clone());
+            live.plugin_action_latest
+                .insert(plugin_id, (action_id, result));
         }
+    }
+
+    /// 修改抽屉内声明式表单的文本字段草稿（供 E2E 持久化与自动保存回归测试使用）。
+    pub fn set_plugin_inspector_text_field(
+        &self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) {
+        let key = key.into();
+        let value = value.into();
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
+                v.text_fields.insert(key, value);
+            }
+        });
+    }
+
+    /// 修改抽屉内声明式表单的布尔开关草稿。
+    pub fn set_plugin_inspector_bool_field(&self, key: impl Into<String>, value: bool) {
+        let key = key.into();
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
+                v.bool_fields.insert(key, value);
+            }
+        });
+    }
+
+    /// 修改抽屉内额外允许访问域名草稿。
+    pub fn set_plugin_inspector_hosts_text(&self, value: impl Into<String>) {
+        let value = value.into();
+        with_plugins_ui_mut(self, |st| {
+            if let Some(v) = st.inspector.as_mut() {
+                v.hosts_input = value;
+            }
+        });
+    }
+
+    /// 读取抽屉内声明式表单的文本字段当前值。
+    pub fn plugin_inspector_text_field(&self, key: &str) -> Option<String> {
+        read_plugins_ui(self, None, |st| {
+            st.inspector.as_ref()?.text_fields.get(key).cloned()
+        })
+    }
+
+    /// 读取抽屉内声明式表单的布尔开关当前值。
+    pub fn plugin_inspector_bool_field(&self, key: &str) -> Option<bool> {
+        read_plugins_ui(self, None, |st| {
+            st.inspector.as_ref()?.bool_fields.get(key).copied()
+        })
+    }
+
+    /// 查询抽屉内声明式表单是否存在未保存的草稿修改。
+    pub fn plugin_inspector_has_unsaved_changes(&self) -> bool {
+        read_plugins_ui(self, false, |st| {
+            st.inspector
+                .as_ref()
+                .is_some_and(|v| v.has_unsaved_schema_changes())
+        })
     }
 
     /// 当前正在查看详情抽屉的插件 ID。
@@ -295,15 +356,6 @@ impl ShellView {
         })
     }
 
-    /// 展开或收起抽屉底部的原始设置（开发者选项）折叠区。
-    pub fn set_plugin_inspector_raw_json_open(&self, open: bool) {
-        with_plugins_ui_mut(self, |st| {
-            if let Some(v) = st.inspector.as_mut() {
-                v.show_raw_json = open;
-            }
-        });
-    }
-
     /// 修改抽屉内原始设置文本框的值（用于验证空白防保存拦截）。
     pub fn set_plugin_inspector_raw_json_value(&self, value: impl Into<String>) {
         let text_val = value.into();
@@ -312,222 +364,6 @@ impl ShellView {
                 v.settings_input = text_val;
             }
         });
-    }
-
-    /// 注入覆盖全页面对齐断言的离线测试数据（Skills/MCP 矩阵、别名、日志、请求、协议、AI 工具）。
-    pub fn seed_visual_alignment_fixtures(&mut self) {
-        if let Some(live) = &mut self.live {
-            live.mcp_enabled = true;
-            live.skills_enabled = true;
-            live.protocol = ProtocolStatus {
-                active_plugin: Some("builtin".into()),
-                capabilities: Some(ProtocolCapabilities {
-                    schema_version: 1,
-                    protocols: vec![
-                        "openai_chat".into(),
-                        "openai_responses".into(),
-                        "anthropic".into(),
-                        "gemini".into(),
-                    ],
-                    pairs: vec![ProtocolPair {
-                        from: "openai_chat".into(),
-                        to: "anthropic".into(),
-                        streaming: true,
-                    }],
-                    supports_strict: true,
-                }),
-                ..ProtocolStatus::default()
-            };
-            live.agents = vec!["agent-pi".into(), "agent-zed".into(), "agent-claude".into()];
-            live.mcp_servers = vec![McpServerInfo {
-                id: "context7".into(),
-                plugin_id: "mcp-hub".into(),
-                label: "Context7".into(),
-                url: "https://mcp.context7.com/mcp".into(),
-                auth_pool: None,
-                auth_headers: vec![],
-                source: Some(serde_json::json!({ "registry": "curated" })),
-            }];
-            live.rows = vec![
-                MatrixRow {
-                    capability: Capability::Skills,
-                    plugin_id: "skills-hub".into(),
-                    assignment: Assignment {
-                        id: "rust-best-practices".into(),
-                        label: "Rust 最佳实践".into(),
-                        enabled: true,
-                        targets: Targets::Global,
-                        load_mode: LoadMode::Dynamic,
-                    },
-                },
-                MatrixRow {
-                    capability: Capability::Skills,
-                    plugin_id: "skills-hub".into(),
-                    assignment: Assignment {
-                        id: "diagram-design".into(),
-                        label: "架构图设计".into(),
-                        enabled: true,
-                        targets: Targets::Specific {
-                            agents: vec!["pi".into(), "zed".into()],
-                        },
-                        load_mode: LoadMode::Static,
-                    },
-                },
-                MatrixRow {
-                    capability: Capability::Mcp,
-                    plugin_id: "mcp-hub".into(),
-                    assignment: Assignment {
-                        id: "web_search".into(),
-                        label: "联网搜索".into(),
-                        enabled: true,
-                        targets: Targets::Global,
-                        load_mode: LoadMode::Static,
-                    },
-                },
-                MatrixRow {
-                    capability: Capability::Mcp,
-                    plugin_id: "mcp-hub".into(),
-                    assignment: Assignment {
-                        id: "context7".into(),
-                        label: "Context7".into(),
-                        enabled: true,
-                        targets: Targets::Specific {
-                            agents: vec!["pi".into(), "zed".into()],
-                        },
-                        load_mode: LoadMode::Dynamic,
-                    },
-                },
-            ];
-            live.router_settings = serde_json::json!({
-                "default_route": "coding-main",
-                "aliases": {
-                    "fast": "coding-main",
-                    "very-long-custom-alias-identifier-name": "coding-main"
-                },
-                "routes": [{
-                    "name": "coding-main",
-                    "strategy": "failover",
-                    "candidates": [{
-                        "plugin": "provider-openai",
-                        "provider": "openai-main",
-                        "model": "gpt-4.1"
-                    }]
-                }]
-            });
-            live.traces = vec![
-                TraceRow {
-                    request_id: "req-align-1".into(),
-                    started_at_ms: 1_760_000_000_000,
-                    kind: "inference".into(),
-                    agent: "claude".into(),
-                    target: "claude-sonnet-4".into(),
-                    provider: "Anthropic".into(),
-                    status: 200,
-                    total_ms: 42,
-                    ttft_ms: Some(12),
-                    input_tokens: Some(1_200),
-                    output_tokens: Some(340),
-                    ..TraceRow::default()
-                },
-                TraceRow {
-                    request_id: "req-align-2".into(),
-                    started_at_ms: 1_760_000_010_000,
-                    kind: "mcp".into(),
-                    agent: "zed".into(),
-                    target: "web_search".into(),
-                    provider: "MCP".into(),
-                    status: 502,
-                    total_ms: 1_285,
-                    ..TraceRow::default()
-                },
-            ];
-            live.logs = vec![
-                LogEntry {
-                    ts: 1_760_000_001,
-                    plugin: "gw".into(),
-                    level: "info".into(),
-                    target: "gw".into(),
-                    message: "short source log message".into(),
-                },
-                LogEntry {
-                    ts: 1_760_000_002,
-                    plugin: "provider-anthropic".into(),
-                    level: "error".into(),
-                    target: "gateway::very_long_target_module_name".into(),
-                    message: "long source error log message".into(),
-                },
-            ];
-            live.log_files = vec![LogFileInfo {
-                name: "zenpie-2026-12-11.log".into(),
-                path: "/tmp/zenpie-2026-12-11.log".into(),
-                size_bytes: 512,
-                modified_at: 1_760_000_005,
-            }];
-            live.selected_log_file = Some("zenpie-2026-12-11.log".into());
-            live.log_tail_loading = false;
-            live.log_tail_content = concat!(
-                "{\"ts\":\"2026-12-11T08:00:01.000+08:00\",\"level\":\"INFO\",\"plugin\":\"gw\",\"message\":\"first file log\"}\n",
-                "{\"ts\":\"2026-12-11T08:00:02.000+08:00\",\"level\":\"ERROR\",\"plugin\":\"middleware-very-long-plugin-id\",\"target\":\"redact::engine\",\"message\":\"second file log\"}"
-            )
-            .to_string();
-            live.agent_rows = vec![
-                LiveAgentRow {
-                    plugin_id: "agent-claude".into(),
-                    name: "Claude Code".into(),
-                    version: "0.1.0".into(),
-                    active: true,
-                    detected: true,
-                    binary_path: Some("/usr/local/bin/claude".into()),
-                    last_snapshot: Some("snap-1".into()),
-                    rules_support: AgentRulesSupport::default(),
-                    private_state: AgentPrivateState::default(),
-                    policy: AgentSyncPolicy {
-                        mode: AgentOwnershipMode::Merge,
-                        default_model: Some("coding-main".into()),
-                        ..AgentSyncPolicy::default()
-                    },
-                },
-                LiveAgentRow {
-                    plugin_id: "agent-codex".into(),
-                    name: "Codex".into(),
-                    version: "0.1.0".into(),
-                    active: true,
-                    detected: true,
-                    binary_path: Some("/usr/local/bin/codex".into()),
-                    last_snapshot: None,
-                    rules_support: AgentRulesSupport::default(),
-                    private_state: AgentPrivateState::default(),
-                    policy: AgentSyncPolicy {
-                        mode: AgentOwnershipMode::Private,
-                        ..AgentSyncPolicy::default()
-                    },
-                },
-                LiveAgentRow {
-                    plugin_id: "agent-zed".into(),
-                    name: "Zed".into(),
-                    version: "0.1.0".into(),
-                    active: false,
-                    detected: false,
-                    binary_path: None,
-                    last_snapshot: None,
-                    rules_support: AgentRulesSupport::default(),
-                    private_state: AgentPrivateState::default(),
-                    policy: AgentSyncPolicy::default(),
-                },
-                LiveAgentRow {
-                    plugin_id: "agent-pi".into(),
-                    name: "Pi".into(),
-                    version: "0.1.0".into(),
-                    active: true,
-                    detected: false,
-                    binary_path: None,
-                    last_snapshot: None,
-                    rules_support: AgentRulesSupport::default(),
-                    private_state: AgentPrivateState::default(),
-                    policy: AgentSyncPolicy::default(),
-                },
-            ];
-        }
     }
 }
 

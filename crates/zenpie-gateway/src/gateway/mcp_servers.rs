@@ -199,7 +199,7 @@ pub(super) fn find_duplicate_server(
     None
 }
 
-fn safe_header_name(name: &str) -> bool {
+pub(super) fn safe_header_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && HeaderName::from_bytes(name.as_bytes()).is_ok()

@@ -229,12 +229,16 @@ impl RouteEditorState {
         p: &Palette,
         tx: &UnboundedSender<Command>,
         snap: &RouteEditorSnapshot,
+        read_only: bool,
     ) {
         let hover_bg = state_layer_hover(p, false);
         let (custom_routes, auto_routes) = partition_router_routes(&snap.router_cfg.routes);
         let total_routes = snap.router_cfg.routes.len();
         let current_def = snap.router_cfg.default_route.clone();
         let mut next_default: Option<Option<String>> = None;
+        if read_only {
+            self.default_picker_open = false;
+        }
 
         tonal_section(ui, p)
             .px(16.0)
@@ -267,21 +271,25 @@ impl RouteEditorState {
                         });
 
                         ui.row().items_center().gap(6.0).children(|ui| {
-                            if total_routes > 0
-                                && ui
-                                    .button(if self.default_picker_open {
-                                        "收起选择器".to_string()
-                                    } else {
-                                        format!("切换默认模型（{total_routes}）")
-                                    })
-                                    .outline()
-                                    .clicked()
-                            {
-                                self.default_picker_open = !self.default_picker_open;
-                            }
-                            if current_def.is_some() && ui.button("清除默认").ghost().clicked()
-                            {
-                                next_default = Some(None);
+                            if read_only {
+                                subtle_pill(ui, p, "需启用智能路由后修改");
+                            } else {
+                                if total_routes > 0
+                                    && ui
+                                        .button(if self.default_picker_open {
+                                            "收起选择器".to_string()
+                                        } else {
+                                            format!("切换默认模型（{total_routes}）")
+                                        })
+                                        .outline()
+                                        .clicked()
+                                {
+                                    self.default_picker_open = !self.default_picker_open;
+                                }
+                                if current_def.is_some() && ui.button("清除默认").ghost().clicked()
+                                {
+                                    next_default = Some(None);
+                                }
                             }
                         });
                     });
@@ -419,7 +427,13 @@ impl RouteEditorState {
         p: &Palette,
         tx: &UnboundedSender<Command>,
         snap: &RouteEditorSnapshot,
+        read_only: bool,
     ) {
+        if read_only {
+            self.default_picker_open = false;
+            self.composer_open = false;
+            self.editing_alias_original = None;
+        }
         if let Some(call) = self.pending_legacy_save.as_mut()
             && let Some(res) = call.poll(ui)
         {
@@ -439,7 +453,7 @@ impl RouteEditorState {
 
         ui.column().w_fill().gap(16.0).children(|ui| {
             // 1. Default model bar
-            self.render_default_model_bar(ui, p, tx, snap);
+            self.render_default_model_bar(ui, p, tx, snap, read_only);
 
             // 2. Custom backup routes + inline composer
             ui.column().w_fill().gap(10.0).children(|ui| {
@@ -449,29 +463,37 @@ impl RouteEditorState {
                     IconName::Replace,
                     format!("自定义自动备用路线（{}）", custom_routes.len()),
                     |ui| {
-                        let lbl = if self.composer_open && self.composer_editing_original.is_none()
-                        {
-                            "收起新建"
+                        if read_only {
+                            subtle_pill(ui, p, "只读锁定");
                         } else {
-                            "+ 新建路线"
-                        };
-                        if ui.button(lbl).primary().clicked() {
-                            toggle_new_composer = true;
+                            let lbl =
+                                if self.composer_open && self.composer_editing_original.is_none() {
+                                    "收起新建"
+                                } else {
+                                    "+ 新建路线"
+                                };
+                            if ui.button(lbl).primary().clicked() {
+                                toggle_new_composer = true;
+                            }
                         }
                     },
                 );
 
-                if self.composer_open {
+                if !read_only && self.composer_open {
                     self.render_inline_route_composer(ui, p, tx, snap);
                 }
 
-                if custom_routes.is_empty() && !self.composer_open {
+                if custom_routes.is_empty() && (!self.composer_open || read_only) {
                     tonal_section(ui, p).p(16.0).children(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "尚未创建自定义备用路线。点击右上角「+ 新建路线」可将多个供应商的模型排成主备顺序，主供应商限流或超时时自动无缝切换。",
+                            if read_only {
+                                "尚未创建自定义备用路线。安装并启用智能路由核心组件后即可新建主备切换路线。"
+                            } else {
+                                "尚未创建自定义备用路线。点击右上角「+ 新建路线」可将多个供应商的模型排成主备顺序，主供应商限流或超时时自动无缝切换。"
+                            },
                         );
                     });
                 } else if !custom_routes.is_empty() {
@@ -516,24 +538,21 @@ impl RouteEditorState {
                                             Self::render_candidate_chain(ui, snap, route, p);
                                         });
 
-                                        ui.row().items_center().gap(4.0).children(|ui| {
-                                            if !is_def
-                                                && ui.button("设为默认").ghost().clicked()
-                                            {
-                                                set_default = Some(route.name.clone());
-                                            }
-                                            if ui.button("编辑").outline().clicked() {
-                                                edit_route = Some(route.clone());
-                                            }
-                                            if ui
-                                                .button("删除")
-                                                .danger()
-                                                .ghost()
-                                                .clicked()
-                                            {
-                                                delete_route = Some(route.name.clone());
-                                            }
-                                        });
+                                        if !read_only {
+                                            ui.row().items_center().gap(4.0).children(|ui| {
+                                                if !is_def
+                                                    && ui.button("设为默认").ghost().clicked()
+                                                {
+                                                    set_default = Some(route.name.clone());
+                                                }
+                                                if ui.button("编辑").outline().clicked() {
+                                                    edit_route = Some(route.clone());
+                                                }
+                                                if ui.button("删除").danger().ghost().clicked() {
+                                                    delete_route = Some(route.name.clone());
+                                                }
+                                            });
+                                        }
                                     });
                             });
                         }
@@ -542,36 +561,38 @@ impl RouteEditorState {
             });
 
             // 3. Inline 2-input `+ 添加别名` table (`200px` key column)
-            self.render_aliases_section(ui, p, tx, snap, &custom_routes, &auto_routes);
+            self.render_aliases_section(ui, p, tx, snap, (&custom_routes, &auto_routes), read_only);
 
             // 4. Folded auto-synced routes
             if !auto_routes.is_empty() {
-                self.render_auto_routes_disclosure(ui, p, tx, snap, auto_routes);
+                self.render_auto_routes_disclosure(ui, p, tx, snap, auto_routes, read_only);
             }
         });
 
-        if toggle_new_composer {
-            if self.composer_open && self.composer_editing_original.is_none() {
-                self.composer_open = false;
-            } else {
-                self.open_new_composer(snap);
+        if !read_only {
+            if toggle_new_composer {
+                if self.composer_open && self.composer_editing_original.is_none() {
+                    self.composer_open = false;
+                } else {
+                    self.open_new_composer(snap);
+                }
             }
-        }
-        if let Some(name) = set_default {
-            let mut next = snap.router_cfg.clone();
-            next.default_route = Some(name);
-            self.dispatch_save(tx, snap, next);
-        }
-        if let Some(route) = edit_route {
-            self.open_edit_composer(snap, route, false);
-        }
-        if let Some(name) = delete_route {
-            let mut next = snap.router_cfg.clone();
-            next.routes.retain(|r| r.name != name);
-            if next.default_route.as_deref() == Some(name.as_str()) {
-                next.default_route = None;
+            if let Some(name) = set_default {
+                let mut next = snap.router_cfg.clone();
+                next.default_route = Some(name);
+                self.dispatch_save(tx, snap, next);
             }
-            self.dispatch_save(tx, snap, next);
+            if let Some(route) = edit_route {
+                self.open_edit_composer(snap, route, false);
+            }
+            if let Some(name) = delete_route {
+                let mut next = snap.router_cfg.clone();
+                next.routes.retain(|r| r.name != name);
+                if next.default_route.as_deref() == Some(name.as_str()) {
+                    next.default_route = None;
+                }
+                self.dispatch_save(tx, snap, next);
+            }
         }
     }
 }

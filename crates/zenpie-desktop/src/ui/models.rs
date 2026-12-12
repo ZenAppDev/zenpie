@@ -6,6 +6,7 @@
 //!   接口格式兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
 //!   context/thinking policy, and inline `4×4` format compatibility matrix.
 
+mod capabilities;
 mod catalog;
 mod custom_std;
 mod keys_tab;
@@ -23,6 +24,10 @@ mod route_editor;
 mod routing;
 #[cfg(test)]
 mod visual_tests;
+
+pub(in crate::ui) use self::routing::{
+    RouterEngineAvailability, resolve_router_engine_availability,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -575,6 +580,19 @@ impl ShellView {
                 ModelsTabAction::GotoKeysTab => {
                     self.models_ui.provider_tab = ProviderDetailTab::Keys;
                 }
+                ModelsTabAction::OpenRouterMarketplace => {
+                    self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
+                }
+                ModelsTabAction::EnableRouterPlugin { id, host } => {
+                    let _ = tx.send(Command::SwitchExclusive {
+                        id,
+                        slot: "router".to_string(),
+                        host,
+                    });
+                }
+                ModelsTabAction::OpenCorePlugins => {
+                    self.open_plugins(PluginSection::Installed, PluginCategory::Core);
+                }
             }
         }
         if let Some(act) = plugin_action {
@@ -676,10 +694,8 @@ mod tests {
     use serde_json::json;
     use zenpie_api::{ProviderCapabilityInfo, ProviderModelItem};
 
-    use super::catalog::{
-        ProviderGroupContext, build_provider_groups, model_has_reasoning, model_has_vision,
-        recommended_model_ids,
-    };
+    use super::capabilities::{model_has_reasoning, model_has_vision, recommended_model_ids};
+    use super::catalog::{ProviderGroupContext, build_provider_groups};
     use super::custom_std::derive_std_instance_id;
     use super::route_catalog::{
         effective_router_config, parse_context_tokens_input, router_config_to_legacy_settings,

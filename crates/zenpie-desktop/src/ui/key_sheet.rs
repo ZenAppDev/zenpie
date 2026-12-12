@@ -72,20 +72,7 @@ impl PendingHubCall {
     }
 }
 
-/// Safely open an external `http://` or `https://` URL in the user's default browser.
-pub(in crate::ui) fn open_external_url(url: &str) {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return;
-    }
-    #[cfg(target_os = "windows")]
-    let cmd = "explorer.exe";
-    #[cfg(target_os = "macos")]
-    let cmd = "open";
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let cmd = "xdg-open";
-    let _ = std::process::Command::new(cmd).arg(trimmed).spawn();
-}
+pub(in crate::ui) use super::hub_drawer::open_external_url;
 
 /// Standard two-part form field label (`label` on left, optional muted `hint` on right).
 pub(in crate::ui) fn field_label(

@@ -130,42 +130,6 @@ impl LocalHost {
             .unwrap_or_else(|| discovery::OFFICIAL_SOURCE_ID.to_string()))
     }
 
-    /// 按订阅源清单检查全部已安装本机插件的更新状态（JSON 格式与 `zenpie-api::PluginUpdateStatus` 一致）。
-    pub async fn check_updates_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
-        let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
-        let http = self.http_client();
-        let mut indexes = BTreeMap::new();
-        let mut enabled_sources = BTreeSet::new();
-        for src in sources.sources.into_iter().filter(|s| s.enabled) {
-            enabled_sources.insert(src.id.clone());
-            if let Ok(fetched) = discovery::fetch_index(&http, &src, cache_dir).await {
-                indexes.insert(src.id.clone(), fetched.index);
-            }
-        }
-        let mut out = Vec::new();
-        let manifests: Vec<Manifest> = lock(&self.records)
-            .values()
-            .filter_map(|r| {
-                r.candidate
-                    .as_ref()
-                    .map(|c| c.manifest.clone())
-                    .or_else(|| r.rejected_manifest.clone())
-            })
-            .collect();
-        for m in manifests {
-            let state = InstallState::load(&self.data_dir, &m.id);
-            out.push(discovery::check_update_with_enabled_sources(
-                &m,
-                state.as_ref(),
-                &indexes,
-                &enabled_sources,
-                host_version(),
-                &self.host_policy,
-            ));
-        }
-        serde_json::to_value(out).map_err(io)
-    }
-
     /// 暂存本机槽位插件（`skills` / `agent`）的安装或更新并返回 Stage 0 `UpdateDiff` JSON。
     pub async fn preview_update_json(
         &self,
@@ -211,7 +175,7 @@ impl LocalHost {
             .any(|s| s.slot == "skills" || s.slot == "agent")
         {
             return Err(HostError::InvalidPlan(format!(
-                "{id} 是网关槽位插件，应由 zenpied 安装与管理"
+                "{id} 是网关槽位插件，应由 zenpie 网关安装与管理"
             )));
         }
         discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
@@ -435,7 +399,7 @@ impl LocalHost {
             && !m.modules.iter().any(|md| !md.slot.runs_in_gateway())
         {
             return Err(HostError::InvalidPlan(format!(
-                "{id} 是网关槽位插件，应由 zenpied 卸载与管理"
+                "{id} 是网关槽位插件，应由 zenpie 网关卸载与管理"
             )));
         }
         let known = dir.exists()

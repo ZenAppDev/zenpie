@@ -1,13 +1,11 @@
 //! `zenpie-decl 1.1` `StatusView` 与 `ConfigSchema` 声明式表单渲染及字段校验合并（CPUI 即时模式）。
 
-use std::time::Duration;
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, StatusView};
 
 use super::decl_merge::{is_field_visible, status_tone_to_status};
-use super::inspector::{PluginInspectorState, SAVE_BLOCKED_NOT_LOADED};
+use super::inspector::PluginInspectorState;
 use super::modals::SecretKeyModalState;
 use super::search::record_debug_bounds;
 use crate::pages::Status;
@@ -95,19 +93,13 @@ impl PluginInspectorState {
 
             for notice in &sv.notices {
                 if !notice.trim().is_empty() {
-                    label(ui, type_scale::SUB, p.warn, notice);
+                    label(ui, type_scale::SUB, p.warn, notice).w_fill();
                 }
             }
         });
     }
 
-    pub(super) fn render_schema_form_section(
-        &mut self,
-        shell: &ShellView,
-        ui: &mut Ui<'_>,
-        schema: &ConfigSchema,
-        clock_offset: Duration,
-    ) {
+    pub(super) fn render_schema_form_section(&mut self, ui: &mut Ui<'_>, schema: &ConfigSchema) {
         let p = self.palette;
         let preview_map = self.current_draft_preview_map();
         let mut normal_groups: Vec<(String, Vec<FieldSpec>)> = Vec::new();
@@ -135,19 +127,16 @@ impl PluginInspectorState {
             }
         }
 
-        let mut save_clicked = false;
-        let blocked = (!self.busy && !self.detail_loaded).then_some(SAVE_BLOCKED_NOT_LOADED);
-
         tonal_section(ui, &p).p(16.0).gap(14.0).children(|ui| {
             if let Some(title) = schema.title.as_deref().filter(|s| !s.trim().is_empty()) {
-                label(ui, type_scale::GROUP, p.text_primary, title);
+                label(ui, type_scale::GROUP, p.text_primary, title).w_fill();
             }
             if let Some(desc) = schema
                 .description
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
             {
-                label(ui, type_scale::SUB, p.text_secondary, desc);
+                label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
             }
 
             for (g_idx, (g_name, fields)) in normal_groups.iter().enumerate() {
@@ -155,7 +144,7 @@ impl PluginInspectorState {
                     hairline_h(ui, &p);
                 }
                 if normal_groups.len() > 1 {
-                    label(ui, type_scale::SUB, p.text_secondary, g_name);
+                    label(ui, type_scale::SUB, p.text_secondary, g_name).w_fill();
                 }
                 for field in fields {
                     self.render_field(ui, field);
@@ -194,28 +183,7 @@ impl PluginInspectorState {
                     }
                 });
             }
-
-            save_row(shell, ui, &p, blocked, |ui| {
-                if ui
-                    .button(if self.busy && self.busy_saving {
-                        "保存中…"
-                    } else if self.busy {
-                        "读取中…"
-                    } else {
-                        "保存配置"
-                    })
-                    .primary()
-                    .disabled(self.busy || !self.detail_loaded)
-                    .clicked()
-                {
-                    save_clicked = true;
-                }
-            });
         });
-
-        if save_clicked {
-            self.save_schema_form(schema, clock_offset);
-        }
     }
 
     fn render_field(&mut self, ui: &mut Ui<'_>, field: &FieldSpec) {
@@ -249,9 +217,10 @@ impl PluginInspectorState {
                         .children(|ui| {
                             ui.column().w_fill().gap(2.0).children(|ui| {
                                 label(ui, type_scale::BODY, p.text_primary, &label_display)
-                                    .font_weight(weight(500));
+                                    .font_weight(weight(500))
+                                    .w_fill();
                                 if let Some(d) = desc {
-                                    label(ui, type_scale::SUB, p.text_secondary, d);
+                                    label(ui, type_scale::SUB, p.text_secondary, d).w_fill();
                                 }
                             });
                             ui.switch(checked, "");
@@ -332,7 +301,6 @@ impl PluginInspectorState {
                         .get(&field.key)
                         .cloned()
                         .unwrap_or_default();
-                    let hover_bg = state_layer_hover(&p, false);
                     let mut picked = None;
                     ui.column().w_fill().gap(6.0).children(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
@@ -344,39 +312,19 @@ impl PluginInspectorState {
                                 } else {
                                     opt.label.as_str()
                                 };
-                                let (_, resp) =
-                                    ui.key(format!("decl-sel-{}-{}", field.key, opt.value), |ui| {
-                                        ui.row()
-                                            .h(30.0)
-                                            .px(12.0)
-                                            .rounded(size::COMPACT_TRACK_RADIUS)
-                                            .bg(c(if active {
-                                                p.primary_container
-                                            } else {
-                                                p.surface_container_high
-                                            }))
-                                            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                                            .items_center()
-                                            .children_with_response(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    if active {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_primary
-                                                    },
-                                                    opt_label,
-                                                )
-                                                .font_weight(weight(if active {
-                                                    600
-                                                } else {
-                                                    400
-                                                }));
-                                            })
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
+                                if decl_option_chip(
+                                    ui,
+                                    &p,
+                                    format!("decl-sel-{}-{}", field.key, opt.value),
+                                    opt_label,
+                                    active,
+                                    DeclChipStyle {
+                                        height: 30.0,
+                                        px: 12.0,
+                                        inactive_bg: p.surface_container_high,
+                                        show_check: false,
+                                    },
+                                ) {
                                     picked = Some(opt.value.clone());
                                 }
                             }
@@ -387,7 +335,6 @@ impl PluginInspectorState {
                     }
                 }
                 FieldKind::MultiSelect { options } => {
-                    let hover_bg = state_layer_hover(&p, false);
                     let mut toggled = None;
                     ui.column().w_fill().gap(6.0).children(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
@@ -400,47 +347,19 @@ impl PluginInspectorState {
                                 } else {
                                     opt.label.as_str()
                                 };
-                                let (_, resp) = ui.key(
+                                if decl_option_chip(
+                                    ui,
+                                    &p,
                                     format!("decl-msel-{}-{}", field.key, opt.value),
-                                    |ui| {
-                                        ui.row()
-                                            .h(30.0)
-                                            .px(11.0)
-                                            .rounded(size::COMPACT_TRACK_RADIUS)
-                                            .bg(c(if active {
-                                                p.primary_container
-                                            } else {
-                                                p.surface_container_high
-                                            }))
-                                            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                                            .items_center()
-                                            .gap(5.0)
-                                            .children_with_response(|ui| {
-                                                if active {
-                                                    ui.icon(IconName::Check)
-                                                        .size(12.0)
-                                                        .text_color(c(p.on_primary_container));
-                                                }
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    if active {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_primary
-                                                    },
-                                                    opt_label,
-                                                )
-                                                .font_weight(weight(if active {
-                                                    600
-                                                } else {
-                                                    400
-                                                }));
-                                            })
+                                    opt_label,
+                                    active,
+                                    DeclChipStyle {
+                                        height: 30.0,
+                                        px: 11.0,
+                                        inactive_bg: p.surface_container_high,
+                                        show_check: true,
                                     },
-                                );
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
+                                ) {
                                     toggled = Some(opt.value.clone());
                                 }
                             }
@@ -475,7 +394,8 @@ impl PluginInspectorState {
                             type_scale::SUB,
                             p.text_secondary,
                             "当前版本暂不支持该图形配置项，可在页面底部「原始设置」中修改。",
-                        );
+                        )
+                        .w_fill();
                     });
                 }
             }
@@ -540,7 +460,8 @@ impl PluginInspectorState {
                         type_scale::SUB,
                         p.text_secondary,
                         "尚未添加密钥（保存后在本地自动加密存储）",
-                    );
+                    )
+                    .w_fill();
                 } else {
                     for k in &keys {
                         hairline_h(ui, &p);
@@ -602,11 +523,66 @@ impl PluginInspectorState {
     }
 }
 
+pub(super) struct DeclChipStyle {
+    pub(super) height: f32,
+    pub(super) px: f32,
+    pub(super) inactive_bg: u32,
+    pub(super) show_check: bool,
+}
+
+/// Shared option chip pill used by declarative form `Select`/`MultiSelect` and action confirmation inputs.
+pub(super) fn decl_option_chip(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    key: String,
+    opt_label: &str,
+    active: bool,
+    style: DeclChipStyle,
+) -> bool {
+    let hover_bg = state_layer_hover(p, false);
+    let (_, resp) = ui.key(key, |ui| {
+        ui.row()
+            .h(style.height)
+            .px(style.px)
+            .rounded(size::COMPACT_TRACK_RADIUS)
+            .bg(c(if active {
+                p.primary_container
+            } else {
+                style.inactive_bg
+            }))
+            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+            .items_center()
+            .when(style.show_check, |r| r.gap(5.0))
+            .children_with_response(|ui| {
+                if style.show_check && active {
+                    ui.icon(IconName::Check)
+                        .size(12.0)
+                        .text_color(c(p.on_primary_container));
+                }
+                label(
+                    ui,
+                    type_scale::SUB,
+                    if active {
+                        p.on_primary_container
+                    } else {
+                        p.text_primary
+                    },
+                    opt_label,
+                )
+                .font_weight(weight(if active { 600 } else { 400 }));
+            })
+    });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
 fn render_field_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {
     ui.column().w_fill().gap(2.0).children(|ui| {
-        label(ui, type_scale::BODY, p.text_primary, label_display).font_weight(weight(500));
+        label(ui, type_scale::BODY, p.text_primary, label_display)
+            .font_weight(weight(500))
+            .w_fill();
         if let Some(d) = desc {
-            label(ui, type_scale::SUB, p.text_secondary, d);
+            label(ui, type_scale::SUB, p.text_secondary, d).w_fill();
         }
     });
 }

@@ -1,12 +1,11 @@
-//! 桌面端远程服务器工作区与独立密钥存储（`ADR-0005`，`<data-dir>/desktop-nodes.json` + OS Keyring）。
+//! 桌面端远程服务器工作区与独立密钥存储（`<data-dir>/desktop-nodes.json`，`0600` 普通文件）。
 //!
 //! 职责边界：
 //! - 维护当前视图工作区 [`InstanceScope`]（本机服务 vs 单台远程服务器）；
 //! - 封装 [`InstanceManager`]，支持对本机与受管远程服务器执行密钥读写与状态刷新；
-//! - 将桌面端远程服务器清单独立落盘于 `<data-dir>/desktop-nodes.json`（`0600` 权限），
-//!   与 `gateway.json` 彻底隔离，确保远程服务器管理密钥绝不混入本地服务配置；
-//!   管理密钥优先存操作系统安全存储（macOS Keychain / Windows Credential Manager /
-//!   Linux Secret Service），不可用时才回退写进这份 `0600` 文件（`ADR-0005`）；
+//! - 将桌面端远程服务器清单及管理密钥独立落盘于 `<data-dir>/desktop-nodes.json`（`0600` 权限），
+//!   与 `gateway.json` 彻底隔离，确保远程服务器管理密钥绝不混入本地服务配置，同时不依赖操作系统钥匙串，
+//!   便于跨设备备份与私有 Git 同步；
 //! - 强制执行本机文件边界：聚焦远程服务器时禁止直接改写本机电脑上的 AI 编程工具配置文件。
 
 pub mod uri;
@@ -18,11 +17,10 @@ pub use uri::{
 };
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::client::{
-    AdminClient, ClientError, DiscoveredPeerHint, InstanceConfig, InstanceManager,
-    InstanceSnapshot, NodeAccessMode, NodeTrace,
+    AdminClient, ClientError, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
+    NodeTrace,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -116,153 +114,24 @@ pub struct DesktopNodeRecord {
     /// 管理接口地址（配置后可在桌面端直接管理该服务器）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_url: Option<String>,
-    /// 该服务器管理密钥明文（内存形态；落盘时优先进系统钥匙串，绝不写入 `gateway.json`）。
+    /// 该服务器管理密钥（直接持久化于 `0600` 权限的 `desktop-nodes.json`，绝不写入 `gateway.json`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key: Option<String>,
 }
 
-/// 管理密钥的实际存放位置（`ADR-0005`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdminKeyStorage {
-    /// 系统安全存储（Keychain / Credential Manager / Secret Service）。
-    System,
-    /// 系统安全存储不可用，降级写进 `desktop-nodes.json`（`0600`）。
-    File,
-}
-
-/// 系统安全存储后端：按服务器 ID 存取管理密钥（阻塞调用，勿在异步任务里直接调用）。
-pub trait SecretBackend: Send + Sync + std::fmt::Debug {
-    /// 写入；返回 `Err` 时调用方回退到 `0600` 文件。
-    fn set(&self, node_id: &str, secret: &str) -> Result<(), String>;
-    /// 读取；不存在返回 `Ok(None)`。
-    fn get(&self, node_id: &str) -> Result<Option<String>, String>;
-    /// 删除；不存在视为成功。
-    fn delete(&self, node_id: &str) -> Result<(), String>;
-}
-
-/// 系统安全存储服务名（与 macOS Bundle ID 一致）。
-pub const KEYRING_SERVICE: &str = "com.zenappdev.zenpie";
-
-/// 强制只用 `0600` 文件存储的环境变量：`ZENPIE_SECRET_STORE=file`。
-pub const SECRET_STORE_ENV: &str = "ZENPIE_SECRET_STORE";
-
-/// 操作系统安全存储（`keyring` v4）：macOS Keychain、Windows Credential Manager、
-/// Linux 经纯 Rust `zbus` 访问 Secret Service（`ADR-0005`）。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemKeyring;
-
-fn keyring_entry(node_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("node-admin-key:{node_id}"))
-        .map_err(|e| e.to_string())
-}
-
-impl SecretBackend for SystemKeyring {
-    fn set(&self, node_id: &str, secret: &str) -> Result<(), String> {
-        keyring_entry(node_id)?
-            .set_password(secret)
-            .map_err(|e| e.to_string())
-    }
-
-    fn get(&self, node_id: &str) -> Result<Option<String>, String> {
-        match keyring_entry(node_id)?.get_password() {
-            Ok(s) => Ok(Some(s)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-
-    fn delete(&self, node_id: &str) -> Result<(), String> {
-        match keyring_entry(node_id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-}
-
-/// 永远不可用的后端：所有管理密钥都走 `0600` 文件（`ZENPIE_SECRET_STORE=file`）。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct FileOnly;
-
-impl SecretBackend for FileOnly {
-    fn set(&self, _: &str, _: &str) -> Result<(), String> {
-        Err("已配置为只使用 0600 文件存储".into())
-    }
-    fn get(&self, _: &str) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-    fn delete(&self, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// 内存后端（测试与无持久化场景）。
-#[derive(Debug, Default)]
-pub struct MemorySecrets(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
-
-impl MemorySecrets {
-    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl SecretBackend for MemorySecrets {
-    fn set(&self, node_id: &str, secret: &str) -> Result<(), String> {
-        self.map().insert(node_id.to_string(), secret.to_string());
-        Ok(())
-    }
-    fn get(&self, node_id: &str) -> Result<Option<String>, String> {
-        Ok(self.map().get(node_id).cloned())
-    }
-    fn delete(&self, node_id: &str) -> Result<(), String> {
-        self.map().remove(node_id);
-        Ok(())
-    }
-}
-
-/// 按环境选择默认后端：`ZENPIE_SECRET_STORE=file` 时只用文件，否则用系统安全存储。
-pub fn default_secret_backend() -> Arc<dyn SecretBackend> {
-    match std::env::var(SECRET_STORE_ENV) {
-        Ok(v) if v.eq_ignore_ascii_case("file") => Arc::new(FileOnly),
-        _ => Arc::new(SystemKeyring),
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredNode {
-    #[serde(flatten)]
-    record: DesktopNodeRecord,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    admin_key_storage: Option<AdminKeyStorage>,
-}
-
 const DESKTOP_NODES_FILE: &str = "desktop-nodes.json";
-const DESKTOP_NODE_KEYS_FILE: &str = "desktop-nodes.keys.json";
 
-fn node_key_context(node_id: &str) -> String {
-    format!("desktop_nodes/{node_id}/admin_key")
-}
-
-/// 桌面端远程服务器列表存储（`<data-dir>/desktop-nodes.json` + 系统安全存储 + `desktop-nodes.keys.json` 加密备份）。
+/// 桌面端远程服务器列表存储（`<data-dir>/desktop-nodes.json`，`0600` 文件，零 OS 钥匙串依赖）。
 #[derive(Debug, Clone)]
 pub struct DesktopNodeStore {
     path: PathBuf,
-    secrets: Arc<dyn SecretBackend>,
 }
 
 impl DesktopNodeStore {
-    /// 构造指向 `<data-dir>/desktop-nodes.json` 的存储对象，管理密钥用 [`default_secret_backend`]。
+    /// 构造指向 `<data-dir>/desktop-nodes.json` 的存储对象。
     pub fn in_data_dir(data_dir: impl AsRef<Path>) -> Self {
-        Self::with_backend(data_dir, default_secret_backend())
-    }
-
-    /// 指定管理密钥存储后端。
-    pub fn with_backend(data_dir: impl AsRef<Path>, secrets: Arc<dyn SecretBackend>) -> Self {
         Self {
             path: data_dir.as_ref().join(DESKTOP_NODES_FILE),
-            secrets,
         }
     }
 
@@ -271,22 +140,8 @@ impl DesktopNodeStore {
         &self.path
     }
 
-    /// 返回加密密钥备份文件路径（`<data-dir>/desktop-nodes.keys.json`）。
-    pub fn keys_path(&self) -> PathBuf {
-        self.path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(DESKTOP_NODE_KEYS_FILE)
-    }
-
-    fn master_key_path(&self) -> PathBuf {
-        self.path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("master.key")
-    }
-
-    fn load_stored(&self) -> Result<Vec<StoredNode>, FederationError> {
+    /// 读取远程服务器列表与管理密钥（文件不存在时返回空列表）。
+    pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
@@ -294,183 +149,10 @@ impl DesktopNodeStore {
         Ok(serde_json::from_slice(&raw)?)
     }
 
-    fn load_encrypted_keys(&self) -> std::collections::BTreeMap<String, String> {
-        let kp = self.keys_path();
-        if !kp.is_file() {
-            return std::collections::BTreeMap::new();
-        }
-        std::fs::read(&kp)
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default()
-    }
-
-    fn save_encrypted_keys(
-        &self,
-        keys: &std::collections::BTreeMap<String, String>,
-    ) -> Result<(), FederationError> {
-        let kp = self.keys_path();
-        if keys.is_empty() && !kp.exists() {
-            return Ok(());
-        }
-        let bytes = serde_json::to_vec_pretty(keys)?;
-        zenpie_x::atomic_write_restricted(&kp, &bytes)?;
-        Ok(())
-    }
-
-    /// 读取远程服务器列表；优先读系统安全存储并同步补齐加密备份，缺失时从 `desktop-nodes.keys.json` 解密恢复并回填。
-    pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
-        let stored = self.load_stored()?;
-        let mut enc_keys = self.load_encrypted_keys();
-        let mut enc_dirty = false;
-        let mut master_key =
-            zenpie_x::crypto::load_master_key_bytes_if_present(&self.master_key_path())
-                .ok()
-                .flatten();
-
-        let records = stored
-            .into_iter()
-            .map(|n| {
-                let mut r = n.record;
-                if let Some(plain) = r.admin_key.clone() {
-                    if !enc_keys.contains_key(&r.id) {
-                        if master_key.is_none() {
-                            master_key = zenpie_x::crypto::load_or_create_master_key_bytes(
-                                &self.master_key_path(),
-                            )
-                            .ok();
-                        }
-                        if let Some(mk) = master_key
-                            && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
-                                &mk,
-                                &node_key_context(&r.id),
-                                plain.as_bytes(),
-                            )
-                        {
-                            enc_keys.insert(r.id.clone(), sealed);
-                            enc_dirty = true;
-                        }
-                    }
-                    return r;
-                }
-                if matches!(n.admin_key_storage, Some(AdminKeyStorage::System) | None) {
-                    if let Some(secret) = self.secrets.get(&r.id).ok().flatten() {
-                        if !enc_keys.contains_key(&r.id) {
-                            if master_key.is_none() {
-                                master_key = zenpie_x::crypto::load_or_create_master_key_bytes(
-                                    &self.master_key_path(),
-                                )
-                                .ok();
-                            }
-                            if let Some(mk) = master_key
-                                && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
-                                    &mk,
-                                    &node_key_context(&r.id),
-                                    secret.as_bytes(),
-                                )
-                            {
-                                enc_keys.insert(r.id.clone(), sealed);
-                                enc_dirty = true;
-                            }
-                        }
-                        r.admin_key = Some(secret);
-                    } else if let Some(sealed) = enc_keys.get(&r.id)
-                        && let Some(mk) = master_key
-                        && let Ok(plain_bytes) =
-                            zenpie_x::crypto::open_enc_v1(&mk, &node_key_context(&r.id), sealed)
-                        && let Ok(plain) = String::from_utf8(plain_bytes)
-                    {
-                        let _ = self.secrets.set(&r.id, &plain);
-                        r.admin_key = Some(plain);
-                    }
-                }
-                r
-            })
-            .collect();
-
-        if enc_dirty {
-            let _ = self.save_encrypted_keys(&enc_keys);
-        }
-        Ok(records)
-    }
-
-    /// 每台服务器管理密钥的实际存放位置。
-    pub fn storage_of(&self) -> Result<Vec<(String, AdminKeyStorage)>, FederationError> {
-        Ok(self
-            .load_stored()?
-            .into_iter()
-            .filter_map(|n| {
-                let storage = match n.admin_key_storage {
-                    Some(s) => s,
-                    None if n.record.admin_key.is_some() => AdminKeyStorage::File,
-                    None => return None,
-                };
-                Some((n.record.id, storage))
-            })
-            .collect())
-    }
-
-    /// 原子保存远程服务器列表与加密密钥备份，并收紧文件权限为仅当前用户可读写（`0600`）。
+    /// 原子保存远程服务器列表与管理密钥，并收紧文件权限为仅当前用户可读写（`0600`）。
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let previous = self.load_stored().unwrap_or_default();
-        let has_any_secret = records.iter().any(|r| r.admin_key.is_some());
-        let master_key = if has_any_secret {
-            Some(
-                zenpie_x::crypto::load_or_create_master_key_bytes(&self.master_key_path())
-                    .map_err(|e| FederationError::Io(std::io::Error::other(e.to_string())))?,
-            )
-        } else {
-            None
-        };
-        let mut enc_keys = std::collections::BTreeMap::new();
-        let stored: Vec<StoredNode> = records
-            .iter()
-            .map(|r| {
-                let mut record = r.clone();
-                let storage = match record.admin_key.as_deref() {
-                    None => {
-                        let _ = self.secrets.delete(&record.id);
-                        None
-                    }
-                    Some(secret) => {
-                        if let Some(mk) = master_key
-                            && let Ok(sealed) = zenpie_x::crypto::seal_enc_v1(
-                                &mk,
-                                &node_key_context(&record.id),
-                                secret.as_bytes(),
-                            )
-                        {
-                            enc_keys.insert(record.id.clone(), sealed);
-                        }
-                        match self.secrets.set(&record.id, secret) {
-                            Ok(()) => {
-                                record.admin_key = None;
-                                Some(AdminKeyStorage::System)
-                            }
-                            Err(_) => Some(AdminKeyStorage::File),
-                        }
-                    }
-                };
-                StoredNode {
-                    record,
-                    admin_key_storage: storage,
-                }
-            })
-            .collect();
-        let bytes = serde_json::to_vec_pretty(&stored)?;
-        zenpie_x::atomic_write(&self.path, &bytes)?;
-        zenpie_x::dirs::restrict_file(&self.path)?;
-        self.save_encrypted_keys(&enc_keys)?;
-        for old in previous {
-            if old.admin_key_storage == Some(AdminKeyStorage::System)
-                && !records.iter().any(|r| r.id == old.record.id)
-            {
-                let _ = self.secrets.delete(&old.record.id);
-            }
-        }
+        let bytes = serde_json::to_vec_pretty(records)?;
+        zenpie_x::atomic_write_restricted(&self.path, &bytes)?;
         Ok(())
     }
 
@@ -489,7 +171,7 @@ impl DesktopNodeStore {
         self.load()
     }
 
-    /// 按 ID 移除单台远程服务器记录（同时清理系统安全存储中的管理密钥）并返回最新全量列表。
+    /// 按 ID 移除单台远程服务器记录并返回最新全量列表。
     pub fn remove(&self, id: &str) -> Result<Vec<DesktopNodeRecord>, FederationError> {
         let mut list = self.load().unwrap_or_default();
         list.retain(|r| r.id != id);
@@ -991,25 +673,6 @@ impl FederationWorkspace {
         let updated = client.add_pool_key(plugin, pool, req).await?;
         let _ = self.manager.refresh_node(node_id).await;
         Ok(updated)
-    }
-
-    /// 直连目标服务器移除一把密钥，并即时刷新快照。
-    pub async fn remove_node_pool_key(
-        &mut self,
-        node_id: &str,
-        plugin: &str,
-        pool: &str,
-        key_id: u64,
-    ) -> Result<serde_json::Value, FederationError> {
-        let client = self.writable_client(node_id)?;
-        let updated = client.remove_pool_key(plugin, pool, key_id).await?;
-        let _ = self.manager.refresh_node(node_id).await;
-        Ok(updated)
-    }
-
-    /// 列出已连接服务器上报但尚未纳入桌面端直接管理的其他远程服务器提示。
-    pub fn discovered_hints(&self) -> Vec<DiscoveredPeerHint> {
-        self.manager.discovered_unmanaged_peers()
     }
 
     /// 在全部受管服务器上按 `X-Zenpie-Request-Id` 串起一次请求的完整调用链。

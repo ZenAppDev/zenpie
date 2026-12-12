@@ -236,11 +236,7 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         [
             (Capability::Mcp, "docs".to_string()),
             (Capability::Mcp, "lab".to_string()),
-            (
-                Capability::Mcp,
-                "tool:tools-web-search::web_search".to_string()
-            ),
-            (Capability::Mcp, "tool:tools-web-search::fetch".to_string()),
+            (Capability::Mcp, "tool:tools-web-search".to_string()),
             (Capability::Skills, "pdf".to_string()),
             (Capability::Skills, "web".to_string()),
         ]
@@ -321,7 +317,7 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
             .any(|i: &String| i == "docs__search")
     );
 
-    // ---- MCP 内置搜索工具：web_search 只给 codex，fetch 只给 claude（各自独立授权）
+    // ---- MCP 内置搜索工具插件：整行统一授权给 codex（同时包含 web_search 与 fetch）
     let mut ws = rows[2].assignment.clone();
     ws.enabled = true;
     ws.targets = Targets::Specific {
@@ -330,20 +326,14 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     matrix
         .set(Capability::Mcp, ws)
         .await
-        .expect("set web_search");
-    let mut fetch = rows[3].assignment.clone();
-    fetch.enabled = true;
-    fetch.targets = Targets::Specific {
-        agents: vec!["claude".into()],
-    };
-    matrix.set(Capability::Mcp, fetch).await.expect("set fetch");
+        .expect("set tools-web-search");
     let codex_tools = tools(&inf, &codex).await;
     assert!(
         codex_tools.iter().any(|i: &String| i == "web_search"),
         "{codex_tools:?}"
     );
     assert!(
-        !codex_tools.iter().any(|i: &String| i == "fetch"),
+        codex_tools.iter().any(|i: &String| i == "fetch"),
         "{codex_tools:?}"
     );
     let claude_tools = tools(&inf, &claude).await;
@@ -352,17 +342,17 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         "{claude_tools:?}"
     );
     assert!(
-        claude_tools.iter().any(|i: &String| i == "fetch"),
+        !claude_tools.iter().any(|i: &String| i == "fetch"),
         "{claude_tools:?}"
     );
 
     // ---- Skills（本机）：pdf 只给 codex 静态；web 动态给全部
-    let mut pdf = rows[4].assignment.clone();
+    let mut pdf = rows[3].assignment.clone();
     pdf.targets = Targets::Specific {
         agents: vec!["codex".into()],
     };
     matrix.set(Capability::Skills, pdf).await.expect("set pdf");
-    let mut web = rows[5].assignment.clone();
+    let mut web = rows[4].assignment.clone();
     web.load_mode = LoadMode::Dynamic;
     matrix.set(Capability::Skills, web).await.expect("set web");
     assert_eq!(
@@ -519,7 +509,7 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     assert_eq!(updated.label, "Context7 Pro");
     assert!(updated.auth_headers[0].keys[0].masked.ends_with("8888"));
 
-    // 3. 在 tools-web-search 配置搜索源并将反射的 web_search & fetch 设为动态渐进（LoadMode::Dynamic）
+    // 3. 在 tools-web-search 配置搜索源并将统一的 tool:tools-web-search 行设为动态渐进（LoadMode::Dynamic）
     admin
         .put_settings(
             "tools-web-search",
@@ -530,23 +520,18 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
         .expect("save search source");
     let matrix = Matrix::new(admin.clone(), None);
     let rows = matrix.rows().await.expect("rows");
-    for tool_id in [
-        "tool:tools-web-search::web_search",
-        "tool:tools-web-search::fetch",
-    ] {
-        let mut a = rows
-            .iter()
-            .find(|r| r.assignment.id == tool_id)
-            .expect("search tool row")
-            .assignment
-            .clone();
-        a.enabled = true;
-        a.targets = Targets::Specific {
-            agents: vec!["claude".into()],
-        };
-        a.load_mode = LoadMode::Dynamic;
-        matrix.set(Capability::Mcp, a).await.expect("set dynamic");
-    }
+    let mut a = rows
+        .iter()
+        .find(|r| r.assignment.id == "tool:tools-web-search")
+        .expect("unified search tool row")
+        .assignment
+        .clone();
+    a.enabled = true;
+    a.targets = Targets::Specific {
+        agents: vec!["claude".into()],
+    };
+    a.load_mode = LoadMode::Dynamic;
+    matrix.set(Capability::Mcp, a).await.expect("set dynamic");
 
     let claude = api_key(&admin, "claude").await;
     let inf = ctl.inference_url().to_string();

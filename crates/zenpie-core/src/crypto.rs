@@ -5,24 +5,21 @@
 //! - AAD：调用方给出的上下文（字段路径，例如 `keypools/provider-std/openai/3`），
 //!   把密文绑定到它所在的位置，换个字段解密直接失败；
 //! - 主密钥：`ZENPIE_MASTER_KEY`（64 位十六进制或标准 Base64 的 32 字节）优先，其次 `<data>/master.key`（`0600`）。
-//!   读不到、格式不对、解密失败一律报错，调用方必须拒绝启动（fail-closed）。
-//!
-//! M1 先用密钥文件；macOS Keychain / Windows DPAPI / Secret Service 接入随桌面端安装流程推进
-//! （见 PR 决策清单）。
+//!   读不到、格式不对、解密失败一律报错，调用方必须拒绝启动（fail-closed）；
+//! - 密码学原语与 `enc:v1:` 编解码统一委托 [`zenpie_x::crypto`]（零 C 编译依赖）。
 
 use std::fmt;
 use std::path::Path;
 
-use base64::Engine as _;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zenpie_x::crypto::{
-    AES_GCM_NONCE_LEN, AES_GCM_TAG_LEN, aes_256_gcm_open, aes_256_gcm_seal, hex_lower,
-    hkdf_sha256_32, random_bytes, sha256_hex,
+    CryptoPrimitiveError, MASTER_KEY_PREFIX, constant_time_eq, generate_prefixed_secret, hex_lower,
+    load_master_key_bytes_if_present, load_or_create_master_key_bytes, open_enc_v1, random_bytes,
+    seal_enc_v1, sha256_hex,
 };
 
 /// 密文前缀。
-pub const PREFIX: &str = "enc:v1:";
+pub const PREFIX: &str = MASTER_KEY_PREFIX;
 
 /// 加解密与主密钥错误。
 #[derive(Debug, Error)]
@@ -55,23 +52,12 @@ impl fmt::Debug for MasterKey {
     }
 }
 
-fn parse_key(text: &str) -> Result<[u8; 32], CryptoError> {
-    let t = text.trim();
-    let bytes = if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
-        (0..32)
-            .map(|i| u8::from_str_radix(&t[i * 2..i * 2 + 2], 16))
-            .collect::<Result<Vec<u8>, _>>()
-            .map_err(|e| CryptoError::InvalidMasterKey(e.to_string()))?
-    } else {
-        base64::engine::general_purpose::STANDARD
-            .decode(t)
-            .map_err(|_| {
-                CryptoError::InvalidMasterKey("既不是 64 位十六进制也不是 Base64".into())
-            })?
-    };
-    bytes
-        .try_into()
-        .map_err(|_| CryptoError::InvalidMasterKey("长度必须是 32 字节".into()))
+fn map_primitive_err(err: CryptoPrimitiveError) -> CryptoError {
+    match err {
+        CryptoPrimitiveError::InvalidMasterKey(m) => CryptoError::InvalidMasterKey(m),
+        CryptoPrimitiveError::Decrypt => CryptoError::Decrypt,
+        other => CryptoError::Io(other.to_string()),
+    }
 }
 
 impl MasterKey {
@@ -83,7 +69,7 @@ impl MasterKey {
     /// 随机生成。
     pub fn generate() -> Result<Self, CryptoError> {
         let mut k = [0u8; 32];
-        random_bytes(&mut k).map_err(|e| CryptoError::Io(e.to_string()))?;
+        random_bytes(&mut k).map_err(map_primitive_err)?;
         Ok(Self(k))
     }
 
@@ -94,62 +80,31 @@ impl MasterKey {
 
     /// 按优先级加载：`ZENPIE_MASTER_KEY` → `key_file`；`create` 为真且两者都没有时生成新密钥并以 `0600` 落盘。
     pub fn load(key_file: &Path, create: bool) -> Result<Self, CryptoError> {
-        if let Ok(env) = std::env::var("ZENPIE_MASTER_KEY")
-            && !env.trim().is_empty()
-        {
-            return parse_key(&env).map(Self);
-        }
-        match std::fs::read_to_string(key_file) {
-            Ok(text) => parse_key(&text).map(Self),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
-                let key = Self::generate()?;
-                zenpie_x::atomic_write(key_file, format!("{}\n", key.to_hex()).as_bytes())
-                    .and_then(|()| zenpie_x::dirs::restrict_file(key_file))
-                    .map_err(|e| CryptoError::Io(e.to_string()))?;
-                Ok(key)
+        if create {
+            load_or_create_master_key_bytes(key_file)
+                .map(Self)
+                .map_err(map_primitive_err)
+        } else {
+            match load_master_key_bytes_if_present(key_file).map_err(map_primitive_err)? {
+                Some(bytes) => Ok(Self(bytes)),
+                None => Err(CryptoError::MissingMasterKey(
+                    key_file.display().to_string(),
+                )),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(
-                CryptoError::MissingMasterKey(key_file.display().to_string()),
-            ),
-            Err(e) => Err(CryptoError::Io(e.to_string())),
         }
-    }
-
-    fn derived_key(&self) -> [u8; 32] {
-        hkdf_sha256_32(Some(b"zenpie"), &self.0, b"enc:v1")
     }
 
     /// 加密为 `enc:v1:`。
     pub fn seal(&self, context: &str, plaintext: &[u8]) -> Result<String, CryptoError> {
-        let mut nonce = [0u8; AES_GCM_NONCE_LEN];
-        random_bytes(&mut nonce).map_err(|e| CryptoError::Io(e.to_string()))?;
-        let dk = self.derived_key();
-        let ct = aes_256_gcm_seal(&dk, &nonce, context.as_bytes(), plaintext);
-        let mut blob = Vec::with_capacity(AES_GCM_NONCE_LEN + ct.len());
-        blob.extend_from_slice(&nonce);
-        blob.extend_from_slice(&ct);
-        Ok(format!(
-            "{PREFIX}{}",
-            base64::engine::general_purpose::STANDARD.encode(blob)
-        ))
+        seal_enc_v1(&self.0, context, plaintext).map_err(map_primitive_err)
     }
 
     /// 解密 `enc:v1:`。
     pub fn open(&self, context: &str, sealed: &str) -> Result<Vec<u8>, CryptoError> {
-        let body = sealed
-            .strip_prefix(PREFIX)
-            .ok_or(CryptoError::NotEncrypted)?;
-        let blob = base64::engine::general_purpose::STANDARD
-            .decode(body)
-            .map_err(|_| CryptoError::Decrypt)?;
-        if blob.len() < AES_GCM_NONCE_LEN + AES_GCM_TAG_LEN {
-            return Err(CryptoError::Decrypt);
+        if !sealed.starts_with(PREFIX) {
+            return Err(CryptoError::NotEncrypted);
         }
-        let (nonce_slice, ct) = blob.split_at(AES_GCM_NONCE_LEN);
-        let mut nonce = [0u8; AES_GCM_NONCE_LEN];
-        nonce.copy_from_slice(nonce_slice);
-        let dk = self.derived_key();
-        aes_256_gcm_open(&dk, &nonce, context.as_bytes(), ct).map_err(|_| CryptoError::Decrypt)
+        open_enc_v1(&self.0, context, sealed).map_err(|_| CryptoError::Decrypt)
     }
 }
 
@@ -161,17 +116,12 @@ pub fn hash_secret(secret: &str) -> String {
 /// 常量时间比较凭据与已存哈希。
 pub fn verify_secret(secret: &str, stored_hash: &str) -> bool {
     let actual = hash_secret(secret);
-    actual.as_bytes().ct_eq(stored_hash.as_bytes()).into()
+    constant_time_eq(actual.as_bytes(), stored_hash.as_bytes())
 }
 
 /// 生成一个新凭据：`<prefix>_<43 位 Base64url>`（256 位随机）。
 pub fn generate_secret(prefix: &str) -> Result<String, CryptoError> {
-    let mut b = [0u8; 32];
-    random_bytes(&mut b).map_err(|e| CryptoError::Io(e.to_string()))?;
-    Ok(format!(
-        "{prefix}_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
-    ))
+    generate_prefixed_secret(prefix).map_err(map_primitive_err)
 }
 
 #[cfg(test)]

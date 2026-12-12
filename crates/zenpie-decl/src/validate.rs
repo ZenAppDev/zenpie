@@ -1,7 +1,7 @@
 //! 结构校验：渲染前必须先过这一关（03-plugin-abi.md §8.2 的 `dump_decl` 断言）。
 //!
 //! 上限是宿主定的，插件作者只能遵守。放在契约 crate 里而不是桌面端里，
-//! 是为了让插件在 CI 阶段就能自查——`zenpie-plugin-test` 直接复用这里的实现。
+//! 是为了让插件在 CI 阶段就能自查——`zenpie-plugin::testing` 直接复用这里的实现。
 
 use std::collections::BTreeSet;
 

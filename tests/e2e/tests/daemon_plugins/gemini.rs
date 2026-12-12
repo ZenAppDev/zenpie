@@ -12,7 +12,10 @@ use crate::{JsonBytes, activate, api_key, grant_local, pool_key, post, start};
 async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     let up = Upstream::start().await;
     let home = tempfile::tempdir().expect("home");
-    let d = start(home.path(), &["core/router-core", "providers/std"]);
+    let d = start(
+        home.path(),
+        &["core/router-core", "core/protocol-bridge", "providers/std"],
+    );
     let admin = d.admin_client();
     activate(&admin, "router-core").await;
     activate(&admin, "provider-std").await;
@@ -363,7 +366,29 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     .await;
     assert_eq!(oa_on_gemini_only.status(), 404);
 
-    // 6. GET /v1beta/models 与 /v1/federation/catalog 协议上报
+    // 6. GET /v1beta/models（先验证未激活 protocol-bridge 时仅列原生 Gemini 路由，激活后列出 4x4 可互转路由）与 /v1/federation/catalog
+    let gm_models_native = http_client()
+        .get(format!("{inf}/v1beta/models"))
+        .header("x-goog-api-key", &key)
+        .send()
+        .await
+        .expect("gm models native")
+        .json_bytes()
+        .await;
+    let gm_native_names: Vec<&str> = gm_models_native["models"]
+        .as_array()
+        .expect("models native")
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert_eq!(
+        gm_native_names,
+        ["models/gemini-pro", "models/google/gemini-2.5-pro"],
+        "未激活 protocol-bridge 时 /v1beta/models 仅列原生 Gemini 路由：{gm_models_native}"
+    );
+
+    activate(&admin, "protocol-bridge").await;
+
     let gm_models = http_client()
         .get(format!("{inf}/v1beta/models"))
         .header("x-goog-api-key", &key)

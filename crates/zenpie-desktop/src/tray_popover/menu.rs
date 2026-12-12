@@ -48,6 +48,8 @@ pub struct TrayMenuView {
     applied_backdrop: Option<(WindowBackdrop, bool)>,
     on_event: PopoverEventCallback,
     on_dismiss: PopoverDismissCallback,
+    #[cfg(test)]
+    pub(super) rendered_labels: Vec<String>,
 }
 
 impl std::fmt::Debug for TrayMenuView {
@@ -81,6 +83,8 @@ impl TrayMenuView {
             applied_backdrop: None,
             on_event,
             on_dismiss,
+            #[cfg(test)]
+            rendered_labels: Vec::new(),
         }
     }
 
@@ -238,6 +242,23 @@ impl TrayMenuView {
         let mut update_now = false;
         let mut quit_ui = false;
         let mut quit_all = false;
+        let copy_label = if copied {
+            "已复制服务地址"
+        } else {
+            "复制服务地址"
+        };
+        #[cfg(test)]
+        {
+            self.rendered_labels = vec![
+                "打开 ZenPie 主窗口".into(),
+                gateway_label.clone(),
+                copy_label.into(),
+                update_label.clone(),
+                "仅退出界面".into(),
+                "保持本地服务在后台运行".into(),
+                "全部退出（含本地服务）".into(),
+            ];
+        }
 
         ui.column()
             .w_fill()
@@ -284,13 +305,15 @@ impl TrayMenuView {
                 }
 
                 // Row 1: Gateway status / toggle
+                let gw_busy = snap.gateway_busy;
                 let (_, resp) = ui
                     .row()
                     .w_fill()
                     .h(34.0)
                     .px(10.0)
                     .rounded(10.0)
-                    .hover(|s| s.bg(hover_bg))
+                    .when(!gw_busy, |r| r.hover(|s| s.bg(hover_bg)))
+                    .when(gw_busy, |r| r.opacity(0.65))
                     .items_center()
                     .gap(8.0)
                     .children_with_response(|ui| {
@@ -302,12 +325,18 @@ impl TrayMenuView {
                             .text_size(12.5)
                             .font_weight(weight(500))
                             .tabular_nums(true)
-                            .text_color(c(p.text_primary))
+                            .text_color(c(if gw_busy {
+                                p.text_secondary
+                            } else {
+                                p.text_primary
+                            }))
                             .truncate();
                     });
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() {
-                    toggle_gw = true;
+                if !gw_busy {
+                    pointer_on_hover(ui, &resp);
+                    if resp.clicked() {
+                        toggle_gw = true;
+                    }
                 }
 
                 // Row 2: Copy endpoint URL
@@ -334,16 +363,12 @@ impl TrayMenuView {
                                 p.text_secondary
                             }));
                         });
-                        ui.text(if copied {
-                            "已复制服务地址"
-                        } else {
-                            "复制服务地址"
-                        })
-                        .w_fill()
-                        .text_size(12.5)
-                        .font_weight(weight(500))
-                        .text_color(c(if copied { p.ok } else { p.text_primary }))
-                        .truncate();
+                        ui.text(copy_label)
+                            .w_fill()
+                            .text_size(12.5)
+                            .font_weight(weight(500))
+                            .text_color(c(if copied { p.ok } else { p.text_primary }))
+                            .truncate();
                     });
                 pointer_on_hover(ui, &resp);
                 if resp.clicked() {
@@ -357,7 +382,8 @@ impl TrayMenuView {
                     .h(34.0)
                     .px(10.0)
                     .rounded(10.0)
-                    .hover(|s| s.bg(hover_bg))
+                    .when(!update_busy, |r| r.hover(|s| s.bg(hover_bg)))
+                    .when(update_busy, |r| r.opacity(0.65))
                     .items_center()
                     .gap(8.0)
                     .children_with_response(|ui| {
@@ -374,16 +400,20 @@ impl TrayMenuView {
                             .w_fill()
                             .text_size(12.5)
                             .font_weight(weight(if has_update { 600 } else { 500 }))
-                            .text_color(c(if has_update {
+                            .text_color(c(if update_busy {
+                                p.text_secondary
+                            } else if has_update {
                                 p.accent_text
                             } else {
                                 p.text_primary
                             }))
                             .truncate();
                     });
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() && !update_busy {
-                    update_now = true;
+                if !update_busy {
+                    pointer_on_hover(ui, &resp);
+                    if resp.clicked() {
+                        update_now = true;
+                    }
                 }
 
                 // Hairline divider

@@ -31,16 +31,24 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         .collect();
     assert_eq!(top, vec![PageId::Overview]);
 
-    // Work: Agents + collapsible Capabilities (Mcp, Skills)
+    // Work: Agents + collapsible Capabilities (Mcp, Skills, built-in GlobalRules)
     let work: Vec<_> = nav
         .section(NavSection::Work)
         .map(|i| i.page.clone())
         .collect();
-    assert_eq!(work, vec![PageId::Agents, PageId::Mcp, PageId::Skills]);
+    assert_eq!(
+        work,
+        vec![
+            PageId::Agents,
+            PageId::Mcp,
+            PageId::Skills,
+            PageId::GlobalRules,
+        ]
+    );
     let cap_group = nav
         .group(NavGroupId::Capabilities)
         .expect("capabilities group present when mcp & skills enabled");
-    assert_eq!(cap_group.children.len(), 2);
+    assert_eq!(cap_group.children.len(), 3);
 
     // Models & Gateway 2nd-level children cleanly split
     let mg = nav
@@ -81,11 +89,18 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         ]
     );
 
-    // STRICT OMISSION: when both mcp_enabled and skills_enabled are false, Capabilities parent disappears
+    // STRICT OMISSION: disabled MCP / Skills are omitted while built-in GlobalRules stays visible
     let hidden_both = NavModel::build_with_visibility(&demo_capabilities(), false, false);
-    assert!(
-        hidden_both.group(NavGroupId::Capabilities).is_none(),
-        "Capabilities parent must be strictly omitted when both mcp_enabled and skills_enabled are false"
+    let cap_hidden = hidden_both
+        .group(NavGroupId::Capabilities)
+        .expect("Capabilities group remains visible for built-in GlobalRules");
+    assert_eq!(
+        cap_hidden
+            .children
+            .iter()
+            .map(|c| &c.page)
+            .collect::<Vec<_>>(),
+        vec![&PageId::GlobalRules]
     );
     assert!(
         !hidden_both
@@ -94,17 +109,17 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
             .any(|i| matches!(i.page, PageId::Mcp | PageId::Skills))
     );
 
-    // STRICT OMISSION: MCP only
+    // STRICT OMISSION: MCP only (+ built-in GlobalRules)
     let mcp_only = NavModel::build_with_visibility(&demo_capabilities(), true, false);
     let cap_mcp = mcp_only
         .group(NavGroupId::Capabilities)
         .expect("capabilities group when mcp_enabled");
     assert_eq!(
         cap_mcp.children.iter().map(|c| &c.page).collect::<Vec<_>>(),
-        vec![&PageId::Mcp]
+        vec![&PageId::Mcp, &PageId::GlobalRules]
     );
 
-    // STRICT OMISSION: Skills only
+    // STRICT OMISSION: Skills only (+ built-in GlobalRules)
     let skills_only = NavModel::build_with_visibility(&demo_capabilities(), false, true);
     let cap_skills = skills_only
         .group(NavGroupId::Capabilities)
@@ -115,7 +130,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
             .iter()
             .map(|c| &c.page)
             .collect::<Vec<_>>(),
-        vec![&PageId::Skills]
+        vec![&PageId::Skills, &PageId::GlobalRules]
     );
 
     // Community exclusive capability plugins still appear dynamically under Capabilities
@@ -130,7 +145,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     let cap_ext = nav_ext
         .group(NavGroupId::Capabilities)
         .expect("capabilities with community plugin");
-    assert_eq!(cap_ext.children.len(), 3);
+    assert_eq!(cap_ext.children.len(), 4);
     assert_eq!(
         template_for(&PageId::Capability("translate-hub".into()), &caps),
         PageLayout::FormSettings
@@ -194,14 +209,14 @@ fn e2e_desktop_001_window_breakpoints() {
     assert!(!sidebar_collapsed(1080.0));
     assert!(!sidebar_collapsed(size::DEFAULT_WINDOW.0));
     assert!(
-        size::DEFAULT_WINDOW.0 >= 1280.0 && size::DEFAULT_WINDOW.1 >= 840.0,
-        "default window should clear 3-column grid breakpoint"
+        size::DEFAULT_WINDOW.0 >= 1560.0 && size::DEFAULT_WINDOW.1 >= 960.0,
+        "default window should fit full 1-screen pages and 3-column grid comfortably"
     );
     assert_eq!(size::TOPBAR_H, 46.0);
     assert_eq!(size::SIDEBAR_W, 228.0);
     assert_eq!(size::SIDEBAR_COLLAPSED_W, 64.0);
     assert_eq!(size::SHEET_RADIUS, 16.0);
-    assert_eq!(size::CONTENT_MAX_W, 1200.0);
+    assert_eq!(size::CONTENT_MAX_W, 1360.0);
     assert_eq!(grid_columns(960.0), 2);
     assert_eq!(grid_columns(1279.0), 2);
     assert_eq!(grid_columns(1280.0), 3);
@@ -395,10 +410,17 @@ fn e2e_desktop_001_typography_scale_and_fonts() {
         "JetBrains Mono"
     );
 
-    // Curated FontScheme invariants: 7 pairings (5 OS built-ins + Developer + WenKai), mutually exclusive matching, backed by presets
-    assert_eq!(fonts::FontScheme::ALL.len(), 7);
-    assert!(fonts::FontScheme::SystemModern.matches(None, None));
-    assert!(fonts::FontScheme::SystemModern.matches(
+    // Curated FontScheme invariants: 6 pairings (`SystemDefault` first + 2 OS built-ins + 3 open-source),
+    // mutually exclusive matching, backed by presets, with explicit `"系统默认"` first in pickers.
+    assert_eq!(fonts::FontScheme::ALL.len(), 6);
+    assert_eq!(fonts::FontScheme::ALL[0], fonts::FontScheme::SystemDefault);
+    assert_eq!(fonts::FontScheme::SystemDefault.label(), "系统默认");
+    assert_eq!(fonts::UI_PRESETS[0], ("", "系统默认"));
+    assert_eq!(fonts::MONO_PRESETS[0], ("", "系统默认"));
+    assert_eq!(fonts::display_ui_font(None), "系统默认");
+    assert_eq!(fonts::display_mono_font(None), "系统默认");
+    assert!(fonts::FontScheme::SystemDefault.matches(None, None));
+    assert!(fonts::FontScheme::SystemDefault.matches(
         Some(fonts::default_ui_font()),
         Some(fonts::default_mono_font())
     ));
@@ -443,6 +465,7 @@ fn e2e_desktop_001_page_keys_are_stable() {
             "agents",
             "mcp",
             "skills",
+            "rules",
             "providers",
             "routing",
             "gateway",

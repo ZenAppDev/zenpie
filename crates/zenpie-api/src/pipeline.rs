@@ -370,6 +370,37 @@ pub struct ProtocolPair {
     pub streaming: bool,
 }
 
+/// 独占 `protocol` 插件声明的一条入站协议端点描述（用于网关动态路由与 UI 展示）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtocolEndpointSpec {
+    /// 规范化协议 ID（如 `openai_chat`、`anthropic`、`gemini`）。
+    pub id: String,
+    /// 该协议支持的别名列表。
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// HTTP 方法（默认 `"POST"`）。
+    #[serde(default)]
+    pub method: String,
+    /// 非流式 / 主入口 HTTP 路径（如 `"/v1/chat/completions"`）。
+    #[serde(default)]
+    pub path: String,
+    /// 流式独立 HTTP 路径（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_path: Option<String>,
+    /// 动态动作前缀路由（如 Gemini 的 `"/v1beta/models/"`）。
+    #[serde(default)]
+    pub path_prefixes: Vec<String>,
+    /// 动态动作路径上的流式后缀（如 `":streamGenerateContent"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_action_suffix: Option<String>,
+    /// 错误体封装风格（`"openai"` | `"google_rpc"`）。
+    #[serde(default)]
+    pub error_style: String,
+    /// 当请求同时携带 function tools 时，该协议原生是否允许并存原生 `web_search`（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub supports_native_web_search_with_function_tools: bool,
+}
+
 /// 独占 `protocol` 插件通过 `capabilities()` 声明的转换矩阵。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProtocolCapabilities {
@@ -382,6 +413,9 @@ pub struct ProtocolCapabilities {
     /// 支持的有向转换对。
     #[serde(default)]
     pub pairs: Vec<ProtocolPair>,
+    /// 插件声明的入站端点与协议元信息。
+    #[serde(default)]
+    pub endpoints: Vec<ProtocolEndpointSpec>,
     /// 是否支持 `strict` 降级模式。
     #[serde(default)]
     pub supports_strict: bool,

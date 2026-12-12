@@ -276,6 +276,11 @@ pub fn is_hard_excluded(rel_path: &str) -> bool {
         "master.key",
         "data/sync.key",
         "sync.key",
+        "data/sync-git.token",
+        "sync-git.token",
+        "data/desktop-nodes.json",
+        "data/desktop-agent-keys.json",
+        "desktop-agent-keys.json",
         "gateway.json",
         "data/gateway.json",
         "config/network.toml",
@@ -297,7 +302,7 @@ pub fn is_hard_excluded(rel_path: &str) -> bool {
     if forbidden_prefixes.iter().any(|pre| lower.starts_with(pre)) {
         return true;
     }
-    let forbidden_exts = [".wasm", ".dylib", ".so", ".dll", ".exe", ".key"];
+    let forbidden_exts = [".wasm", ".dylib", ".so", ".dll", ".exe", ".key", ".token"];
     if forbidden_exts.iter().any(|ext| lower.ends_with(ext)) {
         return true;
     }
@@ -394,6 +399,11 @@ mod tests {
         assert!(is_hard_excluded("data/instance.json"));
         assert!(is_hard_excluded("data/trust-ledger.toml"));
         assert!(is_hard_excluded("data/master.key"));
+        assert!(is_hard_excluded("data/sync.key"));
+        assert!(is_hard_excluded("data/sync-git.token"));
+        assert!(is_hard_excluded("data/desktop-nodes.json"));
+        assert!(is_hard_excluded("data/desktop-agent-keys.json"));
+        assert!(!is_hard_excluded("local/desktop-nodes.json"));
         assert!(is_hard_excluded("config/network.toml"));
         assert!(is_hard_excluded("network.toml"));
         assert!(is_hard_excluded(r"config\network.toml"));

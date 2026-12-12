@@ -13,7 +13,9 @@ use zenpie_api::{
 use zenpie_decl::PageLayout;
 use zenpie_x::ota::UpdateState;
 
-use super::models::{DetailedModelsQuery, fetch_detailed_models, synthesize_detailed_models};
+use super::models::{
+    DetailedModelsQuery, fetch_detailed_models, synthesize_detailed_models_for_router,
+};
 use super::{LiveAgentRow, LiveOverview, OtaSnapshot, Update};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
 use crate::matrix::{Capability, Matrix};
@@ -86,7 +88,10 @@ pub(super) async fn snapshot(
     let mut agents = local_host
         .map(LocalHost::detected_agent_ids)
         .unwrap_or_default();
-    let mut rows = matrix.rows().await.map_err(|e| e.to_string())?;
+    let (mut rows, reflected_tools) = matrix
+        .rows_and_reflected_tools()
+        .await
+        .map_err(|e| e.to_string())?;
     if active_skills_id.is_none() {
         rows.retain(|r| r.capability != Capability::Skills);
     }
@@ -100,7 +105,7 @@ pub(super) async fn snapshot(
             "dsh".into(),
         ];
     }
-    Ok(Update::Snapshot(caps, rows, agents))
+    Ok(Update::Snapshot(caps, rows, agents, reflected_tools))
 }
 
 pub(super) fn merge_log_files(
@@ -583,6 +588,32 @@ pub(super) async fn push_traces(
     let _ = tx.send(Update::Traces(federated_traces(admin, nodes).await));
 }
 
+fn build_live_overview(
+    mut status: super::GatewayStatus,
+    local_host: Option<&LocalHost>,
+    pools: &[zenpie_api::PoolStatus],
+) -> LiveOverview {
+    status.skills_enabled = match local_host {
+        Some(h) => h.active_skills_plugin().is_some(),
+        None => true,
+    };
+    let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
+    let healthy_keys: usize = pools
+        .iter()
+        .flat_map(|p| &p.keys)
+        .filter(|k| k.health == "healthy")
+        .count();
+    LiveOverview {
+        status,
+        agent_count: local_host
+            .map(|h| h.detected_agent_ids().len())
+            .unwrap_or(0),
+        pool_count: pools.len(),
+        key_count,
+        healthy_keys,
+    }
+}
+
 pub(super) async fn push_runtime_views(
     admin: &AdminClient,
     local_host: Option<&LocalHost>,
@@ -594,11 +625,7 @@ pub(super) async fn push_runtime_views(
     let logs = admin.logs().await.unwrap_or_default();
     let plugins = admin.plugins().await.unwrap_or_default();
     let mut inference_url: Option<String> = None;
-    if let Ok(mut status) = admin.status().await {
-        status.skills_enabled = match local_host {
-            Some(h) => h.active_skills_plugin().is_some(),
-            None => true,
-        };
+    if let Ok(status) = admin.status().await {
         inference_url = Some(
             if status.inference_addr.starts_with("http://")
                 || status.inference_addr.starts_with("https://")
@@ -608,21 +635,9 @@ pub(super) async fn push_runtime_views(
                 format!("http://{}", status.inference_addr)
             },
         );
-        let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
-        let healthy_keys: usize = pools
-            .iter()
-            .flat_map(|p| &p.keys)
-            .filter(|k| k.health == "healthy")
-            .count();
-        let _ = tx.send(Update::Overview(LiveOverview {
-            status,
-            agent_count: local_host
-                .map(|h| h.detected_agent_ids().len())
-                .unwrap_or(0),
-            pool_count: pools.len(),
-            key_count,
-            healthy_keys,
-        }));
+        let _ = tx.send(Update::Overview(build_live_overview(
+            status, local_host, &pools,
+        )));
     }
     let _ = tx.send(Update::KeyPools(pools));
     let mut custom_instances_pid: Option<String> = None;
@@ -668,28 +683,41 @@ pub(super) async fn push_runtime_views(
     if let Some(router_cfg) = &router_cfg_opt {
         let _ = tx.send(Update::RouterConfig(router_cfg.clone()));
     }
-    let active_router = plugins
+    let router_status_opt = admin.router_status().await.ok();
+    if let Some(router_status) = &router_status_opt {
+        let _ = tx.send(Update::RouterStatus(router_status.clone()));
+    }
+    let active_router_id = plugins
         .iter()
         .find(|p| {
             matches!(p.state, PluginState::Active { .. })
                 && p.slots.iter().any(|s| s.slot == "router")
         })
         .map(|p| p.id.as_str())
-        .unwrap_or("router-core");
-    let router_settings = match admin.settings(active_router, "default").await {
-        Ok(val) if val.as_object().is_some_and(|o| !o.is_empty()) => val,
-        Ok(val) => router_cfg_opt
-            .as_ref()
-            .and_then(|c| serde_json::to_value(c).ok())
-            .unwrap_or(val),
-        Err(_) => router_cfg_opt
-            .as_ref()
-            .and_then(|c| serde_json::to_value(c).ok())
-            .unwrap_or(serde_json::Value::Null),
+        .or_else(|| {
+            router_status_opt
+                .as_ref()
+                .and_then(|rs| rs.plugin_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let router_active = active_router_id.is_some();
+    let router_settings = if let Some(active_router) = active_router_id {
+        match admin.settings(active_router, "default").await {
+            Ok(val) if val.as_object().is_some_and(|o| !o.is_empty()) => val,
+            Ok(val) => router_cfg_opt
+                .as_ref()
+                .and_then(|c| serde_json::to_value(c).ok())
+                .unwrap_or(val),
+            Err(_) => router_cfg_opt
+                .as_ref()
+                .and_then(|c| serde_json::to_value(c).ok())
+                .unwrap_or(serde_json::Value::Null),
+        }
+    } else {
+        serde_json::Value::Null
     };
-    if !router_settings.is_null() {
-        let _ = tx.send(Update::RouterSettings(router_settings.clone()));
-    }
+    let _ = tx.send(Update::RouterSettings(router_settings.clone()));
     let std_plugin_id = custom_instances_pid.as_deref().unwrap_or("provider-std");
     if plugins.iter().any(|p| p.id == std_plugin_id)
         && let Ok(std_settings) = admin.settings(std_plugin_id, "default").await
@@ -727,10 +755,16 @@ pub(super) async fn push_runtime_views(
             provider_models: &provider_models,
             router_settings: &router_settings,
             model_policy: &model_policy,
+            router_active,
         })
         .await
     } else {
-        synthesize_detailed_models(&provider_models, &router_settings, &model_policy)
+        synthesize_detailed_models_for_router(
+            &provider_models,
+            &router_settings,
+            &model_policy,
+            router_active,
+        )
     };
     let _ = tx.send(Update::DetailedModels(detailed_models));
     if let Ok(net_cfg) = admin.network_config().await {
@@ -765,26 +799,10 @@ pub(super) async fn push_monitor_views(
         federated_traces(admin, nodes),
     );
     if let Ok(pools) = pools {
-        if let Ok(mut status) = status {
-            status.skills_enabled = match local_host {
-                Some(h) => h.active_skills_plugin().is_some(),
-                None => true,
-            };
-            let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
-            let healthy_keys: usize = pools
-                .iter()
-                .flat_map(|p| &p.keys)
-                .filter(|k| k.health == "healthy")
-                .count();
-            let _ = tx.send(Update::Overview(LiveOverview {
-                status,
-                agent_count: local_host
-                    .map(|h| h.detected_agent_ids().len())
-                    .unwrap_or(0),
-                pool_count: pools.len(),
-                key_count,
-                healthy_keys,
-            }));
+        if let Ok(status) = status {
+            let _ = tx.send(Update::Overview(build_live_overview(
+                status, local_host, &pools,
+            )));
         }
         let _ = tx.send(Update::KeyPools(pools));
     }

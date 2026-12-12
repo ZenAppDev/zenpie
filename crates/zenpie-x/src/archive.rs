@@ -1,4 +1,4 @@
-//! 纯 Rust 安全 `.tar.gz` 解压原语（供 `zenpie-x::ota` 与 `zenpie-host::package` 共用）。
+//! 纯 Rust 安全 `.tar.gz` 打包与解压原语（供 `zenpie-x::ota` 与 `zenpie-host::package` 共用）。
 //!
 //! 统一守门：
 //! - 拒绝绝对路径、`..` 路径穿越、反斜杠、盘符冒号、NUL 字节与非 UTF-8 路径；
@@ -10,7 +10,9 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+use flate2::Compression;
 use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use thiserror::Error;
 
 use crate::crypto::Sha256Hasher;
@@ -354,6 +356,34 @@ where
     Ok(summary)
 }
 
+/// 将有序文件条目确定性地打成 `.tar.gz` 归档（`mtime / uid / gid` 归零，gzip 头不含时间戳）。
+///
+/// 每个条目为 `(rel_path, bytes, unix_mode)`；调用方须保证路径已按字节序排序以获得完全确定性输出。
+pub fn pack_tar_gz_deterministic<'a, I>(entries: I) -> Result<Vec<u8>, ArchiveError>
+where
+    I: IntoIterator<Item = (&'a str, &'a [u8], u32)>,
+{
+    let gz = GzEncoder::new(Vec::new(), Compression::best());
+    let mut tar = tar::Builder::new(gz);
+    tar.mode(tar::HeaderMode::Deterministic);
+    for (rel, data, mode) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(mode);
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        tar.append_data(&mut header, rel, data)
+            .map_err(|e| ArchiveError::Io(e.to_string()))?;
+    }
+    tar.into_inner()
+        .map_err(|e| ArchiveError::Io(e.to_string()))?
+        .finish()
+        .map_err(|e| ArchiveError::Io(e.to_string()))
+}
+
 /// 将 `.tar.gz` 流中的所有安全普通文件按原始相对路径解压到 `dest_dir`。
 pub fn extract_tar_gz_to_dir<R: Read>(
     reader: R,
@@ -372,6 +402,27 @@ mod tests {
     use super::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
+
+    #[test]
+    fn deterministic_pack_roundtrips_with_identical_bytes() {
+        let a = pack_tar_gz_deterministic([
+            ("a.txt", b"hello".as_slice(), 0o644),
+            ("bin/run", b"ok".as_slice(), 0o755),
+        ])
+        .expect("pack 1");
+        let b = pack_tar_gz_deterministic([
+            ("a.txt", b"hello".as_slice(), 0o644),
+            ("bin/run", b"ok".as_slice(), 0o755),
+        ])
+        .expect("pack 2");
+        assert_eq!(a, b);
+        let dst = tempfile::tempdir().expect("tempdir");
+        let summary =
+            extract_tar_gz_to_dir(a.as_slice(), dst.path(), &TarGzExtractOptions::default())
+                .expect("extract");
+        assert_eq!(summary.files.len(), 2);
+        assert_eq!(fs::read(dst.path().join("a.txt")).expect("read"), b"hello");
+    }
 
     fn raw_tar_gz(entries: &[(&str, &[u8], tar::EntryType)]) -> Vec<u8> {
         let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));

@@ -1,9 +1,10 @@
-//! Swiss-instrument real-time `Agent <-> ZenPie <-> Model` orbital flow canvas rendered at the top
-//! of the Request Logs (`请求记录`) page.
+//! Modern ZenPie real-time `Agent <-> ZenPie <-> Model` signal topology card rendered on both
+//! Overview (`总览`) and Request Logs (`请求记录`).
 //!
-//! Pure 2D geometry (`Vec2`, `CubicBezier`, `TiltedEllipse`, `FlowLayout`) and shared timing
-//! constants live here; topology snapshots, deterministic 4-phase animation, CPUI `Painter` vector
-//! painting, and the interactive flow view live in child modules under `ui/flow_canvas/`.
+//! Pure 2D geometry (`Vec2`, `CubicBezier`, `FlowLayout`) and shared timing constants live here;
+//! completion-anchored snapshots, 4-phase transit + 10-second post-completion retention, CPUI
+//! `Painter` vector primitives, and the interactive tonal card view live in child modules under
+//! `ui/flow_canvas/`.
 
 mod engine;
 mod paint;
@@ -18,57 +19,59 @@ pub(super) use view::FlowCanvasView;
 
 // ------------------------------------------------------------------ Constants
 
-/// Fixed hero canvas height in logical pixels.
-pub(super) const CANVAS_HEIGHT_PX: f32 = 312.0;
+/// Fixed canvas stage height in logical pixels (header telemetry & bottom ticker live outside).
+pub(super) const CANVAS_STAGE_HEIGHT_PX: f32 = 224.0;
 
-/// Maximum left-arc Agent nodes displayed simultaneously.
-pub(super) const MAX_AGENT_NODES: usize = 7;
+/// Maximum left-column Agent pill nodes displayed simultaneously.
+pub(super) const MAX_AGENT_NODES: usize = 5;
 
-/// Maximum right-arc Provider nodes displayed simultaneously.
-pub(super) const MAX_PROVIDER_NODES: usize = 7;
+/// Maximum right-column Provider pill nodes displayed simultaneously.
+pub(super) const MAX_PROVIDER_NODES: usize = 5;
 
 /// Active window (milliseconds) for real-time `tok/s` calculation.
 pub(super) const LIVE_TPS_WINDOW_MS: u64 = 90_000;
 
-/// Strict real-time window (milliseconds) during which a trace keeps its Agent/Provider nodes on
-/// the orbital arcs before smoothly exiting back to standby.
-pub(super) const LIVE_ACTIVE_WINDOW_MS: u64 = 8_000;
+/// Exact post-completion retention duration (seconds) before a finished flow fades back to standby.
+pub(super) const FLOW_RETENTION_SECS: f32 = 10.0;
 
-/// Traces newer than this threshold when first opening the page receive a subtle settling glow.
-pub(super) const INITIAL_RECENT_TRACE_WINDOW_MS: u64 = 20_000;
+/// Exact post-completion retention window (milliseconds) matching [`FLOW_RETENTION_SECS`].
+pub(super) const LIVE_RETENTION_WINDOW_MS: u64 = 10_000;
 
-/// Duration of Phase 1 (`Agent -> ZenPie Hub` outbound neon charge) in seconds.
-pub(super) const PHASE1_SECS: f32 = 0.85;
+/// Smooth ease-out fade duration at the tail end of the 10-second retention period.
+pub(super) const RETENTION_FADE_SECS: f32 = 3.0;
 
-/// Duration of Phase 2 (`ZenPie Hub -> Model/Provider` outbound neon charge) in seconds.
-pub(super) const PHASE2_SECS: f32 = 0.85;
+/// Traces finished within this window on initial page load play a brief live transit before holding.
+pub(super) const INITIAL_ANIMATED_WINDOW_MS: u64 = 2_500;
 
-/// Brief model processing charge peak at the Provider node before the return stream launches.
-pub(super) const PROVIDER_DWELL_SECS: f32 = 0.24;
+/// Duration of Phase 1 (`Agent -> ZenPie Hub` outbound pulse) in seconds.
+pub(super) const PHASE1_SECS: f32 = 0.65;
 
-/// Duration of Phase 3 (`Model/Provider -> ZenPie Hub` return neon stream) in seconds.
-pub(super) const PHASE3_SECS: f32 = 0.85;
+/// Duration of Phase 2 (`ZenPie Hub -> Provider` outbound pulse) in seconds.
+pub(super) const PHASE2_SECS: f32 = 0.65;
 
-/// Duration of Phase 4 (`ZenPie Hub -> Agent` return neon delivery) in seconds.
-pub(super) const PHASE4_SECS: f32 = 0.85;
+/// Brief processing charge peak at the Provider node before the return stream launches.
+pub(super) const PROVIDER_DWELL_SECS: f32 = 0.20;
+
+/// Duration of Phase 3 (`Provider -> ZenPie Hub` return pulse) in seconds.
+pub(super) const PHASE3_SECS: f32 = 0.65;
+
+/// Duration of Phase 4 (`ZenPie Hub -> Agent` return pulse) in seconds.
+pub(super) const PHASE4_SECS: f32 = 0.65;
 
 /// Total active 4-phase round-trip transit duration (`Agent -> Hub -> Provider -> Hub -> Agent`).
 pub(super) const ROUND_TRIP_SECS: f32 =
     PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS + PHASE3_SECS + PHASE4_SECS;
 
-/// Total afterglow lifetime of a successful round-trip flight in seconds.
-pub(super) const SUCCESS_LIFETIME_SECS: f32 = 5.6;
+/// Active outbound + rejection bounce duration for an error flight in seconds.
+pub(super) const ERROR_TRANSIT_SECS: f32 = 1.40;
 
-/// Total dashed fade-out lifetime of an error flight in seconds.
-pub(super) const ERROR_LIFETIME_SECS: f32 = 5.4;
+/// Lifetime of a subtle radial hub pulse ring in seconds.
+pub(super) const HUB_RIPPLE_SECS: f32 = 1.15;
 
-/// Lifetime of a radial hub impact ripple in seconds.
-pub(super) const HUB_RIPPLE_SECS: f32 = 1.25;
+/// Number of compact horizontal meter bars in the integrated header telemetry strip.
+pub(super) const METER_TICK_COUNT: usize = 12;
 
-/// Number of vertical precision ticks in the top-left throughput meter.
-pub(super) const METER_TICK_COUNT: usize = 24;
-
-/// Maximum number of tracked request IDs for duplicate suppression.
+/// Maximum number of tracked request IDs for duplicate suppression and telemetry refresh tracking.
 pub(super) const SEEN_ID_CAPACITY: usize = 256;
 
 /// Maximum concurrent flights kept in memory (protects GPU frame budget during bursts).
@@ -112,27 +115,25 @@ pub(crate) struct CubicBezier {
 }
 
 impl CubicBezier {
-    /// Construct the ingress curve from an Agent node on the left arc into the Hub's left socket.
-    pub(crate) fn agent_to_hub(agent: Vec2, ingress: Vec2) -> Self {
-        let dx = (ingress.x - agent.x).max(24.0);
-        let dy = agent.y - ingress.y;
+    /// Construct the ingress curve from an Agent pill's right port into the Hub's left socket.
+    pub(crate) fn agent_to_hub(agent_port: Vec2, ingress: Vec2) -> Self {
+        let dx = (ingress.x - agent_port.x).max(24.0);
         Self {
-            p0: agent,
-            p1: Vec2::new(agent.x + dx * 0.44, agent.y),
-            p2: Vec2::new(ingress.x - dx * 0.36, ingress.y + dy * 0.14),
+            p0: agent_port,
+            p1: Vec2::new(agent_port.x + dx * 0.48, agent_port.y),
+            p2: Vec2::new(ingress.x - dx * 0.44, ingress.y),
             p3: ingress,
         }
     }
 
-    /// Construct the egress curve from the Hub's right socket out to a Provider node on the right arc.
-    pub(crate) fn hub_to_provider(egress: Vec2, provider: Vec2) -> Self {
-        let dx = (provider.x - egress.x).max(24.0);
-        let dy = provider.y - egress.y;
+    /// Construct the egress curve from the Hub's right socket out to a Provider pill's left port.
+    pub(crate) fn hub_to_provider(egress: Vec2, provider_port: Vec2) -> Self {
+        let dx = (provider_port.x - egress.x).max(24.0);
         Self {
             p0: egress,
-            p1: Vec2::new(egress.x + dx * 0.36, egress.y + dy * 0.14),
-            p2: Vec2::new(provider.x - dx * 0.44, provider.y),
-            p3: provider,
+            p1: Vec2::new(egress.x + dx * 0.44, egress.y),
+            p2: Vec2::new(provider_port.x - dx * 0.48, provider_port.y),
+            p3: provider_port,
         }
     }
 
@@ -199,45 +200,23 @@ pub(crate) fn ease_in_out_cubic(t: f32) -> f32 {
     }
 }
 
-/// Smooth ease-out cubic curve used for expanding pulse rings.
+/// Smooth ease-out cubic curve used for expanding pulse rings and smooth retention fade-out.
 #[inline]
 pub(crate) fn ease_out_cubic(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
     1.0 - u * u * u
 }
 
-/// Tilted elliptical orbital guide ring centered at `center`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TiltedEllipse {
-    pub(crate) center: Vec2,
-    pub(crate) rx: f32,
-    pub(crate) ry: f32,
-    pub(crate) tilt_rad: f32,
-}
+// ------------------------------------------------------------------ Responsive 3-Column Topology Layout
 
-impl TiltedEllipse {
-    #[inline]
-    pub(crate) fn point_at(&self, angle_rad: f32) -> Vec2 {
-        let lx = self.rx * angle_rad.cos();
-        let ly = self.ry * angle_rad.sin();
-        let cos_t = self.tilt_rad.cos();
-        let sin_t = self.tilt_rad.sin();
-        Vec2::new(
-            self.center.x + lx * cos_t - ly * sin_t,
-            self.center.y + lx * sin_t + ly * cos_t,
-        )
-    }
-}
-
-// ------------------------------------------------------------------ Responsive Orbital Layout
-
-/// Computed geometry for a single Agent or Provider node on its orbital arc.
+/// Computed pill geometry and anchor port for a single Agent or Provider node.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NodePosition {
     pub(crate) key: String,
-    pub(crate) center: Vec2,
-    /// Approximate label bounding box `(left, top, right, bottom)` for hover hit-testing.
-    pub(crate) hit_bounds: (f32, f32, f32, f32),
+    /// Anchor port point where Bezier conduits connect (right edge for Agents, left edge for Providers).
+    pub(crate) port: Vec2,
+    /// Pill bounding box `(left, top, right, bottom)` for crisp pill painting and hover hit-testing.
+    pub(crate) pill_bounds: (f32, f32, f32, f32),
 }
 
 /// Interactive hover target on the live flow canvas.
@@ -248,22 +227,42 @@ pub(crate) enum HoverTarget {
     Hub,
 }
 
-/// Complete responsive geometry computed for a given canvas `(width, height)`.
+/// Complete symmetric 3-column topology geometry computed for a given stage `(width, height)`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FlowLayout {
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) hub_center: Vec2,
     pub(crate) hub_radius: f32,
-    pub(crate) bezel_radius: f32,
+    pub(crate) halo_radius: f32,
     pub(crate) ingress: Vec2,
     pub(crate) egress: Vec2,
     pub(crate) agents: Vec<NodePosition>,
     pub(crate) providers: Vec<NodePosition>,
+    /// Ghost lane positions used in calm standby mode.
+    pub(crate) standby_agent_pill: (f32, f32, f32, f32),
+    pub(crate) standby_provider_pill: (f32, f32, f32, f32),
+}
+
+fn lane_y_positions(count: usize, height: f32, pill_h: f32) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![height * 0.50];
+    }
+    let pad_y = (pill_h * 0.5 + 16.0).min(height * 0.22);
+    let usable = (height - pad_y * 2.0).max(24.0);
+    let ideal_step = pill_h + 12.0;
+    let total_span = (ideal_step * (count - 1) as f32).min(usable);
+    let top_y = (height - total_span) * 0.5;
+    let step = total_span / (count - 1) as f32;
+    (0..count).map(|i| top_y + step * i as f32).collect()
 }
 
 impl FlowLayout {
-    /// Compute balanced orbital coordinates adapting smoothly from narrow (`460px`) to ultrawide viewports.
+    /// Compute balanced symmetric 3-column coordinates adapting smoothly from narrow (`460px`)
+    /// to ultrawide (`1560px`) desktop viewports.
     pub(crate) fn compute(
         width: f32,
         height: f32,
@@ -271,114 +270,120 @@ impl FlowLayout {
         provider_keys: &[String],
     ) -> Self {
         let w = width.max(360.0);
-        let h = height.max(220.0);
+        let h = height.max(180.0);
 
-        let hub_x_ratio = if w >= 860.0 {
-            0.585
-        } else if w >= 640.0 {
-            0.545
-        } else {
-            0.51
-        };
-        let hub_center = Vec2::new(w * hub_x_ratio, h * 0.49);
-        let hub_radius = (h * 0.142).clamp(34.0, 45.0).min(w * 0.085);
-        let bezel_radius = hub_radius * 1.46;
+        let hub_center = Vec2::new(w * 0.50, h * 0.50);
+        let hub_radius = (h * 0.172).clamp(32.0, 42.0).min(w * 0.085);
+        let halo_radius = hub_radius * 1.48;
         let socket_offset = hub_radius + 7.0;
         let ingress = Vec2::new(hub_center.x - socket_offset, hub_center.y);
         let egress = Vec2::new(hub_center.x + socket_offset, hub_center.y);
 
-        let left_margin = if w >= 860.0 {
-            246.0
-        } else if w >= 640.0 {
-            176.0
-        } else {
-            106.0
-        };
-        let left_rx = (hub_center.x - left_margin).clamp(74.0, 248.0);
-        let left_ry = (h * 0.35).clamp(68.0, 114.0);
+        let side_pad = (w * 0.036).clamp(16.0, 40.0);
+        let max_side_w = (ingress.x - side_pad - 56.0).clamp(112.0, 216.0);
+        let agent_w = (w * 0.19).clamp(124.0, 178.0).min(max_side_w);
+        let provider_w = (w * 0.22).clamp(140.0, 212.0).min(max_side_w);
 
-        let n_agents = agent_keys.len();
-        let max_agent_angle = if n_agents <= 1 {
-            0.0
-        } else {
-            (0.27 * (n_agents - 1) as f32).min(1.02)
-        };
+        let agent_pill_h = if agent_keys.len() >= 5 { 34.0 } else { 38.0 };
+        let provider_pill_h = if provider_keys.len() >= 5 { 38.0 } else { 44.0 };
 
-        let mut agents = Vec::with_capacity(n_agents);
+        let agent_ys = lane_y_positions(agent_keys.len(), h, agent_pill_h);
+        let mut agents = Vec::with_capacity(agent_keys.len());
         for (i, key) in agent_keys.iter().enumerate() {
-            let u = if n_agents <= 1 {
+            let cy = agent_ys[i];
+            // Gentle outward bow for middle rows creates organic visual flow without colliding
+            let norm = if agent_keys.len() <= 1 {
                 0.0
             } else {
-                (i as f32 / (n_agents - 1) as f32) * 2.0 - 1.0
+                (i as f32 / (agent_keys.len() - 1) as f32) * 2.0 - 1.0
             };
-            let theta = u * max_agent_angle;
-            let x = (hub_center.x - left_rx * (0.76 + 0.24 * theta.cos())).max(92.0);
-            let y = (hub_center.y + left_ry * theta.sin()).clamp(34.0, h - 38.0);
-            let center = Vec2::new(x, y);
+            let bow = (1.0 - norm * norm) * (w * 0.014).min(14.0);
+            let left = (side_pad + bow).max(12.0);
+            let right = (left + agent_w).min(ingress.x - 42.0);
+            let top = cy - agent_pill_h * 0.5;
+            let bottom = cy + agent_pill_h * 0.5;
             agents.push(NodePosition {
                 key: key.clone(),
-                center,
-                hit_bounds: ((x - 108.0).max(8.0), y - 14.0, x + 16.0, y + 14.0),
+                port: Vec2::new(right, cy),
+                pill_bounds: (left, top, right, bottom),
             });
         }
 
-        let right_margin = if w >= 860.0 { 164.0 } else { 112.0 };
-        let right_rx = (w - hub_center.x - right_margin).clamp(72.0, 222.0);
-        let right_ry = (h * 0.33).clamp(64.0, 108.0);
-
-        let n_providers = provider_keys.len();
-        let max_provider_angle = if n_providers <= 1 {
-            0.0
-        } else {
-            (0.34 * (n_providers - 1) as f32).min(1.0)
-        };
-
-        let mut providers = Vec::with_capacity(n_providers);
+        let provider_ys = lane_y_positions(provider_keys.len(), h, provider_pill_h);
+        let mut providers = Vec::with_capacity(provider_keys.len());
         for (i, key) in provider_keys.iter().enumerate() {
-            let u = if n_providers <= 1 {
+            let cy = provider_ys[i];
+            let norm = if provider_keys.len() <= 1 {
                 0.0
             } else {
-                (i as f32 / (n_providers - 1) as f32) * 2.0 - 1.0
+                (i as f32 / (provider_keys.len() - 1) as f32) * 2.0 - 1.0
             };
-            let theta = u * max_provider_angle;
-            let x = (hub_center.x + right_rx * (0.72 + 0.28 * theta.cos())).min(w - 92.0);
-            let y = (hub_center.y + right_ry * theta.sin()).clamp(30.0, h - 30.0);
-            let center = Vec2::new(x, y);
+            let bow = (1.0 - norm * norm) * (w * 0.014).min(14.0);
+            let right = (w - side_pad - bow).min(w - 12.0);
+            let left = (right - provider_w).max(egress.x + 42.0);
+            let top = cy - provider_pill_h * 0.5;
+            let bottom = cy + provider_pill_h * 0.5;
             providers.push(NodePosition {
                 key: key.clone(),
-                center,
-                hit_bounds: (x - 16.0, y - 14.0, (x + 148.0).min(w - 6.0), y + 14.0),
+                port: Vec2::new(left, cy),
+                pill_bounds: (left, top, right, bottom),
             });
         }
+
+        let standby_w = (w * 0.19).clamp(132.0, 184.0).min(max_side_w);
+        let standby_h = 46.0_f32;
+        let standby_inset = (w * 0.075).clamp(20.0, 88.0);
+        let sa_left = standby_inset.min((ingress.x - standby_w - 48.0).max(12.0));
+        let sa_right = (sa_left + standby_w).min(ingress.x - 42.0);
+        let sp_right = (w - standby_inset)
+            .max(egress.x + standby_w + 48.0)
+            .min(w - 12.0);
+        let sp_left = (sp_right - standby_w).max(egress.x + 42.0);
+        let standby_agent_pill = (
+            sa_left,
+            hub_center.y - standby_h * 0.5,
+            sa_right,
+            hub_center.y + standby_h * 0.5,
+        );
+        let standby_provider_pill = (
+            sp_left,
+            hub_center.y - standby_h * 0.5,
+            sp_right,
+            hub_center.y + standby_h * 0.5,
+        );
 
         Self {
             width: w,
             height: h,
             hub_center,
             hub_radius,
-            bezel_radius,
+            halo_radius,
             ingress,
             egress,
             agents,
             providers,
+            standby_agent_pill,
+            standby_provider_pill,
         }
     }
 
-    /// Hit-test local canvas pointer coordinates against Agent nodes, Provider nodes, and Center Hub.
+    /// Hit-test local canvas pointer coordinates against Agent pills, Provider pills, and Center Hub.
     pub(crate) fn hit_test(&self, local: Vec2) -> Option<HoverTarget> {
         for a in &self.agents {
-            let (l, t, r, b) = a.hit_bounds;
-            if local.x >= l && local.x <= r && local.y >= t && local.y <= b {
+            let (l, t, r, b) = a.pill_bounds;
+            if local.x >= l - 4.0 && local.x <= r + 8.0 && local.y >= t - 2.0 && local.y <= b + 2.0
+            {
                 return Some(HoverTarget::Agent(a.key.clone()));
             }
         }
         for p in &self.providers {
-            let (l, t, r, b) = p.hit_bounds;
-            if local.x >= l && local.x <= r && local.y >= t && local.y <= b {
+            let (l, t, r, b) = p.pill_bounds;
+            if local.x >= l - 8.0 && local.x <= r + 4.0 && local.y >= t - 2.0 && local.y <= b + 2.0
+            {
                 return Some(HoverTarget::Provider(p.key.clone()));
             }
         }
-        if local.dist(self.hub_center) <= self.bezel_radius {
+        if local.dist(self.hub_center) <= self.halo_radius {
             return Some(HoverTarget::Hub);
         }
         None

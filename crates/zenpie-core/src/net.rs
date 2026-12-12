@@ -206,18 +206,29 @@ fn build_http_client(
     config: &NetConfig,
     dns_policy: DnsPolicy,
 ) -> Result<reqwest::Client, NetError> {
-    let extra_roots: Vec<&[u8]> = config.extra_roots_pem.iter().map(Vec::as_slice).collect();
-    let tls = zenpie_x::tls::client_config_with_options(
-        config.webpki_roots,
-        config.native_roots,
-        &extra_roots,
-        true,
-    )
-    .map_err(|e| match e {
-        zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
-        zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
-        other => NetError::Tls(other.to_string()),
-    })?;
+    let tls = if config.extra_roots_pem.is_empty() {
+        (*zenpie_x::tls::shared_client_config(config.webpki_roots, config.native_roots).map_err(
+            |e| match e {
+                zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
+                zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
+                other => NetError::Tls(other.to_string()),
+            },
+        )?)
+        .clone()
+    } else {
+        let extra_roots: Vec<&[u8]> = config.extra_roots_pem.iter().map(Vec::as_slice).collect();
+        zenpie_x::tls::client_config_with_options(
+            config.webpki_roots,
+            config.native_roots,
+            &extra_roots,
+            true,
+        )
+        .map_err(|e| match e {
+            zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
+            zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
+            other => NetError::Tls(other.to_string()),
+        })?
+    };
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)

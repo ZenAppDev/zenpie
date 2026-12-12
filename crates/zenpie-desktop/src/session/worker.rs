@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::client::{AdminClient, EventStream};
@@ -15,6 +15,9 @@ use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::commands::{CommandFlow, dispatch_command};
 use super::plugin_sync::{PluginSyncContext, push_plugins_local, spawn_catalog_sync};
+use super::quota_cache::{
+    QUOTA_CACHE_TTL, QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh,
+};
 use super::remote::{
     RemoteHealthEntry, build_workspace_summaries, probe_all_managed_servers, probe_remote_server,
 };
@@ -123,6 +126,7 @@ pub(super) async fn wait_startup_retry_backoff_with_opener(
 ) -> StartupBackoffOutcome {
     let sleep = tokio::time::sleep(delay);
     tokio::pin!(sleep);
+
     loop {
         tokio::select! {
             _ = tx.closed() => return StartupBackoffOutcome::Exit,
@@ -246,6 +250,7 @@ pub(super) struct WorkspaceRuntime {
     pub(super) auto_update_plugins: Arc<AtomicBool>,
     pub(super) plugin_batch_update_in_flight: Arc<AtomicBool>,
     pub(super) quota_in_flight: Arc<AtomicBool>,
+    pub(super) last_quota_fetch: QuotaFetchStamp,
     pub(super) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) stream: Option<EventStream>,
     pub(super) sse_reconnect_at: Option<tokio::time::Instant>,
@@ -368,6 +373,15 @@ impl WorkspaceRuntime {
                 spawn_external_skills_scan(&self.host, tx);
                 push_plugins_local(&self.plugins, false, tx).await;
                 push_runtime_views(&self.admin, Some(&self.host), &self.data_dir, tx).await;
+                invalidate_quota_stamp(&self.last_quota_fetch);
+                spawn_quota_refresh(
+                    self.admin.clone(),
+                    tx.clone(),
+                    Arc::clone(&self.quota_in_flight),
+                    Arc::clone(&self.last_quota_fetch),
+                    false,
+                    false,
+                );
                 let _ = tx.send(Update::LogFiles(
                     load_workspace_log_files(&self.admin, Some(&self.dirs.logs)).await,
                 ));
@@ -448,6 +462,15 @@ impl WorkspaceRuntime {
                 }
                 push_plugins_local(&self.plugins, false, tx).await;
                 push_runtime_views(&self.admin, None, &self.data_dir, tx).await;
+                invalidate_quota_stamp(&self.last_quota_fetch);
+                spawn_quota_refresh(
+                    self.admin.clone(),
+                    tx.clone(),
+                    Arc::clone(&self.quota_in_flight),
+                    Arc::clone(&self.last_quota_fetch),
+                    false,
+                    false,
+                );
                 let _ = tx.send(Update::LogFiles(
                     load_workspace_log_files(&self.admin, None).await,
                 ));
@@ -595,6 +618,7 @@ pub(super) async fn run(
         auto_update_plugins,
         plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
         quota_in_flight: Arc::new(AtomicBool::new(false)),
+        last_quota_fetch: Arc::new(Mutex::new(None)),
         agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
         stream: None,
         sse_reconnect_at: None,
@@ -614,6 +638,14 @@ pub(super) async fn run(
     spawn_external_skills_scan(&rt.host, tx);
     push_plugins_local(&rt.plugins, false, tx).await;
     push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+    spawn_quota_refresh(
+        rt.admin.clone(),
+        tx.clone(),
+        Arc::clone(&rt.quota_in_flight),
+        Arc::clone(&rt.last_quota_fetch),
+        false,
+        false,
+    );
     let _ = tx.send(Update::LogFiles(
         load_workspace_log_files(&rt.admin, Some(&rt.dirs.logs)).await,
     ));
@@ -677,6 +709,11 @@ pub(super) async fn run(
         });
     }
 
+    let mut quota_interval = tokio::time::interval(QUOTA_CACHE_TTL);
+    quota_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume the immediate t=0 tick (initial startup refresh was already dispatched above).
+    quota_interval.tick().await;
+
     loop {
         if rt.stream.is_none()
             && rt
@@ -721,6 +758,16 @@ pub(super) async fn run(
                     std::future::pending::<()>().await;
                 }
             }, if !has_stream => {}
+            _ = quota_interval.tick() => {
+                spawn_quota_refresh(
+                    rt.admin.clone(),
+                    tx.clone(),
+                    Arc::clone(&rt.quota_in_flight),
+                    Arc::clone(&rt.last_quota_fetch),
+                    false,
+                    false,
+                );
+            }
             Some(bg) = ota_bg_rx.recv() => {
                 handle_ota_bg_event(&mut rt, bg, tx);
             }

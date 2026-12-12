@@ -5,7 +5,7 @@
 //! [`HostState::pending`] 后返回 [`Suspend`]，由驱动器（`instance.rs`）在 tokio 上完成再恢复。
 //!
 //! **能力授权在这里判定**（§7 第 5 条）：未授权的调用不陷阱，而是返回 `capability-denied`，
-//! 与 `zenpie-plugin-test` 的越权用例预期一致。
+//! 与 `zenpie-plugin::testing` 的越权用例预期一致。
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};

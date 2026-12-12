@@ -113,7 +113,7 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
     assert!(!status.skills_enabled);
     assert_eq!(status.web_search_mode, WebSearchMode::Auto);
 
-    // 2. Built-in 4-protocol codec is active automatically with all 12 directed pairs.
+    // 2. Pure-pluginized protocol slot reports `None` when no `Slot::Protocol` plugin is active.
     let proto: ProtocolStatus = read_json(
         client
             .get(format!("{admin_base}{}", paths::PROTOCOL))
@@ -123,10 +123,11 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
             .expect("protocol"),
     )
     .await;
-    assert_eq!(proto.active_plugin.as_deref(), Some("builtin"));
-    assert_eq!(proto.capabilities.as_ref().expect("caps").pairs.len(), 12);
+    assert_eq!(proto.active_plugin, None);
+    assert!(proto.capabilities.is_none());
 
-    // 3. Built-in Router config roundtrips and serves /v1/models with zero router-core.wasm.
+    // 3. Router config roundtrips without writing orphaned `plugin_settings["router-core"]`, and
+    //    hitting a configured route without `router-core` active returns 503 `router_plugin_required`.
     let router_cfg = RouterConfigDto {
         routes: vec![RouterRouteDto {
             name: "claude-sonnet".into(),
@@ -152,6 +153,13 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
     .await
     .expect("put router");
     assert_eq!(put_r.status(), 200);
+    assert!(
+        !gw.shared
+            .config()
+            .plugin_settings
+            .contains_key("router-core"),
+        "PUT /api/v1/router must not create orphaned plugin_settings[\"router-core\"]"
+    );
 
     let api_key: NewKeyResponse = read_json(
         with_json(
@@ -169,22 +177,28 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
     )
     .await;
 
-    let models_json: Value = read_json(
+    let chat_resp = with_json(
         client
-            .get(format!("{inf_base}/v1/models"))
-            .header("authorization", format!("Bearer {}", api_key.secret))
-            .send()
-            .await
-            .expect("v1 models"),
+            .post(format!("{inf_base}/v1/chat/completions"))
+            .header("authorization", format!("Bearer {}", api_key.secret)),
+        &serde_json::json!({
+            "model": "claude-sonnet",
+            "messages": [{"role": "user", "content": "hi"}]
+        }),
     )
-    .await;
-    let claude = models_json["data"]
-        .as_array()
-        .expect("data")
-        .iter()
-        .find(|m| m["id"] == "claude-sonnet")
-        .expect("claude-sonnet visible via built-in router");
-    assert_eq!(claude["translated"], true);
+    .send()
+    .await
+    .expect("chat without router-core");
+    assert_eq!(chat_resp.status(), 503);
+    let err_json: Value = read_json(chat_resp).await;
+    assert_eq!(err_json["error"]["code"], "router_plugin_required");
+    assert!(
+        err_json["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("router-core"),
+        "expected router-core guidance: {err_json}"
+    );
 
     // 4. Web search policy API roundtrips global and per-provider overrides and updates Status.
     let ws_put: WebSearchPolicyDto = read_json(
@@ -443,6 +457,36 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     )
     .await;
     assert_eq!(saved_policy.global_max_context_tokens, Some(524_288));
+
+    // Activate mock Slot::Router exposing `cfg.router` routes for `/v1/models`.
+    struct ListModelsRouter(std::sync::Arc<crate::gateway::Shared>);
+    impl zenpie_host::bus::SlotHandler for ListModelsRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a zenpie_host::bus::CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
+            let items: Vec<Value> = self
+                .0
+                .config()
+                .router
+                .routes
+                .iter()
+                .map(|r| serde_json::json!({"id": r.name}))
+                .collect();
+            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
+            Box::pin(async move { Ok(bytes) })
+        }
+    }
+    gw.shared
+        .bus
+        .activate(
+            zenpie_host::Slot::Router,
+            "router-core",
+            std::sync::Arc::new(ListModelsRouter(std::sync::Arc::clone(&gw.shared))),
+        )
+        .expect("activate mock router");
 
     // 3. Query /v1/models as global key: verify provider attribution, colliding provider-qualified ID,
     //    and 512k cap on 1M model while 128k model is NOT inflated!

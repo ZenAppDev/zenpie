@@ -18,8 +18,7 @@ use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, dot, hairline_h, label, pointer_on_hover, section_heading, state_layer_hover, tonal_section,
-    weight,
+    c, dot, hairline_h, label, section_heading, state_layer_hover, tonal_section, weight,
 };
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
 use crate::ui::state::LiveMatrix;
@@ -245,37 +244,14 @@ impl ModelPolicyPanelState {
                                                                     tool_cap,
                                                                     preset_val,
                                                                 );
-                                                            let (_, resp) = ui
-                                                                .row()
-                                                                .h(26.0)
-                                                                .px(10.0)
-                                                                .rounded(
-                                                                    size::COMPACT_CONTROL_RADIUS,
-                                                                )
-                                                                .items_center()
-                                                                .when(active, |d| {
-                                                                    d.bg(c(p.primary_container))
-                                                                })
-                                                                .when(!active, |d| {
-                                                                    d.hover(|h| h.bg(hover_bg))
-                                                                })
-                                                                .children_with_response(|ui| {
-                                                                    label(
-                                                                        ui,
-                                                                        type_scale::SUB,
-                                                                        if active {
-                                                                            p.on_primary_container
-                                                                        } else {
-                                                                            p.text_secondary
-                                                                        },
-                                                                        lbl,
-                                                                    )
-                                                                    .font_weight(weight(
-                                                                        if active { 600 } else { 500 },
-                                                                    ));
-                                                                });
-                                                            pointer_on_hover(ui, &resp);
-                                                            if resp.clicked() {
+                                                            if super::routing::inline_option_pill(
+                                                                ui,
+                                                                p,
+                                                                hover_bg,
+                                                                lbl,
+                                                                active,
+                                                                (26.0, 10.0),
+                                                            ) {
                                                                 match preset_val {
                                                                     Some(v) => {
                                                                         self.draft
@@ -312,39 +288,14 @@ impl ModelPolicyPanelState {
                                                         } else {
                                                             "自定义".to_string()
                                                         };
-                                                        let (_, c_resp) = ui
-                                                            .row()
-                                                            .h(26.0)
-                                                            .px(10.0)
-                                                            .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                            .items_center()
-                                                            .when(custom_active, |d| {
-                                                                d.bg(c(p.primary_container))
-                                                            })
-                                                            .when(!custom_active, |d| {
-                                                                d.hover(|h| h.bg(hover_bg))
-                                                            })
-                                                            .children_with_response(|ui| {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::SUB,
-                                                                    if custom_active {
-                                                                        p.on_primary_container
-                                                                    } else {
-                                                                        p.text_secondary
-                                                                    },
-                                                                    &custom_lbl,
-                                                                )
-                                                                .font_weight(weight(
-                                                                    if custom_active {
-                                                                        600
-                                                                    } else {
-                                                                        500
-                                                                    },
-                                                                ));
-                                                            });
-                                                        pointer_on_hover(ui, &c_resp);
-                                                        if c_resp.clicked() {
+                                                        if super::routing::inline_option_pill(
+                                                            ui,
+                                                            p,
+                                                            hover_bg,
+                                                            &custom_lbl,
+                                                            custom_active,
+                                                            (26.0, 10.0),
+                                                        ) {
                                                             if is_custom_open {
                                                                 self.custom_tool_id = None;
                                                             } else {
@@ -386,38 +337,14 @@ impl ModelPolicyPanelState {
                                                                 .iter()
                                                                 .enumerate()
                                                         {
-                                                            let active = e_idx == cur_effort_idx;
-                                                            let (_, resp) = ui
-                                                                .row()
-                                                                .h(26.0)
-                                                                .px(10.0)
-                                                                .rounded(
-                                                                    size::COMPACT_CONTROL_RADIUS,
-                                                                )
-                                                                .items_center()
-                                                                .when(active, |d| {
-                                                                    d.bg(c(p.primary_container))
-                                                                })
-                                                                .when(!active, |d| {
-                                                                    d.hover(|h| h.bg(hover_bg))
-                                                                })
-                                                                .children_with_response(|ui| {
-                                                                    label(
-                                                                        ui,
-                                                                        type_scale::SUB,
-                                                                        if active {
-                                                                            p.on_primary_container
-                                                                        } else {
-                                                                            p.text_secondary
-                                                                        },
-                                                                        lbl,
-                                                                    )
-                                                                    .font_weight(weight(
-                                                                        if active { 600 } else { 500 },
-                                                                    ));
-                                                                });
-                                                            pointer_on_hover(ui, &resp);
-                                                            if resp.clicked() {
+                                                            if super::routing::inline_option_pill(
+                                                                ui,
+                                                                p,
+                                                                hover_bg,
+                                                                lbl,
+                                                                e_idx == cur_effort_idx,
+                                                                (26.0, 10.0),
+                                                            ) {
                                                                 match eff_val {
                                                                     Some(v) => {
                                                                         self.draft

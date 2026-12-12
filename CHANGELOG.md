@@ -4,6 +4,44 @@
 
 ### Added
 
+- **总览实时请求拓扑流图恢复、重构与 10 秒完成后留驻**：将 `FlowCanvasView` 重新接入「总览」指标卡下方并与「请求记录」共享实时状态（点击流向条直接跳转至对应请求详情）；以三段式纯净石墨拓扑卡片（顶部实时指标与 `tok/s` 微型表、居中 `224px` 三列 `AI 工具 ↔ ZenPie ↔ 模型供应商 / 工具` 贝塞尔流向舞台、底部最近 3 条流转状态条）替代旧星盘视图，按请求完成时间锚定精确 10 秒留驻（7 秒稳态高亮 + 3 秒缓出退场、流式尾包刷新锚点、自适应帧率并在空闲时保持 `0%` CPU 占用），同时将 `tools-media-gen` 等模型类 MCP 调用直连渲染至真实上游供应商与模型节点。
+- **媒体生成调用链遥测与 MCP / Skills 渐进式披露**：网关 `/mcp` 解析并剥离工具返回的 `_meta["zenpie/telemetry"]`，记录 `tools` 插件到上游 `provider` 的 2 跳调用链与真实 `actual_model` / `served_model` / `protocol` / `stop_reason` / token 用量，桌面端「用量」「请求记录」与详情抽屉同步支持 `OpenAI Images` / `OpenAI Image Edit` / `OpenAI Videos` / `MCP` 协议展示与 token 汇总；网关 `/mcp` 新增动态 `initialize.instructions`、列出真实按需工具/服务的 `zenpie_find_tools` 描述、中英文词干排序搜索与零命中目录回退，以及宽容参数解析；桌面端 `agent_sync` 新增按工具过滤且截断至 `<= 250` 字符的 `gateway.mcp_description` 字段，以及面向按需技能的 `dynamic_skills` 载荷与 `zenpie-skills` 路由技能保护/自动回收机制。
+
+### Changed
+
+- **「外观与字体」页重排、OS 字体探测与 CPUI `0.3.0` 实时热切**：重构外观设置页为三段均衡全屏布局（`max_w(1180.0)`，消除宽窗底部留白），新增直显双栏界面/等宽微调选择器与实时中英排版/代码预览卡；移除陈旧字体，收敛为 6 套跨平台精选字体方案并将 `系统默认` 置顶为第 1 项（对齐顶栏快捷弹窗，默认留空交由 CPUI 解析原生系统字体链），引入后台 OS 字体探测（`FontSpec::Name::check` + `~/.zenpie/data/fonts/` 扫描）；借助 CPUI `0.3.0` 预注册 8 组 `FontSet::stacks` 与根容器/浮层 `.font(...)` 继承，实现系统默认与已装/已缓存方案的单帧免重启热切（新下载或超出槽位的自定义字体诚实提示「重启应用后生效」）。
+- **核心第三方依赖升级**：工作区升级 `cpui` / `cpui-desktop` / `cpui-icons`（含 `cpui-render`）至 `0.3.0`、`wasmi` 至 `=2.0.6`、`tokio` 至 `1.54.2`、`rustls` 至 `0.23.49`（移除 `drm*` / `linux-raw-sys` / `miniz_oxide` 等 6 个冗余传递包），同步对齐 E2E guest fixture 锁文件并保持全平台零 C 守门与零 clippy 告警。
+- **全仓死代码、重复逻辑与过时注释清理**：跨 `zenpie-x`、`zenpie-host`、`zenpie-agent`、`zenpie-gateway`、`zenpie`、`zenpie-desktop`、`zenpie-decl`、`zenpie-api` 与 `tests/e2e` 清理未调用辅助函数、零调用 `Palette` 别名与废弃常量，收敛路由/矩阵/表单/外观极性等重复构建逻辑，并清理残留的旧 GPUI 注释与文档表述。
+
+### Fixed
+
+- **MCP 矩阵旧标题自愈、「插件未启用」竞态与残留条目清理**：修复 `Generation Result` / `Fetch Web Page` 等历史单工具标题覆盖插件名称的问题，通过 `Update::Snapshot` 原子下发能力与反射工具快照消除启动/刷新瞬间误显「插件未启用」的竞态，为已卸载/分离的旧条目展示告警胶囊并提供一键「移除旧条目」清理与跳转插件市场引导。
+- **未启用 `router-core` 时的裸路由泄漏与配置门禁加固**：网关与桌面端在未激活 `Slot::Router` 插件时阻止后台自动路由同步与向 AI 工具输出裸路由名（仅输出 `{provider}/{model}` 直连标识，避免触发 `503 router_plugin_required`），并同步对「路由与转发」「模型目录」「AI 工具默认模型」施加只读/禁用门禁与一键安装/启用 `router-core` 提示。
+- **本地 AI 工具密钥文件旧格式自愈**：为 `desktop-agent-keys.json` 的 `StoredAgentKey::{key_id, secret}` 补充 `#[serde(default)]` 并在保存时自动清理无密钥的历史残留条目，避免旧版本地文件触发反序列化失败。
+
+## [0.0.5] - 2026-12-12
+
+### Added
+
+- **全网关路由与协议转换插件化（ADR-0023）**：退役宿主内置 `RouterEngine`、`protocol_codec`、硬编码 `InferenceProtocol` 枚举及 4 协议推理与联网搜索特判，新增开放式动态协议路由表（合并基准零拷贝透传端点与 `Slot::Protocol` / `Slot::Provider` 声明端点）；同协议请求继续零拷贝流式透传，`{provider}/{model}` 与 `{peer}/{model}` 直连无需插件即可使用，智能选路与跨协议转换完全交由 `router-core` / `protocol-bridge` 插件承担（缺插件时返回带操作指引的 `503 router_plugin_required` / `503 protocol_plugin_required`），核心独占槽位（`router` / `protocol` / `mcp`）首次安装且槽位为空时自动启用。
+- **Nano Banana 等多模态生图与媒体生成全链路**：网关 `tools_reflect` 识别所有启用的 `supports_media_generation()` 模型（含 `["text","image"]` 多模态生图模型）并过滤密钥池无可用密钥的供应商，配合 `provider-zenmux`、`provider-std` 与 `tools-media-gen` 支持 Gemini `:generateContent` / `/v1/chat/completions` 多模态生图与媒体代理；桌面端模型列表新增「图片 / 视频」能力筛选。
+- **独立「全局规则」编辑页与 60 秒额度缓存**：桌面端「能力与工具」分组新增独立的「全局规则（`AGENTS.md`）」一屏平铺编辑页（保留各 AI 工具抽屉内独立的「同步全局规则」开关）；网关 `/api/v1/providers/quota` 新增 60 秒 TTL 缓存（支持 `?force=true` 强制刷新、SingleFlight 并发去重、密钥池/插件变更自动失效与 24 小时活跃后台定时刷新），桌面端主界面与托盘被动切换统一复用 60 秒缓存。
+
+### Changed
+
+- **彻底移除 OS 钥匙串依赖，凭据统一以 `0600` 文件落盘 `.zenpie/data/`（ADR-0022）**：移除 `keyring`、`secret-service` 与三平台原生钥匙串绑定；远程节点管理密钥（`desktop-nodes.json`）、AI 工具签发密钥（`desktop-agent-keys.json`）与同步 Git 令牌（`sync-git.token`）统一以 `0600` 权限落盘至 `.zenpie/data/`，跨设备同步直接读写 `desktop-nodes.json` 并硬排除本地敏感凭据文件，消除授权弹窗与无头/CI 环境兼容问题。
+- **无头网关 `zenpie serve` 内存大幅优化（约 80 → 26 MiB）**：收敛 Tokio 线程池（`clamp(2, 4)`、`1 MiB` 栈、上限 8 阻塞线程，支持 `ZENPIE_WORKER_THREADS` 覆盖）并接入 `mi_collect(true)` 主动回收页；进程级共享 TLS `RootCertStore` / `ClientConfig` 并延迟初始化内网 HTTP 客户端；将 `wasmi::Engine` 粒度下沉至单模块以支持冷卸载与临时探测后完整释放字节码（`60s` 空闲回收、`>4 MiB` 实例淘汰、`300s` 懒插件冷驱逐与落盘静态元数据缓存 `<cache>/plugin-metadata.json`）；日志回溯改为 `64 KiB` 倒序分块读取，`models.dev` 改为零 DOM 流式反序列化。Windows 实测加载 14 个 Wasm 插件热缓存工作集由约 80 MiB 降至约 25.9 MiB（空载约 20.5 MiB）。
+- **桌面端全页布局、全插件配置持久化与系统托盘升级**：默认窗口扩大至 `1560×960` 且全端滚动视图统一隐藏滚动条（`Scrollbar::Never`）；多列卡片网格全面改为等高拉伸对齐；重排「外观与字体」极性分组预设与完整字体卡片，对齐「总览 / 用量」输入输出列；所有插件接入配置与密钥回填、独立底部吸底保存栏、操作前自动落盘与通用结果反馈，卸载插件清理 `plugin_settings` 残留并保留 `cfg.router`；统一主界面 MCP 矩阵与托盘为单一插件聚合数据源；Windows 托盘切换为纯 Rust `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`），右键直接弹出 `248px` CPUI 主题自适应快捷菜单（移除抽象菜单项并修复深色主题对比度问题），托盘「请求记录」改为 5 行满高填充且无分页留白。
+- **依赖瘦身、公共代码去重与文档/ADR 清理**：`zenpie-core` 移除 `subtle` / `base64` 复用 `zenpie-x::crypto`，`zenpie-host` 将 `flate2` / `tar` 下沉至 `dev-dependencies` 复用 `zenpie-x::archive`，`zenpie` 仅在 macOS 引入 `cpui-desktop`；抽出 `zenpie-x::protocol` 与主机白名单校验单源，移除桌面端约 585 行重复弹窗实现与废弃协议常量；系统清理并精简全仓 `docs/`、`README` 与 ADR 过时/冗长表述，实现 `docstrata check` 与 `context-lint --all` 零错误零提示。
+
+### Fixed
+
+- **宽窗路由页空白、孤儿配置残留与句柄泄漏修复**：移除「路由与转发」卡片宽度限制消除宽窗右侧空白；修复 `router-core` 卸载后误写 `plugin_settings["router-core"]` 孤儿配置的问题；修复 `zenpie-plugin` `body_read_all` 出错时未释放 `BodyHandle` 的潜在泄漏；修复 `ota_updater` 端到端测试未隔离宿主 `ZENPIE_HOME` 导致的误判。
+
+## [0.0.4] - 2026-12-11
+
+### Added
+
 - **CI/CD 分支 `-rc.N` 预发布流水线**：支持在任意本仓开发分支不合入 `main` 的前提下，通过给同仓 PR 贴 `release:rc` 标签（需维护者写权限，发版结束后自动移除标签并评论下载链接）或手动触发 `workflow_dispatch`（`release_mode=rc`）发布 `vX.Y.Z-rc.N` 预发布候选版；正式版仍严格锁定在 `main` 触发，预发布不回写分支版本与 `CHANGELOG.md`，也不改写 `:latest` 镜像指针。
 - **OTA SemVer 2.0 预发布比较与更新通道**：`zenpie-x::ota` 支持纯 Rust SemVer 2.0 预发布解析与排序（`0.0.4-rc.1 < 0.0.4-rc.2 < 0.0.4`）及按通道隔离的 `ota-latest.json` 缓存；桌面端「设置 → 通用 → 软件更新」新增「接收预发布测试版」开关，CLI `zenpie update check|apply` 新增 `--channel` / `--prerelease` 选项。
 
@@ -68,7 +106,9 @@
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...HEAD
+[0.0.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...v0.0.5
+[0.0.4]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/ZenAppDev/zenpie/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.1

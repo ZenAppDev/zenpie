@@ -37,15 +37,12 @@ use zenpie_api::{
     UpdateProviderModelsSelectionRequest, paths,
 };
 use zenpie_core::config::{ModelSelectionMode, ProviderModelSelection};
+use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
 use zenpie_x::now_unix_secs;
 
 pub(crate) use self::reasoning::{
-    EFFORT_ORDER, clamp_effort, is_anthropic_adaptive_model, is_canonical_effort,
-    is_claude_4_6_model, is_claude_always_thinking_model, is_claude_sonnet_5_5_model,
-    is_gemini_3_or_newer, is_gemini_4_xhigh_model, is_glm_always_thinking_model,
-    is_glm_effort_model, is_minimax_fixed_thinking_model, is_openai_adaptive_none_model,
-    normalize_effort_list,
+    EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
 };
 pub(crate) use self::routes_sync::{
     active_provider_plugins, effective_entry_pool, has_configured_key, normalize_provider_models,
@@ -95,22 +92,22 @@ pub(crate) async fn refresh_models(
         .filter(|(id, _)| filter.plugin_id.as_deref().is_none_or(|want| want == id))
         .collect();
 
-    // 1. 并发枚举各活跃 provider 插件导出的 provider 描述符
+    // 1. 并发枚举各活跃 provider 插件导出的 provider 描述符（经磁盘元数据缓存，不唤醒未配置休眠插件）
     let list_futs = filtered_plugins.into_iter().map(|(plugin_id, _)| {
         let s = Arc::clone(s);
         async move {
-            let plugin = s.loader.plugin(&plugin_id).await.ok()?;
-            let out = plugin
-                .call(
+            let raw = s
+                .loader
+                .call_cached_metadata(
+                    &plugin_id,
                     &CallContext::host().with_budget(PROVIDER_LIST_BUDGET),
                     "provider",
                     "list-providers",
-                    b"{}".to_vec(),
+                    b"{}",
                 )
                 .await
                 .ok()?;
-            let raw = unwrap_plugin_result(out.value.unwrap_or(Value::Null)).ok()?;
-            Some((plugin_id, plugin, parse_provider_descriptors(&raw)))
+            Some((plugin_id, parse_provider_descriptors(&raw)))
         }
     });
 
@@ -122,7 +119,7 @@ pub(crate) async fn refresh_models(
     );
     let mut tasks = Vec::new();
     for item in listed.into_iter().flatten() {
-        let (plugin_id, plugin, descriptors) = item;
+        let (plugin_id, descriptors) = item;
         for desc in descriptors {
             if filter
                 .provider_id
@@ -141,7 +138,6 @@ pub(crate) async fn refresh_models(
             }
             let s = Arc::clone(s);
             let plugin_id = plugin_id.clone();
-            let plugin = Arc::clone(&plugin);
             tasks.push(async move {
                 let model_protocols = desc.model_protocols();
                 let flight_key = format!("{plugin_id}/{}", desc.id);
@@ -154,14 +150,19 @@ pub(crate) async fn refresh_models(
                         }))
                         .unwrap_or_default();
                         let t0 = Instant::now();
-                        let call_res = plugin
-                            .call(
-                                &CallContext::host().with_budget(PROVIDER_MODELS_BUDGET),
-                                "provider",
-                                "models",
-                                args,
-                            )
-                            .await;
+                        let call_res = match s.loader.plugin(&plugin_id).await {
+                            Ok(plugin) => {
+                                plugin
+                                    .call(
+                                        &CallContext::host().with_budget(PROVIDER_MODELS_BUDGET),
+                                        "provider",
+                                        "models",
+                                        args,
+                                    )
+                                    .await
+                            }
+                            Err(e) => Err(zenpie_host::wasm::CallError::Trap(e.to_string())),
+                        };
                         let latency_ms = t0.elapsed().as_millis() as u64;
                         let outcome = match call_res {
                             Ok(out) => match unwrap_plugin_result(out.value.unwrap_or(Value::Null))
@@ -215,7 +216,7 @@ pub(crate) async fn refresh_models(
     futures_util::future::join_all(tasks).await;
 
     let mut snap = store.snapshot_for_active_plugins(now_unix_secs(), &s.config(), &active_set);
-    if filter.sync_routes {
+    if filter.sync_routes && s.bus.active(Slot::Router).is_some() {
         match sync_routes_for_entries(s, &snap.providers, &active_set) {
             Ok(added) if !added.is_empty() => {
                 snap.routes_added = added;

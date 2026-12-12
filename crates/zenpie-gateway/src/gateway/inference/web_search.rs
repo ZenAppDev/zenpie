@@ -1,45 +1,36 @@
-//! 混合 WebSearch 策略裁决、原生供应商 quirk 适配、历史合成 ID 清洗与 `Slot::Mcp` 有界模拟引擎。
+//! 混合 WebSearch 策略裁决、协议无关 MCP/Tools 搜索执行与 `Slot::Protocol` 有界模拟编排。
+//!
+//! 协议特定的入站声明探测、替身工具注入、供应商 quirk 改写、历史合成 ID 清洗、轮次解析与 SSE/JSON
+//! 客户端帧合成全部归属独占 `Slot::Protocol` 插件（`core/protocol-bridge`），宿主零硬编码协议或模型 quirk。
 
-mod emitter;
-mod emitter_finish;
 mod execute;
-mod round;
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_api::ModelWebSearchCapability;
 use zenpie_core::config::WebSearchMode;
+use zenpie_host::Slot;
+use zenpie_host::bus::CallContext;
 
-pub(super) use self::emitter::{EmulateDispatchError, EmulateParams};
-#[cfg(test)]
-pub(super) use self::emitter::{EmulatedClientEmitter, SearchHit};
-pub(super) use self::execute::execute_emulated_web_search;
-#[cfg(test)]
-pub(super) use self::round::{parse_mcp_search_hits, run_mcp_web_search};
-use super::InferenceProtocol;
+pub(super) use self::execute::{EmulateDispatchError, EmulateParams, execute_emulated_web_search};
+use super::CONTROL_BUDGET;
+use crate::gateway::Shared;
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 
-const MAX_EMULATED_ROUNDS: usize = 6;
-const MAX_HIT_SNIPPET_BYTES: usize = 1500;
-const MAX_CITED_TEXT_CHARS: usize = 150;
+pub(super) const MAX_EMULATED_ROUNDS: usize = 6;
 const SYNTHETIC_ID_PREFIX: &str = "srvtoolu_zp_";
+
+use super::contains_subslice;
 
 static SYNTH_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-/// Zero-allocation fast pre-scan on raw inbound bytes to avoid JSON inspection when absent.
+/// Zero-allocation fast pre-scan on raw inbound bytes to avoid plugin control calls when absent.
 pub(super) fn body_mentions_web_search(raw: &[u8]) -> bool {
     contains_subslice(raw, b"web_search")
         || contains_subslice(raw, b"googleSearch")
         || contains_subslice(raw, b"google_search")
+        || contains_subslice(raw, b"\"web\"")
 }
 
 /// Zero-allocation fast pre-scan for ZenPie synthetic server-tool IDs in conversation history.
@@ -47,11 +38,7 @@ pub(super) fn body_mentions_synthetic_search(raw: &[u8]) -> bool {
     contains_subslice(raw, b"srvtoolu_zp_") || contains_subslice(raw, b"ws_zp_")
 }
 
-fn is_synthetic_id(id: &str) -> bool {
-    id.starts_with(SYNTHETIC_ID_PREFIX) || id.starts_with("ws_zp_")
-}
-
-fn mint_synthetic_search_id() -> String {
+pub(super) fn mint_synthetic_search_id() -> String {
     let seq = SYNTH_SEQ.fetch_add(1, Ordering::Relaxed);
     let now = u128::from(zenpie_x::now_unix_secs()) * 1_000_000_000;
     let hi = (now as u64) ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -59,16 +46,7 @@ fn mint_synthetic_search_id() -> String {
     format!("{SYNTHETIC_ID_PREFIX}{hi:016x}{lo:08x}")
 }
 
-fn is_deepseek_flash_model(model_id: &str) -> bool {
-    let lower = model_id.trim().to_ascii_lowercase();
-    let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
-    bare == "deepseek-flash"
-        || bare.starts_with("deepseek-flash-")
-        || bare.starts_with("deepseek-v4.1-flash")
-        || bare.starts_with("deepseek-v4-flash")
-}
-
-fn parse_str_list(v: Option<&Value>) -> Vec<String> {
+pub(super) fn parse_str_list(v: Option<&Value>) -> Vec<String> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -83,141 +61,7 @@ fn parse_str_list(v: Option<&Value>) -> Vec<String> {
     out
 }
 
-fn is_anthropic_ws_type(ty: &str) -> bool {
-    matches!(
-        ty,
-        "web_search_20250305"
-            | "web_search_20260209"
-            | "web_search_20260318"
-            | "deepseek_web_search"
-    ) || ty.starts_with("web_search_")
-}
-
-fn is_responses_ws_type(ty: &str) -> bool {
-    matches!(
-        ty,
-        "web_search"
-            | "web_search_2025_08_26"
-            | "web_search_preview"
-            | "web_search_preview_2025_03_11"
-    ) || ty.starts_with("web_search_")
-}
-
-/// Strip ZenPie's synthetic `srvtoolu_zp_*` / `ws_zp_*` cards (and client-rewritten `tool_use` /
-/// `tool_result` pairs + empty-`encrypted_index` citations) before forwarding to native upstreams.
-pub(super) fn sanitize_synthetic_search_history(
-    protocol: InferenceProtocol,
-    req: &mut Value,
-) -> bool {
-    let Some(obj) = req.as_object_mut() else {
-        return false;
-    };
-    let mut changed = false;
-    match protocol {
-        InferenceProtocol::Anthropic => {
-            let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) else {
-                return false;
-            };
-            let mut ids = BTreeSet::new();
-            for msg in messages.iter() {
-                if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
-                    for b in blocks {
-                        let ty = b.get("type").and_then(Value::as_str).unwrap_or("");
-                        if matches!(ty, "server_tool_use" | "tool_use")
-                            && let Some(id) = b.get("id").and_then(Value::as_str)
-                            && is_synthetic_id(id)
-                        {
-                            ids.insert(id.to_string());
-                        }
-                        if matches!(
-                            ty,
-                            "web_search_tool_result" | "web_fetch_tool_result" | "tool_result"
-                        ) && let Some(tid) = b.get("tool_use_id").and_then(Value::as_str)
-                            && is_synthetic_id(tid)
-                        {
-                            ids.insert(tid.to_string());
-                        }
-                    }
-                }
-            }
-            messages.retain_mut(|msg| {
-                let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) else {
-                    return true;
-                };
-                for b in blocks.iter_mut() {
-                    let Some(bobj) = b.as_object_mut() else {
-                        continue;
-                    };
-                    if bobj.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(cits) = bobj.get_mut("citations").and_then(Value::as_array_mut)
-                    {
-                        let before = cits.len();
-                        cits.retain(|c| {
-                            !(c.get("type").and_then(Value::as_str)
-                                == Some("web_search_result_location")
-                                && c.get("encrypted_index")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(str::is_empty))
-                        });
-                        if cits.len() != before {
-                            changed = true;
-                        }
-                        if cits.is_empty() {
-                            bobj.remove("citations");
-                        }
-                    }
-                }
-                if ids.is_empty() {
-                    return true;
-                }
-                let orig = blocks.len();
-                blocks.retain(|b| {
-                    let ty = b.get("type").and_then(Value::as_str).unwrap_or("");
-                    match ty {
-                        "server_tool_use" | "tool_use" => !b
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| ids.contains(id)),
-                        "web_search_tool_result" | "web_fetch_tool_result" | "tool_result" => !b
-                            .get("tool_use_id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| ids.contains(id)),
-                        _ => true,
-                    }
-                });
-                if blocks.len() != orig {
-                    changed = true;
-                }
-                !(orig > 0 && blocks.is_empty())
-            });
-        }
-        InferenceProtocol::OpenAiResponses => {
-            if let Some(items) = obj.get_mut("input").and_then(Value::as_array_mut) {
-                let orig = items.len();
-                items.retain(|item| {
-                    let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
-                    match ty {
-                        "web_search_call" => !item
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(is_synthetic_id),
-                        "function_call" | "function_call_output" => !item
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .is_some_and(is_synthetic_id),
-                        _ => true,
-                    }
-                });
-                if items.len() != orig {
-                    changed = true;
-                }
-            }
-        }
-        _ => {}
-    }
-    changed
-}
-
+/// Protocol-agnostic summary of inbound native WebSearch declarations (populated by `Slot::Protocol`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct InboundWebSearchInfo {
     pub(super) max_uses: Option<u64>,
@@ -226,130 +70,27 @@ pub(super) struct InboundWebSearchInfo {
     pub(super) has_function_tools: bool,
 }
 
-/// Inspect parsed inbound JSON body for native WebSearch declarations across all 4 protocols.
-pub(super) fn extract_inbound_web_search(
-    protocol: InferenceProtocol,
-    req: &Value,
-) -> Option<InboundWebSearchInfo> {
-    let obj = req.as_object()?;
-    match protocol {
-        InferenceProtocol::Anthropic => {
-            let tools = obj.get("tools").and_then(Value::as_array)?;
-            let mut found: Option<InboundWebSearchInfo> = None;
-            let mut has_fn = false;
-            for t in tools {
-                let ty = t.get("type").and_then(Value::as_str).unwrap_or("");
-                if is_anthropic_ws_type(ty) {
-                    found = Some(InboundWebSearchInfo {
-                        max_uses: t.get("max_uses").and_then(Value::as_u64),
-                        allowed_domains: parse_str_list(t.get("allowed_domains")),
-                        blocked_domains: parse_str_list(t.get("blocked_domains")),
-                        has_function_tools: false,
-                    });
-                } else if t.get("input_schema").is_some() || ty.is_empty() || ty == "custom" {
-                    has_fn = true;
-                }
-            }
-            let tc_none = req.pointer("/tool_choice/type").and_then(Value::as_str) == Some("none");
-            found.map(|mut info| {
-                info.has_function_tools = has_fn && !tc_none;
-                info
-            })
-        }
-        InferenceProtocol::OpenAiResponses => {
-            let tools = obj.get("tools").and_then(Value::as_array)?;
-            let mut found: Option<InboundWebSearchInfo> = None;
-            let mut has_fn = false;
-            for t in tools {
-                let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
-                if is_responses_ws_type(ty) {
-                    found = Some(InboundWebSearchInfo {
-                        max_uses: None,
-                        allowed_domains: parse_str_list(t.pointer("/filters/allowed_domains")),
-                        blocked_domains: Vec::new(),
-                        has_function_tools: false,
-                    });
-                } else if matches!(ty, "function" | "custom" | "namespace") {
-                    has_fn = true;
-                }
-            }
-            let tc_none = obj.get("tool_choice").and_then(Value::as_str) == Some("none");
-            found.map(|mut info| {
-                info.has_function_tools = has_fn && !tc_none;
-                info
-            })
-        }
-        InferenceProtocol::OpenAiChat => {
-            let mut found = false;
-            if obj.get("web_search_options").is_some_and(Value::is_object) {
-                found = true;
-            }
-            if !found
-                && let Some(plugins) = obj.get("plugins").and_then(Value::as_array)
-                && plugins
-                    .iter()
-                    .any(|p| p.get("id").and_then(Value::as_str) == Some("web"))
-            {
-                found = true;
-            }
-            let mut has_fn = false;
-            if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
-                for t in tools {
-                    let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
-                    if (ty == "web_search" || ty.starts_with("web_search_"))
-                        && t.get("function").is_none()
-                    {
-                        found = true;
-                    } else {
-                        has_fn = true;
-                    }
-                }
-            }
-            if !found {
-                return None;
-            }
-            let tc_none = obj.get("tool_choice").and_then(Value::as_str) == Some("none");
-            Some(InboundWebSearchInfo {
-                max_uses: None,
-                allowed_domains: Vec::new(),
-                blocked_domains: Vec::new(),
-                has_function_tools: has_fn && !tc_none,
-            })
-        }
-        InferenceProtocol::Gemini => {
-            let tools = obj.get("tools").and_then(Value::as_array)?;
-            let mut found = false;
-            let mut has_fn = false;
-            for group in tools {
-                if let Some(g) = group.as_object() {
-                    if g.contains_key("googleSearch") || g.contains_key("google_search") {
-                        found = true;
-                    }
-                    if g.get("functionDeclarations")
-                        .or_else(|| g.get("function_declarations"))
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| !a.is_empty())
-                    {
-                        has_fn = true;
-                    }
-                }
-            }
-            if !found {
-                return None;
-            }
-            let tc_none = req
-                .pointer("/toolConfig/functionCallingConfig/mode")
-                .or_else(|| req.pointer("/tool_config/function_calling_config/mode"))
-                .and_then(Value::as_str)
-                .is_some_and(|m| m.eq_ignore_ascii_case("none"));
-            Some(InboundWebSearchInfo {
-                max_uses: None,
-                allowed_domains: Vec::new(),
-                blocked_domains: Vec::new(),
-                has_function_tools: has_fn && !tc_none,
-            })
-        }
-        _ => None,
+impl InboundWebSearchInfo {
+    pub(super) fn from_json(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        Some(Self {
+            max_uses: obj.get("max_uses").and_then(Value::as_u64),
+            allowed_domains: parse_str_list(obj.get("allowed_domains")),
+            blocked_domains: parse_str_list(obj.get("blocked_domains")),
+            has_function_tools: obj
+                .get("has_function_tools")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    pub(super) fn to_json(&self) -> Value {
+        json!({
+            "max_uses": self.max_uses,
+            "allowed_domains": self.allowed_domains,
+            "blocked_domains": self.blocked_domains,
+            "has_function_tools": self.has_function_tools,
+        })
     }
 }
 
@@ -375,6 +116,7 @@ impl ResolvedWebSearchAction {
 pub(super) fn resolve_web_search_action(
     policy: WebSearchMode,
     target_protocol: &str,
+    target_supports_ws_with_function_tools: bool,
     is_media_only: bool,
     model_ws: Option<&ModelWebSearchCapability>,
     inbound: &InboundWebSearchInfo,
@@ -387,10 +129,9 @@ pub(super) fn resolve_web_search_action(
             if !proto_ok {
                 return false;
             }
-            if target_norm == "gemini" && inbound.has_function_tools {
-                return false;
-            }
-            if inbound.has_function_tools && !cap.with_function_tools {
+            if inbound.has_function_tools
+                && (!target_supports_ws_with_function_tools || !cap.with_function_tools)
+            {
                 return false;
             }
             true
@@ -427,385 +168,311 @@ pub(super) fn resolve_web_search_action(
     }
 }
 
-/// Apply provider-specific native search quirks on same-protocol requests.
-pub(super) fn apply_same_protocol_native_quirks(
-    target_protocol: &str,
-    model_id: &str,
-    quirks: &[String],
-    req: &mut Value,
-) {
-    let Some(obj) = req.as_object_mut() else {
-        return;
-    };
-    let norm = normalize_protocol(target_protocol);
-    let has_quirk = |tag: &str| quirks.iter().any(|q| q.eq_ignore_ascii_case(tag));
-    match norm.as_str() {
-        "openai_responses" => {
-            let ark = has_quirk("ark_minimal_tool");
-            let omit_sources = ark || has_quirk("omit_include_sources");
-            if omit_sources && let Some(inc) = obj.get_mut("include").and_then(Value::as_array_mut)
-            {
-                inc.retain(|v| v.as_str() != Some("web_search_call.action.sources"));
-                if inc.is_empty() {
-                    obj.remove("include");
-                }
-            }
-            if ark && let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                for t in tools.iter_mut() {
-                    let Some(tobj) = t.as_object_mut() else {
-                        continue;
-                    };
-                    let ty = tobj.get("type").and_then(Value::as_str).unwrap_or("");
-                    if is_responses_ws_type(ty) {
-                        tobj.insert("type".into(), json!("web_search"));
-                        tobj.remove("filters");
-                        tobj.remove("search_context_size");
-                        tobj.remove("external_web_access");
-                        if let Some(loc) =
-                            tobj.get_mut("user_location").and_then(Value::as_object_mut)
-                        {
-                            loc.remove("timezone");
-                        }
-                    }
-                }
-            }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SearchHit {
+    pub(super) title: String,
+    pub(super) url: String,
+    pub(super) snippet: String,
+    pub(super) page_age: Option<String>,
+}
+
+impl SearchHit {
+    pub(super) fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("title".into(), json!(self.title));
+        obj.insert("url".into(), json!(self.url));
+        obj.insert("snippet".into(), json!(self.snippet));
+        if let Some(pa) = &self.page_age {
+            obj.insert("page_age".into(), json!(pa));
         }
-        "openai_chat" => {
-            if has_quirk("openrouter_web_plugin") {
-                obj.remove("web_search_options");
-                let plugins = obj
-                    .entry("plugins".to_string())
-                    .or_insert_with(|| json!([]));
-                if let Some(arr) = plugins.as_array_mut()
-                    && !arr
-                        .iter()
-                        .any(|p| p.get("id").and_then(Value::as_str) == Some("web"))
-                {
-                    arr.push(json!({"id": "web"}));
-                }
-            }
-        }
-        "anthropic"
-            if has_quirk("deepseek_native_web_tools") && is_deepseek_flash_model(model_id) =>
-        {
-            let tc_auto = obj
-                .get("tool_choice")
-                .and_then(|tc| tc.get("type"))
-                .and_then(Value::as_str)
-                .is_none_or(|t| t == "auto");
-            let has_domains = obj
-                .get("tools")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter().any(|t| {
-                        t.get("type")
-                            .and_then(Value::as_str)
-                            .is_some_and(is_anthropic_ws_type)
-                            && (t
-                                .get("allowed_domains")
-                                .and_then(Value::as_array)
-                                .is_some_and(|a| !a.is_empty())
-                                || t.get("blocked_domains")
-                                    .and_then(Value::as_array)
-                                    .is_some_and(|a| !a.is_empty()))
-                    })
-                });
-            if tc_auto
-                && !has_domains
-                && let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut)
-            {
-                let had_ws = tools.iter().any(|t| {
-                    t.get("type")
-                        .and_then(Value::as_str)
-                        .is_some_and(is_anthropic_ws_type)
-                });
-                if had_ws {
-                    tools.retain(|t| {
-                        !t.get("type")
-                            .and_then(Value::as_str)
-                            .is_some_and(is_anthropic_ws_type)
-                    });
-                    tools.push(json!({"type": "deepseek_web_search", "name": "web_search"}));
-                    tools.push(json!({"type": "deepseek_read_url", "name": "read_url"}));
-                    if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
-                        oc.remove("effort");
-                        if oc.is_empty() {
-                            obj.remove("output_config");
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
+        Value::Object(obj)
     }
 }
 
-/// Remove native web-search declarations in place when `Strip` is chosen on same-protocol requests.
-pub(super) fn strip_native_web_search_in_place(protocol: InferenceProtocol, req: &mut Value) {
-    let Some(obj) = req.as_object_mut() else {
-        return;
-    };
-    match protocol {
-        InferenceProtocol::Anthropic => {
-            if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                tools.retain(|t| {
-                    !t.get("type")
-                        .and_then(Value::as_str)
-                        .is_some_and(is_anthropic_ws_type)
-                });
-                if tools.is_empty() {
-                    obj.remove("tools");
-                    obj.remove("tool_choice");
-                }
-            }
-        }
-        InferenceProtocol::OpenAiResponses => {
-            if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                tools.retain(|t| {
-                    !t.get("type")
-                        .and_then(Value::as_str)
-                        .is_some_and(is_responses_ws_type)
-                });
-                if tools.is_empty() {
-                    obj.remove("tools");
-                }
-            }
-            if let Some(inc) = obj.get_mut("include").and_then(Value::as_array_mut) {
-                inc.retain(|v| v.as_str() != Some("web_search_call.action.sources"));
-                if inc.is_empty() {
-                    obj.remove("include");
-                }
-            }
-        }
-        InferenceProtocol::OpenAiChat => {
-            obj.remove("web_search_options");
-            if let Some(plugins) = obj.get_mut("plugins").and_then(Value::as_array_mut) {
-                plugins.retain(|p| p.get("id").and_then(Value::as_str) != Some("web"));
-                if plugins.is_empty() {
-                    obj.remove("plugins");
-                }
-            }
-            if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                tools.retain(|t| {
-                    let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
-                    !((ty == "web_search" || ty.starts_with("web_search_"))
-                        && t.get("function").is_none())
-                });
-                if tools.is_empty() {
-                    obj.remove("tools");
-                }
-            }
-        }
-        InferenceProtocol::Gemini => {
-            if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                for g in tools.iter_mut() {
-                    if let Some(gobj) = g.as_object_mut() {
-                        gobj.remove("googleSearch");
-                        gobj.remove("google_search");
-                    }
-                }
-                tools.retain(|g| g.as_object().is_some_and(|m| !m.is_empty()));
-                if tools.is_empty() {
-                    obj.remove("tools");
-                }
-            }
-        }
-        _ => {}
+/// Invoke the reflected `web_search` tool (preferring an active `Slot::Tools` plugin exporting
+/// `web_search`, falling back to `Slot::Mcp::call-tool("web_search", ...)` — zero search engine code in host!).
+pub(in crate::gateway::inference) async fn run_mcp_web_search(
+    shared: &Shared,
+    agent: Option<&str>,
+    query: &str,
+    count: Option<u64>,
+    allowed_domains: &[String],
+    blocked_domains: &[String],
+) -> Result<Vec<SearchHit>, String> {
+    let mut args = Map::new();
+    args.insert("query".into(), json!(query));
+    if let Some(c) = count {
+        args.insert("max_results".into(), json!(c.clamp(1, 20)));
     }
-}
-
-fn standin_schema_and_desc(inb: &InboundWebSearchInfo) -> (String, Value) {
-    let mut desc = String::from(
-        "Search the web. Returns what the pages found say, with their URLs. Cite the URLs you use.",
-    );
-    if !inb.allowed_domains.is_empty() {
-        desc.push_str(" Allowed domains: ");
-        desc.push_str(&inb.allowed_domains.join(", "));
-        desc.push('.');
-    } else if !inb.blocked_domains.is_empty() {
-        desc.push_str(" Excluded domains: ");
-        desc.push_str(&inb.blocked_domains.join(", "));
-        desc.push('.');
+    if !allowed_domains.is_empty() {
+        args.insert("allowed_domains".into(), json!(allowed_domains));
+    } else if !blocked_domains.is_empty() {
+        args.insert("blocked_domains".into(), json!(blocked_domains));
     }
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "query": {"type": "string", "description": "Search query to look up on the web."},
-            "count": {"type": "integer", "description": "Number of search results to return (1-20)."},
-            "allowed_domains": {"type": "array", "items": {"type": "string"}},
-            "blocked_domains": {"type": "array", "items": {"type": "string"}}
-        },
-        "required": ["query"]
+    let ctx_val = json!({
+        "agent": agent,
+        "now_unix_secs": zenpie_x::now_unix_secs(),
+        "from_inference": true,
     });
-    (desc, schema)
+    if let Some((plugin_id, tool_name)) =
+        crate::gateway::tools_reflect::find_plugin_tool_by_name(shared, "web_search").await
+    {
+        let args_val = Value::Object(args);
+        let payload = json!({
+            "ctx": ctx_val,
+            "tool": tool_name,
+            "name": tool_name,
+            "arguments": args_val.clone(),
+            "args": args_val,
+        });
+        let val = crate::gateway::tools_reflect::invoke_tools_plugin(
+            shared,
+            &plugin_id,
+            "call-tool",
+            payload,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        return parse_mcp_search_hits(&val);
+    }
+    let payload = json!({
+        "ctx": ctx_val,
+        "tool-id": "web_search",
+        "args": Value::Object(args),
+    });
+    let raw = shared
+        .bus
+        .invoke(
+            &CallContext::host().with_budget(CONTROL_BUDGET),
+            Slot::Mcp,
+            "call-tool",
+            &serde_json::to_vec(&payload).unwrap_or_default(),
+        )
+        .await
+        .map_err(|e| e.into_plugin_error().message)?;
+    let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    parse_mcp_search_hits(&val)
 }
 
-fn pick_standin_name(existing: &BTreeSet<String>) -> String {
-    if !existing.contains("web_search") {
-        return "web_search".into();
+pub(in crate::gateway::inference) fn parse_mcp_search_hits(
+    val: &Value,
+) -> Result<Vec<SearchHit>, String> {
+    if val.get("isError").and_then(Value::as_bool) == Some(true) {
+        let msg = val
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("web_search tool returned error");
+        return Err(msg.to_string());
     }
-    if !existing.contains("zenpie_web_search") {
-        return "zenpie_web_search".into();
-    }
-    for n in 2..=64 {
-        let cand = format!("zenpie_web_search_{n}");
-        if !existing.contains(&cand) {
-            return cand;
-        }
-    }
-    "zenpie_web_search".into()
-}
-
-/// Strip native web-search tools and inject a collision-safe stand-in function tool in `target_protocol`.
-pub(super) fn inject_target_standin_tool(
-    target_protocol: &str,
-    req: &mut Value,
-    inb: &InboundWebSearchInfo,
-) -> String {
-    let norm = normalize_protocol(target_protocol);
-    match norm.as_str() {
-        "anthropic" => strip_native_web_search_in_place(InferenceProtocol::Anthropic, req),
-        "openai_responses" => {
-            strip_native_web_search_in_place(InferenceProtocol::OpenAiResponses, req)
-        }
-        "openai_chat" => strip_native_web_search_in_place(InferenceProtocol::OpenAiChat, req),
-        "gemini" => strip_native_web_search_in_place(InferenceProtocol::Gemini, req),
-        _ => {}
-    }
-    let Some(obj) = req.as_object_mut() else {
-        return "web_search".into();
-    };
-    let mut existing = BTreeSet::new();
-    if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
-        for t in tools {
-            if let Some(n) = t
-                .get("name")
-                .or_else(|| t.pointer("/function/name"))
+    let extract_array = |v: &Value| -> Option<Vec<SearchHit>> {
+        let arr = v
+            .get("results")
+            .or_else(|| v.get("items"))
+            .and_then(Value::as_array)
+            .or_else(|| v.as_array())?;
+        let mut hits = Vec::new();
+        for item in arr {
+            let Some(url) = item
+                .get("url")
+                .or_else(|| item.get("uri"))
                 .and_then(Value::as_str)
-            {
-                existing.insert(n.to_string());
-            }
-            if let Some(decls) = t
-                .get("functionDeclarations")
-                .or_else(|| t.get("function_declarations"))
-                .and_then(Value::as_array)
-            {
-                for d in decls {
-                    if let Some(n) = d.get("name").and_then(Value::as_str) {
-                        existing.insert(n.to_string());
-                    }
-                }
-            }
-        }
-    }
-    let standin = pick_standin_name(&existing);
-    let (desc, schema) = standin_schema_and_desc(inb);
-    match norm.as_str() {
-        "anthropic" => {
-            let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
-            if let Some(arr) = tools.as_array_mut() {
-                arr.push(json!({
-                    "name": standin,
-                    "description": desc,
-                    "input_schema": schema,
-                }));
-            }
-        }
-        "openai_responses" => {
-            let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
-            if let Some(arr) = tools.as_array_mut() {
-                arr.push(json!({
-                    "type": "function",
-                    "name": standin,
-                    "description": desc,
-                    "parameters": schema,
-                    "strict": false,
-                }));
-            }
-        }
-        "openai_chat" => {
-            let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
-            if let Some(arr) = tools.as_array_mut() {
-                arr.push(json!({
-                    "type": "function",
-                    "function": {
-                        "name": standin,
-                        "description": desc,
-                        "parameters": schema,
-                    }
-                }));
-            }
-        }
-        "gemini" => {
-            let decl = json!({
-                "name": standin,
-                "description": desc,
-                "parameters": schema,
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let snippet = item
+                .get("snippet")
+                .or_else(|| item.get("text"))
+                .or_else(|| item.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let page_age = item
+                .get("page_age")
+                .or_else(|| item.get("age"))
+                .or_else(|| item.get("published_date"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            hits.push(SearchHit {
+                title,
+                url: url.to_string(),
+                snippet,
+                page_age,
             });
-            let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
-            if let Some(arr) = tools.as_array_mut() {
-                if let Some(first_decls) = arr.iter_mut().find_map(|g| {
-                    g.get_mut("functionDeclarations")
-                        .and_then(Value::as_array_mut)
-                }) {
-                    first_decls.push(decl);
-                } else {
-                    arr.push(json!({"functionDeclarations": [decl]}));
+        }
+        Some(hits)
+    };
+    if let Some(hits) = extract_array(val) {
+        return Ok(hits);
+    }
+    if let Some(blocks) = val.get("content").and_then(Value::as_array) {
+        let mut text_hits = Vec::new();
+        for block in blocks {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                if let Ok(inner) = serde_json::from_str::<Value>(text)
+                    && let Some(hits) = extract_array(&inner)
+                {
+                    return Ok(hits);
                 }
+                text_hits.extend(extract_text_hits(text));
             }
         }
-        _ => {}
+        return Ok(text_hits);
     }
-    standin
+    if let Some(text) = val.as_str() {
+        if let Ok(inner) = serde_json::from_str::<Value>(text)
+            && let Some(hits) = extract_array(&inner)
+        {
+            return Ok(hits);
+        }
+        return Ok(extract_text_hits(text));
+    }
+    Ok(Vec::new())
 }
 
-fn remove_standin_tool_from_target(target_protocol: &str, req: &mut Value, standin: &str) {
-    let Some(obj) = req.as_object_mut() else {
-        return;
-    };
-    let norm = normalize_protocol(target_protocol);
-    match norm.as_str() {
-        "anthropic" | "openai_responses" => {
-            if let Some(arr) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                arr.retain(|t| t.get("name").and_then(Value::as_str) != Some(standin));
-                if arr.is_empty() {
-                    obj.remove("tools");
-                    obj.remove("tool_choice");
-                }
-            }
+fn is_http_url(s: &str) -> bool {
+    s.starts_with("https://") || s.starts_with("http://")
+}
+
+fn extract_markdown_link(line: &str) -> Option<(String, String, String)> {
+    let mut search_from = 0usize;
+    while let Some(rel_mid) = line[search_from..].find("](") {
+        let close_bracket = search_from + rel_mid;
+        let url_start = close_bracket + 2;
+        let after_paren = &line[url_start..];
+        if !is_http_url(after_paren) {
+            search_from = url_start;
+            continue;
         }
-        "openai_chat" => {
-            if let Some(arr) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                arr.retain(|t| {
-                    t.pointer("/function/name").and_then(Value::as_str) != Some(standin)
-                });
-                if arr.is_empty() {
-                    obj.remove("tools");
-                    obj.remove("tool_choice");
-                }
-            }
-        }
-        "gemini" => {
-            if let Some(arr) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-                for g in arr.iter_mut() {
-                    if let Some(decls) = g
-                        .get_mut("functionDeclarations")
-                        .and_then(Value::as_array_mut)
-                    {
-                        decls.retain(|d| d.get("name").and_then(Value::as_str) != Some(standin));
+        let Some(open_bracket) = line[..close_bracket].rfind('[') else {
+            search_from = url_start;
+            continue;
+        };
+        let mut depth = 1usize;
+        let mut end_rel = None;
+        for (idx, ch) in after_paren.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_rel = Some(idx);
+                        break;
                     }
                 }
-                arr.retain(|g| {
-                    g.get("functionDeclarations")
-                        .and_then(Value::as_array)
-                        .is_none_or(|d| !d.is_empty())
-                });
-                if arr.is_empty() {
-                    obj.remove("tools");
-                    obj.remove("toolConfig");
-                }
+                c if c.is_whitespace() => break,
+                _ => {}
             }
         }
-        _ => {}
+        let Some(end_rel) = end_rel else {
+            search_from = url_start;
+            continue;
+        };
+        let title = line[open_bracket + 1..close_bracket].trim().to_string();
+        let url = after_paren[..end_rel].trim().to_string();
+        let tail = after_paren[end_rel + 1..]
+            .trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '-' | '–' | '—' | ':' | '|')
+            })
+            .trim()
+            .to_string();
+        return Some((title, url, tail));
     }
+    None
+}
+
+fn strip_numbered_bracket_prefix(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    let num = &rest[..end];
+    if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+        Some(rest[end + 1..].trim())
+    } else {
+        None
+    }
+}
+
+fn clean_title_prefix(line: &str) -> String {
+    let mut s = strip_numbered_bracket_prefix(line).unwrap_or(line).trim();
+    if s.len() >= 6 && s[..6].eq_ignore_ascii_case("title:") {
+        s = s[6..].trim();
+    }
+    s.to_string()
+}
+
+fn extract_text_hits(text: &str) -> Vec<SearchHit> {
+    let mut hits = Vec::new();
+    let mut current: Option<SearchHit> = None;
+    let mut pending_title: Option<String> = None;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            if let Some(h) = current.take() {
+                hits.push(h);
+            }
+            pending_title = None;
+            continue;
+        }
+        if let Some((title, url, tail)) = extract_markdown_link(line) {
+            if let Some(h) = current.take() {
+                hits.push(h);
+            }
+            pending_title = None;
+            current = Some(SearchHit {
+                title,
+                url,
+                snippet: tail,
+                page_age: None,
+            });
+            continue;
+        }
+        if line.len() >= 4 && line[..4].eq_ignore_ascii_case("url:") {
+            let url = line[4..].split_whitespace().next().unwrap_or("");
+            if is_http_url(url) {
+                if let Some(h) = current.take() {
+                    hits.push(h);
+                }
+                current = Some(SearchHit {
+                    title: pending_title.take().unwrap_or_default(),
+                    url: url.to_string(),
+                    snippet: String::new(),
+                    page_age: None,
+                });
+                continue;
+            }
+        }
+        if let Some(h) = current.as_mut() {
+            if let Some(next_title) = strip_numbered_bracket_prefix(line) {
+                if let Some(done) = current.take() {
+                    hits.push(done);
+                }
+                pending_title = (!next_title.is_empty()).then(|| next_title.to_string());
+            } else {
+                if !h.snippet.is_empty() {
+                    h.snippet.push('\n');
+                }
+                h.snippet.push_str(line);
+            }
+        } else {
+            let cleaned = clean_title_prefix(line);
+            if !cleaned.is_empty() {
+                pending_title = Some(cleaned);
+            }
+        }
+    }
+    if let Some(h) = current.take() {
+        hits.push(h);
+    }
+    hits
 }

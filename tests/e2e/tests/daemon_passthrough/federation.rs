@@ -151,6 +151,7 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     );
 
     let start_zoned_node = |home: &Path, zone: &str, env: &str, with_provider: bool| -> Daemon {
+        install_gateway_plugin(home, "e2e-router", Slot::Router, false);
         if with_provider {
             install_gateway_plugin(home, "e2e-provider", Slot::Provider, true);
         }
@@ -172,6 +173,9 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     let admin_b = node_b.admin_client();
     let admin_c = node_c.admin_client();
 
+    activate(&admin_a, "e2e-router").await;
+    activate(&admin_b, "e2e-router").await;
+    activate(&admin_c, "e2e-router").await;
     activate(&admin_a, "e2e-provider").await;
     activate(&admin_b, "e2e-provider").await;
     activate(&admin_c, "e2e-provider").await;

@@ -14,7 +14,7 @@ use zenpie_api::{
 };
 use zenpie_decl::StatusTone;
 
-use super::catalog::ModelCapabilityFilter;
+use super::capabilities::ModelCapabilityFilter;
 use super::login_sheet::LoginTargetSpec;
 use super::rail::PROVIDER_RAIL_W;
 use super::route_aliases::{ALIAS_KEY_COL_W, ALIAS_ROW_ACTIONS_W};
@@ -74,6 +74,7 @@ fn builtin_protocol_caps() -> ProtocolCapabilities {
         protocols: protos.iter().map(|s| (*s).into()).collect(),
         pairs,
         supports_strict: true,
+        endpoints: Vec::new(),
     }
 }
 

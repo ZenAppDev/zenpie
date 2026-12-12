@@ -8,7 +8,6 @@
 use std::fmt;
 
 use serde_json::Value;
-use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput};
 
 use super::Capability;
 use crate::hub::parse_mcp_servers_json;
@@ -36,24 +35,6 @@ impl fmt::Debug for ScrubbedSecretHeader {
     }
 }
 
-impl ScrubbedSecretHeader {
-    /// 生成简短掩码预览（如 `ghp_••••abcd`）。
-    pub fn masked_preview(&self) -> String {
-        mask_token(&self.secret)
-    }
-
-    /// 转为服务管理接口所需的 [`McpAuthHeaderInput`]。
-    pub fn to_auth_input(&self) -> McpAuthHeaderInput {
-        McpAuthHeaderInput {
-            name: self.name.clone(),
-            bearer: self.bearer,
-            pool: None,
-            secret: Some(self.secret.clone()),
-            label: Some(self.name.clone()),
-        }
-    }
-}
-
 /// 识别出的单条远程 MCP 服务导入项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMcpPasteItem {
@@ -65,28 +46,6 @@ pub struct ParsedMcpPasteItem {
     pub url: String,
     /// 已剥离出的加密请求头密钥列表。
     pub headers: Vec<ScrubbedSecretHeader>,
-}
-
-impl ParsedMcpPasteItem {
-    /// 组装为 [`AddMcpServerRequest`]。
-    pub fn into_request(
-        self,
-        plugin_id: Option<String>,
-        agents: Vec<String>,
-    ) -> AddMcpServerRequest {
-        AddMcpServerRequest {
-            plugin_id,
-            id: self.id,
-            label: self.label,
-            url: self.url,
-            auth_headers: self
-                .headers
-                .iter()
-                .map(ScrubbedSecretHeader::to_auth_input)
-                .collect(),
-            agents,
-        }
-    }
 }
 
 /// 智能粘贴识别结果。
@@ -108,17 +67,6 @@ pub enum RecognizedPaste {
         /// 可选指定技能名提示。
         skill: Option<String>,
     },
-}
-
-fn mask_token(secret: &str) -> String {
-    let trimmed = secret.trim();
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 6 {
-        return "••••••".into();
-    }
-    let head: String = chars.iter().take(3).collect();
-    let tail: String = chars[chars.len() - 3..].iter().collect();
-    format!("{head}••••{tail}")
 }
 
 fn is_secret_query_key(key: &str) -> bool {

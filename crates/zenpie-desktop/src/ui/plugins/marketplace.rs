@@ -46,7 +46,7 @@ enum MarketplaceCardAction {
     RequestRemove(RemoveConfirmModel),
 }
 
-fn compute_marketplace_card_width(viewport_w: f32, sidebar_pref_collapsed: bool) -> f32 {
+fn compute_marketplace_cols(viewport_w: f32, sidebar_pref_collapsed: bool) -> u32 {
     let mut cols = grid_columns(viewport_w);
     let sidebar_w = if sidebar_pref_collapsed || sidebar_collapsed(viewport_w) {
         size::SIDEBAR_COLLAPSED_W
@@ -57,12 +57,12 @@ fn compute_marketplace_card_width(viewport_w: f32, sidebar_pref_collapsed: bool)
         .min(size::CONTENT_MAX_W - 2.0 * size::CONTENT_PAD.1)
         .max(320.0);
     let calc_card_w = |n: usize| -> f32 {
-        ((content_avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor() - 1.0
+        ((content_avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor()
     };
     while cols > 1 && calc_card_w(cols) < size::MIN_CARD_W {
         cols -= 1;
     }
-    calc_card_w(cols).max(240.0)
+    cols.max(1) as u32
 }
 
 impl ShellView {
@@ -208,25 +208,25 @@ impl ShellView {
         }
 
         let viewport_w = ui.window_size().0;
-        let card_w = compute_marketplace_card_width(viewport_w, self.sidebar_collapsed);
+        let cols = compute_marketplace_cols(viewport_w, self.sidebar_collapsed);
         let mut card_action: Option<MarketplaceCardAction> = None;
         let mut toggle_deprecated = false;
 
         let (_, sec_resp) = ui.column().w_fill().gap(18.0).children_with_response(|ui| {
             if !active_items.is_empty() {
-                ui.flow().w_fill().gap(size::GRID_GAP).children(|ui| {
-                    for item in &active_items {
-                        if let Some(act) = self.render_marketplace_card(
-                            ui,
-                            local_opt.as_ref(),
-                            item,
-                            card_w,
-                            false,
-                        ) {
-                            card_action = Some(act);
+                ui.grid_cols(cols)
+                    .w_fill()
+                    .gap(size::GRID_GAP)
+                    .items_stretch()
+                    .children(|ui| {
+                        for item in &active_items {
+                            if let Some(act) =
+                                self.render_marketplace_card(ui, local_opt.as_ref(), item, false)
+                            {
+                                card_action = Some(act);
+                            }
                         }
-                    }
-                });
+                    });
             }
 
             if !deprecated_items.is_empty() {
@@ -279,19 +279,22 @@ impl ShellView {
                     }
 
                     if show_deprecated {
-                        ui.flow().w_fill().gap(size::GRID_GAP).children(|ui| {
-                            for item in &deprecated_items {
-                                if let Some(act) = self.render_marketplace_card(
-                                    ui,
-                                    local_opt.as_ref(),
-                                    item,
-                                    card_w,
-                                    true,
-                                ) {
-                                    card_action = Some(act);
+                        ui.grid_cols(cols)
+                            .w_fill()
+                            .gap(size::GRID_GAP)
+                            .items_stretch()
+                            .children(|ui| {
+                                for item in &deprecated_items {
+                                    if let Some(act) = self.render_marketplace_card(
+                                        ui,
+                                        local_opt.as_ref(),
+                                        item,
+                                        true,
+                                    ) {
+                                        card_action = Some(act);
+                                    }
                                 }
-                            }
-                        });
+                            });
                     }
                 });
             }
@@ -313,7 +316,6 @@ impl ShellView {
         ui: &mut Ui<'_>,
         local: Option<&LocalPluginsSnapshot>,
         item: &CatalogPluginRow,
-        card_w: f32,
         dimmed: bool,
     ) -> Option<MarketplaceCardAction> {
         let p = *self.palette();
@@ -365,7 +367,7 @@ impl ShellView {
 
         let (_, card_resp) = ui.key(format!("market-card-{id}"), |ui| {
             tonal_section(ui, &p)
-                .w(card_w)
+                .w_fill()
                 .p(16.0)
                 .gap(12.0)
                 .border(1.0, c(p.hairline))

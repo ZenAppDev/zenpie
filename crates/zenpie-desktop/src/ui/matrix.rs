@@ -31,7 +31,6 @@ use zenpie_api::{
 };
 
 use super::components::{c, hairline_h, label, segmented_control};
-use super::hub_drawer::MatrixModalSheets;
 use crate::matrix::{Capability, MatrixFilter, MatrixRow};
 use crate::pages::Status;
 use crate::session::{Command, WorkspaceTarget};
@@ -54,7 +53,6 @@ pub(super) enum MatrixPageTab {
 pub(super) struct MatrixSearchStore {
     workbench: MatrixWorkbenchState,
     third_party_action: Option<third_party::ThirdPartyPendingAction>,
-    modal_sheets: MatrixModalSheets,
 }
 
 /// 二维矩阵的一列已检测（或待清理残留分配的）AI 工具描述。

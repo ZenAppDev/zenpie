@@ -1,25 +1,29 @@
-//! Interactive CPUI `FlowCanvasView` rendering the real-time `Agent <-> ZenPie <-> Model`
-//! orbital flow instrument with top-left telemetry HUD, top-right status/hover badge,
-//! bottom-left progressive-fade live mini-ticker, and zero-idle-CPU on-demand animation.
+//! Interactive CPUI `FlowCanvasView` rendering the modern ZenPie real-time flow topology card:
+//! - Band 1: Integrated non-overlapping header + semantic live/retention status pill + tabular telemetry strip
+//! - Band 2: Centered minimalist 3-column signal topology canvas (`AI 工具 <-> ZenPie <-> 模型供应商`)
+//! - Band 3: Docked clickable live flow strip showing phase & 10-second retention countdown
+//! - Smart low-CPU repaint cadence (`60fps` transit -> `250ms` hold -> `30fps` fade -> `0%` idle CPU).
 
 use std::time::{Duration, Instant};
 
 use cpui::{Align, Sizing, Ui};
 
-use super::engine::{FlowEngine, FlowFlight};
-use super::paint::NeonPalette;
+use super::engine::{AnimationCadence, FlowEngine, FlowFlight};
+use super::paint::SignalPalette;
 use super::scene::{FlowSceneArgs, paint_scene};
 use super::snapshot::{FlowSnapshot, build_snapshot, format_duration_ms_hud};
-use super::{CANVAS_HEIGHT_PX, FlowLayout, HoverTarget, METER_TICK_COUNT, Vec2};
-use crate::tokens::Palette;
-use crate::ui::components::{c, pointer_on_hover, weight};
+use super::{CANVAS_STAGE_HEIGHT_PX, FlowLayout, HoverTarget, METER_TICK_COUNT, Vec2};
+use crate::tokens::{Palette, type_scale};
+use crate::ui::components::{
+    c, c_alpha, hairline_h, label, pointer_on_hover, state_layer_hover, tonal_section, weight,
+};
 use crate::ui::state::LiveMatrix;
 
 fn current_unix_ms() -> u64 {
     zenpie_x::now_unix_ms()
 }
 
-/// Stateful CPUI view driving [`FlowEngine`] and rendering onto `Ui::canvas`.
+/// Stateful CPUI view driving [`FlowEngine`] and rendering the unified Live Flow Topology Card.
 ///
 /// Reset immediately when navigating away from `PageId::Overview` or hiding to tray
 /// so idle CPU stays at `0.0%`.
@@ -43,7 +47,7 @@ impl Default for FlowCanvasView {
 }
 
 impl FlowCanvasView {
-    /// Reset tracked flight state (called on page exit, workspace switch, or hide-to-tray).
+    /// Reset tracked flight state (called on leaving Overview/Requests, workspace switch, or hide-to-tray).
     pub(in crate::ui) fn reset(&mut self) {
         self.engine = FlowEngine::new();
         self.epoch = Instant::now();
@@ -51,9 +55,9 @@ impl FlowCanvasView {
         self.last_width = 0.0;
     }
 
-    /// Update snapshot + flight physics from `live` and render the orbital hero instrument.
+    /// Update snapshot + flight/retention state from `live` and render the unified live flow card.
     ///
-    /// Returns `Some(request_id)` if the user clicked an item in the bottom-left mini-ticker.
+    /// Returns `Some(request_id)` if the user clicked an item in the bottom live flow strip.
     pub(in crate::ui) fn render(
         &mut self,
         ui: &mut Ui<'_>,
@@ -67,20 +71,34 @@ impl FlowCanvasView {
 
         self.engine.ingest_traces(&live.traces, now_secs, now_ms);
         self.engine.advance(now_secs);
-        let active_motion = self.engine.has_active_motion(now_secs);
+        let cadence = self.engine.repaint_cadence(now_secs);
+        let active_transit = self.engine.has_active_transit(now_secs);
+        let max_retention_rem = self.engine.max_retention_remaining_secs(now_secs);
 
-        let bezel = self.engine.bezel_angle_deg();
+        let halo_angle = self.engine.halo_angle_deg();
         let flights = self.engine.flights();
         let ripples = self.engine.ripples();
         let snapshot = build_snapshot(live, flights, gateway_online, now_ms);
 
-        // On-demand dirty-region animation: 60fps strictly while real flights/ripples are moving,
-        // or a single one-shot wake when active orbital nodes expire back to standby (0% idle CPU).
-        if !reduce_motion && active_motion {
-            ui.request_repaint_after(Duration::from_millis(16));
-        } else if let Some(deadline_ms) = snapshot.next_expiry_at_ms {
-            let wait_ms = deadline_ms.saturating_sub(now_ms).saturating_add(120);
-            ui.request_repaint_after(Duration::from_millis(wait_ms));
+        // Adaptive zero-idle-CPU repaint schedule
+        match cadence {
+            AnimationCadence::ActiveTransit if !reduce_motion => {
+                ui.request_repaint_after(Duration::from_millis(16));
+            }
+            AnimationCadence::RetentionFade if !reduce_motion => {
+                ui.request_repaint_after(Duration::from_millis(33));
+            }
+            AnimationCadence::ActiveTransit
+            | AnimationCadence::RetentionFade
+            | AnimationCadence::RetentionHold => {
+                ui.request_repaint_after(Duration::from_millis(250));
+            }
+            AnimationCadence::Idle => {
+                if let Some(deadline_ms) = snapshot.next_expiry_at_ms {
+                    let wait_ms = deadline_ms.saturating_sub(now_ms).saturating_add(120);
+                    ui.request_repaint_after(Duration::from_millis(wait_ms));
+                }
+            }
         }
 
         let agent_keys: Vec<String> = snapshot.agents.iter().map(|a| a.key.clone()).collect();
@@ -89,63 +107,75 @@ impl FlowCanvasView {
         let hovered = self.hovered.as_ref();
         let dark = palette.is_dark();
 
-        let surface_bg = if dark {
-            c(0x131721).alpha(if palette.is_translucent() { 0.80 } else { 1.0 })
+        let stage_bg = if dark {
+            c(0x11151E).alpha(if palette.is_translucent() { 0.52 } else { 0.72 })
         } else {
-            c(0xFAFBFD).alpha(if palette.is_translucent() { 0.86 } else { 1.0 })
+            c(0xF6F8FB).alpha(if palette.is_translucent() { 0.62 } else { 0.88 })
         };
 
-        let hide_ticker_narrow = self.last_width > 0.0 && self.last_width < 700.0;
+        let compact_header = self.last_width > 0.0 && self.last_width < 760.0;
         let mut clicked_trace: Option<String> = None;
         let mut canvas_rect = cpui::Rect::new(0.0, 0.0, 0.0, 0.0);
         let mut canvas_hovered = false;
 
-        ui.column()
-            .w_fill()
-            .h(CANVAS_HEIGHT_PX)
-            .rounded(14.0)
-            .overflow_hidden()
-            .bg(surface_bg)
-            .border(
-                1.0,
-                c(palette.outline_variant()).alpha(if dark { 0.85 } else { 0.95 }),
-            )
-            .children(|ui| {
-                let resp = ui
-                    .canvas(Sizing::FILL, Sizing::FILL)
-                    .aria_label("实时请求流拓扑画布")
-                    .paint(|painter| {
-                        let (w, h) = painter.size();
-                        let layout = FlowLayout::compute(w, h, &agent_keys, &provider_keys);
-                        let args = FlowSceneArgs {
-                            palette,
-                            snapshot: &snapshot,
-                            layout: &layout,
-                            flights,
-                            ripples,
-                            bezel_angle_deg: bezel,
-                            now_secs,
-                            hovered,
-                        };
-                        paint_scene(&args, painter);
-                    });
-                canvas_rect = resp.rect();
-                canvas_hovered = resp.hovered();
+        let stage_border = c(palette.outline_variant()).alpha(if dark { 0.42 } else { 0.65 });
 
-                render_top_left_hud(ui, &palette, &snapshot);
-                render_top_right_badge(
-                    ui,
-                    &palette,
-                    &snapshot,
-                    flights,
-                    hovered,
-                    active_motion,
-                    now_secs,
-                );
-                if !hide_ticker_narrow {
-                    clicked_trace = render_bottom_left_ticker(ui, &palette, &snapshot);
-                }
+        tonal_section(ui, &palette).children(|ui| {
+            // Band 1: Integrated Header + Status Pill + Tabular Telemetry
+            render_header_bar(
+                ui,
+                &palette,
+                &snapshot,
+                flights,
+                hovered,
+                active_transit,
+                max_retention_rem,
+                compact_header,
+                now_secs,
+            );
+
+            hairline_h(ui, &palette);
+
+            // Band 2: Unobstructed Centered Signal Topology Stage (explicit height for CPUI)
+            ui.column().w_fill().px(12.0).py(10.0).children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .h(CANVAS_STAGE_HEIGHT_PX)
+                    .rounded(10.0)
+                    .bg(stage_bg)
+                    .border(1.0, stage_border)
+                    .overflow_hidden()
+                    .children(|ui| {
+                        let resp = ui
+                            .canvas(Sizing::FILL, Sizing::FILL)
+                            .aria_label("实时请求流拓扑画布")
+                            .paint(|painter| {
+                                let (w, h) = painter.size();
+                                let layout = FlowLayout::compute(w, h, &agent_keys, &provider_keys);
+                                let args = FlowSceneArgs {
+                                    palette,
+                                    snapshot: &snapshot,
+                                    layout: &layout,
+                                    flights,
+                                    ripples,
+                                    halo_angle_deg: halo_angle,
+                                    now_secs,
+                                    hovered,
+                                };
+                                paint_scene(&args, painter);
+                            });
+                        canvas_rect = resp.rect();
+                        canvas_hovered = resp.hovered();
+                    });
             });
+
+            // Band 3: Docked Live Flow Strip (latest 3 traces with live/retention badges)
+            if !snapshot.ticker.is_empty() {
+                hairline_h(ui, &palette);
+                clicked_trace =
+                    render_bottom_flow_strip(ui, &palette, &snapshot, flights, now_secs);
+            }
+        });
 
         if canvas_rect.w > 1.0 && canvas_rect.h > 1.0 {
             self.last_width = canvas_rect.w;
@@ -171,112 +201,23 @@ impl FlowCanvasView {
     }
 }
 
-/// Top-left integrated Telemetry HUD (`tok/s` + 24-bar precision tick meter + TTFT + Keys).
-fn render_top_left_hud(ui: &mut Ui<'_>, p: &Palette, snapshot: &FlowSnapshot) {
-    let tel = &snapshot.telemetry;
-    let tps_display = if tel.tok_per_sec >= 100.0 {
-        format!("{:.0}", tel.tok_per_sec)
-    } else if tel.tok_per_sec >= 1.0 {
-        format!("{:.0}", tel.tok_per_sec.round())
-    } else {
-        "0".into()
-    };
-
-    let latency_label = if tel.is_ttft {
-        "首字延迟"
-    } else {
-        "平均延迟"
-    };
-    let latency_val = tel
-        .ttft_ms
-        .map(format_duration_ms_hud)
-        .unwrap_or_else(|| "—".into());
-    let keys_val = format!("{} / {}", tel.healthy_keys, tel.total_keys);
-
-    ui.column()
-        .absolute()
-        .top(16.0)
-        .left(20.0)
-        .gap(10.0)
-        .children(|ui| {
-            ui.column().gap(4.0).children(|ui| {
-                ui.row().items_baseline().gap(6.0).children(|ui| {
-                    ui.text(tps_display)
-                        .mono()
-                        .tabular_nums(true)
-                        .text_size(32.0)
-                        .font_weight(weight(600))
-                        .line_height(34.0)
-                        .text_color(c(p.text_primary));
-                    ui.text("tok/s")
-                        .mono()
-                        .text_size(12.0)
-                        .font_weight(weight(400))
-                        .text_color(c(p.text_tertiary()));
-                });
-
-                // 24-bar vertical precision meter
-                ui.row().h(11.0).items_end().gap(2.5).children(|ui| {
-                    for idx in 0..METER_TICK_COUNT {
-                        let is_tip = tel.lit_ticks > 0 && idx + 1 == tel.lit_ticks;
-                        let is_lit = idx < tel.lit_ticks;
-                        let tick_h = if is_tip {
-                            10.5
-                        } else if idx % 6 == 0 {
-                            8.5
-                        } else {
-                            6.5
-                        };
-                        let tick_color = if is_tip {
-                            c(p.ok)
-                        } else if is_lit {
-                            c(p.text_primary).alpha(if p.is_dark() { 0.85 } else { 0.78 })
-                        } else {
-                            c(p.text_primary).alpha(if p.is_dark() { 0.14 } else { 0.12 })
-                        };
-                        ui.column().w(1.5).h(tick_h).rounded(0.75).bg(tick_color);
-                    }
-                });
-            });
-
-            ui.row().items_start().gap(20.0).children(|ui| {
-                ui.column().gap(2.0).children(|ui| {
-                    ui.text(latency_label)
-                        .text_size(11.0)
-                        .text_color(c(p.text_tertiary()));
-                    ui.text(latency_val)
-                        .mono()
-                        .tabular_nums(true)
-                        .text_size(13.0)
-                        .font_weight(weight(500))
-                        .text_color(c(p.text_primary));
-                });
-                ui.column().gap(2.0).children(|ui| {
-                    ui.text("可用密钥")
-                        .text_size(11.0)
-                        .text_color(c(p.text_tertiary()));
-                    ui.text(keys_val)
-                        .mono()
-                        .tabular_nums(true)
-                        .text_size(13.0)
-                        .font_weight(weight(500))
-                        .text_color(c(p.text_primary));
-                });
-            });
-        });
-}
-
-/// Top-right quiet status / hover telemetry badge.
-fn render_top_right_badge(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "integrated header combines live status, retention countdown, hover info, and telemetry"
+)]
+fn render_header_bar(
     ui: &mut Ui<'_>,
     p: &Palette,
     snapshot: &FlowSnapshot,
     flights: &[FlowFlight],
     hovered: Option<&HoverTarget>,
-    active_motion: bool,
+    active_transit: bool,
+    max_retention_rem: Option<f32>,
+    compact: bool,
     now_secs: f64,
 ) {
-    let neon = NeonPalette::for_theme(*p);
+    let signal = SignalPalette::for_theme(*p);
+    let tel = &snapshot.telemetry;
 
     let (dot_color, badge_label) = match hovered {
         Some(HoverTarget::Agent(key)) => {
@@ -286,7 +227,7 @@ fn render_top_right_badge(
                 .find(|a| &a.key == key)
                 .map(|a| format!("{} · 近 {} 次请求", a.label, a.recent_requests))
                 .unwrap_or_else(|| key.clone());
-            (neon.outbound_tube, info)
+            (signal.outbound_line, info)
         }
         Some(HoverTarget::Provider(key)) => {
             let info = snapshot
@@ -299,161 +240,329 @@ fn render_top_right_badge(
                     }
                     (Some(m), _) => format!("{} · {}", pr.label, m),
                     (None, total) if total > 0 => {
-                        format!("{} · {}/{} 可用密钥", pr.label, pr.healthy_keys, total)
+                        format!("{} · {}/{} 密钥", pr.label, pr.healthy_keys, total)
                     }
-                    (None, _) => format!("{} · 远程服务器", pr.label),
+                    (None, _) => pr.label.clone(),
                 })
                 .unwrap_or_else(|| key.clone());
-            (neon.return_tube, info)
+            (signal.return_line, info)
         }
         Some(HoverTarget::Hub) => (
             if snapshot.gateway_online {
-                neon.return_tube
+                signal.return_line
             } else {
                 c(p.error)
             },
             if snapshot.gateway_online {
-                "ZenPie 本地服务 · 在线".into()
+                "ZenPie 本地网关 · 运行中".into()
             } else {
-                "ZenPie 本地服务 · 离线".into()
+                "ZenPie 本地网关 · 离线".into()
             },
         ),
         None => {
             if !snapshot.gateway_online {
                 (c(p.error), "本地服务离线".into())
-            } else if active_motion {
+            } else if active_transit {
                 let out_flight = flights.iter().rev().find(|f| f.is_outbound(now_secs));
                 let ret_flight = flights.iter().rev().find(|f| f.is_returning(now_secs));
                 match (out_flight, ret_flight) {
-                    (Some(_), Some(_)) => (neon.return_tube, "双向实时流转中".into()),
+                    (Some(_), Some(_)) => (signal.return_line, "双向实时流转中".into()),
                     (None, Some(rf)) if !rf.model_label.is_empty() => {
-                        (neon.return_tube, format!("响应回传 ← {}", rf.model_label))
+                        (signal.return_line, format!("响应回传 ← {}", rf.model_label))
                     }
-                    (None, Some(_)) => (neon.return_tube, "响应回传中".into()),
-                    (Some(of), None) if !of.model_label.is_empty() => {
-                        (neon.outbound_tube, format!("请求发出 → {}", of.model_label))
-                    }
-                    (Some(_), None) => (neon.outbound_tube, "请求发出中".into()),
-                    (None, None) => (neon.return_tube, "实时流转中".into()),
+                    (None, Some(_)) => (signal.return_line, "响应回传中".into()),
+                    (Some(of), None) if !of.model_label.is_empty() => (
+                        signal.outbound_line,
+                        format!("请求发出 → {}", of.model_label),
+                    ),
+                    (Some(_), None) => (signal.outbound_line, "请求发出中".into()),
+                    (None, None) => (signal.return_line, "实时流转中".into()),
                 }
-            } else if snapshot.telemetry.requests_last_min > 0 {
-                (
-                    c(p.ok),
-                    format!("{} req/min", snapshot.telemetry.requests_last_min),
-                )
+            } else if let Some(rem) = max_retention_rem {
+                let secs = rem.ceil().max(1.0) as u32;
+                let has_err = flights.iter().any(|f| f.is_error && f.is_alive(now_secs));
+                let col = if has_err && flights.iter().all(|f| f.is_error) {
+                    signal.error_line
+                } else {
+                    signal.return_line
+                };
+                (col, format!("最近流转保留 · {secs}s"))
+            } else if tel.requests_last_min > 0 {
+                (c(p.ok), format!("就绪 · {} req/min", tel.requests_last_min))
             } else {
-                (c(p.text_tertiary()), "等待请求 · 就绪".into())
+                (c(p.text_tertiary()), "就绪 · 等待请求".into())
             }
         }
     };
 
+    let tps_display = if tel.tok_per_sec >= 1.0 {
+        format!("{:.0}", tel.tok_per_sec.round())
+    } else {
+        "0".into()
+    };
+    let latency_label = if tel.is_ttft {
+        "首字延迟"
+    } else {
+        "平均延迟"
+    };
+    let latency_val = tel
+        .ttft_ms
+        .map(format_duration_ms_hud)
+        .unwrap_or_else(|| "—".into());
+    let keys_val = format!("{}/{}", tel.healthy_keys, tel.total_keys);
+
     ui.row()
-        .absolute()
-        .top(14.0)
-        .right(16.0)
-        .max_w(260.0)
-        .px(10.0)
-        .py(4.0)
-        .rounded_full()
-        .bg(c(p.canvas).alpha(if p.is_dark() { 0.65 } else { 0.78 }))
-        .border(1.0, c(p.outline_variant()).alpha(0.75))
+        .w_fill()
+        .px(18.0)
+        .py(11.0)
         .items_center()
-        .gap(6.0)
+        .justify_between()
+        .gap(12.0)
         .children(|ui| {
-            ui.row().size(6.0, 6.0).rounded_full().bg(dot_color);
-            ui.text(badge_label)
-                .mono()
-                .text_size(11.0)
-                .text_color(c(p.text_secondary))
-                .truncate();
+            // Left: Title + live semantic status badge
+            ui.row().items_center().gap(10.0).children(|ui| {
+                label(ui, type_scale::GROUP, p.text_primary, "实时流转");
+                ui.row()
+                    .max_w(280.0)
+                    .px(9.0)
+                    .py(3.0)
+                    .rounded_full()
+                    .bg(dot_color.alpha(if p.is_dark() { 0.14 } else { 0.10 }))
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        ui.row().size(6.0, 6.0).rounded_full().bg(dot_color);
+                        ui.text(badge_label)
+                            .mono()
+                            .tabular_nums(true)
+                            .text_size(11.0)
+                            .font_weight(weight(500))
+                            .text_color(c(p.text_secondary))
+                            .truncate();
+                    });
+            });
+
+            // Right: Clean tabular telemetry metrics
+            ui.row().items_center().gap(16.0).children(|ui| {
+                // tok/s + sleek 12-segment horizontal micro-meter
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().items_baseline().gap(4.0).children(|ui| {
+                        ui.text(tps_display)
+                            .mono()
+                            .tabular_nums(true)
+                            .text_size(15.0)
+                            .font_weight(weight(600))
+                            .text_color(c(p.text_primary));
+                        ui.text("tok/s")
+                            .mono()
+                            .text_size(11.0)
+                            .text_color(c(p.text_tertiary()));
+                    });
+                    if !compact {
+                        ui.row().items_center().gap(2.0).children(|ui| {
+                            for idx in 0..METER_TICK_COUNT {
+                                let is_lit = idx < tel.lit_ticks;
+                                let is_tip = tel.lit_ticks > 0 && idx + 1 == tel.lit_ticks;
+                                let seg_col = if is_tip {
+                                    signal.return_line
+                                } else if is_lit {
+                                    signal.outbound_line.alpha(if p.is_dark() {
+                                        0.85
+                                    } else {
+                                        0.78
+                                    })
+                                } else {
+                                    c(p.text_primary).alpha(if p.is_dark() { 0.12 } else { 0.10 })
+                                };
+                                ui.row().w(3.0).h(8.0).rounded(1.5).bg(seg_col);
+                            }
+                        });
+                    }
+                });
+
+                render_header_metric_sep(ui, p);
+                render_header_kv(ui, p, latency_label, &latency_val);
+                render_header_metric_sep(ui, p);
+                render_header_kv(ui, p, "可用密钥", &keys_val);
+                if !compact {
+                    render_header_metric_sep(ui, p);
+                    render_header_kv(ui, p, "近 1 分钟", &format!("{} 次", tel.requests_last_min));
+                }
+            });
         });
 }
 
-/// Bottom-left subtle fading live mini-ticker of the latest 3–4 real requests.
-fn render_bottom_left_ticker(
+fn render_header_metric_sep(ui: &mut Ui<'_>, p: &Palette) {
+    ui.column().w(1.0).h(14.0).bg(c(p.outline_variant()));
+}
+
+fn render_header_kv(ui: &mut Ui<'_>, p: &Palette, k: &str, v: &str) {
+    ui.row().items_baseline().gap(6.0).children(|ui| {
+        ui.text(k).text_size(11.0).text_color(c(p.text_tertiary()));
+        ui.text(v)
+            .mono()
+            .tabular_nums(true)
+            .text_size(12.0)
+            .font_weight(weight(500))
+            .text_color(c(p.text_primary));
+    });
+}
+
+/// Docked bottom live flow strip showing up to 3 latest requests with live / 10s-retention badges.
+fn render_bottom_flow_strip(
     ui: &mut Ui<'_>,
     p: &Palette,
     snapshot: &FlowSnapshot,
+    flights: &[FlowFlight],
+    now_secs: f64,
 ) -> Option<String> {
+    let signal = SignalPalette::for_theme(*p);
+    let hover_bg = state_layer_hover(p, false);
     let mut clicked_id: Option<String> = None;
 
-    ui.column()
-        .absolute()
-        .bottom(12.0)
-        .left(20.0)
-        .gap(3.0)
-        .children(|ui| {
-            if snapshot.ticker.is_empty() {
-                if !snapshot.is_standby() {
-                    ui.text("等待实时请求流入…")
-                        .mono()
-                        .text_size(11.0)
-                        .text_color(c(p.text_tertiary()).alpha(0.68));
-                }
-                return;
-            }
+    ui.column().w_fill().py(4.0).children(|ui| {
+        for (idx, item) in snapshot.ticker.iter().take(3).enumerate() {
+            let matching_flight = flights
+                .iter()
+                .rev()
+                .find(|f| f.request_id == item.request_id && f.is_alive(now_secs));
 
-            let fade_alphas = [0.96_f32, 0.66, 0.42, 0.24];
-            let hover_bg = c(p.hover).alpha(if p.is_dark() { 0.45 } else { 0.60 });
-            for (idx, item) in snapshot.ticker.iter().take(4).enumerate() {
-                let row_alpha = fade_alphas.get(idx).copied().unwrap_or(0.22);
-                let target_color = if item.is_error { c(p.error) } else { c(p.ok) };
-                ui.key(("flow-ticker-row", idx, &item.request_id), |ui| {
-                    let (_, resp) = ui
-                        .row()
-                        .opacity(row_alpha)
-                        .rounded(4.0)
-                        .px(4.0)
-                        .hover(|s| s.bg(hover_bg))
-                        .items_center()
-                        .gap(8.0)
-                        .children_with_response(|ui| {
-                            ui.row().w(54.0).children(|ui| {
+            let (dot_col, tag_label, tag_fg, tag_bg) = if let Some(fl) = matching_flight {
+                if fl.is_in_transit(now_secs) {
+                    let col = if fl.is_error {
+                        signal.error_line
+                    } else if fl.is_returning(now_secs) {
+                        signal.return_line
+                    } else {
+                        signal.outbound_line
+                    };
+                    (
+                        col,
+                        "流转中".to_string(),
+                        col,
+                        col.alpha(if p.is_dark() { 0.16 } else { 0.10 }),
+                    )
+                } else if let Some(rem) = fl.retention_remaining_secs(now_secs) {
+                    let col = if fl.is_error {
+                        signal.error_line
+                    } else {
+                        signal.return_line
+                    };
+                    let secs = rem.ceil().max(1.0) as u32;
+                    (
+                        col,
+                        format!("保留 {secs}s"),
+                        col,
+                        col.alpha(if p.is_dark() { 0.14 } else { 0.09 }),
+                    )
+                } else {
+                    let col = if item.is_error { c(p.error) } else { c(p.ok) };
+                    (
+                        col,
+                        "已完成".to_string(),
+                        c(p.text_tertiary()),
+                        c_alpha(p.surface_container_high(), 0.7),
+                    )
+                }
+            } else {
+                let col = if item.is_error {
+                    c(p.error)
+                } else {
+                    c(p.text_tertiary()).alpha(0.65)
+                };
+                (
+                    col,
+                    "历史".to_string(),
+                    c(p.text_tertiary()),
+                    c_alpha(p.surface_container_high(), 0.55),
+                )
+            };
+
+            ui.key(("flow-strip-row", idx, &item.request_id), |ui| {
+                let (_, resp) = ui
+                    .row()
+                    .w_fill()
+                    .h(30.0)
+                    .px(18.0)
+                    .hover(|s| s.bg(hover_bg))
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children_with_response(|ui| {
+                        ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                            ui.row().size(6.0, 6.0).rounded_full().bg(dot_col);
+                            ui.row().w(58.0).children(|ui| {
                                 ui.text(&item.time_hms)
                                     .mono()
                                     .tabular_nums(true)
                                     .text_size(11.0)
-                                    .line_height(15.0)
                                     .text_color(c(p.text_tertiary()))
                                     .truncate();
                             });
-                            ui.row().w(84.0).children(|ui| {
+                            ui.row().w(96.0).children(|ui| {
                                 ui.text(&item.agent_label)
-                                    .mono()
-                                    .text_size(11.0)
-                                    .line_height(15.0)
-                                    .font_weight(weight(if idx == 0 { 600 } else { 400 }))
+                                    .text_size(12.0)
+                                    .font_weight(weight(500))
                                     .text_color(c(p.text_primary))
                                     .w_fill()
                                     .truncate();
                             });
-                            ui.row().w(118.0).children(|ui| {
-                                ui.text(&item.target_label)
-                                    .mono()
-                                    .text_size(11.0)
-                                    .line_height(15.0)
-                                    .text_color(target_color)
-                                    .w_fill()
-                                    .truncate();
-                            });
-                            ui.row().w(48.0).justify_end().children(|ui| {
+                            ui.text("→")
+                                .mono()
+                                .text_size(11.0)
+                                .text_color(c(p.text_tertiary()));
+                            ui.text(&item.target_label)
+                                .mono()
+                                .text_size(11.5)
+                                .font_weight(weight(500))
+                                .text_color(if item.is_error {
+                                    c(p.error)
+                                } else {
+                                    c(p.text_primary)
+                                })
+                                .w_fill()
+                                .truncate();
+                            ui.text(&item.provider_label)
+                                .text_size(11.0)
+                                .text_color(c(p.text_secondary))
+                                .truncate();
+                        });
+
+                        ui.row().items_center().gap(10.0).children(|ui| {
+                            ui.row().w(52.0).justify_end().children(|ui| {
                                 ui.text(&item.latency_label)
                                     .mono()
                                     .tabular_nums(true)
                                     .text_size(11.0)
-                                    .line_height(15.0)
                                     .text_align(Align::End)
                                     .text_color(c(p.text_secondary))
                                     .truncate();
                             });
+                            ui.row()
+                                .w(58.0)
+                                .px(6.0)
+                                .py(1.5)
+                                .rounded_full()
+                                .center()
+                                .bg(tag_bg)
+                                .children(|ui| {
+                                    ui.text(tag_label)
+                                        .mono()
+                                        .tabular_nums(true)
+                                        .text_size(10.0)
+                                        .font_weight(weight(500))
+                                        .text_color(tag_fg)
+                                        .truncate();
+                                });
                         });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
-                        clicked_id = Some(item.request_id.clone());
-                    }
-                });
-            }
-        });
+                    });
+                pointer_on_hover(ui, &resp);
+                if resp.clicked() {
+                    clicked_id = Some(item.request_id.clone());
+                }
+            });
+        }
+    });
 
     clicked_id
 }

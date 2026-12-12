@@ -7,8 +7,8 @@
 //! - 重启后从最新 JSONL 尾部回填最近 `500` 条，排障不断档。
 
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -327,25 +327,112 @@ fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn backfill_tail(logs_dir: &Path, limit: usize) -> VecDeque<LogEntry> {
-    let files = list_log_files_sorted(logs_dir);
-    let mut ring = VecDeque::with_capacity(limit);
-    // 按时间升序从最后几个文件回填，保留最新 limit 条
-    let start = files.len().saturating_sub(4);
-    for path in &files[start..] {
-        let Ok(text) = fs::read_to_string(path) else {
-            continue;
-        };
-        for line in text.lines() {
-            if let Ok(parsed) = serde_json::from_str::<DiskLogLine>(line) {
-                if ring.len() >= limit {
-                    ring.pop_front();
+/// 逆向流式读尾的单块缓冲大小（64 KiB），避免重启回填整份 16 MiB JSONL 造成启动内存尖峰。
+const TAIL_CHUNK_BYTES: usize = 64 * 1024;
+/// 单个 JSONL 分片逆向读尾的最大字节预算（4 MiB，对齐 `zenpie_x::logging::read_log_tail`）。
+const MAX_TAIL_READ_BYTES_PER_FILE: u64 = 4 * 1024 * 1024;
+/// 单行最大重组上限（1 MiB），防止无换行损坏分片导致无界分配。
+const MAX_TAIL_LINE_BYTES: usize = 1024 * 1024;
+
+fn try_push_log_line(raw: &[u8], out_rev: &mut Vec<LogEntry>) {
+    let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(parsed) = serde_json::from_slice::<DiskLogLine>(trimmed) {
+        out_rev.push(parsed.into());
+    }
+}
+
+/// 以 64 KiB 逆向分块流式读取单个 JSONL 分片尾部至多 `need` 条合法日志（按倒序追加到 `out_rev`）。
+fn read_jsonl_tail_reverse(path: &Path, need: usize, out_rev: &mut Vec<LogEntry>) {
+    if need == 0 {
+        return;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return;
+    };
+    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
+        return;
+    };
+    if file_len == 0 {
+        return;
+    }
+    let min_offset = file_len.saturating_sub(MAX_TAIL_READ_BYTES_PER_FILE);
+    let mut offset = file_len;
+    let mut chunk_buf = vec![0u8; TAIL_CHUNK_BYTES];
+    let mut trailing: Vec<u8> = Vec::new();
+    let mut scratch: Vec<u8> = Vec::new();
+    let start_len = out_rev.len();
+
+    while offset > min_offset && out_rev.len() - start_len < need {
+        let chunk_start = offset
+            .saturating_sub(TAIL_CHUNK_BYTES as u64)
+            .max(min_offset);
+        let chunk_len = (offset - chunk_start) as usize;
+        if file.seek(SeekFrom::Start(chunk_start)).is_err() {
+            break;
+        }
+        let buf = &mut chunk_buf[..chunk_len];
+        if file.read_exact(buf).is_err() {
+            break;
+        }
+
+        let mut end = chunk_len;
+        while let Some(nl) = buf[..end].iter().rposition(|&b| b == b'\n') {
+            let seg = &buf[nl + 1..end];
+            if trailing.is_empty() {
+                try_push_log_line(seg, out_rev);
+            } else {
+                if seg.len().saturating_add(trailing.len()) <= MAX_TAIL_LINE_BYTES {
+                    scratch.clear();
+                    scratch.extend_from_slice(seg);
+                    scratch.extend_from_slice(&trailing);
+                    try_push_log_line(&scratch, out_rev);
                 }
-                ring.push_back(parsed.into());
+                trailing.clear();
+            }
+            end = nl;
+            if out_rev.len() - start_len >= need {
+                return;
             }
         }
+
+        let prefix = &buf[..end];
+        if !prefix.is_empty() {
+            if prefix.len().saturating_add(trailing.len()) <= MAX_TAIL_LINE_BYTES {
+                scratch.clear();
+                scratch.extend_from_slice(prefix);
+                scratch.extend_from_slice(&trailing);
+                std::mem::swap(&mut trailing, &mut scratch);
+            } else {
+                trailing.clear();
+            }
+        }
+        offset = chunk_start;
     }
-    ring
+
+    if offset == 0 && !trailing.is_empty() && out_rev.len() - start_len < need {
+        try_push_log_line(&trailing, out_rev);
+    }
+}
+
+fn backfill_tail(logs_dir: &Path, limit: usize) -> VecDeque<LogEntry> {
+    if limit == 0 {
+        return VecDeque::new();
+    }
+    let files = list_log_files_sorted(logs_dir);
+    let mut collected_rev = Vec::with_capacity(limit);
+    // 从最新分片起逆向分块流式回填，攒够 limit 条即止，不再整文件读入内存。
+    for path in files.iter().rev().take(4) {
+        let remaining = limit.saturating_sub(collected_rev.len());
+        if remaining == 0 {
+            break;
+        }
+        read_jsonl_tail_reverse(path, remaining, &mut collected_rev);
+    }
+    collected_rev.reverse();
+    VecDeque::from(collected_rev)
 }
 
 fn prune_logs(logs_dir: &Path, now_secs: u64, max_total_bytes: u64) {
@@ -478,5 +565,72 @@ mod tests {
         // 释放 sink 后调用弱引用回调必须静默空操作且不崩溃
         drop(sink);
         cb("error", "gateway", "after drop");
+    }
+
+    #[test]
+    fn backfill_tail_streams_multi_chunk_utf8_and_spans_files_chronologically() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let older = tmp.path().join("zenpie-2026-12-10.jsonl");
+        let newer = tmp.path().join("zenpie-2026-12-11.jsonl");
+
+        // Build > 200 KiB older file (spanning multiple 64 KiB chunks) with multi-byte UTF-8 and CRLF.
+        let mut older_buf = String::new();
+        for idx in 0u64..1200 {
+            let line = serde_json::to_string(&DiskLogLine {
+                ts: 1000 + idx,
+                plugin: "zenpie".into(),
+                level: "info".into(),
+                target: "chunk".into(),
+                message: format!("中文多字节日志条目-{idx:04}-{}", "测".repeat(50)),
+            })
+            .expect("json");
+            older_buf.push_str(&line);
+            if idx % 2 == 0 {
+                older_buf.push_str("\r\n");
+            } else {
+                older_buf.push('\n');
+            }
+            if idx == 1195 {
+                older_buf.push_str("{corrupt-json-line\n");
+            }
+        }
+        assert!(older_buf.len() > TAIL_CHUNK_BYTES * 3);
+        fs::write(&older, older_buf.as_bytes()).expect("write older");
+
+        // Newer file has only 3 entries (no trailing newline on last line).
+        let mut newer_buf = String::new();
+        for idx in 0u64..3 {
+            if idx > 0 {
+                newer_buf.push('\n');
+            }
+            newer_buf.push_str(
+                &serde_json::to_string(&DiskLogLine {
+                    ts: 5000 + idx,
+                    plugin: "zenpie".into(),
+                    level: "warn".into(),
+                    target: "newer".into(),
+                    message: format!("new-{idx}"),
+                })
+                .expect("json"),
+            );
+        }
+        fs::write(&newer, newer_buf.as_bytes()).expect("write newer");
+
+        // Request last 10 entries: should get 7 from older (ts 2193..=2199) + 3 from newer (5000..=5002).
+        let tail = backfill_tail(tmp.path(), 10);
+        assert_eq!(tail.len(), 10);
+        let ts_list: Vec<u64> = tail.iter().map(|e| e.ts).collect();
+        assert_eq!(
+            ts_list,
+            vec![2193, 2194, 2195, 2196, 2197, 2198, 2199, 5000, 5001, 5002]
+        );
+        assert!(tail[0].message.contains("中文多字节日志条目-1193"));
+        assert_eq!(tail[9].message, "new-2");
+
+        // Request last 2 entries: satisfied purely from newer file without reading older file.
+        let tail2 = backfill_tail(tmp.path(), 2);
+        let ts2: Vec<u64> = tail2.iter().map(|e| e.ts).collect();
+        assert_eq!(ts2, vec![5001, 5002]);
+        assert!(backfill_tail(tmp.path(), 0).is_empty());
     }
 }

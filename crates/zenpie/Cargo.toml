@@ -33,6 +33,8 @@ zenpie-x.workspace = true
 
 zenpie-desktop = { workspace = true, optional = true }
 cpui = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 cpui-desktop = { workspace = true, optional = true }
 
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]

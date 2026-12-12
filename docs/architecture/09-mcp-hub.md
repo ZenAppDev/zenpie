@@ -1,6 +1,6 @@
 # ZenPie MCP 服务中枢（`mcp-hub`）与 `Slot::Tools` 动态反射架构规范
 
-> 定位：记录核心组件 `mcp` 槽位（官方插件 `core/mcp-hub`）、通用工具槽位 `Slot::Tools` 动态反射、受控临时媒体缓存/零拷贝视频流代理，以及 `zenpie serve` 薄宿主安全原语的职责边界（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。
+> 定位：记录核心组件 `mcp` 槽位（官方插件 `core/mcp-hub`）、通用工具槽位 `Slot::Tools` 动态反射、受控临时媒体缓存/零拷贝视频流代理，以及 `zenpie serve` 薄宿主安全原语的职责边界（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[07-websearch.md](07-websearch.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[10-skills-hub.md](10-skills-hub.md)。
 
 ---
@@ -9,8 +9,8 @@
 
 - **零预装 MCP 服务**：无论是 `zenpie-core` 默认配置、`zenpie-gateway` 运行态还是 `mcp-hub` / 桌面端首次启动，均保持 **0 个预安装 MCP 服务**（不预置 `context7` 或任何第三方服务）；发现黄页仅为只读浏览目录，只有用户显式确认添加或粘贴导入后才会写入受管配置。
 - **纯插件 `mcp-hub` + `Slot::Tools` 动态反射 + 薄宿主原语**：
-  - 远程 Streamable HTTP MCP 代理、远程服务器工具汇聚与 4 源只读发现黄页由 `core/mcp-hub` 承载；联网搜索、网页抓取、图像/视频生成等实用工具由独立的 `Slot::Tools` 插件（WIT `interface tools`）承载，并通过多实例槽位总线 `bus-invoke("provider:<plugin_id>", ...)`（受 `[capabilities].use_slots = ["provider"]` 门禁）按需调用已启用的模型供应商插件。
-  - `zenpie-gateway` 自动收集所有活跃 `Slot::Tools` 插件的 `discover-tools` 结果（规范化 ID `tool:<plugin_id>::<name>`），在调用 `Slot::Mcp::discover-catalog` 时通过 `ctx.plugin_tools` 注入，且在未安装 `mcp-hub` 时也能在 `/mcp` 独立反射活跃的 `Slot::Tools` 工具；同时对外暴露 `GET /api/v1/mcp/tools` 供桌面端动态渲染。
+  - 远程 Streamable HTTP MCP 代理、远程服务器工具汇聚与 4 源只读发现黄页由 `core/mcp-hub` 承载；联网搜索、网页抓取、图像/视频生成等实用工具由独立的 `Slot::Tools` 插件承载，经多实例槽位总线 `bus-invoke("provider:<plugin_id>", ...)`（受 `[capabilities].use_slots = ["provider"]` 门禁）按需调用已启用的模型供应商插件。
+  - `zenpie-gateway` 收集全部活跃 `Slot::Tools` 插件的工具（规范化 ID `tool:<plugin_id>::<name>`），调用 `Slot::Mcp::discover-catalog` 时通过 `ctx.plugin_tools` 注入；未装 `mcp-hub` 时也能在 `/mcp` 独立反射。对外暴露 `GET /api/v1/mcp/tools` 供桌面端渲染。
   - `/mcp` `tools/list` 与 `tools/call` 支持动态 `load-tool-schema`（按调用方 API Key 权限注入 `available_media_models`，使生图/生视频的 `model` 枚举自动收窄到当前 Key 可用模型），并将 `tool:<plugin_id>::<name>` 直派至所属 `Slot::Tools` 插件（完整经过 API Key 鉴权、Middleware 与 `RequestTrace`）。
 - **受控临时媒体缓存与零拷贝视频流代理**：
   - 宿主维护 `<cache>/media/` 临时磁盘 LRU（`1h` TTL、`256 MiB` 上限、每次启动清空），暴露 `GET /v1/media/{id}?t=<exp>.<HMAC-SHA256>`（绑定调用方 API Key 并在 Key 吊销后立即返回 `403`、支持 `Range` 分片、强制 `X-Content-Type-Options: nosniff` 与严格 SVG 沙箱 CSP）。

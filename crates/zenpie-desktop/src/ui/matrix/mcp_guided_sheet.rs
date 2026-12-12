@@ -3,18 +3,15 @@
 use std::collections::BTreeMap;
 
 use cpui::{Side, Ui};
-use cpui_icons::IconName;
 use zenpie_api::mcp_registry as mcp;
 
 use super::WorkbenchProps;
 use super::mcp_directory::{MCP_GUIDED_SHEET_KEY, McpDirectoryState, McpHubOp};
-use super::skill_meta::friendly_tool_label;
 use crate::hub::Request;
 use crate::matrix::catalog::resolve_header_console_url;
-use crate::tokens::{size, type_scale};
+use crate::tokens::type_scale;
 use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, label, mono_text, pointer_on_hover, state_layer_hover,
-    tonal_section, weight,
+    bounded_scroll_box, c, hairline_h, label, mono_text, tonal_section, weight,
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
 
@@ -180,40 +177,10 @@ impl McpDirectoryState {
                             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                                 for col in active_cols {
                                     let is_on = guided.selected_agents.contains(&col.id);
-                                    let hover_bg = state_layer_hover(p, is_on);
-                                    let (_, resp) = ui
-                                        .row()
-                                        .h(28.0)
-                                        .px(11.0)
-                                        .rounded(size::COMPACT_TRACK_RADIUS)
-                                        .bg(c(if is_on {
-                                            p.primary_container
-                                        } else {
-                                            p.surface_container_high
-                                        }))
-                                        .hover(|s| s.bg(hover_bg))
-                                        .items_center()
-                                        .gap(5.0)
-                                        .children_with_response(|ui| {
-                                            if is_on {
-                                                ui.icon(IconName::Check)
-                                                    .size(11.0)
-                                                    .text_color(c(p.on_primary_container));
-                                            }
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                if is_on {
-                                                    p.on_primary_container
-                                                } else {
-                                                    p.text_primary
-                                                },
-                                                friendly_tool_label(&col.id),
-                                            )
-                                            .font_weight(weight(if is_on { 600 } else { 500 }));
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() && !guided.selected_agents.remove(&col.id) {
+                                    if super::inspector::render_agent_toggle_chip(
+                                        ui, p, &col.id, is_on,
+                                    ) && !guided.selected_agents.remove(&col.id)
+                                    {
                                         guided.selected_agents.insert(col.id.clone());
                                     }
                                 }

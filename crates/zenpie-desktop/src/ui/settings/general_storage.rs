@@ -154,7 +154,7 @@ impl ShellView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "尚未启用 MCPs 组件；如需在不支持自带搜索的模型上使用搜索工具，请先前往插件管理启用 MCPs（mcp-hub）。",
+                                "尚未启用 MCPs 组件；如需在不支持自带搜索的模型上调用联网搜索，请先前往「插件管理」启用 MCPs 并配置「联网搜索」插件。",
                             )
                             .w_fill();
                         });
@@ -401,27 +401,31 @@ impl ShellView {
                 truncating_mono_chip(ui, &p, &home_dir);
             });
 
-            ui.grid_cols(4).w_fill().gap(10.0).children(|ui| {
-                let tiles = [
-                    ("配置与数据", source_size.as_str(), "config/ 与 data/"),
-                    ("临时缓存", cache_size.as_str(), "cache/（可安全清理）"),
-                    ("运行日志", logs_size.as_str(), "logs/（历史日志文件）"),
-                    ("运行态数据", state_size.as_str(), "state/（本地运行状态）"),
-                ];
-                for (title, val, hint) in tiles {
-                    ui.column()
-                        .w_fill()
-                        .p(14.0)
-                        .gap(4.0)
-                        .rounded(size::CARD_RADIUS)
-                        .bg(c(p.surface_container_high))
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, title);
-                            metric_text(ui, p.text_primary, val);
-                            label(ui, type_scale::CAPTION, p.text_tertiary, hint).truncate();
-                        });
-                }
-            });
+            ui.grid_cols(4)
+                .w_fill()
+                .gap(10.0)
+                .items_stretch()
+                .children(|ui| {
+                    let tiles = [
+                        ("配置与数据", source_size.as_str(), "config/ 与 data/"),
+                        ("临时缓存", cache_size.as_str(), "cache/（可安全清理）"),
+                        ("运行日志", logs_size.as_str(), "logs/（历史日志文件）"),
+                        ("运行态数据", state_size.as_str(), "state/（本地运行状态）"),
+                    ];
+                    for (title, val, hint) in tiles {
+                        ui.column()
+                            .w_fill()
+                            .p(14.0)
+                            .gap(4.0)
+                            .rounded(size::CARD_RADIUS)
+                            .bg(c(p.surface_container_high))
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, title);
+                                metric_text(ui, p.text_primary, val);
+                                label(ui, type_scale::CAPTION, p.text_tertiary, hint).truncate();
+                            });
+                    }
+                });
 
             hairline_h(ui, &p);
             ui.row()

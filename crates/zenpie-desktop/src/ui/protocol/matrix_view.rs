@@ -8,7 +8,7 @@ use zenpie_api::{ProtocolConfig, ProtocolLossyMode, protocol_headers};
 use super::snippets::render_inline_4x4_matrix;
 use super::{
     GATEWAY_PROTOCOLS, PASSTHROUGH_GATEWAY_PROTOCOLS, ProtocolEngineState, ProtocolMatrixModel,
-    ProtocolSnippetsView, build_gateway_endpoint_url, format_capability_summary,
+    ProtocolSnippetsView, ProtocolSpec, build_gateway_endpoint_url, format_capability_summary,
     format_protocol_row_badge, format_runtime_stats, installed_protocol_plugins,
     normalize_gateway_base_url, protocol_spec, resolve_engine_state,
     summarize_configured_provider_protocols,
@@ -29,6 +29,47 @@ use crate::ui::models::RoutingSection;
 pub(in crate::ui) const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 164.0;
 /// Fixed right-aligned copy button column width for endpoint rows.
 pub(in crate::ui) const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 104.0;
+
+fn render_endpoint_detail_and_copy(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    spec: &ProtocolSpec,
+    full_url: Option<&str>,
+    actions: &mut Vec<ProtocolAction>,
+) {
+    ui.column().w_fill().gap(3.0).children(|ui| {
+        ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
+            mono_chip(ui, p, &spec.method_path);
+        });
+        label(
+            ui,
+            type_scale::SUB,
+            p.text_secondary,
+            format!("{} · {}", spec.typical_clients, spec.usage_note),
+        );
+    });
+
+    if let Some(url) = full_url {
+        ui.row()
+            .w(PROTOCOL_ENDPOINT_COPY_COL_W)
+            .justify_end()
+            .children(|ui| {
+                if ui
+                    .button("复制地址")
+                    .icon(IconName::Copy)
+                    .ghost()
+                    .small()
+                    .clicked()
+                {
+                    ui.copy_text(url);
+                    actions.push(ProtocolAction::CopyNotice(format!(
+                        "已复制 {} 接口地址",
+                        spec.label
+                    )));
+                }
+            });
+    }
+}
 
 fn endpoint_list_protocols(matrix: &ProtocolMatrixModel) -> Vec<String> {
     if !matrix.protocols.is_empty() {
@@ -397,37 +438,13 @@ fn render_endpoints_block(
                                         .truncate();
                                 });
 
-                            ui.column().w_fill().gap(3.0).children(|ui| {
-                                ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
-                                    mono_chip(ui, p, &spec.method_path);
-                                });
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!("{} · {}", spec.typical_clients, spec.usage_note),
-                                );
-                            });
-
-                            if let Some(url) = &full_url {
-                                ui.row()
-                                    .w(PROTOCOL_ENDPOINT_COPY_COL_W)
-                                    .justify_end()
-                                    .children(|ui| {
-                                        if ui
-                                            .button("复制地址")
-                                            .icon(IconName::Copy)
-                                            .ghost()
-                                            .clicked()
-                                        {
-                                            ui.copy_text(url);
-                                            actions.push(ProtocolAction::CopyNotice(format!(
-                                                "已复制 {} 接口地址",
-                                                spec.label
-                                            )));
-                                        }
-                                    });
-                            }
+                            render_endpoint_detail_and_copy(
+                                ui,
+                                p,
+                                &spec,
+                                full_url.as_deref(),
+                                actions,
+                            );
                         });
                 });
             }
@@ -561,37 +578,13 @@ fn render_passthrough_block(
                                     subtle_pill(ui, p, "按原格式直转");
                                 });
 
-                            ui.column().w_fill().gap(3.0).children(|ui| {
-                                ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
-                                    mono_chip(ui, p, &spec.method_path);
-                                });
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!("{} · {}", spec.typical_clients, spec.usage_note),
-                                );
-                            });
-
-                            if let Some(url) = &full_url {
-                                ui.row()
-                                    .w(PROTOCOL_ENDPOINT_COPY_COL_W)
-                                    .justify_end()
-                                    .children(|ui| {
-                                        if ui
-                                            .button("复制地址")
-                                            .icon(IconName::Copy)
-                                            .ghost()
-                                            .clicked()
-                                        {
-                                            ui.copy_text(url);
-                                            actions.push(ProtocolAction::CopyNotice(format!(
-                                                "已复制 {} 接口地址",
-                                                spec.label
-                                            )));
-                                        }
-                                    });
-                            }
+                            render_endpoint_detail_and_copy(
+                                ui,
+                                p,
+                                &spec,
+                                full_url.as_deref(),
+                                actions,
+                            );
                         });
                 });
             }

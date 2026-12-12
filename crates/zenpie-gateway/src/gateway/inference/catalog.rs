@@ -15,14 +15,14 @@ use zenpie_api::{
 };
 use zenpie_host::bus::{ErrorCode, PluginError};
 
-use super::InferenceProtocol;
+use super::InboundProtocol;
 use super::auth::{
     Caller, attach_request_id, authenticate, authenticate_for, check_federation_headers,
     check_federation_headers_for, pipeline_error_for,
 };
 use super::mcp::local_mcp_catalog;
 use super::route_resolve::ask_router;
-use super::sanitize_gemini_query;
+use super::sanitize_query_api_key;
 use crate::gateway::Shared;
 use crate::gateway::pipeline::PipelineResponse;
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
@@ -739,17 +739,13 @@ pub(super) async fn gemini_models(
     headers: HeaderMap,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let (_, query_key) = sanitize_gemini_query(raw_query.as_deref());
-    let caller = match authenticate_for(
-        &s,
-        &headers,
-        query_key.as_deref(),
-        InferenceProtocol::Gemini,
-    ) {
+    let (_, query_key) = sanitize_query_api_key(raw_query.as_deref());
+    let gemini_proto = InboundProtocol::gemini();
+    let caller = match authenticate_for(&s, &headers, query_key.as_deref(), &gemini_proto) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let fed = match check_federation_headers_for(&s, &headers, InferenceProtocol::Gemini) {
+    let fed = match check_federation_headers_for(&s, &headers, &gemini_proto) {
         Ok(f) => f,
         Err(r) => return r,
     };
@@ -813,7 +809,7 @@ pub(super) async fn gemini_models(
 }
 
 pub(super) fn plugin_error_pipeline(
-    protocol: InferenceProtocol,
+    protocol: &InboundProtocol,
     e: &PluginError,
 ) -> PipelineResponse {
     let status = match e.code {

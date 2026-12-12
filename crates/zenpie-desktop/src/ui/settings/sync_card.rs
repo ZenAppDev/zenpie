@@ -282,13 +282,13 @@ impl ShellView {
                     }
                 });
 
-            // Toggle: remote servers & encrypted desktop-nodes.keys.json
+            // Toggle: remote servers & desktop-nodes.json keys
             hairline_h(ui, &p);
             let mut sync_peers = sync.config.sync_peers_template;
             let peers_desc = if sync.config.sync_secrets {
-                "同步远程服务器地址、备注，并通过端到端加密（desktop-nodes.keys.json）一并同步管理密钥与调用密钥"
+                "同步远程服务器地址、备注，并通过加密信封一并同步 .zenpie/data/desktop-nodes.json 中的管理密钥与调用密钥"
             } else {
-                "当前仅同步服务器地址与备注；开启下方「端到端加密同步密钥」后将一并加密同步 desktop-nodes.keys.json 密钥"
+                "当前仅同步服务器地址与备注；开启下方「加密同步密钥」后将一并同步远程服务器管理密钥与调用密钥"
             };
             ui.row()
                 .w_fill()
@@ -318,13 +318,13 @@ impl ShellView {
             let fp_desc = if sync.config.sync_secrets {
                 match &sync.config.sync_key_fingerprint {
                     Some(fp) => format!(
-                        "已开启端到端加密（指纹 {} · 含 desktop-nodes.keys.json）",
+                        "已开启密钥同步（指纹 {} · 务必使用私有仓库；本机密钥均存于 .zenpie/data/）",
                         mask_account(fp, hide)
                     ),
-                    None => "已开启加密同步，但尚未设置同步恢复口令（请先生成或填写）".into(),
+                    None => "已开启密钥同步，但尚未设置同步恢复口令（请先生成或填写；将保存于 .zenpie/data/sync.key）".into(),
                 }
             } else {
-                "默认关闭，不会向仓库上传任何加密密钥".into()
+                "默认关闭，不会向仓库上传任何密钥；开启前请确认同步仓库为私有仓库".into()
             };
             ui.row()
                 .w_fill()
@@ -525,10 +525,7 @@ impl ShellView {
             live.generated_sync_key = None;
         }
         if goto_agents_md {
-            if let Some(live) = &mut self.live {
-                live.pending_open_agents_md = true;
-            }
-            self.goto(PageId::Agents);
+            self.goto(PageId::GlobalRules);
         } else if goto_plugins {
             self.open_plugins(PluginSection::Marketplace, PluginCategory::All);
         } else if goto_agents {

@@ -1,4 +1,4 @@
-//! ZenPie 桌面应用运行时入口（由 `zenpie --gui` 或平台桌面启动器调用），基于 CPUI + `cpui-desktop`。
+//! ZenPie 桌面应用运行时入口（由 `zenpie --gui` 或平台桌面启动器调用），基于 CPUI（Windows 托盘走 Win32 `Shell_NotifyIconW`，macOS 托盘走 `cpui-desktop`）。
 
 mod launcher;
 #[cfg(target_os = "macos")]

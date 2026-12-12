@@ -280,6 +280,11 @@ impl Shared {
         if protocol_changed {
             self.protocol.invalidate_cache();
             self.emit("protocol.updated", json!({"source": "plugin_lifecycle"}));
+        } else if !lifecycle_events.is_empty() {
+            self.protocol.invalidate_provider_endpoints();
+        }
+        if !lifecycle_events.is_empty() {
+            self.quota_cache.invalidate();
         }
 
         for ev in lifecycle_events {

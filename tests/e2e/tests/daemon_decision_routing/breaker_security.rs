@@ -409,7 +409,7 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     }
 }
 
-/// 联合验收 `router-core 1.2.0` 实机 `describe()` 6 列表格与 `zenpie-plugin-test::ConformanceSuite` 7/7 合规。
+/// 联合验收 `router-core 1.2.0` 实机 `describe()` 6 列表格与 `zenpie_plugin::testing::ConformanceSuite` 7/7 合规。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
     let env = Env::start(true).await;

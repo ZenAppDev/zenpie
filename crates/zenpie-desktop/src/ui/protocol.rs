@@ -533,6 +533,7 @@ mod tests {
             protocols: protos.iter().map(|s| (*s).into()).collect(),
             pairs,
             supports_strict: true,
+            endpoints: Vec::new(),
         }
     }
 

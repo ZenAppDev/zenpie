@@ -54,6 +54,7 @@ impl ModelPickerEntry {
 /// Build model picker entries from `detailed_models` + `provider_models`, keeping only enabled
 /// models from configured providers, attaching provider origin, context limits, and plugin
 /// `reasoning_efforts`, and qualifying `{provider_id}/{model_id}` only on multi-provider collisions.
+#[cfg(test)]
 pub(super) fn build_model_picker_entries_with_keypools(
     detailed_models: &[InferenceModelItem],
     provider_models: &ProviderModelsResponse,
@@ -62,8 +63,35 @@ pub(super) fn build_model_picker_entries_with_keypools(
     agent_id: &str,
     keypools: Option<&[PoolStatus]>,
 ) -> Vec<ModelPickerEntry> {
+    build_model_picker_entries_for_router(
+        detailed_models,
+        provider_models,
+        router_settings,
+        model_policy,
+        agent_id,
+        keypools,
+        true,
+    )
+}
+
+/// 同 [`build_model_picker_entries_with_keypools`]，显式感知核心路由组件是否处于运行中；
+/// 当 `router_active == false` 时仅产出 `{provider_id}/{model_id}` 直连条目并忽略 `router_settings`。
+pub(super) fn build_model_picker_entries_for_router(
+    detailed_models: &[InferenceModelItem],
+    provider_models: &ProviderModelsResponse,
+    router_settings: &serde_json::Value,
+    model_policy: &ModelPolicyDto,
+    agent_id: &str,
+    keypools: Option<&[PoolStatus]>,
+    router_active: bool,
+) -> Vec<ModelPickerEntry> {
+    let effective_router = if router_active {
+        router_settings
+    } else {
+        &serde_json::Value::Null
+    };
     let passthrough_ids = crate::agent_sync::collect_known_pure_passthrough_ids(
-        Some(router_settings),
+        Some(effective_router),
         Some(provider_models),
     );
     let has_catalog = !provider_models.providers.is_empty();
@@ -252,11 +280,13 @@ pub(super) fn build_model_picker_entries_with_keypools(
             if !seen_provider_models.insert(key) {
                 continue;
             }
-            if collided {
+            if !router_active || collided {
                 format!("{provider_id}/{display_model}")
             } else {
                 raw_id.clone()
             }
+        } else if !router_active && !raw_id.contains('/') {
+            continue;
         } else {
             raw_id.clone()
         };
@@ -335,7 +365,7 @@ pub(super) fn build_model_picker_entries_with_keypools(
             }
             let collided = bare_provider_count.get(&bare).copied().unwrap_or(0) > 1;
             let qualified = format!("{}/{bare}", prov.provider_id);
-            let candidate_id = if collided || seen_ids.contains(&bare) {
+            let candidate_id = if !router_active || collided || seen_ids.contains(&bare) {
                 qualified
             } else {
                 bare.clone()
@@ -358,35 +388,37 @@ pub(super) fn build_model_picker_entries_with_keypools(
         }
     }
 
-    let (_, fallback_ids) =
-        available_agent_models_with_keypools(router_settings, provider_models, keypools);
-    for id in fallback_ids {
-        let already_represented = seen_ids.contains(&id)
-            || entries
-                .iter()
-                .any(|e| e.matches_model_id(&id) || e.display_model == id);
-        if already_represented {
-            continue;
-        }
-        if seen_ids.insert(id.clone()) {
-            let (provider_id, provider_label, display_model) = if let Some((prefix, rest)) =
-                id.split_once('/')
-                && let Some(lbl) = configured_provider_labels.get(prefix)
-            {
-                (prefix.to_string(), lbl.clone(), rest.to_string())
-            } else {
-                (String::new(), "自定义路线".into(), id.clone())
-            };
-            entries.push(ModelPickerEntry {
-                id,
-                display_model,
-                provider_id,
-                provider_label,
-                native_context: None,
-                effective_context: None,
-                context_capped: false,
-                reasoning_efforts: Vec::new(),
-            });
+    if router_active {
+        let (_, fallback_ids) =
+            available_agent_models_with_keypools(effective_router, provider_models, keypools);
+        for id in fallback_ids {
+            let already_represented = seen_ids.contains(&id)
+                || entries
+                    .iter()
+                    .any(|e| e.matches_model_id(&id) || e.display_model == id);
+            if already_represented {
+                continue;
+            }
+            if seen_ids.insert(id.clone()) {
+                let (provider_id, provider_label, display_model) = if let Some((prefix, rest)) =
+                    id.split_once('/')
+                    && let Some(lbl) = configured_provider_labels.get(prefix)
+                {
+                    (prefix.to_string(), lbl.clone(), rest.to_string())
+                } else {
+                    (String::new(), "自定义路线".into(), id.clone())
+                };
+                entries.push(ModelPickerEntry {
+                    id,
+                    display_model,
+                    provider_id,
+                    provider_label,
+                    native_context: None,
+                    effective_context: None,
+                    context_capped: false,
+                    reasoning_efforts: Vec::new(),
+                });
+            }
         }
     }
 

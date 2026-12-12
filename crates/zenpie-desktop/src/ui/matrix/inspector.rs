@@ -8,14 +8,15 @@ use tokio::sync::oneshot;
 use zenpie_agent::skills_discovery as skills;
 use zenpie_decl::{LoadMode, Targets};
 
+use super::app_grid::tools_for_plugin;
 use super::skill_meta::{
     SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label,
     invalidate_skill_meta_cache,
 };
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
-    Capability, MatrixRow, PEER_PREFIX, TOOL_PREFIX, is_agent_enabled_on_assignment,
-    toggle_agent_on_assignment,
+    Capability, MatrixRow, PEER_PREFIX, friendly_tool_plugin_label, is_agent_enabled_on_assignment,
+    merge_tool_assignments, toggle_agent_on_assignment, tool_plugin_id, unified_tool_assignment_id,
 };
 use crate::pages::Status;
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
@@ -185,25 +186,95 @@ impl MatrixWorkbenchState {
             .or_else(|| props.current_entry_id.clone())
             .unwrap_or_default();
 
-        let target_rows: Vec<MatrixRow> = props
+        let target_tool_pid = (props.capability == Capability::Mcp)
+            .then(|| tool_plugin_id(&target_id))
+            .flatten();
+
+        let raw_target_rows: Vec<MatrixRow> = props
             .rows
             .iter()
-            .filter(|r| r.assignment.id == target_id)
+            .filter(|r| match target_tool_pid {
+                Some(t_pid) => tool_plugin_id(&r.assignment.id) == Some(t_pid),
+                None => r.assignment.id == target_id,
+            })
             .cloned()
             .collect();
 
-        let Some(primary_row) = target_rows.first().cloned() else {
+        let Some(first_row) = raw_target_rows.first().cloned() else {
             label(ui, type_scale::SUB, p.text_secondary, "该条目已被移除。");
             return false;
         };
 
-        let title = if primary_row.assignment.label.trim().is_empty() {
-            primary_row.assignment.id.clone()
+        let plugin_tools = target_tool_pid
+            .map(|pid| tools_for_plugin(&props.reflected_tools, pid))
+            .unwrap_or_default();
+
+        let (primary_row, target_rows, title, id_chip_text) = if let Some(t_pid) = target_tool_pid {
+            let plugin_name = plugin_tools
+                .iter()
+                .find_map(|t| (!t.plugin_name.trim().is_empty()).then_some(t.plugin_name.trim()))
+                .unwrap_or("");
+            let friendly = friendly_tool_plugin_label(t_pid, plugin_name, &plugin_tools);
+            let canonical_id = if plugin_tools.is_empty() && raw_target_rows.len() == 1 {
+                first_row.assignment.id.clone()
+            } else {
+                unified_tool_assignment_id(t_pid)
+            };
+            let candidates: Vec<_> = raw_target_rows.iter().map(|r| &r.assignment).collect();
+            let merged = merge_tool_assignments(
+                &canonical_id,
+                &friendly,
+                &candidates,
+                plugin_tools.len() > 1
+                    || raw_target_rows.len() > 1
+                    || t_pid == "tools-web-search"
+                    || t_pid == "tools-media-gen"
+                    || t_pid == "tools-media",
+            );
+            let mut primary = first_row;
+            primary.assignment = merged.clone();
+            let normalized = vec![primary.clone()];
+            let has_search = plugin_tools.iter().any(|t| t.name == "web_search");
+            let has_fetch = plugin_tools.iter().any(|t| t.name == "fetch");
+            let has_image = plugin_tools.iter().any(|t| t.name == "generate_image");
+            let has_video = plugin_tools.iter().any(|t| t.name == "generate_video");
+            let sub_label = if plugin_tools.is_empty() {
+                format!("扩展工具插件未启用 · {t_pid}")
+            } else if t_pid == "tools-web-search" || (has_search && has_fetch) {
+                "包含网页搜索与网页正文抓取".to_string()
+            } else if has_image && has_video {
+                "包含 AI 图像生成、AI 视频生成与结果查询".to_string()
+            } else if !plugin_name.is_empty() {
+                format!("扩展工具 · {plugin_name}")
+            } else {
+                "扩展工具能力".to_string()
+            };
+            (primary, normalized, merged.label, sub_label)
         } else {
-            primary_row.assignment.label.clone()
+            let row_title = if first_row.assignment.label.trim().is_empty() {
+                first_row.assignment.id.clone()
+            } else {
+                first_row.assignment.label.clone()
+            };
+            let chip = first_row.assignment.id.clone();
+            (first_row, raw_target_rows, row_title, chip)
         };
         let mut group_enabled = target_rows.iter().any(|r| r.assignment.enabled);
-        let id_chip_text = primary_row.assignment.id.clone();
+        let detached_tool_plugin = target_tool_pid.is_some() && plugin_tools.is_empty();
+        let detached_peer = primary_row
+            .assignment
+            .id
+            .strip_prefix(PEER_PREFIX)
+            .is_some_and(|peer_id| !props.peers.iter().any(|peer| peer.id == peer_id));
+        let (header_status, header_status_label) = if detached_tool_plugin {
+            (Status::Warn, "插件未启用")
+        } else if detached_peer {
+            (Status::Error, "已移除")
+        } else if group_enabled {
+            (Status::Ok, "已启用")
+        } else {
+            (Status::Idle, "已停用")
+        };
         let mut close_requested = false;
 
         ui.column().fill().children(|ui| {
@@ -220,24 +291,15 @@ impl MatrixWorkbenchState {
                     ui.column().w_fill().gap(5.0).children(|ui| {
                         ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, &title).truncate();
-                            status_pill(
-                                ui,
-                                p,
-                                if group_enabled {
-                                    Status::Ok
-                                } else {
-                                    Status::Idle
-                                },
-                                if group_enabled {
-                                    "已启用"
-                                } else {
-                                    "已停用"
-                                },
-                            );
+                            status_pill(ui, p, header_status, header_status_label);
                         });
-                        ui.row().children(|ui| {
-                            mono_chip(ui, p, &id_chip_text);
-                        });
+                        if target_tool_pid.is_some() {
+                            label(ui, type_scale::SUB, p.text_secondary, &id_chip_text);
+                        } else {
+                            ui.row().children(|ui| {
+                                mono_chip(ui, p, &id_chip_text);
+                            });
+                        }
                     });
 
                     ui.row().items_center().gap(8.0).children(|ui| {
@@ -277,22 +339,22 @@ impl MatrixWorkbenchState {
                 .gap(14.0)
                 .children(|ui| {
                     if props.capability == Capability::Mcp {
-                        if primary_row.assignment.id.starts_with(TOOL_PREFIX) {
-                            let tool_info = props
-                                .reflected_tools
-                                .iter()
-                                .find(|t| t.tool_id == primary_row.assignment.id);
-                            self.render_inspector_reflected_tool_card(
+                        if target_tool_pid.is_some() {
+                            if self.render_inspector_reflected_tool_card(
                                 ui,
                                 props,
                                 &primary_row,
-                                tool_info,
+                                &plugin_tools,
                                 effects,
-                            );
+                            ) {
+                                close_requested = true;
+                            }
                         } else if let Some(peer_id) =
                             primary_row.assignment.id.strip_prefix(PEER_PREFIX)
                         {
-                            render_inspector_peer_mcp_card(ui, props, peer_id);
+                            if render_inspector_peer_mcp_card(ui, props, &primary_row, peer_id) {
+                                close_requested = true;
+                            }
                         } else if let Some(srv) = props
                             .mcp_servers
                             .iter()
@@ -542,44 +604,7 @@ fn render_inspector_targets_card(
             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                 for col in &props.agent_columns {
                     let is_on = is_agent_enabled_on_assignment(&primary_row.assignment, &col.id);
-                    let hover_bg = state_layer_hover(p, is_on);
-                    let (_, resp) = ui
-                        .row()
-                        .h(28.0)
-                        .px(11.0)
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .bg(c(if is_on {
-                            p.primary_container
-                        } else {
-                            p.surface_container_high
-                        }))
-                        .hover(|s| s.bg(hover_bg))
-                        .items_center()
-                        .gap(5.0)
-                        .children_with_response(|ui| {
-                            if is_on {
-                                ui.icon(IconName::Check)
-                                    .size(11.0)
-                                    .text_color(c(p.on_primary_container));
-                            }
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                if is_on {
-                                    p.on_primary_container
-                                } else {
-                                    p.text_primary
-                                },
-                                friendly_tool_label(&col.id),
-                            )
-                            .font_weight(weight(if is_on {
-                                600
-                            } else {
-                                500
-                            }));
-                        });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
+                    if render_agent_toggle_chip(ui, p, &col.id, is_on) {
                         let batch: Vec<MatrixRow> = target_rows
                             .iter()
                             .cloned()
@@ -598,6 +623,50 @@ fn render_inspector_targets_card(
             });
         }
     });
+}
+
+/// Shared checkable AI tool chip pill reused by Matrix inspector, guided MCP setup,
+/// paste import, and skills repository review sheets.
+pub(super) fn render_agent_toggle_chip(
+    ui: &mut Ui<'_>,
+    p: &crate::tokens::Palette,
+    agent_id: &str,
+    active: bool,
+) -> bool {
+    let hover_bg = state_layer_hover(p, active);
+    let (_, resp) = ui
+        .row()
+        .h(28.0)
+        .px(11.0)
+        .rounded(size::COMPACT_TRACK_RADIUS)
+        .bg(c(if active {
+            p.primary_container
+        } else {
+            p.surface_container_high
+        }))
+        .hover(|s| s.bg(hover_bg))
+        .items_center()
+        .gap(5.0)
+        .children_with_response(|ui| {
+            if active {
+                ui.icon(IconName::Check)
+                    .size(11.0)
+                    .text_color(c(p.on_primary_container));
+            }
+            label(
+                ui,
+                type_scale::SUB,
+                if active {
+                    p.on_primary_container
+                } else {
+                    p.text_primary
+                },
+                friendly_tool_label(agent_id),
+            )
+            .font_weight(weight(if active { 600 } else { 500 }));
+        });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
 }
 
 fn render_inspector_load_mode_card(
@@ -658,20 +727,36 @@ fn render_inspector_load_mode_card(
     });
 }
 
-fn render_inspector_peer_mcp_card(ui: &mut Ui<'_>, props: &WorkbenchProps, peer_id: &str) {
+fn render_inspector_peer_mcp_card(
+    ui: &mut Ui<'_>,
+    props: &WorkbenchProps,
+    row: &MatrixRow,
+    peer_id: &str,
+) -> bool {
     let p = &props.palette;
     let peer = props.peers.iter().find(|item| item.id == peer_id);
+    let mut removed_close = false;
     let desc = match peer {
         Some(info) => format!(
             "远程服务器地址：{}。启用并勾选 AI 工具后，本机工具可直接调用该远程服务器导出的 MCPs 能力。",
             info.inference_url
         ),
-        None => format!(
-            "远程服务器「{peer_id}」已从列表移除，建议关闭上方启用开关以停止向本机 AI 工具暴露旧记录。"
-        ),
+        None => format!("远程服务器「{peer_id}」已从列表移除，可点击下方按钮移除此失效条目。"),
     };
     tonal_section(ui, p).p(16.0).gap(8.0).children(|ui| {
         label(ui, type_scale::GROUP, p.text_primary, "远程服务器工具转发");
-        label(ui, type_scale::SUB, p.text_secondary, desc);
+        label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
+        if peer.is_none() {
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button("移除旧条目").danger().small().clicked() {
+                    let _ = props.tx.send(Command::RemoveMatrixEntry {
+                        capability: row.capability,
+                        entry_id: row.assignment.id.clone(),
+                    });
+                    removed_close = true;
+                }
+            });
+        }
     });
+    removed_close
 }

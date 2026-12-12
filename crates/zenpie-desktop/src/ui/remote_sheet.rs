@@ -469,7 +469,7 @@ impl ShellView {
                                 ui,
                                 type_scale::CAPTION,
                                 p.text_secondary,
-                                "可直接粘贴 Docker 容器首次启动输出的 zenpie://connect?... 配对码，密钥将立即从输入框隐去并存入系统安全钥匙串。",
+                                "可直接粘贴 Docker 容器首次启动输出的 zenpie://connect?... 配对码，密钥将立即从输入框隐去并保存至 .zenpie/data/desktop-nodes.json（0600 文件）。",
                             );
                         });
 

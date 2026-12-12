@@ -285,21 +285,23 @@ pub fn subtle_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
         });
 }
 
-/// Vertical scroll container filling available space with wheel-only chrome (`Scrollbar::Scroll`).
+/// Vertical scroll container filling available space with wheel/touch/keyboard scrolling and
+/// zero visible scrollbar chrome (`Scrollbar::Never`).
 pub fn scroll_column<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
     ui.scroll()
         .w_fill()
         .h_fill()
         .pb(32.0)
-        .scrollbar(Scrollbar::Scroll)
+        .scrollbar(Scrollbar::Never)
 }
 
-/// Bounded vertical scroll container for popovers, pickers, and embedded lists.
+/// Bounded vertical scroll container for popovers, pickers, and embedded lists with zero visible
+/// scrollbar chrome (`Scrollbar::Never`).
 pub fn bounded_scroll_box<'u, 'a>(ui: &'u mut Ui<'a>, max_h_px: f32) -> Container<'u, 'a> {
     ui.scroll()
         .w_fill()
         .max_h(max_h_px)
-        .scrollbar(Scrollbar::Scroll)
+        .scrollbar(Scrollbar::Never)
 }
 
 /// Centered page shell wrapper enforcing [`size::CONTENT_MAX_W`] and standard padding.
@@ -308,6 +310,7 @@ pub fn padded_page<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
         .w_fill()
         .h_fill()
         .max_w(size::CONTENT_MAX_W)
+        .self_center()
         .pt(size::CONTENT_PAD.0)
         .px(size::CONTENT_PAD.1)
 }
@@ -514,30 +517,6 @@ pub fn segmented_control<S: AsRef<str>>(
             }
         });
     picked
-}
-
-/// Interactive rounded row helper with hover state-layer & pointer cursor.
-pub fn clickable_row<R>(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    selected: bool,
-    f: impl FnOnce(&mut Ui<'_>) -> R,
-) -> (R, Response) {
-    let hover_bg = state_layer_hover(p, selected);
-    let (res, resp) = ui
-        .row()
-        .w_fill()
-        .px(10.0)
-        .py(8.0)
-        .rounded(size::COMPACT_TRACK_RADIUS)
-        .items_center()
-        .when(selected, |r| r.bg(c(p.primary_container)))
-        .when(!selected, |r| r.hover(|s| s.bg(hover_bg)))
-        .children_with_response(f);
-    if resp.hovered() {
-        ui.set_cursor(CursorIcon::Pointer);
-    }
-    (res, resp)
 }
 
 /// Set pointer cursor when a response is hovered.

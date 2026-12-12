@@ -13,14 +13,12 @@ use super::auth::pipeline_error_for;
 use super::catalog::plugin_error_pipeline;
 use super::dispatch::{CandidateStep, DispatchMeta, DispatchState};
 use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate};
-use super::reasoning::{
-    clamp_request_token_limits, effort_clamp_put, inject_reasoning_effort,
-    parse_effort_refusal_accepted,
-};
+use super::reasoning::{effort_clamp_put, parse_effort_refusal_accepted};
 use super::route_resolve::{
-    OutcomeArgs, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
+    OutcomeArgs, OutcomeSession, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
 };
 use super::web_search;
+use crate::gateway::Shared;
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::attach_warning_header;
 use crate::gateway::provider_models::clamp_effort;
@@ -81,6 +79,55 @@ fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
         }
     }
     None
+}
+
+fn wrap_stream_with_failure_outcome(
+    body: Body,
+    s: &Arc<Shared>,
+    candidate: &RouteCandidate,
+    outcome_session: &OutcomeSession,
+    should_wrap: bool,
+) -> Body {
+    if !should_wrap || outcome_session.session_key.is_empty() {
+        return body;
+    }
+    let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+    let shared_stream = Arc::clone(s);
+    let cand_stream = candidate.clone();
+    let sess_stream = outcome_session.clone();
+    tokio::spawn(async move {
+        let mut body = body;
+        while let Some(item) = body.next_chunk().await {
+            match item {
+                Ok(chunk) => {
+                    if tx.send(Ok(chunk)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let code_str = e.code.as_wit().to_string();
+                    let _ = tx.send(Err(e)).await;
+                    report_outcome(
+                        &shared_stream,
+                        &cand_stream,
+                        &sess_stream,
+                        OutcomeArgs {
+                            ok: false,
+                            detail: "stream_interrupted",
+                            status: None,
+                            error_code: Some(&code_str),
+                            affinity_break: true,
+                            failover_rebind: false,
+                            clear_affinity: true,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
+    });
+    wrapped
 }
 
 pub(super) async fn dispatch_provider_candidate(
@@ -164,7 +211,7 @@ pub(super) async fn dispatch_provider_candidate(
             pool: pool.clone(),
             upstream_path: upstream_path.clone(),
             headers_json: req_headers.clone(),
-            inbound_protocol: protocol,
+            inbound_protocol: protocol.clone(),
             target_protocol: target_protocol.clone(),
             inbound_model: model.clone(),
             request_id: fed.request_id.clone(),
@@ -485,7 +532,7 @@ pub(super) async fn dispatch_provider_candidate(
         .await;
         return CandidateStep::Next;
     }
-    // Tier 4: HTTP 400 effort-refusal clamp cache & single retry (Magpie effort_clamp pattern).
+    // Tier 4: HTTP 400 effort-refusal clamp cache & single retry (delegated to Slot::Protocol).
     if !is_passthrough
         && status == 400
         && let Some(sent) = sent_effort.clone()
@@ -493,26 +540,46 @@ pub(super) async fn dispatch_provider_candidate(
     {
         match upstream.collect().await {
             Ok(err_bytes) => {
-                if let Some(accepted) = parse_effort_refusal_accepted(&err_bytes, &sent)
+                if let Some(accepted) =
+                    parse_effort_refusal_accepted(s, ctx, &err_bytes, &sent).await
                     && let Some(clamped) = clamp_effort(&sent, &accepted)
                     && clamped != sent
-                    && let Ok(mut retry_json) = serde_json::from_slice::<Value>(&orig_bytes)
                 {
                     effort_clamp_put(s, &candidate.provider, eff_model, accepted);
-                    inject_reasoning_effort(
-                        &mut retry_json,
-                        &target_protocol,
-                        eff_model,
-                        model_max_output,
-                        &clamped,
-                    );
-                    clamp_request_token_limits(
-                        &target_protocol,
-                        &mut retry_json,
-                        model_max_output,
-                        effective_context_cap,
-                    );
-                    if let Ok(retry_bytes) = serde_json::to_vec(&retry_json) {
+                    let mut retry_ctx = json!({
+                        "schema_version": 1,
+                        "request_id": fed.request_id,
+                        "protocol": target_protocol,
+                        "from_protocol": target_protocol,
+                        "to_protocol": target_protocol,
+                        "inbound_model": model,
+                        "upstream_model": eff_model,
+                        "stream": stream,
+                        "rewrite_model_field": false,
+                        "reasoning_effort": clamped,
+                    });
+                    if let Some(max_out) = model_max_output {
+                        retry_ctx["model_max_output"] = json!(max_out);
+                    }
+                    if let Some(ctx_cap) = effective_context_cap {
+                        retry_ctx["effective_context_cap"] = json!(ctx_cap);
+                    }
+                    if let Ok(Some(rewritten)) = s
+                        .protocol
+                        .call_request_control_op(
+                            s,
+                            ctx,
+                            crate::gateway::protocol::ControlRequestInput {
+                                op: "prepare-same-protocol",
+                                req_ctx: retry_ctx,
+                                url: &upstream_path,
+                                headers: headers_json.clone(),
+                                body: orig_bytes,
+                            },
+                        )
+                        .await
+                        && !rewritten.body.is_empty()
+                    {
                         sent_effort = Some(clamped.clone());
                         tb.trace.reasoning_effort = Some(clamped);
                         let retry_provider = provider.clone();
@@ -524,7 +591,7 @@ pub(super) async fn dispatch_provider_candidate(
                                 ctx,
                                 "provider",
                                 "call",
-                                vec![Body::from_bytes(retry_bytes)],
+                                vec![Body::from_bytes(rewritten.body)],
                                 move |h| {
                                     serde_json::to_vec(&json!({
                                         "provider-id": retry_provider,
@@ -644,47 +711,8 @@ pub(super) async fn dispatch_provider_candidate(
                     },
                 )
                 .await;
-                let body_for_pipeline = if tr_ok && !outcome_session.session_key.is_empty() {
-                    let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-                    let shared_stream = Arc::clone(s);
-                    let cand_stream = candidate.clone();
-                    let sess_stream = outcome_session.clone();
-                    let mut body = tr.body;
-                    tokio::spawn(async move {
-                        while let Some(item) = body.next_chunk().await {
-                            match item {
-                                Ok(chunk) => {
-                                    if tx.send(Ok(chunk)).await.is_err() {
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    let code_str = e.code.as_wit().to_string();
-                                    let _ = tx.send(Err(e)).await;
-                                    report_outcome(
-                                        &shared_stream,
-                                        &cand_stream,
-                                        &sess_stream,
-                                        OutcomeArgs {
-                                            ok: false,
-                                            detail: "stream_interrupted",
-                                            status: None,
-                                            error_code: Some(&code_str),
-                                            affinity_break: true,
-                                            failover_rebind: false,
-                                            clear_affinity: true,
-                                        },
-                                    )
-                                    .await;
-                                    return;
-                                }
-                            }
-                        }
-                    });
-                    wrapped
-                } else {
-                    tr.body
-                };
+                let body_for_pipeline =
+                    wrap_stream_with_failure_outcome(tr.body, s, candidate, outcome_session, tr_ok);
                 return CandidateStep::done(
                     PipelineResponse {
                         status: StatusCode::from_u16(tr.status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -797,47 +825,8 @@ pub(super) async fn dispatch_provider_candidate(
             HeaderValue::from_static("true"),
         );
     }
-    let body_for_pipeline = if is_ok && !outcome_session.session_key.is_empty() {
-        let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-        let shared_stream = Arc::clone(s);
-        let cand_stream = candidate.clone();
-        let sess_stream = outcome_session.clone();
-        tokio::spawn(async move {
-            let mut body = upstream;
-            while let Some(item) = body.next_chunk().await {
-                match item {
-                    Ok(chunk) => {
-                        if tx.send(Ok(chunk)).await.is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        let code_str = e.code.as_wit().to_string();
-                        let _ = tx.send(Err(e)).await;
-                        report_outcome(
-                            &shared_stream,
-                            &cand_stream,
-                            &sess_stream,
-                            OutcomeArgs {
-                                ok: false,
-                                detail: "stream_interrupted",
-                                status: None,
-                                error_code: Some(&code_str),
-                                affinity_break: true,
-                                failover_rebind: false,
-                                clear_affinity: true,
-                            },
-                        )
-                        .await;
-                        return;
-                    }
-                }
-            }
-        });
-        wrapped
-    } else {
-        upstream
-    };
+    let body_for_pipeline =
+        wrap_stream_with_failure_outcome(upstream, s, candidate, outcome_session, is_ok);
     CandidateStep::done(
         PipelineResponse {
             status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),

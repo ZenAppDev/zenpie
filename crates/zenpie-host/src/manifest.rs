@@ -203,23 +203,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 /// 主机名是否合法：只允许域名/IP 字面量，不允许 scheme、端口、路径。
-pub fn valid_allow_host(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
-    }
-    if host.contains("://") || host.contains('/') || host.contains(':') || host.contains('*') {
-        return false;
-    }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    })
-}
+pub use zenpie_x::is_valid_allow_host as valid_allow_host;
 
 impl Manifest {
     /// 从 TOML 文本解析。

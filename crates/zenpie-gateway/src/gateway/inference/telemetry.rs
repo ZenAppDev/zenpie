@@ -8,7 +8,7 @@ use serde_json::Value;
 use zenpie_api::TraceToolCall;
 use zenpie_host::wasm::Body;
 
-use super::InferenceProtocol;
+use super::InboundProtocol;
 use super::route_resolve::ms_since;
 use crate::gateway::Shared;
 use crate::gateway::pipeline::{PipelineResponse, redact_observer_text};
@@ -28,7 +28,7 @@ pub(super) enum TelemetryMode {
 
 /// 零延迟透传遥测跟踪器：边转发响应块边提取首字速度（TTFT）、Token 与 Cache 命中。
 pub(super) struct StreamTelemetryTracker {
-    protocol: InferenceProtocol,
+    protocol: InboundProtocol,
     pub(super) mode: TelemetryMode,
     req_t0: Instant,
     first_chunk_ms: Option<u64>,
@@ -54,16 +54,17 @@ pub(super) struct StreamTelemetryTracker {
 }
 
 impl StreamTelemetryTracker {
-    pub(super) fn new(protocol: InferenceProtocol, hint_sse: bool, req_t0: Instant) -> Self {
+    pub(super) fn new(protocol: InboundProtocol, hint_sse: bool, req_t0: Instant) -> Self {
+        let mode = if protocol.is_passthrough() {
+            TelemetryMode::Json
+        } else if hint_sse {
+            TelemetryMode::Sse
+        } else {
+            TelemetryMode::Auto
+        };
         Self {
             protocol,
-            mode: if protocol.is_passthrough() {
-                TelemetryMode::Json
-            } else if hint_sse {
-                TelemetryMode::Sse
-            } else {
-                TelemetryMode::Auto
-            },
+            mode,
             req_t0,
             first_chunk_ms: None,
             ttft_ms: None,
@@ -110,6 +111,39 @@ impl StreamTelemetryTracker {
                 kind: kind.to_string(),
                 count: 1,
             });
+        }
+    }
+
+    fn record_openai_tool_calls(&mut self, tcs: &[Value], choice_idx: usize, is_delta: bool) {
+        for (pos, tc) in tcs.iter().enumerate() {
+            let kind = if tc.get("type").and_then(Value::as_str) == Some("custom") {
+                "custom"
+            } else {
+                "function"
+            };
+            let Some(name) = tc
+                .pointer("/function/name")
+                .or_else(|| tc.pointer("/custom/name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let key = if is_delta {
+                if let Some(idx) = tc.get("index").and_then(Value::as_u64) {
+                    format!("oai_chat_idx:{choice_idx}:{idx}")
+                } else if let Some(id) = trimmed_non_empty(tc.get("id")) {
+                    format!("oai_chat_id:{choice_idx}:{id}")
+                } else {
+                    format!("oai_chat_pos:{choice_idx}:{pos}")
+                }
+            } else if let Some(id) = trimmed_non_empty(tc.get("id")) {
+                format!("oai_chat_msg_id:{choice_idx}:{id}")
+            } else {
+                format!("oai_chat_msg_pos:{choice_idx}:{pos}")
+            };
+            self.record_tool_call(Some(key), name, kind);
         }
     }
 
@@ -195,7 +229,7 @@ impl StreamTelemetryTracker {
             }
         }
         // Gemini 非 SSE 流式返回（JSON 数组分块）在首个内容块到达时即刻记录 TTFT
-        if self.protocol == InferenceProtocol::Gemini
+        if self.protocol.is_gemini()
             && self.ttft_ms.is_none()
             && let Ok(s) = std::str::from_utf8(chunk)
             && (s.contains("\"text\"")
@@ -207,16 +241,12 @@ impl StreamTelemetryTracker {
     }
 
     fn inspect_json_value(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
-        match self.protocol {
-            InferenceProtocol::OpenAiChat | InferenceProtocol::OpenAiResponses => {
-                self.inspect_openai(val, now_ms, detect_ttft)
-            }
-            InferenceProtocol::Embeddings | InferenceProtocol::SystemOne => {
-                self.inspect_passthrough_openai(val, now_ms, detect_ttft)
-            }
-            InferenceProtocol::Rerank => self.inspect_rerank(val, now_ms, detect_ttft),
-            InferenceProtocol::Anthropic => self.inspect_anthropic(val, now_ms, detect_ttft),
-            InferenceProtocol::Gemini => self.inspect_gemini(val, now_ms, detect_ttft),
+        match self.protocol.as_str() {
+            "openai_chat" | "openai_responses" => self.inspect_openai(val, now_ms, detect_ttft),
+            "rerank" => self.inspect_rerank(val, now_ms, detect_ttft),
+            "anthropic" => self.inspect_anthropic(val, now_ms, detect_ttft),
+            "gemini" => self.inspect_gemini(val, now_ms, detect_ttft),
+            _ => self.inspect_passthrough_openai(val, now_ms, detect_ttft),
         }
     }
 
@@ -292,56 +322,10 @@ impl StreamTelemetryTracker {
                     }
                 }
                 if let Some(tcs) = ch.pointer("/delta/tool_calls").and_then(Value::as_array) {
-                    for (pos, tc) in tcs.iter().enumerate() {
-                        let tc_type = tc.get("type").and_then(Value::as_str);
-                        let kind = if tc_type == Some("custom") {
-                            "custom"
-                        } else {
-                            "function"
-                        };
-                        let Some(name) = tc
-                            .pointer("/function/name")
-                            .or_else(|| tc.pointer("/custom/name"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        else {
-                            continue;
-                        };
-                        let key = if let Some(idx) = tc.get("index").and_then(Value::as_u64) {
-                            format!("oai_chat_idx:{choice_idx}:{idx}")
-                        } else if let Some(id) = trimmed_non_empty(tc.get("id")) {
-                            format!("oai_chat_id:{choice_idx}:{id}")
-                        } else {
-                            format!("oai_chat_pos:{choice_idx}:{pos}")
-                        };
-                        self.record_tool_call(Some(key), name, kind);
-                    }
+                    self.record_openai_tool_calls(tcs, choice_idx, true);
                 }
                 if let Some(tcs) = ch.pointer("/message/tool_calls").and_then(Value::as_array) {
-                    for (pos, tc) in tcs.iter().enumerate() {
-                        let tc_type = tc.get("type").and_then(Value::as_str);
-                        let kind = if tc_type == Some("custom") {
-                            "custom"
-                        } else {
-                            "function"
-                        };
-                        let Some(name) = tc
-                            .pointer("/function/name")
-                            .or_else(|| tc.pointer("/custom/name"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        else {
-                            continue;
-                        };
-                        let key = if let Some(id) = trimmed_non_empty(tc.get("id")) {
-                            format!("oai_chat_msg_id:{choice_idx}:{id}")
-                        } else {
-                            format!("oai_chat_msg_pos:{choice_idx}:{pos}")
-                        };
-                        self.record_tool_call(Some(key), name, kind);
-                    }
+                    self.record_openai_tool_calls(tcs, choice_idx, false);
                 }
                 if let Some(name) = ch
                     .pointer("/delta/function_call/name")
@@ -787,8 +771,8 @@ impl StreamTelemetryTracker {
     }
 
     fn resolved_input_tokens(&self) -> Option<u64> {
-        match self.protocol {
-            InferenceProtocol::Anthropic => {
+        match self.protocol.as_str() {
+            "anthropic" => {
                 if self.anthropic_uncached_input.is_some()
                     || self.cache_read_tokens.is_some()
                     || self.cache_write_tokens.is_some()
@@ -803,7 +787,7 @@ impl StreamTelemetryTracker {
                     None
                 }
             }
-            InferenceProtocol::OpenAiChat | InferenceProtocol::OpenAiResponses => {
+            "openai_chat" | "openai_responses" => {
                 let cache_sum = self
                     .cache_read_tokens
                     .unwrap_or(0)
@@ -817,10 +801,7 @@ impl StreamTelemetryTracker {
                     None => None,
                 }
             }
-            InferenceProtocol::Gemini
-            | InferenceProtocol::Embeddings
-            | InferenceProtocol::Rerank
-            | InferenceProtocol::SystemOne => self.input_tokens,
+            _ => self.input_tokens,
         }
     }
 
@@ -891,10 +872,13 @@ impl StreamTelemetryTracker {
 }
 
 /// 统计入站推理请求 JSON 中向模型声明的可用工具数量（无工具或 0 个时返回 None）。
-pub(super) fn count_offered_tools(protocol: InferenceProtocol, request: &Value) -> Option<u32> {
+pub(super) fn count_offered_tools(protocol: &InboundProtocol, request: &Value) -> Option<u32> {
+    if protocol.is_passthrough() {
+        return None;
+    }
     let tools = request.get("tools").and_then(Value::as_array)?;
-    let total: usize = match protocol {
-        InferenceProtocol::Gemini => tools
+    let total: usize = if protocol.is_gemini() {
+        tools
             .iter()
             .map(|entry| {
                 if let Some(decls) = entry
@@ -909,13 +893,9 @@ pub(super) fn count_offered_tools(protocol: InferenceProtocol, request: &Value) 
                     0
                 }
             })
-            .sum(),
-        InferenceProtocol::OpenAiChat
-        | InferenceProtocol::OpenAiResponses
-        | InferenceProtocol::Anthropic => tools.len(),
-        InferenceProtocol::Embeddings
-        | InferenceProtocol::Rerank
-        | InferenceProtocol::SystemOne => 0,
+            .sum()
+    } else {
+        tools.len()
     };
     (total > 0).then(|| total.min(u32::MAX as usize) as u32)
 }
@@ -1042,7 +1022,7 @@ pub(super) fn summarize_error_text(s: &Shared, extra_secrets: &[&str], raw: &str
 pub(super) fn wrap_telemetry_body(
     s: Arc<Shared>,
     request_id: String,
-    protocol: InferenceProtocol,
+    protocol: InboundProtocol,
     hint_sse: bool,
     req_t0: Instant,
     mut resp: PipelineResponse,

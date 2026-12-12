@@ -351,7 +351,7 @@ impl LocalHost {
             .ok_or_else(|| HostError::InvalidPlan(format!("未知槽位 `{slot}`")))?;
         if target_slot.runs_in_gateway() {
             return Err(HostError::InvalidPlan(format!(
-                "槽位 `{slot}` 由网关 zenpied 托管"
+                "槽位 `{slot}` 由 zenpie 网关托管"
             )));
         }
         let same_slot: Vec<String> = {

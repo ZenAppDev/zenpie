@@ -140,7 +140,7 @@ impl ShellView {
             return;
         };
 
-        let now_ms = zenpie_x::now_unix_secs().saturating_mul(1000);
+        let now_ms = zenpie_x::now_unix_ms();
         let today = summarize_today_traces(&live.traces, now_ms);
 
         let service_status_label = match &live.overview {
@@ -303,39 +303,75 @@ impl ShellView {
             });
 
             scroll_column(ui).gap(16.0).children(|ui| {
-                // 4-column tonal metric strip
-                tonal_section(ui, &p).flex_row().children(|ui| {
+                // Equal-width 4-column tonal metric strip with aligned baselines & tabular numerals
+                tonal_section(ui, &p).children(|ui| {
+                    ui.grid_cols(4).w_fill().items_stretch().children(|ui| {
                         for (idx, (key, title, value, sub, target)) in
                             metric_cells.into_iter().enumerate()
                         {
-                            if idx > 0 {
-                                ui.column()
-                                    .w(1.0)
-                                    .h_fill()
-                                    .my(14.0)
-                                    .bg(c(p.outline_variant()));
-                            }
-                            ui.key(key, |ui| {
-                                let (_, resp) = ui
-                                    .column()
-                                    .w_fill()
-                                    .px(20.0)
-                                    .py(18.0)
-                                    .gap(6.0)
-                                    .hover(|s| s.bg(hover_bg))
-                                    .children_with_response(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, title);
-                                        metric_text(ui, p.text_primary, value);
-                                        label(ui, type_scale::SUB, p.text_tertiary(), sub)
-                                            .truncate();
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    nav_target = Some(target);
+                            ui.row().w_fill().h_fill().items_stretch().children(|ui| {
+                                if idx > 0 {
+                                    ui.column()
+                                        .w(1.0)
+                                        .h_fill()
+                                        .my(14.0)
+                                        .bg(c(p.outline_variant()));
                                 }
+                                ui.key(key, |ui| {
+                                    let (_, resp) = ui
+                                        .column()
+                                        .w_fill()
+                                        .px(20.0)
+                                        .py(16.0)
+                                        .gap(6.0)
+                                        .hover(|s| s.bg(hover_bg))
+                                        .children_with_response(|ui| {
+                                            ui.row()
+                                                .w_fill()
+                                                .h(20.0)
+                                                .items_center()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_secondary,
+                                                        title,
+                                                    )
+                                                    .truncate();
+                                                });
+                                            ui.row()
+                                                .w_fill()
+                                                .h(32.0)
+                                                .items_baseline()
+                                                .children(|ui| {
+                                                    metric_text(ui, p.text_primary, value)
+                                                        .truncate();
+                                                });
+                                            ui.row()
+                                                .w_fill()
+                                                .h(20.0)
+                                                .items_center()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_tertiary(),
+                                                        sub,
+                                                    )
+                                                    .tabular_nums(true)
+                                                    .w_fill()
+                                                    .truncate();
+                                                });
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        nav_target = Some(target);
+                                    }
+                                });
                             });
                         }
                     });
+                });
 
                 // Section 1: 实时路由（浑天仪）
                 if let Some(ticker_req) =

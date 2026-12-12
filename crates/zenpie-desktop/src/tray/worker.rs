@@ -24,13 +24,17 @@ use crate::agent_sync::{
     AgentOwnershipMode, load_agent_sync_policies, plan_agent_sync_with_policy,
 };
 
-use super::{QuitScope, TrayStore, format_endpoint_url, format_tray_context_cap};
+use super::{
+    QuitScope, TrayStore, format_endpoint_url, format_tray_context_cap, should_refresh_tray_quotas,
+};
 
 /// Commands accepted by the background tray sync worker.
 #[derive(Debug)]
 pub(super) enum SyncCommand {
     RefreshAll,
-    RefreshQuotas,
+    RefreshQuotas {
+        force: bool,
+    },
     ToggleGateway,
     CheckUpdates,
     UpdateNow,
@@ -62,9 +66,14 @@ impl TraySyncHandle {
         let _ = self.tx.send(SyncCommand::RefreshAll);
     }
 
-    /// Request an on-demand provider quota refresh.
+    /// Ensure provider quotas are loaded from the 60-second cache (fetches only if empty/expired).
+    pub fn ensure_quotas_cached(&self) {
+        let _ = self.tx.send(SyncCommand::RefreshQuotas { force: false });
+    }
+
+    /// Request an explicit manual provider quota refresh, bypassing the 60-second client cache.
     pub fn refresh_quotas(&self) {
-        let _ = self.tx.send(SyncCommand::RefreshQuotas);
+        let _ = self.tx.send(SyncCommand::RefreshQuotas { force: true });
     }
 
     /// Pause a running local gateway or start a paused one.
@@ -210,6 +219,7 @@ pub(super) struct SyncWorker {
     pub(super) owned_daemon: bool,
     pub(super) user_paused: bool,
     pub(super) throttle: TrayRefreshThrottle,
+    pub(super) quotas_fetched_at: Option<Instant>,
 }
 
 impl SyncWorker {
@@ -238,6 +248,7 @@ impl SyncWorker {
             owned_daemon: !daemon_preexisting,
             user_paused: false,
             throttle: TrayRefreshThrottle::new(initial_mode),
+            quotas_fetched_at: None,
         }
     }
 
@@ -500,8 +511,8 @@ impl SyncWorker {
                 self.handle_set_agent_context_cap(agent_id, cap).await;
                 false
             }
-            SyncCommand::RefreshQuotas => {
-                self.handle_refresh_quotas().await;
+            SyncCommand::RefreshQuotas { force } => {
+                self.handle_refresh_quotas(force).await;
                 false
             }
             SyncCommand::ToggleGateway => {
@@ -655,7 +666,14 @@ impl SyncWorker {
         }
     }
 
-    async fn handle_refresh_quotas(&mut self) {
+    async fn handle_refresh_quotas(&mut self, force: bool) {
+        let elapsed = self.quotas_fetched_at.map(|t| t.elapsed());
+        if !should_refresh_tray_quotas(elapsed, force) {
+            return;
+        }
+        if self.store.snapshot().quotas_loading {
+            return;
+        }
         if self.admin.is_none() {
             self.admin = probe_local_admin(&self.dirs).await;
         }
@@ -664,9 +682,10 @@ impl SyncWorker {
         };
         self.store.update(|s| s.quotas_loading = true);
         (self.on_changed)();
-        match client.provider_quotas_configured().await {
+        match client.provider_quotas_configured_with_force(force).await {
             Ok(resp) => {
                 let items = build_quota_items(&resp);
+                self.quotas_fetched_at = Some(Instant::now());
                 self.store.update(|s| {
                     s.quotas = items;
                     s.quotas_loading = false;
@@ -695,6 +714,7 @@ impl SyncWorker {
             self.user_paused = true;
             self.stream = None;
             self.admin = None;
+            self.quotas_fetched_at = None;
             match stop_local_daemon_ipc(&self.dirs).await {
                 Ok(()) => {
                     self.store.update(|s| {

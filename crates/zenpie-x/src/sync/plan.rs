@@ -160,7 +160,7 @@ impl SyncConfig {
             let authority = after_scheme.split('/').next().unwrap_or_default();
             if authority.contains('@') {
                 return Err(SyncError::Invalid(
-                    "remote_url 严禁内联用户名或 PAT 令牌，请复用系统凭据或经安全存储提供".into(),
+                    "remote_url 严禁内联用户名或 PAT 令牌，请复用本机 Git 凭据、SSH 密钥或使用 ZENPIE_SYNC_GIT_TOKEN / .zenpie/data/sync-git.token".into(),
                 ));
             }
         }

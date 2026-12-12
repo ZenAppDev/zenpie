@@ -195,7 +195,7 @@ impl ShellView {
                         if is_skills {
                             "在「插件管理 · 插件市场」一键安装官方「技能库（skills-hub）」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
                         } else {
-                            "在「插件管理 · 插件市场」一键安装官方「MCPs 与联网搜索（mcp-hub）」核心组件后，即可浏览在线市场、接入远程 MCPs 并开启内置网页搜索。"
+                            "在「插件管理 · 插件市场」一键安装官方「MCPs（mcp-hub）」核心组件后，即可浏览市场、接入远程 MCPs，并按 AI 工具统一分配联网搜索等扩展工具。"
                         },
                         |ui| {
                             if ui
@@ -266,13 +266,9 @@ impl ShellView {
         for effect in effects {
             self.apply_matrix_side_effect(ui, effect);
         }
-
-        if let Some(toast) = self.matrix_search.modal_sheets.render(ui, &p, &tx) {
-            self.push_toast(toast, false);
-        }
     }
 
-    fn apply_matrix_side_effect(&mut self, ui: &mut Ui<'_>, effect: MatrixSideEffect) {
+    fn apply_matrix_side_effect(&mut self, _ui: &mut Ui<'_>, effect: MatrixSideEffect) {
         match effect {
             MatrixSideEffect::MutateRows { cell_key, batch } => {
                 if batch.is_empty() {
@@ -306,24 +302,37 @@ impl ShellView {
                 pool,
                 title,
             } => {
-                self.matrix_search
-                    .modal_sheets
-                    .open_add_key(ui, plugin, pool, title);
+                self.open_secret_add_sheet(plugin, pool, title);
             }
             MatrixSideEffect::OpenEditKey { plugin, pool, key } => {
-                self.matrix_search
-                    .modal_sheets
-                    .open_edit_key(ui, plugin, pool, key);
+                self.open_secret_edit_sheet(plugin, pool, key);
             }
             MatrixSideEffect::OpenEditMcpServer(server) => {
-                self.matrix_search
-                    .modal_sheets
-                    .open_edit_mcp_server(ui, server);
+                self.open_mcp_server_editor(server);
             }
             MatrixSideEffect::OpenPluginConfig { plugin_id } => {
                 self.matrix_search.workbench.close_inspector();
-                self.open_plugins(PluginSection::Installed, PluginCategory::All);
-                self.open_plugin_inspector(plugin_id);
+                let is_installed = self
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.local_plugins.as_ref())
+                    .is_some_and(|snap| snap.installed.iter().any(|r| r.id == plugin_id));
+                if is_installed {
+                    self.open_plugins(PluginSection::Installed, PluginCategory::All);
+                    self.open_plugin_inspector(plugin_id);
+                } else {
+                    if let Some(live) = &self.live {
+                        let _ = live.tx.send(Command::SyncPlugins {
+                            force: false,
+                            mark_seen: false,
+                        });
+                    }
+                    self.open_plugins(PluginSection::Marketplace, PluginCategory::Tools);
+                    self.push_toast(
+                        format!("插件 {plugin_id} 尚未安装，已跳转至插件市场"),
+                        false,
+                    );
+                }
             }
         }
     }

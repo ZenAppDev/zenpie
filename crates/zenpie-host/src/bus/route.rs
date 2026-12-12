@@ -88,6 +88,16 @@ impl ExclusiveLease {
         self.generation
     }
 
+    /// 调用独占槽位处理器（支持 Track A Wasm 与单元测试 Mock）。
+    pub async fn invoke(
+        &self,
+        ctx: &CallContext,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, BusError> {
+        self.handler.invoke(ctx, method, payload).await
+    }
+
     /// 底层 Wasm 插件句柄（Track A 后端返回 `Some`）。
     pub fn wasm_plugin(&self) -> Option<Arc<crate::wasm::WasmPlugin>> {
         self.handler.wasm_plugin()
