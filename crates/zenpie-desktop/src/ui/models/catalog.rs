@@ -9,7 +9,10 @@ use zenpie_api::{
     ProviderDescriptorInfo, ProviderModelsEntry, ProviderQuotaResponse,
 };
 
-use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance, provider_std_instances};
+use crate::hub::{
+    CustomProviderPresetsMeta, ProviderStdInstance, describe_supports_custom_instances,
+    provider_std_instances,
+};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::ui::key_sheet::{primary_pools_for_plugin, resolve_extra_pools};
@@ -44,7 +47,11 @@ pub(super) fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<Provider
                     .get("supports_custom_instances")
                     .and_then(Value::as_bool)
                     == Some(true)
-        })
+        }) || live
+            .plugin_ui_cache
+            .get(pid)
+            .is_some_and(describe_supports_custom_instances)
+            || live.custom_provider_presets_plugin.as_deref() == Some(pid)
     };
     let mut base: Vec<ProviderCapabilityInfo> = if !live.provider_capabilities.is_empty() {
         live.provider_capabilities.clone()
@@ -67,7 +74,13 @@ pub(super) fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<Provider
             .collect()
     };
 
-    if let Some(custom_pid) = custom_instances_plugin_id(&base, &live.providers, installed) {
+    if let Some(custom_pid) = custom_instances_plugin_id(
+        &base,
+        &live.providers,
+        installed,
+        &live.plugin_ui_cache,
+        live.custom_provider_presets_plugin.as_deref(),
+    ) {
         for inst in custom_std_instances(
             &live.provider_std_settings,
             &base,
@@ -114,26 +127,47 @@ pub(super) fn custom_std_instances(
         .collect()
 }
 
-/// Resolve the plugin ID supporting user-defined custom endpoints via `supports_custom_instances`.
+/// Resolve the plugin ID supporting user-defined custom endpoints via `supports_custom_instances`
+/// or the `ui-decl#describe` `list_presets` action contract (needed when a custom-provider plugin
+/// is active with zero configured endpoints so `list-providers` returns `[]`).
 pub(super) fn custom_instances_plugin_id(
     caps: &[ProviderCapabilityInfo],
     _providers: &[ProviderDescriptorInfo],
     installed: &[InstalledPluginRow],
+    plugin_ui_cache: &BTreeMap<String, PluginUiDescribe>,
+    presets_plugin_id: Option<&str>,
 ) -> Option<String> {
     if let Some(cap) = caps.iter().find(|c| c.supports_custom_instances) {
         return Some(cap.plugin_id.clone());
     }
-    installed
-        .iter()
-        .find(|pl| {
-            (pl.active || pl.enabled)
-                && pl
-                    .capabilities
-                    .get("supports_custom_instances")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-        })
-        .map(|pl| pl.id.clone())
+    if let Some(pl) = installed.iter().find(|pl| {
+        (pl.active || pl.enabled)
+            && pl
+                .capabilities
+                .get("supports_custom_instances")
+                .and_then(Value::as_bool)
+                == Some(true)
+    }) {
+        return Some(pl.id.clone());
+    }
+    if let Some(pl) = installed.iter().find(|pl| {
+        (pl.active || pl.enabled)
+            && pl.slots.iter().any(|s| s == "provider")
+            && plugin_ui_cache
+                .get(&pl.id)
+                .is_some_and(describe_supports_custom_instances)
+    }) {
+        return Some(pl.id.clone());
+    }
+    if let Some(pid) = presets_plugin_id.map(str::trim).filter(|s| !s.is_empty())
+        && (installed.is_empty()
+            || installed
+                .iter()
+                .any(|pl| pl.id == pid && (pl.active || pl.enabled)))
+    {
+        return Some(pid.to_string());
+    }
+    None
 }
 
 pub(super) fn is_model_provider_plugin(
@@ -192,7 +226,6 @@ pub(super) struct ProviderVariantRow {
     pub(super) region_badge: Option<String>,
     pub(super) status: Status,
     pub(super) key_count: usize,
-    pub(super) healthy_keys: usize,
     pub(super) enabled_models: usize,
     pub(super) total_models: usize,
 }
@@ -208,10 +241,8 @@ pub(super) struct ProviderBrandGroup {
     pub(super) variants: Vec<ProviderVariantRow>,
     pub(super) extra_pools: Vec<KeyPoolSpec>,
     pub(super) connected_variants: usize,
-    pub(super) total_variants: usize,
     pub(super) enabled_models: usize,
     pub(super) total_models: usize,
-    pub(super) healthy_keys: usize,
     pub(super) total_keys: usize,
     pub(super) status: Status,
     pub(super) matched_model_count: usize,
@@ -634,7 +665,7 @@ pub(super) fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<Provi
                 .iter()
                 .find(|kp| kp.plugin == cap.plugin_id && kp.pool == cap.provider_id)
                 .map_or(&[], |kp| kp.keys.as_slice());
-            let (status, healthy_keys) = pool_health_status(keys);
+            let (status, _) = pool_health_status(keys);
             let total_models = entry.map_or(0, |e| e.models.len());
             let enabled_models = entry.map_or(0, |e| e.models.iter().filter(|m| m.enabled).count());
 
@@ -644,7 +675,6 @@ pub(super) fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<Provi
                 region_badge,
                 status,
                 key_count: keys.len(),
-                healthy_keys,
                 enabled_models,
                 total_models,
             });
@@ -668,10 +698,8 @@ pub(super) fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<Provi
         });
 
         let connected_variants = variants.iter().filter(|v| v.key_count > 0).count();
-        let total_variants = variants.len();
         let enabled_models: usize = variants.iter().map(|v| v.enabled_models).sum();
         let total_models: usize = variants.iter().map(|v| v.total_models).sum();
-        let healthy_keys: usize = variants.iter().map(|v| v.healthy_keys).sum();
         let total_keys: usize = variants.iter().map(|v| v.key_count).sum();
 
         let status = if connected_variants == 0 {
@@ -693,10 +721,8 @@ pub(super) fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<Provi
             variants,
             extra_pools,
             connected_variants,
-            total_variants,
             enabled_models,
             total_models,
-            healthy_keys,
             total_keys,
             status,
             matched_model_count: matched_models_union.len(),

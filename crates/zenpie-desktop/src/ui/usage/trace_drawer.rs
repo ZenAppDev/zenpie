@@ -376,7 +376,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                 render_kv_cell(
                                     ui,
                                     p,
-                                    "接口格式",
+                                    "接口协议",
                                     &proto_val,
                                     p.text_primary,
                                     false,
@@ -406,7 +406,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                 .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
                                 .gap(3.0)
                                 .children(|ui| {
-                                    label(ui, type_scale::SUB, p.warn, "格式转换提示");
+                                    label(ui, type_scale::SUB, p.warn, "协议转换提示");
                                     for w in &t.translation_warnings {
                                         label(
                                             ui,

@@ -1,7 +1,7 @@
 //! Right workspace Tab 2 (`可用模型 (enabled/total)`) on `模型供应商`:
 //! - Full-height inline model list with search, capability chips
-//!   (`全部 | 已启用 | 深度思考 | 视觉理解 | 图像生成 | 视频生成 | 联网搜索`),
-//!   `全选 / 仅推荐 / 清空` batch buttons, context/modality/format tags, and 1-click switches.
+//!   (`全部 | 深度思考 | 视觉理解 | 图像生成 | 视频生成 | 联网搜索`),
+//!   context/modality tags, and 1-click switches.
 
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
 
 use super::capabilities::{
     ModelCapabilityFilter, model_has_image_gen, model_has_reasoning, model_has_video_gen,
-    model_has_vision, model_has_web_search, recommended_model_ids,
+    model_has_vision, model_has_web_search,
 };
 use super::catalog::ProviderBrandGroup;
 use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
@@ -22,11 +22,10 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, dot, hairline_h, info_pill, label, mono_text, pointer_on_hover, scroll_column,
-    state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
+    segmented_control, state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::{
-    compute_model_selection_request, format_context_tokens, format_protocol_name,
-    format_reasoning_summary, sheet_error_box,
+    compute_model_selection_request, format_context_tokens, format_protocol_name, sheet_error_box,
 };
 use crate::ui::motion::mount_gated_shimmer;
 use crate::ui::state::LiveMatrix;
@@ -37,7 +36,7 @@ pub(super) struct ModelsTabSnapshot {
     pub(super) plugin_id: String,
     pub(super) active_provider_id: String,
     pub(super) active_provider_name: String,
-    pub(super) variants: Vec<(String, String, Option<String>, usize, usize)>,
+    pub(super) provider_protocols: BTreeSet<String>,
     pub(super) models: Vec<ProviderModelItem>,
     pub(super) selection_mode: String,
     pub(super) fetch_status: Option<ProviderModelFetchStatus>,
@@ -47,16 +46,9 @@ pub(super) struct ModelsTabSnapshot {
 }
 
 pub(super) enum ModelsTabAction {
-    SelectPlan {
-        group_key: String,
-        provider_id: String,
-    },
     GotoKeysTab,
     OpenRouterMarketplace,
-    EnableRouterPlugin {
-        id: String,
-        host: PluginHost,
-    },
+    EnableRouterPlugin { id: String, host: PluginHost },
     OpenCorePlugins,
 }
 
@@ -70,6 +62,7 @@ pub(super) struct ProviderModelsTabState {
     initialized: bool,
     enabled_set: BTreeSet<String>,
     prefer_allowlist: bool,
+    only_enabled: bool,
     cap_filter: ModelCapabilityFilter,
     search_query: String,
 }
@@ -92,6 +85,7 @@ impl ProviderModelsTabState {
             self.prefer_allowlist = snap.selection_mode == "allowlist";
             if target_changed {
                 self.cap_filter = ModelCapabilityFilter::All;
+                self.only_enabled = false;
             }
             self.last_group_key = snap.group_key.clone();
             self.last_provider_id = snap.active_provider_id.clone();
@@ -120,6 +114,9 @@ impl ProviderModelsTabState {
             .enumerate()
             .filter(|(_, m)| {
                 let is_on = self.enabled_set.contains(&m.id);
+                if self.only_enabled && !is_on {
+                    return false;
+                }
                 let cap_ok = match self.cap_filter {
                     ModelCapabilityFilter::All => true,
                     ModelCapabilityFilter::Enabled => is_on,
@@ -241,65 +238,17 @@ impl ProviderModelsTabState {
                                 });
                             });
                     }
-                    // Optional multi-plan selector strip
-                    if snap.variants.len() > 1 {
-                        ui.flow().w_fill().gap(6.0).children(|ui| {
-                            for (prov_id, title, reg, en_cnt, tot_cnt) in &snap.variants {
-                                let active = prov_id == &snap.active_provider_id;
-                                let lbl = match reg {
-                                    Some(r) => format!("{title} · {r}"),
-                                    None => title.clone(),
-                                };
-                                ui.key(prov_id, |ui| {
-                                    let (_, resp) = ui
-                                        .row()
-                                        .h(32.0)
-                                        .px(12.0)
-                                        .gap(6.0)
-                                        .rounded(size::COMPACT_TRACK_RADIUS)
-                                        .bg(c(if active {
-                                            p.primary_container
-                                        } else {
-                                            p.surface_container
-                                        }))
-                                        .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                        .items_center()
-                                        .children_with_response(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                if active {
-                                                    p.on_primary_container
-                                                } else {
-                                                    p.text_primary
-                                                },
-                                                &lbl,
-                                            )
-                                            .font_weight(weight(if active { 600 } else { 500 }));
-                                            subtle_pill(ui, p, format!("{en_cnt}/{tot_cnt}"));
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
-                                        action = Some(ModelsTabAction::SelectPlan {
-                                            group_key: snap.group_key.clone(),
-                                            provider_id: prov_id.clone(),
-                                        });
-                                    }
-                                });
-                            }
-                        });
-                    }
-
-                    // Search + count + refresh row
+                    // Row 1: Search + count + All/Enabled toggle + Refresh icon
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
+                        .flex_wrap()
                         .gap(10.0)
                         .children(|ui| {
-                            ui.row().w_fill().max_w(360.0).children(|ui| {
+                            ui.row().w_fill().max_w(340.0).children(|ui| {
                                 ui.text_input(&mut self.search_query)
-                                    .placeholder("搜索模型 ID 或名称…")
+                                    .placeholder("搜索模型名称或 ID…")
                                     .icon(IconName::Search)
                                     .clearable()
                                     .w_fill();
@@ -308,14 +257,28 @@ impl ProviderModelsTabState {
                             ui.row().items_center().gap(8.0).children(|ui| {
                                 label(
                                     ui,
-                                    type_scale::SUB,
+                                    type_scale::CAPTION,
                                     p.text_secondary,
-                                    format!("已启用 {enabled_count} / 共 {total} 个模型"),
+                                    format!("已启用 {enabled_count} / {total}"),
                                 );
+                                if let Some(idx) = segmented_control(
+                                    ui,
+                                    p,
+                                    &["全部", "已启用"],
+                                    usize::from(self.only_enabled),
+                                ) {
+                                    self.only_enabled = idx == 1;
+                                }
                                 if ui
-                                    .button(if snap.refreshing { "刷新中…" } else { "刷新列表" })
+                                    .button("刷新列表")
                                     .icon(IconName::Refresh)
                                     .outline()
+                                    .icon_only()
+                                    .tooltip(if snap.refreshing {
+                                        "刷新中…"
+                                    } else {
+                                        "刷新模型列表"
+                                    })
                                     .disabled(snap.refreshing)
                                     .clicked()
                                 {
@@ -328,83 +291,44 @@ impl ProviderModelsTabState {
                             });
                         });
 
-                    // Capability chips + batch buttons
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(8.0)
-                        .children(|ui| {
-                            ui.row().items_center().flex_wrap().gap(5.0).children(|ui| {
-                                for cap in ModelCapabilityFilter::ALL {
-                                    let active = self.cap_filter == cap;
-                                    let (_, resp) = ui
-                                        .row()
-                                        .h(32.0)
-                                        .px(12.0)
-                                        .rounded(size::COMPACT_TRACK_RADIUS)
-                                        .items_center()
-                                        .bg(c(if active {
-                                            p.primary_container
+                    // Row 2: Lightweight capability filter chips (without duplicated `已启用`)
+                    ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
+                        for cap in ModelCapabilityFilter::ALL {
+                            if cap == ModelCapabilityFilter::Enabled {
+                                continue;
+                            }
+                            let active = self.cap_filter == cap;
+                            let (_, resp) = ui
+                                .row()
+                                .h(28.0)
+                                .px(10.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .items_center()
+                                .bg(c(if active {
+                                    p.primary_container
+                                } else {
+                                    p.surface_container
+                                }))
+                                .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
+                                .children_with_response(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        if active {
+                                            p.accent_text
                                         } else {
-                                            p.surface_container_high
-                                        }))
-                                        .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                        .children_with_response(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                if active {
-                                                    p.on_primary_container
-                                                } else {
-                                                    p.text_secondary
-                                                },
-                                                cap.label(),
-                                            )
-                                            .font_weight(weight(if active { 600 } else { 500 }));
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
-                                        self.cap_filter = cap;
-                                    }
-                                }
-                            });
-
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                if ui
-                                    .button("全选")
-                                    .outline()
-                                    .disabled(total == 0 || router_locked)
-                                    .clicked()
-                                {
-                                    self.prefer_allowlist = false;
-                                    self.enabled_set =
-                                        snap.models.iter().map(|m| m.id.clone()).collect();
-                                    selection_dirty = true;
-                                }
-                                if ui
-                                    .button("仅推荐")
-                                    .outline()
-                                    .disabled(total == 0 || router_locked)
-                                    .clicked()
-                                {
-                                    self.prefer_allowlist = true;
-                                    self.enabled_set = recommended_model_ids(&snap.models);
-                                    selection_dirty = true;
-                                }
-                                if ui
-                                    .button("清空")
-                                    .ghost()
-                                    .disabled(total == 0 || router_locked)
-                                    .clicked()
-                                {
-                                    self.prefer_allowlist = true;
-                                    self.enabled_set.clear();
-                                    selection_dirty = true;
-                                }
-                            });
-                        });
+                                            p.text_secondary
+                                        },
+                                        cap.label(),
+                                    )
+                                    .font_weight(weight(if active { 600 } else { 500 }));
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                self.cap_filter = cap;
+                            }
+                        }
+                    });
 
                     if let Some(err) = &snap.fetch_error {
                         sheet_error_box(ui, p, err);
@@ -471,74 +395,63 @@ impl ProviderModelsTabState {
                             let has_img_gen = model_has_image_gen(m);
                             let has_vid_gen = model_has_video_gen(m);
                             let has_web = model_has_web_search(m);
-                            let reasoning_note = format_reasoning_summary(&m.reasoning_efforts);
+                            // Only display protocol badge when model uses a specialized protocol
+                            // not already listed in the provider's header summary.
+                            let distinct_protos: Vec<&'static str> = m
+                                .protocols
+                                .iter()
+                                .filter(|proto| {
+                                    let norm = crate::agent_sync::normalize_protocol(proto);
+                                    !snap.provider_protocols.contains(&norm)
+                                })
+                                .map(|proto| format_protocol_name(proto))
+                                .take(2)
+                                .collect();
+                            let primary_title = display_name.unwrap_or(m.id.as_str());
 
                             ui.key(&m.id, |ui| {
                                 ui.row()
                                     .w_fill()
-                                    .min_h(50.0)
-                                    .px(14.0)
-                                    .py(9.0)
+                                    .min_h(52.0)
+                                    .px(16.0)
+                                    .py(10.0)
                                     .hover(|h| h.bg(hover_bg))
                                     .items_center()
                                     .justify_between()
-                                    .gap(12.0)
+                                    .gap(14.0)
                                     .children(|ui| {
-                                        ui.column().w_fill().gap(3.0).children(|ui| {
-                                            ui.row()
-                                                .items_center()
-                                                .flex_wrap()
-                                                .gap(8.0)
-                                                .children(|ui| {
-                                                    dot(
-                                                        ui,
-                                                        p,
-                                                        if is_on {
-                                                            Status::Ok
-                                                        } else {
-                                                            Status::Idle
-                                                        },
-                                                    );
-                                                    mono_text(
-                                                        ui,
-                                                        if is_on {
-                                                            p.text_primary
-                                                        } else {
-                                                            p.text_secondary
-                                                        },
-                                                        &m.id,
-                                                    )
-                                                    .font_weight(weight(if is_on {
-                                                        600
-                                                    } else {
-                                                        400
-                                                    }));
-                                                    if let Some(name) = display_name {
-                                                        label(
-                                                            ui,
-                                                            type_scale::SUB,
-                                                            p.text_secondary,
-                                                            name,
-                                                        );
-                                                    }
-                                                });
+                                        // Left: clean title + monospace ID
+                                        ui.column().w_fill().gap(2.0).children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::BODY,
+                                                if is_on {
+                                                    p.text_primary
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                primary_title,
+                                            )
+                                            .font_weight(weight(if is_on { 600 } else { 500 }))
+                                            .truncate();
+                                            if display_name.is_some() {
+                                                mono_text(ui, p.text_tertiary, &m.id).truncate();
+                                            }
+                                        });
 
+                                        // Middle: aligned context window + scannable capability tags
+                                        ui.row().items_center().gap(8.0).children(|ui| {
+                                            ui.row().w(62.0).items_center().children(|ui| {
+                                                if let Some(ctx_str) = &ctx_tag {
+                                                    subtle_pill(ui, p, ctx_str);
+                                                }
+                                            });
                                             ui.row()
-                                                .pl(15.0)
+                                                .min_w(168.0)
                                                 .items_center()
                                                 .flex_wrap()
                                                 .gap(5.0)
                                                 .children(|ui| {
-                                                    if let Some(ctx_str) = &ctx_tag {
-                                                        info_pill(ui, p, ctx_str);
-                                                    }
-                                                    for proto in m.protocols.iter().take(3) {
-                                                        subtle_pill(
-                                                            ui,
-                                                            p,
-                                                            format_protocol_name(proto),
-                                                        );
-                                                    }
                                                     if has_img_gen {
                                                         info_pill(ui, p, "图像生成");
                                                     }
@@ -554,17 +467,13 @@ impl ProviderModelsTabState {
                                                     if has_web {
                                                         subtle_pill(ui, p, "联网搜索");
                                                     }
-                                                    if let Some(note) = &reasoning_note {
-                                                        label(
-                                                            ui,
-                                                            type_scale::CAPTION,
-                                                            p.text_tertiary,
-                                                            note,
-                                                        );
+                                                    for proto_lbl in &distinct_protos {
+                                                        subtle_pill(ui, p, *proto_lbl);
                                                     }
                                                 });
                                         });
 
+                                        // Right: switch or lock badge
                                         if router_locked {
                                             subtle_pill(
                                                 ui,
@@ -617,19 +526,15 @@ pub(super) fn build_models_tab_snapshot(
         })
         .unwrap_or_else(|| group.title.clone());
 
-    let variants = group
-        .variants
-        .iter()
+    let provider_protocols: BTreeSet<String> = active_var
         .map(|v| {
-            (
-                v.cap.provider_id.clone(),
-                v.plan_title.clone(),
-                v.region_badge.clone(),
-                v.enabled_models,
-                v.total_models,
-            )
+            v.cap
+                .protocols
+                .iter()
+                .map(|p| crate::agent_sync::normalize_protocol(p))
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
 
     let entry = live
         .provider_models
@@ -642,7 +547,7 @@ pub(super) fn build_models_tab_snapshot(
         plugin_id: group.plugin_id.clone(),
         active_provider_id: active_pid,
         active_provider_name: active_name,
-        variants,
+        provider_protocols,
         models: entry.map(|e| e.models.clone()).unwrap_or_default(),
         selection_mode: entry
             .map(|e| e.selection_mode.clone())

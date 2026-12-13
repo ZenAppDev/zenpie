@@ -1,9 +1,8 @@
 //! Right workspace Tab 1 (`密钥与接入`) on `模型供应商`:
 //! - Plan/region pills at top (e.g. PAYG / Token Plan / regional endpoints)
 //! - OAuth / Device-Code login banner opening `460px` `login_sheet.rs`
-//! - Inline API key management (`+ 添加密钥` expands inline `surface_container_low` row)
-//! - 1-click connectivity test (`测试连接`) & `轮询 / 顺次优先` strategy toggle
-//! - `>= 3` keys reveals `批量选择` toolbar (batch test / reset weights / 2-step delete)
+//! - API key management (`+ 添加密钥` & row edit open centered `provider-key-editor-modal`)
+//! - `轮询 / 顺次优先` strategy dropdown & `>= 3` keys `批量管理` toolbar
 //! - Collapsible secondary/quota secret pools below
 
 use std::collections::BTreeSet;
@@ -24,15 +23,14 @@ use super::pool_card::PoolCardSpec;
 use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, label, pointer_on_hover, scroll_column, section_heading, state_layer_hover,
-    subtle_pill, tonal_section, weight,
+    c, label, pointer_on_hover, scroll_column, state_layer_hover, tonal_section, weight,
 };
 use crate::ui::key_sheet::{
-    PendingHubCall, format_extra_pool_subtitle, format_protocols_line,
-    secret_placeholder_for_prefixes, sheet_error_box, sheet_ok_box,
+    PendingHubCall, format_extra_pool_subtitle, secret_placeholder_for_prefixes, sheet_error_box,
+    sheet_ok_box,
 };
 use crate::ui::state::LiveMatrix;
 
@@ -63,10 +61,6 @@ pub(super) struct KeysTabSnapshot {
 }
 
 pub(super) enum KeysTabAction {
-    SelectPlan {
-        group_key: String,
-        provider_id: String,
-    },
     OpenLogin(LoginTargetSpec),
 }
 
@@ -76,6 +70,8 @@ pub(super) struct ProviderKeysTabState {
     last_group_key: String,
     last_provider_id: String,
     pub(super) active_form: Option<InlineKeyForm>,
+    pub(super) dialog_opened_in_ui: bool,
+    pub(super) confirm_delete_in_modal: bool,
     pub(super) show_advanced: bool,
     pub(super) label_text: String,
     pub(super) secret_text: String,
@@ -89,6 +85,7 @@ pub(super) struct ProviderKeysTabState {
     pub(super) probe_requested: bool,
     pub(super) pending_submit: Option<PendingHubCall>,
     pub(super) pending_batch: Vec<PendingHubCall>,
+    pub(super) form_error: Option<String>,
     pub(super) error: Option<String>,
     pub(super) notice: Option<String>,
 }
@@ -101,11 +98,13 @@ impl ProviderKeysTabState {
             self.last_group_key = snap.group_key.clone();
             self.last_provider_id = snap.active_provider_id.clone();
             self.active_form = None;
+            self.confirm_delete_in_modal = false;
             self.batch_mode = false;
             self.batch_selected.clear();
             self.batch_confirm_delete = false;
             self.probe_requested = false;
             self.pending_submit = None;
+            self.form_error = None;
             self.error = None;
             self.notice = None;
             self.extra_pools_expanded = snap.extra_pools.iter().any(|p| !p.keys.is_empty());
@@ -142,17 +141,21 @@ impl ProviderKeysTabState {
             match res {
                 Ok(Response::Added(msg)) => {
                     self.active_form = None;
+                    self.confirm_delete_in_modal = false;
                     self.secret_text.clear();
                     self.notice = Some(msg);
+                    self.form_error = None;
                     self.error = None;
                 }
                 Ok(_) => {
                     self.active_form = None;
+                    self.confirm_delete_in_modal = false;
                     self.secret_text.clear();
                     self.notice = Some("已保存密钥".into());
+                    self.form_error = None;
                     self.error = None;
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => self.form_error = Some(e),
             }
         }
         let mut remaining = Vec::new();
@@ -173,20 +176,25 @@ impl ProviderKeysTabState {
     }
 
     pub(super) fn open_add_form(&mut self, pool: String, prefixes: Vec<String>) {
-        self.error = None;
-        self.notice = None;
+        self.form_error = None;
+        self.confirm_delete_in_modal = false;
         self.show_advanced = false;
-        self.label_text = "default".into();
+        self.label_text.clear();
         self.secret_text.clear();
         self.weight_text = "1".into();
         self.priority_text = "0".into();
         self.active_form = Some(InlineKeyForm::Add { pool, prefixes });
     }
 
-    pub(super) fn open_edit_form(&mut self, pool: String, key: PoolKeyStatus) {
-        self.error = None;
-        self.notice = None;
-        self.show_advanced = key.weight != 1 || key.priority != 0;
+    pub(super) fn open_edit_form(
+        &mut self,
+        pool: String,
+        key: PoolKeyStatus,
+        pool_key_count: usize,
+    ) {
+        self.form_error = None;
+        self.confirm_delete_in_modal = false;
+        self.show_advanced = key.weight != 1 || key.priority != 0 || pool_key_count >= 2;
         self.label_text = key.label.clone();
         self.secret_text.clear();
         self.weight_text = key.weight.to_string();
@@ -199,7 +207,7 @@ impl ProviderKeysTabState {
             Some(InlineKeyForm::Add { prefixes, .. }) => {
                 secret_placeholder_for_prefixes(prefixes, false)
             }
-            Some(InlineKeyForm::Edit { .. }) => secret_placeholder_for_prefixes(&[], true),
+            Some(InlineKeyForm::Edit { .. }) => "留空则保留当前已加密保存的密钥".into(),
             None => secret_placeholder_for_prefixes(&[], false),
         }
     }
@@ -220,7 +228,7 @@ impl ProviderKeysTabState {
         let request = match form {
             InlineKeyForm::Add { pool, .. } => {
                 if secret.is_empty() {
-                    self.error = Some("请粘贴 API 密钥".into());
+                    self.form_error = Some("请粘贴 API 密钥".into());
                     return;
                 }
                 Request::AddPoolKey {
@@ -251,7 +259,7 @@ impl ProviderKeysTabState {
             },
         };
 
-        self.error = None;
+        self.form_error = None;
         self.notice = None;
         self.pending_submit = Some(PendingHubCall::start(tx, request));
     }
@@ -285,75 +293,11 @@ impl ProviderKeysTabState {
         let mut action: Option<KeysTabAction> = None;
 
         scroll_column(ui).px(24.0).py(18.0).gap(16.0).children(|ui| {
-            // 1. Plan / Region selector pills when brand has multiple variants
-            if snap.variants.len() > 1 {
-                ui.column().w_fill().gap(6.0).children(|ui| {
-                    label(ui, type_scale::CAPTION, p.text_secondary, "选择套餐或站点区域")
-                        .font_weight(weight(600));
-                    ui.flow().w_fill().gap(8.0).children(|ui| {
-                        for (prov_id, plan_title, region, st, kcount) in &snap.variants {
-                            let active = prov_id == &snap.active_provider_id;
-                            let pill_label = match region {
-                                Some(reg) => format!("{plan_title} · {reg}"),
-                                None => plan_title.clone(),
-                            };
-                            ui.key(prov_id, |ui| {
-                                let (_, resp) = ui
-                                    .row()
-                                    .px(12.0)
-                                    .py(6.0)
-                                    .gap(7.0)
-                                    .rounded(size::COMPACT_TRACK_RADIUS)
-                                    .bg(c(if active {
-                                        p.primary_container
-                                    } else {
-                                        p.surface_container
-                                    }))
-                                    .border(
-                                        1.0,
-                                        c(if active {
-                                            p.border_strong
-                                        } else {
-                                            p.hairline
-                                        }),
-                                    )
-                                    .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                    .items_center()
-                                    .children_with_response(|ui| {
-                                        dot(ui, p, *st);
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            if active {
-                                                p.on_primary_container
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            &pill_label,
-                                        )
-                                        .font_weight(weight(if active { 600 } else { 500 }));
-                                        if *kcount > 0 {
-                                            subtle_pill(ui, p, format!("{kcount} 密钥"));
-                                        }
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    action = Some(KeysTabAction::SelectPlan {
-                                        group_key: snap.group_key.clone(),
-                                        provider_id: prov_id.clone(),
-                                    });
-                                }
-                            });
-                        }
-                    });
-                });
-            }
-
-            // 2. OAuth / Device-Code login banner when supported
+            // 1. OAuth / Device-Code login banner when supported
             let oauth_methods = login_methods(&snap.active_auth);
             let supports_key = auth_supports_api_key(&snap.active_auth);
             if !oauth_methods.is_empty() {
-                tonal_section(ui, p).p(14.0).children(|ui| {
+                tonal_section(ui, p).p(16.0).children(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
@@ -394,19 +338,16 @@ impl ProviderKeysTabState {
                 sheet_ok_box(ui, p, ok);
             }
 
-            // 3. Primary inline API keys card
-            let mut desc_parts = vec![format!(
-                "接口格式：{}",
-                format_protocols_line(&snap.active_protocols)
-            )];
-            if let Some(url) = snap
-                .default_base_url
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                desc_parts.push(url.to_string());
-            }
-            let primary_desc = desc_parts.join(" · ");
+            // 2. Primary inline API keys card
+            let primary_key_summary = snap.primary_pool.as_ref().and_then(|kp| {
+                let total = kp.keys.len();
+                if total == 0 {
+                    None
+                } else {
+                    let (_, healthy) = pool_health_status(&kp.keys);
+                    Some(format!("{healthy}/{total} 把密钥可用"))
+                }
+            });
             self.render_pool_card(
                 ui,
                 tx,
@@ -416,8 +357,8 @@ impl ProviderKeysTabState {
                     section_idx: 0,
                     pool_name: &snap.active_provider_id,
                     title: "API 密钥".to_string(),
-                    subtitle_tag: None,
-                    description: Some(&primary_desc),
+                    subtitle_tag: primary_key_summary,
+                    description: None,
                     prefixes: &[],
                     console_url: None,
                     pool_status: snap.primary_pool.as_ref(),
@@ -426,7 +367,7 @@ impl ProviderKeysTabState {
                 },
             );
 
-            // 4. Collapsible secondary / quota secret pools
+            // 3. Collapsible secondary / quota secret pools (quiet single-line expandable strip)
             if !snap.extra_specs.is_empty() {
                 let configured_extras = snap
                     .extra_specs
@@ -437,15 +378,17 @@ impl ProviderKeysTabState {
                             .any(|kp| kp.pool == spec.pool && !kp.keys.is_empty())
                     })
                     .count();
+                let summary_right = if configured_extras == 0 {
+                    "未配置".to_string()
+                } else {
+                    format!("已配置 {configured_extras}/{}", snap.extra_specs.len())
+                };
 
-                ui.column().w_fill().gap(12.0).children(|ui| {
-                    let (_, toggle_resp) = ui
-                        .row()
-                        .w_fill()
-                        .px(14.0)
-                        .py(11.0)
-                        .rounded(size::CARD_RADIUS)
-                        .bg(c(p.surface_container))
+                ui.column().w_fill().gap(10.0).children(|ui| {
+                    let (_, toggle_resp) = tonal_section(ui, p)
+                        .px(16.0)
+                        .py(12.0)
+                        .flex_row()
                         .hover(|h| h.bg(hover_bg))
                         .items_center()
                         .justify_between()
@@ -458,27 +401,15 @@ impl ProviderKeysTabState {
                                 })
                                 .size(14.0)
                                 .text_color(c(p.text_secondary));
-                                section_heading(
+                                label(
                                     ui,
-                                    p,
-                                    IconName::Settings,
-                                    format!(
-                                        "附加密钥与额度查询（已配置 {configured_extras} / {}）",
-                                        snap.extra_specs.len()
-                                    ),
-                                    |_| {},
-                                );
+                                    type_scale::BODY,
+                                    p.text_primary,
+                                    "扩展密钥（余额查询专用，可选）",
+                                )
+                                .font_weight(weight(600));
                             });
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.accent_text(),
-                                if self.extra_pools_expanded {
-                                    "收起"
-                                } else {
-                                    "展开设置"
-                                },
-                            );
+                            label(ui, type_scale::SUB, p.text_secondary, &summary_right);
                         });
                     pointer_on_hover(ui, &toggle_resp);
                     if toggle_resp.clicked() {
@@ -490,35 +421,32 @@ impl ProviderKeysTabState {
                             let pool_st = snap.extra_pools.iter().find(|kp| kp.pool == spec.pool);
                             let sub_tag = format_extra_pool_subtitle(spec);
                             ui.key(&spec.pool, |ui| {
-                                ui.row().w_fill().gap(12.0).children(|ui| {
-                                    ui.column().w(2.0).h_fill().bg(c(p.hairline));
-                                    ui.column().w_fill().children(|ui| {
-                                        self.render_pool_card(
-                                            ui,
-                                            tx,
-                                            snap,
-                                            PoolCardSpec {
-                                                palette: p,
-                                                section_idx: idx + 1,
-                                                pool_name: &spec.pool,
-                                                title: spec.label.clone(),
-                                                subtitle_tag: sub_tag,
-                                                description: spec.description.as_deref(),
-                                                prefixes: &spec.prefixes,
-                                                console_url: spec.console_url.as_deref(),
-                                                pool_status: pool_st,
-                                                can_add_key: true,
-                                                is_primary: false,
-                                            },
-                                        );
-                                    });
-                                });
+                                self.render_pool_card(
+                                    ui,
+                                    tx,
+                                    snap,
+                                    PoolCardSpec {
+                                        palette: p,
+                                        section_idx: idx + 1,
+                                        pool_name: &spec.pool,
+                                        title: spec.label.clone(),
+                                        subtitle_tag: sub_tag,
+                                        description: spec.description.as_deref(),
+                                        prefixes: &spec.prefixes,
+                                        console_url: spec.console_url.as_deref(),
+                                        pool_status: pool_st,
+                                        can_add_key: true,
+                                        is_primary: false,
+                                    },
+                                );
                             });
                         }
                     }
                 });
             }
         });
+
+        self.render_key_editor_dialog(ui, p, tx, snap);
 
         action
     }

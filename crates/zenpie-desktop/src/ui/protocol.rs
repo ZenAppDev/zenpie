@@ -1,6 +1,7 @@
 //! Dynamic interface format compatibility state, matrix builder, and plain-Chinese
 //! runtime summaries driven by `Slot::Protocol` (`protocol-catalog` / `protocol-snippets`).
 
+mod copy;
 mod matrix_view;
 mod snippets;
 
@@ -11,6 +12,11 @@ use zenpie_api::{PoolStatus, ProtocolCapabilities, ProtocolStatus, ProviderCapab
 
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
+
+pub(in crate::ui) use copy::{
+    canonical_chat_protocol_label, normalize_status_item_label, normalize_status_item_value,
+    normalize_status_summary,
+};
 
 #[cfg(test)]
 pub(in crate::ui) use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
@@ -150,12 +156,11 @@ pub(in crate::ui) struct ProtocolSpec {
 }
 
 fn default_protocol_display_label(id: &str) -> String {
+    if let Some(canon) = canonical_chat_protocol_label(id) {
+        return canon.to_string();
+    }
     match id {
-        "openai_chat" => "OpenAI Chat".into(),
-        "openai_responses" => "OpenAI Responses".into(),
-        "anthropic" => "Anthropic Claude".into(),
-        "gemini" => "Google Gemini".into(),
-        "" => "未知格式".into(),
+        "" => "未知协议".into(),
         other => other.to_string(),
     }
 }
@@ -167,17 +172,22 @@ pub(in crate::ui) fn protocol_spec(
     caps: Option<&ProtocolCapabilities>,
 ) -> ProtocolSpec {
     let id = normalize_protocol_id(raw);
+    let canonical = canonical_chat_protocol_label(&id);
     if let Some(item) = catalog.and_then(|c| {
         c.protocols
             .iter()
             .find(|p| p.id == id || normalize_protocol_id(&p.id) == id)
     }) {
-        let label = if item.label.trim().is_empty() {
+        let label = if let Some(canon) = canonical {
+            canon.to_string()
+        } else if item.label.trim().is_empty() {
             default_protocol_display_label(&id)
         } else {
             item.label.clone()
         };
-        let short_label = if item.short_label.trim().is_empty() {
+        let short_label = if let Some(canon) = canonical {
+            canon.to_string()
+        } else if item.short_label.trim().is_empty() {
             label.clone()
         } else {
             item.short_label.clone()
@@ -234,7 +244,7 @@ pub(in crate::ui) fn protocol_spec(
             endpoint_path: path,
             method_path,
             typical_clients: "通用接口客户端".into(),
-            usage_note: "由当前激活的格式转换组件声明".into(),
+            usage_note: "由当前激活的协议转换组件声明".into(),
         };
     }
 
@@ -244,9 +254,9 @@ pub(in crate::ui) fn protocol_spec(
         label: label.clone(),
         short_label: label,
         endpoint_path: None,
-        method_path: "按原格式直转".into(),
-        typical_clients: "同格式直连客户端".into(),
-        usage_note: "安装接口格式转换插件后可展示完整端点与互转说明".into(),
+        method_path: "按原协议直转".into(),
+        typical_clients: "同协议直连客户端".into(),
+        usage_note: "安装接口协议转换插件后可展示完整端点与互转说明".into(),
     }
 }
 
@@ -291,18 +301,18 @@ impl ProtocolEngineState {
         match self {
             Self::BuiltinActive => "内置引擎运行中",
             Self::PluginActive { .. } => "组件运行中",
-            Self::ExternalDisabled { .. } => "已停用（仅同格式直转）",
-            Self::Inactive => "仅同格式直接转发",
+            Self::ExternalDisabled { .. } => "已停用（仅同协议直转）",
+            Self::Inactive => "仅同协议直接转发",
             Self::Connecting => "读取中",
         }
     }
 
     pub(in crate::ui) fn engine_title(&self) -> String {
         match self {
-            Self::BuiltinActive => "内置接口格式转换引擎".into(),
-            Self::PluginActive { display_name, .. } => format!("格式转换组件 · {display_name}"),
-            Self::ExternalDisabled { .. } => "格式转换组件已停用".into(),
-            Self::Inactive => "未启用跨格式转换组件".into(),
+            Self::BuiltinActive => "内置接口协议转换引擎".into(),
+            Self::PluginActive { display_name, .. } => format!("协议转换组件 · {display_name}"),
+            Self::ExternalDisabled { .. } => "协议转换组件已停用".into(),
+            Self::Inactive => "未启用跨协议转换组件".into(),
             Self::Connecting => "正在连接本地服务".into(),
         }
     }
@@ -511,25 +521,25 @@ pub(in crate::ui) fn format_capability_summary(
     matrix: &ProtocolMatrixModel,
 ) -> String {
     match state {
-        ProtocolEngineState::Connecting => "正在读取本地服务接口格式状态".into(),
+        ProtocolEngineState::Connecting => "正在读取本地服务接口协议状态".into(),
         ProtocolEngineState::ExternalDisabled { .. } => {
-            "接口格式转换已暂停 · 当前仅支持相同格式直接转发".into()
+            "接口协议转换已暂停 · 当前仅支持相同协议直接转发".into()
         }
-        ProtocolEngineState::Inactive => "当前未启用接口格式转换，仅支持相同格式直接转发".into(),
+        ProtocolEngineState::Inactive => "当前未启用接口协议转换，仅支持相同协议直接转发".into(),
         ProtocolEngineState::BuiltinActive | ProtocolEngineState::PluginActive { .. } => {
             let p_count = matrix.protocols.len();
             let pair_count = matrix.directed_pair_count();
             let stream_count = matrix.streaming_pair_count();
             if p_count == 0 || pair_count == 0 {
-                "转换组件已加载，当前仅支持相同格式直接转发".into()
+                "转换组件已加载，当前仅支持相同协议直接转发".into()
             } else if stream_count == pair_count {
-                format!("{p_count} 种对话格式 · {pair_count} 组双向互转（均支持流式输出）")
+                format!("{p_count} 种对话协议 · {pair_count} 组双向互转（均支持流式输出）")
             } else if stream_count > 0 {
                 format!(
-                    "{p_count} 种对话格式 · {pair_count} 组格式转换（其中 {stream_count} 组支持流式）"
+                    "{p_count} 种对话协议 · {pair_count} 组协议转换（其中 {stream_count} 组支持流式）"
                 )
             } else {
-                format!("{p_count} 种对话格式 · {pair_count} 组非流式转换")
+                format!("{p_count} 种对话协议 · {pair_count} 组非流式转换")
             }
         }
     }
@@ -541,7 +551,7 @@ pub(in crate::ui) fn format_protocol_row_badge(
     active: bool,
 ) -> String {
     if !active {
-        return "仅相同格式直接转发".into();
+        return "仅相同协议直接转发".into();
     }
     let norm = normalize_protocol_id(protocol_id);
     let out_count = matrix
@@ -555,10 +565,10 @@ pub(in crate::ui) fn format_protocol_row_badge(
         .filter(|(_, to, _)| to == &norm)
         .count();
     match (out_count, in_count) {
-        (0, 0) => "仅相同格式直接转发".into(),
+        (0, 0) => "仅相同协议直接转发".into(),
         (o, i) if o == i => format!("双向互转（其余 {o} 种）"),
-        (o, 0) => format!("可转出至 {o} 种格式"),
-        (0, i) => format!("可从 {i} 种格式转入"),
+        (o, 0) => format!("可转出至 {o} 种协议"),
+        (0, i) => format!("可从 {i} 种协议转入"),
         (o, i) => format!("转出 {o} / 转入 {i} 种"),
     }
 }
@@ -576,9 +586,9 @@ pub(in crate::ui) fn format_runtime_stats(status: &ProtocolStatus, active: bool)
     }
     if parts.is_empty() {
         if active {
-            "相同格式直接转发 · 不同格式自动转换".into()
+            "相同协议直接转发 · 不同协议自动转换".into()
         } else {
-            "当前暂无不同格式转换记录".into()
+            "当前暂无不同协议转换记录".into()
         }
     } else {
         parts.join(" · ")
@@ -620,7 +630,7 @@ pub(in crate::ui) fn summarize_configured_provider_protocols(
     }
 
     if configured_protocols.is_empty() {
-        return "启用接口格式转换组件后，任意格式客户端接入本地服务时均可自动互转至已配置的模型供应商。".into();
+        return "启用接口协议转换组件后，任意协议客户端接入本地服务时均可自动互转至已配置的模型供应商。".into();
     }
 
     let ordered: Vec<String> = configured_protocols
@@ -630,7 +640,7 @@ pub(in crate::ui) fn summarize_configured_provider_protocols(
     let provider_formats = ordered.join(" / ");
     if active_protocols.is_empty() {
         return format!(
-            "你已配置的供应商原生支持 {provider_formats}；安装并启用接口格式转换组件后，其他接口格式的 AI 工具也可直接调用这些模型。"
+            "你已配置的供应商原生支持 {provider_formats}；安装并启用接口协议转换组件后，其他接口协议的 AI 工具也可直接调用这些模型。"
         );
     }
 
@@ -639,7 +649,7 @@ pub(in crate::ui) fn summarize_configured_provider_protocols(
         .map(|p| protocol_spec(p, catalog, proto_caps).short_label)
         .collect();
     format!(
-        "你已配置的供应商原生支持 {provider_formats}；现在任意 {} 客户端连入本地服务时均可直接调用，相同格式直接转发，不同格式自动转换。",
+        "你已配置的供应商原生支持 {provider_formats}；现在任意 {} 客户端连入本地服务时均可直接调用，相同协议直接转发，不同协议自动转换。",
         client_formats.join(" / ")
     )
 }
@@ -688,7 +698,7 @@ mod tests {
                     "endpoint_path": "/v1/embeddings",
                     "method_path": "POST /v1/embeddings",
                     "typical_clients": "向量检索客户端",
-                    "usage_note": "按原格式直转"
+                    "usage_note": "按原协议直转"
                 }
             ]
         }))
@@ -779,7 +789,7 @@ mod tests {
         );
         let ext_disabled = vec![sample_protocol_plugin(
             "protocol-custom",
-            "接口格式转换",
+            "接口协议转换",
             false,
         )];
         assert_eq!(
@@ -803,7 +813,7 @@ mod tests {
         );
         assert_eq!(
             format_protocol_row_badge(&full, "openai_chat", false),
-            "仅相同格式直接转发"
+            "仅相同协议直接转发"
         );
     }
 
@@ -811,7 +821,7 @@ mod tests {
     fn runtime_stats_and_provider_summary_use_plain_chinese() {
         let cat = sample_protocol_catalog();
         let idle = ProtocolStatus::default();
-        assert!(format_runtime_stats(&idle, true).contains("相同格式直接转发"));
+        assert!(format_runtime_stats(&idle, true).contains("相同协议直接转发"));
         assert!(format_runtime_stats(&idle, false).contains("暂无"));
 
         let caps = vec![ProviderCapabilityInfo {
@@ -844,5 +854,6 @@ mod tests {
             None,
         );
         assert!(summary.contains("OpenAI Chat"));
+        assert!(summary.contains("Anthropic Messages"));
     }
 }

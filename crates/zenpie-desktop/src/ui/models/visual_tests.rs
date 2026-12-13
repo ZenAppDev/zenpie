@@ -113,16 +113,74 @@ fn populate_sample_providers(live: &mut LiveMatrix) {
         "provider-openai".into(),
         StatusView {
             tone: StatusTone::Ok,
-            summary: Some("按量与套餐计费正常".into()),
+            summary: Some("连通性正常 · 延迟 182 ms".into()),
             items: vec![StatusItem {
                 label: "本月用量".into(),
                 value: "12.4M tokens".into(),
                 tone: StatusTone::Ok,
                 mono: true,
             }],
-            notices: vec!["余额充足，自动续期已开启".into()],
+            notices: Vec::new(),
         },
     );
+    live.plugin_ui_cache.insert(
+        "provider-openai".into(),
+        serde_json::from_value(json!({
+            "config_schema": {
+                "title": "连接与网络设置",
+                "module": "default",
+                "fields": [
+                    {
+                        "key": "api_base",
+                        "label": "接口地址 (Base URL)",
+                        "kind": { "type": "text" },
+                        "default": "https://api.openai.com/v1"
+                    },
+                    {
+                        "key": "timeout_secs",
+                        "label": "请求超时 (秒)",
+                        "kind": { "type": "integer" },
+                        "default": 120
+                    },
+                    {
+                        "key": "stream_usage",
+                        "label": "启用流式用量统计",
+                        "description": "在流式响应过程中统计并记录 token 用量，用于用量展示与分析。",
+                        "kind": { "type": "bool" },
+                        "default": true
+                    },
+                    {
+                        "key": "models",
+                        "label": "模型白名单",
+                        "kind": { "type": "string_list" },
+                        "advanced": true
+                    }
+                ]
+            }
+        }))
+        .expect("sample provider describe"),
+    );
+    live.local_plugins = Some(crate::plugins::LocalPluginsSnapshot {
+        installed: vec![crate::plugins::InstalledPluginRow {
+            id: "provider-openai".into(),
+            name: "OpenAI".into(),
+            version: "1.0.0".into(),
+            kind: "wasm".into(),
+            slots: vec!["provider".into()],
+            host: crate::plugins::PluginHost::Gateway,
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: "运行中".into(),
+            sha256: None,
+            update: None,
+            can_rollback: false,
+            pinned: false,
+            pending_reasons: Vec::new(),
+            capabilities: json!({ "http_allow_hosts": ["api.openai.com"] }),
+        }],
+        ..crate::plugins::LocalPluginsSnapshot::default()
+    });
     let models: Vec<ProviderModelItem> = (0..120)
         .map(|idx| ProviderModelItem {
             id: if idx % 10 == 0 {
@@ -173,7 +231,7 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
     assert!((PROVIDER_RAIL_W - 260.0).abs() < f32::EPSILON);
     let keys_px = render_offscreen(&mut shell, false);
 
-    // 2. Expand inline `+ 添加密钥` form & `>= 3` keys batch toolbar
+    // 2. Open centered `+ 添加密钥` modal & `>= 3` keys batch toolbar
     shell
         .models_ui
         .keys_tab
@@ -182,8 +240,26 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
     let keys_expanded_px = render_offscreen(&mut shell, false);
     assert_ne!(
         keys_px, keys_expanded_px,
-        "expanding inline key editor and batch toolbar must change rendered output"
+        "opening key editor modal and batch toolbar must change rendered output"
     );
+
+    // 2b. Open centered `编辑 API 密钥` modal (light & dark)
+    shell.models_ui.keys_tab.dialog_opened_in_ui = false;
+    shell
+        .models_ui
+        .keys_tab
+        .open_edit_form("openai-main".into(), sample_key(1, "primary"), 3);
+    assert!(
+        shell.models_ui.keys_tab.show_advanced,
+        "multi-key pool edit modal should expand scheduling settings by default"
+    );
+    let edit_light_px = render_offscreen(&mut shell, false);
+    assert_ne!(keys_px, edit_light_px);
+    shell.models_ui.keys_tab.dialog_opened_in_ui = false;
+    let edit_dark_px = render_offscreen(&mut shell, true);
+    assert!(!edit_dark_px.is_empty());
+    shell.models_ui.keys_tab.active_form = None;
+    shell.models_ui.keys_tab.dialog_opened_in_ui = false;
 
     // 3. Switch to Tab 2 (`可用模型`) with 120 models inline
     shell.models_ui.provider_tab = ProviderDetailTab::Models;
@@ -429,4 +505,153 @@ fn slice2_owned_files_enforce_line_caps_zero_allow_and_plain_chinese_copy() {
             }
         }
     }
+}
+
+#[core::prelude::v1::test]
+fn empty_custom_provider_plugin_is_probed_once_and_resolved_via_list_presets() {
+    use std::collections::BTreeMap;
+
+    use zenpie_api::PluginUiDescribe;
+    use zenpie_decl::ActionSpec;
+
+    use super::catalog::custom_instances_plugin_id;
+    use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
+    use crate::session::Command;
+
+    let make_row = |id: &str, active: bool, enabled: bool| InstalledPluginRow {
+        id: id.into(),
+        name: "自定义模型接口".into(),
+        version: "0.0.1".into(),
+        kind: "wasm".into(),
+        slots: vec!["provider".into()],
+        host: PluginHost::Gateway,
+        source: "official".into(),
+        enabled,
+        active,
+        state_label: if active { "已激活" } else { "已停用" }.into(),
+        sha256: None,
+        update: None,
+        can_rollback: false,
+        pinned: false,
+        pending_reasons: Vec::new(),
+        capabilities: json!({
+            "http_allow_hosts": [],
+            "allow_private_network": true,
+        }),
+    };
+
+    let installed_active = vec![make_row("provider-custom", true, true)];
+    let empty_ui: BTreeMap<String, PluginUiDescribe> = BTreeMap::new();
+    assert_eq!(
+        custom_instances_plugin_id(&[], &[], &installed_active, &empty_ui, None),
+        None
+    );
+
+    let list_presets_describe = PluginUiDescribe {
+        actions: vec![ActionSpec {
+            id: "list_presets".into(),
+            label: "查看通用模板".into(),
+            description: None,
+            style: zenpie_decl::ActionStyle::Default,
+            inputs: Vec::new(),
+            confirm: None,
+        }],
+        ..PluginUiDescribe::default()
+    };
+    let mut ui_cache = BTreeMap::new();
+    ui_cache.insert("provider-custom".to_string(), list_presets_describe.clone());
+
+    assert_eq!(
+        custom_instances_plugin_id(&[], &[], &installed_active, &ui_cache, None).as_deref(),
+        Some("provider-custom")
+    );
+    assert_eq!(
+        custom_instances_plugin_id(
+            &[],
+            &[],
+            &installed_active,
+            &empty_ui,
+            Some("provider-custom")
+        )
+        .as_deref(),
+        Some("provider-custom")
+    );
+
+    let installed_disabled = vec![make_row("provider-custom", false, false)];
+    assert_eq!(
+        custom_instances_plugin_id(
+            &[],
+            &[],
+            &installed_disabled,
+            &ui_cache,
+            Some("provider-custom")
+        ),
+        None
+    );
+
+    // Offscreen render with active `provider-custom` (zero configured endpoints) must trigger a
+    // single `Command::LoadPluginUi("provider-custom")` probe across frames.
+    let (mut live, mut rx) = LiveMatrix::new_for_test();
+    live.local_plugins = Some(LocalPluginsSnapshot {
+        installed: installed_active,
+        ..LocalPluginsSnapshot::default()
+    });
+    let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+    shell.live = Some(live);
+    let _ = render_offscreen(&mut shell, false);
+    let _ = render_offscreen(&mut shell, false);
+
+    let mut probed = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let Command::LoadPluginUi(pid) = cmd {
+            probed.push(pid);
+        }
+    }
+    assert_eq!(
+        probed,
+        vec!["provider-custom".to_string()],
+        "active provider plugin absent from caps must be probed once via LoadPluginUi"
+    );
+}
+
+#[core::prelude::v1::test]
+fn custom_std_dialog_renders_templates_protocols_and_basic_info_cleanly() {
+    use crate::hub::parse_custom_provider_presets;
+
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    populate_sample_providers(&mut live);
+    live.custom_provider_presets_plugin = Some("provider-custom".into());
+    live.custom_provider_presets = Some(parse_custom_provider_presets(&json!({
+        "builtins": [],
+        "templates": [
+            { "id": "vllm-lan", "label": "vLLM (局域网)", "kind": "openai", "protocols": ["openai"], "base_url": "http://192.168.1.50:8000/v1", "builtin": false },
+            { "id": "ollama-lan", "label": "Ollama (局域网)", "kind": "openai", "protocols": ["openai"], "base_url": "http://192.168.1.50:11434/v1", "builtin": false },
+            { "id": "new-api", "label": "New API / One API 中转", "kind": "openai", "protocols": ["openai"], "base_url": "https://api.example.com/v1", "builtin": false },
+            { "id": "litellm", "label": "LiteLLM Proxy", "kind": "openai", "protocols": ["openai"], "base_url": "http://192.168.1.50:4000/v1", "builtin": false }
+        ],
+        "protocols": [
+            { "id": "openai", "label": "OpenAI Chat" },
+            { "id": "openai_responses", "label": "OpenAI Responses" },
+            { "id": "anthropic", "label": "Anthropic Messages" },
+            { "id": "gemini", "label": "Google Gemini" }
+        ]
+    })));
+
+    let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+    shell.live = Some(live);
+    shell
+        .models_ui
+        .custom_std_overlay
+        .open("provider-custom".into(), None);
+    shell.models_ui.custom_std_overlay.select_template_for_test(
+        "litellm",
+        "LiteLLM Proxy",
+        "http://192.168.1.50:4000/v1",
+    );
+
+    let light_px = render_offscreen(&mut shell, false);
+    assert!(!light_px.is_empty());
+
+    let dark_px = render_offscreen(&mut shell, true);
+    assert!(!dark_px.is_empty());
 }

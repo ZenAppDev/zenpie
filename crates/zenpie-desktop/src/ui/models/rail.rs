@@ -4,7 +4,7 @@
 //! - Brand list with colorblind-safe status dots & `已启用/总数` model counters
 //! - Remote servers list (`远程服务器（N）`)
 //! - Folded `未启用的供应商` quick-enable section
-//! - Footer `+ 自定义接口` & `插件市场` buttons
+//! - Footer `+ 自定义供应商` & `插件市场` buttons
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -16,11 +16,11 @@ use crate::pages::Status;
 use crate::plugins::{InstalledPluginRow, PluginHost};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, c_alpha, dot, hairline_h, hairline_v, info_pill, label, pointer_on_hover, scroll_column,
-    segmented_control, state_layer_hover, subtle_pill, weight,
+    c, dot, hairline_h, hairline_v, info_pill, label, pointer_on_hover, scroll_column,
+    segmented_control, state_layer_hover, status_color, subtle_pill, weight,
 };
 use crate::ui::state::LiveMatrix;
-use crate::ui::svg_icon::render_plugin_icon;
+use crate::ui::svg_icon::{plugin_icon_badge, render_plugin_icon};
 
 /// Fixed width of the `模型供应商` left master rail.
 pub(super) const PROVIDER_RAIL_W: f32 = 260.0;
@@ -100,119 +100,127 @@ pub(super) fn render_provider_left_rail(
                             } else {
                                 p.text_secondary
                             };
-                            let counter_text = if group.total_models > 0 {
-                                format!("{}/{}", group.enabled_models, group.total_models)
-                            } else if group.connected_variants > 0 {
-                                format!("{} 密钥", group.total_keys)
-                            } else {
-                                "未配置".to_string()
+                            let status_text = match group.status {
+                                Status::Ok => "运行正常",
+                                Status::Warn => "限流恢复中",
+                                Status::Error => "密钥异常",
+                                Status::Idle => "尚未添加密钥",
                             };
-                            let sub_line = match group.status {
-                                Status::Ok if group.total_variants > 1 => {
-                                    format!(
-                                        "已接入 {}/{} 方案 · {} 把密钥",
-                                        group.connected_variants,
-                                        group.total_variants,
-                                        group.total_keys
-                                    )
-                                }
-                                Status::Ok => format!("运行正常 · {} 把密钥", group.total_keys),
-                                Status::Warn => "限流恢复中".to_string(),
-                                Status::Error => "密钥异常".to_string(),
-                                Status::Idle => {
-                                    if group.total_variants > 1 {
-                                        format!("尚未添加密钥 · {} 个方案", group.total_variants)
-                                    } else {
-                                        "尚未添加密钥".to_string()
-                                    }
-                                }
+                            let status_fg = if group.status == Status::Idle {
+                                sub_fg
+                            } else {
+                                status_color(p, group.status)
+                            };
+                            let models_text = if group.total_models > 0 {
+                                format!("{}/{}", group.enabled_models, group.total_models)
+                            } else {
+                                "0".to_string()
                             };
                             let search_note = (is_searching && group.matched_model_count > 0)
                                 .then(|| format!("匹配 {} 个模型", group.matched_model_count));
+                            let icon_svg = params.live.plugin_icon_svg(&group.plugin_id);
 
                             ui.key(&group.key, |ui| {
                                 let (_, resp) = ui
-                                    .column()
+                                    .row()
                                     .w_fill()
                                     .px(10.0)
-                                    .py(9.0)
-                                    .gap(3.0)
+                                    .py(8.0)
+                                    .gap(10.0)
+                                    .items_center()
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .when(selected, |d| d.bg(c(p.primary_container)))
                                     .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
                                     .children_with_response(|ui| {
-                                        ui.row()
-                                            .w_fill()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(6.0)
-                                            .children(|ui| {
-                                                ui.row().w_fill().items_center().gap(7.0).children(
-                                                    |ui| {
-                                                        let icon_svg = params
-                                                            .live
-                                                            .plugin_icon_svg(&group.plugin_id);
-                                                        render_plugin_icon(
-                                                            ui,
-                                                            icon_svg,
-                                                            IconName::Cpu,
-                                                            15.0,
-                                                            title_fg,
-                                                        );
-                                                        label(
-                                                            ui,
-                                                            type_scale::BODY,
-                                                            title_fg,
-                                                            &group.title,
-                                                        )
-                                                        .font_weight(weight(if selected {
-                                                            600
-                                                        } else {
-                                                            500
-                                                        }))
-                                                        .truncate();
-                                                        if group.is_custom_endpoint {
-                                                            subtle_pill(ui, p, "自定义");
-                                                        }
-                                                    },
-                                                );
+                                        // Full-height provider icon badge
+                                        plugin_icon_badge(
+                                            ui,
+                                            p,
+                                            icon_svg,
+                                            IconName::Cpu,
+                                            38.0,
+                                            21.0,
+                                        );
 
-                                                ui.row()
-                                                    .px(6.0)
-                                                    .py(1.0)
-                                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                    .bg(if selected {
-                                                        c_alpha(p.on_primary_container, 0.14)
-                                                    } else {
-                                                        c(p.surface_container_high)
-                                                    })
-                                                    .children(|ui| {
-                                                        ui.text(&counter_text)
-                                                            .text_size(11.5)
-                                                            .font_weight(weight(600))
-                                                            .line_height(15.0)
-                                                            .text_color(c(if selected {
-                                                                p.on_primary_container
+                                        // Right 2-row info column
+                                        ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                                            // Row 1: provider name (+ custom badge) on left, status dot on right
+                                            ui.row()
+                                                .w_fill()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(8.0)
+                                                .children(|ui| {
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .min_w(0.0)
+                                                        .items_center()
+                                                        .gap(6.0)
+                                                        .children(|ui| {
+                                                            label(
+                                                                ui,
+                                                                type_scale::BODY,
+                                                                title_fg,
+                                                                &group.title,
+                                                            )
+                                                            .font_weight(weight(if selected {
+                                                                600
                                                             } else {
-                                                                p.text_secondary
+                                                                500
                                                             }))
                                                             .truncate();
-                                                    });
-                                            });
+                                                            if group.is_custom_endpoint {
+                                                                subtle_pill(ui, p, "自定义");
+                                                            }
+                                                        });
+                                                    ui.row().items_center().gap(4.0).children(
+                                                        |ui| {
+                                                            dot(ui, p, group.status);
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                status_fg,
+                                                                status_text,
+                                                            );
+                                                        },
+                                                    );
+                                                });
 
-                                        ui.row()
-                                            .w_fill()
-                                            .pl(22.0)
-                                            .items_center()
-                                            .gap(5.0)
-                                            .children(|ui| {
-                                                dot(ui, p, group.status);
-                                                label(ui, type_scale::CAPTION, sub_fg, &sub_line)
-                                                    .truncate();
-                                            });
+                                            // Row 2: key count & model count with small icons + numbers
+                                            ui.row().w_fill().items_center().gap(12.0).children(
+                                                |ui| {
+                                                    ui.row().items_center().gap(4.0).children(
+                                                        |ui| {
+                                                            ui.icon(IconName::Key)
+                                                                .size(11.5)
+                                                                .text_color(c(sub_fg));
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                sub_fg,
+                                                                group.total_keys,
+                                                            )
+                                                            .tabular_nums(true);
+                                                        },
+                                                    );
+                                                    ui.row().items_center().gap(4.0).children(
+                                                        |ui| {
+                                                            ui.icon(IconName::Cube)
+                                                                .size(11.5)
+                                                                .text_color(c(sub_fg));
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                sub_fg,
+                                                                &models_text,
+                                                            )
+                                                            .tabular_nums(true);
+                                                        },
+                                                    );
+                                                },
+                                            );
 
-                                        if let Some(note) = &search_note {
-                                            ui.row().w_fill().pl(22.0).children(|ui| {
+                                            if let Some(note) = &search_note {
                                                 label(
                                                     ui,
                                                     type_scale::CAPTION,
@@ -224,8 +232,8 @@ pub(super) fn render_provider_left_rail(
                                                     note,
                                                 )
                                                 .font_weight(weight(500));
-                                            });
-                                        }
+                                            }
+                                        });
                                     });
                                 pointer_on_hover(ui, &resp);
                                 if resp.clicked() {
@@ -449,7 +457,7 @@ pub(super) fn render_provider_left_rail(
                     .justify_between()
                     .gap(6.0)
                     .children(|ui| {
-                        if ui.button("+ 自定义接口").outline().clicked() {
+                        if ui.button("+ 自定义供应商").outline().clicked() {
                             action =
                                 Some(RailAction::OpenCustomStd(params.custom_plugin_id.clone()));
                         }

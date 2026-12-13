@@ -244,7 +244,7 @@ fn telemetry_summary_and_trace_helpers_work_cleanly() {
     assert_eq!(trace_model_callout(&rows[1]), None);
     assert_eq!(
         format_trace_protocol(&rows[0]).as_deref(),
-        Some("OpenAI → Anthropic")
+        Some("OpenAI Chat → Anthropic Messages")
     );
     assert_eq!(trace_cache_hit_pct(&rows[0]), Some(80));
     assert_eq!(format_effort_label("high"), "high");

@@ -443,7 +443,7 @@ pub(super) async fn dispatch_ops_command(
         Command::SaveProtocol(cfg) => match rt.admin.put_protocol(&cfg).await {
             Ok(status) => {
                 let _ = tx.send(Update::Protocol(status));
-                let _ = tx.send(Update::Notice("接口格式转换配置已更新".into()));
+                let _ = tx.send(Update::Notice("接口协议转换配置已更新".into()));
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));

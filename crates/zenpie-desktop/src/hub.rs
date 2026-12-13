@@ -22,9 +22,9 @@ use zenpie_api::{
 
 pub(crate) use provider_router::{
     CustomProviderPreset, CustomProviderPresetsMeta, ProviderStdInstance, RouterCandidateDraft,
-    RouterRouteDraft, apply_router_settings, parse_custom_provider_presets, provider_std_instances,
-    remove_provider_std_instance, router_aliases_from_settings, router_routes_from_settings,
-    upsert_provider_std_instance,
+    RouterRouteDraft, apply_router_settings, describe_supports_custom_instances,
+    parse_custom_provider_presets, provider_std_instances, remove_provider_std_instance,
+    router_aliases_from_settings, router_routes_from_settings, upsert_provider_std_instance,
 };
 
 /// Plaintext secret input kept strictly local between desktop and gateway KeyPool storage;
@@ -847,21 +847,36 @@ async fn resolve_custom_instances_plugin_id(
     if !trimmed.is_empty() {
         return Ok(trimmed.to_string());
     }
-    if let Ok(caps) = admin.provider_capabilities().await
-        && let Some(cap) = caps.into_iter().find(|c| c.supports_custom_instances)
-    {
-        return Ok(cap.plugin_id);
+    let mut listed_provider_plugins = std::collections::BTreeSet::new();
+    if let Ok(caps) = admin.provider_capabilities().await {
+        for cap in &caps {
+            listed_provider_plugins.insert(cap.plugin_id.clone());
+        }
+        if let Some(cap) = caps.into_iter().find(|c| c.supports_custom_instances) {
+            return Ok(cap.plugin_id);
+        }
     }
-    if let Ok(plugins) = admin.plugins().await
-        && let Some(pl) = plugins.into_iter().find(|p| {
+    if let Ok(plugins) = admin.plugins().await {
+        if let Some(pl) = plugins.iter().find(|p| {
             matches!(p.state, zenpie_api::PluginState::Active { .. })
                 && p.capabilities
                     .get("supports_custom_instances")
                     .and_then(Value::as_bool)
                     == Some(true)
-        })
-    {
-        return Ok(pl.id);
+        }) {
+            return Ok(pl.id.clone());
+        }
+        for pl in plugins.iter().filter(|p| {
+            matches!(p.state, zenpie_api::PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "provider")
+                && !listed_provider_plugins.contains(&p.id)
+        }) {
+            if let Ok(desc) = admin.plugin_ui_describe(&pl.id, "default").await
+                && describe_supports_custom_instances(&desc)
+            {
+                return Ok(pl.id.clone());
+            }
+        }
     }
     Err("未安装支持自定义接口的模型供应商插件".into())
 }

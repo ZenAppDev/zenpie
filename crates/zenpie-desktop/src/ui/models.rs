@@ -3,12 +3,13 @@
 //!   Workspace `密钥与接入 | 可用模型 (enabled/total) | 连接设置与诊断`, plus OAuth Login &
 //!   Custom Endpoint dialogs);
 //! - `路由与转发` (`PageId::Routing`): Top Segmented Tabs (`自动备用路线 | 思考强度 |
-//!   接口格式兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
+//!   接口协议兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
 //!   context/thinking policy, and inline `4×4` format compatibility matrix.
 
 mod capabilities;
 mod catalog;
 mod custom_std;
+mod header;
 mod keys_tab;
 mod login_sheet;
 mod models_tab;
@@ -44,6 +45,7 @@ use self::catalog::{
     live_installed_plugins, login_methods, resolve_selected_group_key,
 };
 use self::custom_std::{CustomStdOutcome, ProviderStdOverlayState};
+use self::header::{HeaderAction, ProviderHeaderParams, render_provider_header};
 use self::keys_tab::{KeysTabAction, ProviderKeysTabState, build_keys_tab_snapshot};
 use self::login_sheet::{LoginTargetSpec, ProviderLoginOverlayState};
 use self::models_tab::{ModelsTabAction, ProviderModelsTabState, build_models_tab_snapshot};
@@ -53,11 +55,10 @@ use self::rail::{ProviderRailParams, RailAction, render_provider_left_rail};
 use self::route_editor::RouteEditorState;
 use super::ShellView;
 use super::components::{
-    c, dot, empty_state_card, hairline_h, label, mono_text, scroll_column, segmented_control,
-    status_color, status_pill, subtle_pill, tonal_section, weight,
+    c, dot, empty_state_card, hairline_h, label, mono_text, scroll_column, status_color,
+    status_pill, tonal_section, weight,
 };
 use super::key_sheet::KeySheetHost;
-use super::svg_icon::plugin_icon_badge;
 use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
@@ -196,7 +197,24 @@ impl ShellView {
 
         let installed = live_installed_plugins(live);
         let caps = effective_provider_capabilities(live);
-        let custom_plugin_id = custom_instances_plugin_id(&caps, &live.providers, installed);
+        let custom_plugin_id = custom_instances_plugin_id(
+            &caps,
+            &live.providers,
+            installed,
+            &live.plugin_ui_cache,
+            live.custom_provider_presets_plugin.as_deref(),
+        );
+        let active_plugin_ids: BTreeSet<String> =
+            caps.iter().map(|c| c.plugin_id.clone()).collect();
+        if custom_plugin_id.is_none() {
+            for pl in installed.iter().filter(|pl| {
+                (pl.active || pl.enabled)
+                    && pl.slots.iter().any(|s| s == "provider")
+                    && !active_plugin_ids.contains(&pl.id)
+            }) {
+                live.ensure_plugin_ui_probe_once(&pl.id);
+            }
+        }
         let search_query = self.models_ui.provider_search_query.clone();
 
         let groups = build_provider_groups(&ProviderGroupContext {
@@ -222,8 +240,6 @@ impl ShellView {
             .cloned()
             .collect();
 
-        let active_plugin_ids: BTreeSet<String> =
-            caps.iter().map(|c| c.plugin_id.clone()).collect();
         let inactive_plugins: Vec<InstalledPluginRow> = installed
             .iter()
             .filter(|pl| {
@@ -275,20 +291,24 @@ impl ShellView {
         let mut keys_action: Option<KeysTabAction> = None;
         let mut models_action: Option<ModelsTabAction> = None;
         let mut plugin_action: Option<PluginTabAction> = None;
-        let mut header_edit_std: Option<(String, crate::hub::ProviderStdInstance)> = None;
-        let mut header_confirm_del_std: Option<(String, String)> = None;
+        let mut header_action: Option<HeaderAction> = None;
 
+        let selected_active_pid = selected_group
+            .as_ref()
+            .map(|group| self.active_plan_id_for_group(group));
         let tab_snapshots = selected_group.as_ref().map(|group| {
-            let active_pid = self.active_plan_id_for_group(group);
+            let active_pid = selected_active_pid
+                .as_deref()
+                .unwrap_or(group.plugin_id.as_str());
             match self.models_ui.provider_tab {
                 ProviderDetailTab::Keys => (
-                    Some(build_keys_tab_snapshot(self, live, group, &active_pid)),
+                    Some(build_keys_tab_snapshot(self, live, group, active_pid)),
                     None,
                     None,
                 ),
                 ProviderDetailTab::Models => (
                     None,
-                    Some(build_models_tab_snapshot(live, group, &active_pid)),
+                    Some(build_models_tab_snapshot(live, group, active_pid)),
                     None,
                 ),
                 ProviderDetailTab::PluginConfig => (
@@ -328,92 +348,23 @@ impl ShellView {
                         probe_peer_id = Some(peer.id.clone());
                     }
                 } else if let Some(group) = &selected_group {
-                    let status_label = match group.status {
-                        Status::Ok => format!(
-                            "运行正常 · {}/{} 把密钥可用",
-                            group.healthy_keys, group.total_keys
-                        ),
-                        Status::Warn => "限流恢复中".into(),
-                        Status::Error => "密钥异常".into(),
-                        Status::Idle => "尚未添加密钥".into(),
-                    };
-
-                    // Brand header + 3-tab segmented switcher
-                    ui.column()
-                        .w_fill()
-                        .px(24.0)
-                        .pt(18.0)
-                        .pb(14.0)
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(12.0)
-                                .children(|ui| {
-                                    ui.row().items_center().flex_wrap().gap(10.0).children(|ui| {
-                                        let svg = live.plugin_icon_svg(&group.plugin_id);
-                                        plugin_icon_badge(ui, &p, svg, IconName::Cpu, 32.0, 18.0);
-                                        label(ui, type_scale::H1, p.text_primary, &group.title);
-                                        status_pill(ui, &p, group.status, &status_label);
-                                        if group.is_custom_endpoint {
-                                            subtle_pill(ui, &p, "自定义接口");
-                                        }
-                                    });
-
-                                    if let Some(inst) = &group.custom_instance {
-                                        let confirming = self.models_ui.pending_delete_std_instance.as_deref() == Some(inst.id.as_str());
-                                        ui.row().items_center().gap(6.0).children(|ui| {
-                                            if ui.button("编辑接口").outline().clicked() {
-                                                header_edit_std = Some((group.plugin_id.clone(), inst.clone()));
-                                            }
-                                            if confirming {
-                                                if ui.button("确认删除").danger().clicked() {
-                                                    header_confirm_del_std = Some((group.plugin_id.clone(), inst.id.clone()));
-                                                }
-                                                if ui.button("取消").ghost().clicked() {
-                                                    self.models_ui.pending_delete_std_instance = None;
-                                                }
-                                            } else if ui.button("删除接口").danger().ghost().clicked() {
-                                                self.models_ui.pending_delete_std_instance = Some(inst.id.clone());
-                                            }
-                                        });
-                                    }
-                                });
-
-                            let models_tab_label = if group.total_models > 0 {
-                                format!(
-                                    "可用模型 ({}/{})",
-                                    group.enabled_models, group.total_models
-                                )
-                            } else {
-                                "可用模型".to_string()
-                            };
-                            let tab_idx = match self.models_ui.provider_tab {
-                                ProviderDetailTab::Keys => 0,
-                                ProviderDetailTab::Models => 1,
-                                ProviderDetailTab::PluginConfig => 2,
-                            };
-                            let tab_labels = [
-                                "密钥与接入".to_string(),
-                                models_tab_label,
-                                "连接设置与诊断".to_string(),
-                            ];
-                            if let Some(next_idx) =
-                                segmented_control(ui, &p, &tab_labels, tab_idx)
-                            {
-                                self.models_ui.provider_tab = match next_idx {
-                                    1 => ProviderDetailTab::Models,
-                                    2 => ProviderDetailTab::PluginConfig,
-                                    _ => ProviderDetailTab::Keys,
-                                };
-                                if self.models_ui.provider_tab != ProviderDetailTab::Keys {
-                                    self.models_ui.pending_open_key_input = None;
-                                }
-                            }
-                        });
+                    let active_pid = selected_active_pid
+                        .as_deref()
+                        .unwrap_or(group.plugin_id.as_str());
+                    header_action = render_provider_header(
+                        ui,
+                        &p,
+                        ProviderHeaderParams {
+                            group,
+                            icon_svg: live.plugin_icon_svg(&group.plugin_id),
+                            active_provider_id: active_pid,
+                            active_tab: self.models_ui.provider_tab,
+                            pending_delete_std: self
+                                .models_ui
+                                .pending_delete_std_instance
+                                .as_deref(),
+                        },
+                    );
                     hairline_h(ui, &p);
 
                     // Active tab content
@@ -443,14 +394,14 @@ impl ShellView {
                                 "尚未启用模型供应商"
                             },
                             if searching {
-                                "请尝试更换关键词，或点击左侧栏底部「+ 自定义接口」接入任意兼容模型服务。"
+                                "请尝试更换关键词，或点击左侧栏底部「+ 自定义供应商」接入任意兼容模型服务。"
                             } else {
-                                "可从插件市场安装常用模型供应商，或点击「+ 自定义接口」直接接入任意兼容 OpenAI / Claude / Gemini 的接口。"
+                                "可从插件市场安装常用模型供应商，或点击「+ 自定义供应商」直接接入任意兼容 OpenAI Chat / OpenAI Responses / Anthropic Messages / Google Gemini 协议的服务。"
                             },
                             |ui| {
                                 ui.row().gap(8.0).children(|ui| {
                                     if let Some(pid) = &custom_plugin_id
-                                        && ui.button("+ 自定义接口").outline().clicked()
+                                        && ui.button("+ 自定义供应商").outline().clicked()
                                     {
                                         open_custom_empty = Some(pid.clone());
                                     }
@@ -554,18 +505,15 @@ impl ShellView {
         if let Some(peer_id) = probe_peer_id {
             let _ = tx.send(Command::ProbePeer { id: peer_id });
         }
-        if let Some((pid, inst)) = header_edit_std {
-            self.models_ui.custom_std_overlay.open(pid, Some(inst));
-        }
-        if let Some((pid, inst_id)) = header_confirm_del_std {
-            self.models_ui.pending_delete_std_instance = None;
-            self.models_ui
-                .custom_std_overlay
-                .start_delete(&tx, pid, inst_id);
-        }
-        if let Some(act) = keys_action {
+        if let Some(act) = header_action {
             match act {
-                KeysTabAction::SelectPlan {
+                HeaderAction::SelectTab(tab) => {
+                    self.models_ui.provider_tab = tab;
+                    if tab != ProviderDetailTab::Keys {
+                        self.models_ui.pending_open_key_input = None;
+                    }
+                }
+                HeaderAction::SelectPlan {
                     group_key,
                     provider_id,
                 } => {
@@ -573,6 +521,33 @@ impl ShellView {
                         .selected_plan_by_group
                         .insert(group_key, provider_id);
                 }
+                HeaderAction::EditCustom {
+                    plugin_id,
+                    instance,
+                } => {
+                    self.models_ui
+                        .custom_std_overlay
+                        .open(plugin_id, Some(instance));
+                }
+                HeaderAction::RequestDeleteCustom(inst_id) => {
+                    self.models_ui.pending_delete_std_instance = Some(inst_id);
+                }
+                HeaderAction::ConfirmDeleteCustom {
+                    plugin_id,
+                    instance_id,
+                } => {
+                    self.models_ui.pending_delete_std_instance = None;
+                    self.models_ui
+                        .custom_std_overlay
+                        .start_delete(&tx, plugin_id, instance_id);
+                }
+                HeaderAction::CancelDeleteCustom => {
+                    self.models_ui.pending_delete_std_instance = None;
+                }
+            }
+        }
+        if let Some(act) = keys_action {
+            match act {
                 KeysTabAction::OpenLogin(spec) => {
                     self.models_ui.login_overlay.open(spec);
                 }
@@ -580,14 +555,6 @@ impl ShellView {
         }
         if let Some(act) = models_action {
             match act {
-                ModelsTabAction::SelectPlan {
-                    group_key,
-                    provider_id,
-                } => {
-                    self.models_ui
-                        .selected_plan_by_group
-                        .insert(group_key, provider_id);
-                }
                 ModelsTabAction::GotoKeysTab => {
                     self.models_ui.provider_tab = ProviderDetailTab::Keys;
                 }
@@ -608,9 +575,6 @@ impl ShellView {
         }
         if let Some(act) = plugin_action {
             match act {
-                PluginTabAction::GotoKeysTab => {
-                    self.models_ui.provider_tab = ProviderDetailTab::Keys;
-                }
                 PluginTabAction::OpenCustomStd {
                     plugin_id,
                     existing,
@@ -705,7 +669,7 @@ mod tests {
     use serde_json::json;
     use zenpie_api::{ProviderCapabilityInfo, ProviderModelItem};
 
-    use super::capabilities::{model_has_reasoning, model_has_vision, recommended_model_ids};
+    use super::capabilities::{model_has_reasoning, model_has_vision};
     use super::catalog::{ProviderGroupContext, build_provider_groups};
     use super::custom_std::derive_std_instance_id;
     use super::route_catalog::{
@@ -765,8 +729,6 @@ mod tests {
         };
         assert!(model_has_reasoning(&m_reason));
         assert!(model_has_vision(&m_vis));
-        let rec = recommended_model_ids(&[m_reason, m_vis]);
-        assert!(!rec.is_empty());
 
         let legacy = json!({
             "default_route": "coding",

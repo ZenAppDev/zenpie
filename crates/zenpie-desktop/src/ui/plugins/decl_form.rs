@@ -49,9 +49,10 @@ impl PluginInspectorState {
 
         tonal_section(ui, p).p(14.0).gap(8.0).children(|ui| {
             if let Some(summary) = sv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                let summary = crate::ui::protocol::normalize_status_summary(summary);
                 ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                     dot(ui, p, overall);
-                    label(ui, type_scale::BODY, p.text_primary, summary)
+                    label(ui, type_scale::BODY, p.text_primary, &summary)
                         .font_weight(weight(600))
                         .w_fill();
                 });
@@ -63,7 +64,10 @@ impl PluginInspectorState {
                 }
                 let st = status_tone_to_status(item.tone);
                 let show_dot = !matches!(item.tone, StatusTone::Neutral | StatusTone::Unknown);
-                let val_text = mask_account(&item.value, self.hide_accounts);
+                let item_label = crate::ui::protocol::normalize_status_item_label(&item.label);
+                let normalized_val =
+                    crate::ui::protocol::normalize_status_item_value(&item.label, &item.value);
+                let val_text = mask_account(&normalized_val, self.hide_accounts);
 
                 ui.row()
                     .w_fill()
@@ -76,7 +80,7 @@ impl PluginInspectorState {
                     .gap(12.0)
                     .children(|ui| {
                         ui.column().max_w(136.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, &item.label);
+                            label(ui, type_scale::SUB, p.text_secondary, &item_label);
                         });
                         ui.row().w_fill().items_start().gap(6.0).children(|ui| {
                             if show_dot {
