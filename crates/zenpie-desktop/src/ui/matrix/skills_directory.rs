@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -24,10 +24,9 @@ use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::components::{
-    empty_state_card, hairline_h, info_pill, label, pointer_on_hover, scroll_column, status_pill,
-    subtle_pill,
+    empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill, subtle_pill,
 };
-use crate::ui::hub_drawer::{HubStream, format_synced_ago, open_external_url};
+use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 
 pub(super) const SKILLS_REPO_SHEET_KEY: &str = "skills-repo-review-sheet";
@@ -56,6 +55,7 @@ pub(super) enum SkillsHubOp {
 pub(super) struct SkillsDirectoryState {
     pub(super) initialized: bool,
     pub(super) query: String,
+    pub(super) topic_code: String,
     pub(super) debounce_deadline: Option<Instant>,
     pub(super) raw_hits: Vec<skills::SearchHit>,
     pub(super) fetched_at: Option<u64>,
@@ -357,78 +357,10 @@ impl MatrixWorkbenchState {
         let query_val = self.skills_directory.query.trim().to_string();
         let repo_shortcut =
             props.plugin_ui.is_some() && looks_like_paste_shortcut(&query_val, Capability::Skills);
-        let sync_note = self.skills_directory.fetched_at.map(|_| {
-            let ago = format_synced_ago(self.skills_directory.fetched_at);
-            if self.skills_directory.offline {
-                format!("离线缓存 · {ago}")
-            } else {
-                ago
-            }
-        });
 
-        let mut trigger_paste_import = false;
-        let mut trigger_refresh = false;
-        let mut trigger_search_now = false;
         let mut open_single: Option<SkillCatalogEntry> = None;
         let mut open_repo_group: Option<(String, Vec<SkillCatalogEntry>)> = None;
         let mut jump_manage_id: Option<String> = None;
-
-        // Single-row unified search / GitHub owner/repo input bar
-        ui.row()
-            .w_fill()
-            .py(8.0)
-            .items_center()
-            .gap(10.0)
-            .children(|ui| {
-                let resp = ui
-                    .text_input(&mut self.skills_directory.query)
-                    .placeholder(
-                        "搜索精选或 skills.sh，也可直接输入 owner/repo 或 GitHub 地址拉取…",
-                    )
-                    .icon(IconName::Search)
-                    .clearable()
-                    .w_fill()
-                    .response();
-
-                if resp.changed() {
-                    let q = self.skills_directory.query.trim();
-                    if !looks_like_paste_shortcut(q, Capability::Skills)
-                        && (q.is_empty() || q.chars().count() >= 2)
-                    {
-                        self.skills_directory.debounce_deadline =
-                            Some(Instant::now() + Duration::from_millis(220));
-                        ui.request_repaint_after(Duration::from_millis(220));
-                    }
-                }
-                if resp.submitted() {
-                    let q = self.skills_directory.query.trim();
-                    if props.plugin_ui.is_some() && looks_like_paste_shortcut(q, Capability::Skills)
-                    {
-                        trigger_paste_import = true;
-                    } else {
-                        trigger_search_now = true;
-                    }
-                }
-
-                if let Some(note) = sync_note {
-                    label(ui, type_scale::CAPTION, p.text_tertiary, note);
-                }
-
-                if repo_shortcut && ui.button("查找仓库技能").primary().clicked() {
-                    trigger_paste_import = true;
-                }
-
-                if ui
-                    .button("刷新")
-                    .icon(IconName::Refresh)
-                    .outline()
-                    .disabled(self.skills_directory.loading)
-                    .clicked()
-                {
-                    trigger_refresh = true;
-                }
-            });
-        hairline_h(ui, &p);
 
         // Responsive card width
         let (cols, card_w) = directory_grid_metrics(ui);
@@ -448,7 +380,12 @@ impl MatrixWorkbenchState {
         } else {
             String::new()
         };
-        let grouped_cards = filter_and_group_skills(&enriched, "all", &local_q);
+        let topic_code = if self.skills_directory.topic_code.is_empty() {
+            "all"
+        } else {
+            self.skills_directory.topic_code.as_str()
+        };
+        let grouped_cards = filter_and_group_skills(&enriched, topic_code, &local_q);
 
         #[cfg(test)]
         {
@@ -456,7 +393,7 @@ impl MatrixWorkbenchState {
         }
 
         scroll_column(ui)
-            .pt(12.0)
+            .pt(4.0)
             .gap(14.0)
             .children(|ui| {
                 if let Some(msg) = &self.skills_directory.notice {
@@ -475,7 +412,7 @@ impl MatrixWorkbenchState {
                         &p,
                         IconName::FileText,
                         "未找到匹配的技能",
-                        "可输入其他关键词搜索，或直接输入 owner/repo / GitHub 仓库地址点击「查找仓库技能」拉取。",
+                        "可切换上方主题筛选或输入其他关键词，也可以点击「手动添加」直接填入 owner/repo 或 GitHub 仓库地址。",
                         |_| {},
                     );
                 } else {
@@ -638,16 +575,6 @@ impl MatrixWorkbenchState {
                     });
                 }
             });
-
-        if trigger_paste_import {
-            let prefill = self.skills_directory.query.trim().to_string();
-            self.skills_directory.query.clear();
-            self.open_paste_sheet(ui, props, Some(prefill));
-        } else if trigger_refresh {
-            self.skills_directory.start_search(ui, props, true);
-        } else if trigger_search_now {
-            self.skills_directory.start_search(ui, props, false);
-        }
 
         if let Some(entry) = open_single {
             self.skills_directory

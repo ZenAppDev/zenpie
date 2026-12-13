@@ -9,7 +9,7 @@ use zenpie_api::{McpServerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use super::MatrixPageTab;
-use super::app_grid::{GRID_HEADER_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX};
+use super::app_grid::{AGENT_COL_W, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SWITCH_COL_W};
 use super::paste_import::PasteImportState;
 use crate::hub::Request;
 use crate::matrix::{Capability, MatrixRow, apply_column_bulk_toggle, toggle_agent_on_assignment};
@@ -189,9 +189,10 @@ fn make_shell(page: PageId, live: LiveMatrix) -> ShellView {
 
 #[test]
 fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen() {
-    assert_eq!(GRID_ROW_CARD_PX, 14.0);
-    assert_eq!(GRID_ROW_CARD_BORDER_PX, 1.0);
-    assert_eq!(GRID_HEADER_PX, 15.0);
+    assert_eq!(TABLE_ROW_PX, 20.0);
+    assert_eq!(AGENT_COL_W, 96.0);
+    assert_eq!(TABLE_LOAD_MODE_COL_W, 96.0);
+    assert_eq!(TABLE_SWITCH_COL_W, 96.0);
 
     let (live, _rx) = sample_live_matrix();
     let mut shell = make_shell(PageId::Mcp, live);
@@ -254,6 +255,35 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
         }
     }
     assert!(!off.snapshot().pixels.is_empty());
+
+    // Skills page uses the exact same unified table card layout and <= 1.0px alignment
+    shell.goto(PageId::Skills);
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    let skill_probes = &shell.matrix_search.workbench.test_probes;
+    assert!(
+        skill_probes.mcp_table_card_height > 80.0,
+        "Skills unified table card must grow to fit header and rows (got {:.2}px)",
+        skill_probes.mcp_table_card_height
+    );
+    assert!(
+        skill_probes
+            .row_ids_rendered
+            .iter()
+            .any(|id| id == "rust-best-practices")
+    );
+    for (col_id, &hdr_cx) in &skill_probes.header_col_centers {
+        let cell_cx = skill_probes
+            .cell_centers
+            .get(&("rust-best-practices".to_string(), col_id.clone()))
+            .copied()
+            .unwrap_or_else(|| panic!("missing skills cell center for ({col_id})"));
+        let delta = (hdr_cx - cell_cx).abs();
+        assert!(
+            delta <= 1.0,
+            "skills column `{col_id}` misaligned: header_cx={hdr_cx:.2}, cell_cx={cell_cx:.2}, delta={delta:.2}px"
+        );
+    }
 }
 
 #[test]

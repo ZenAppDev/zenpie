@@ -1,18 +1,18 @@
-//! 二维激活矩阵单行渲染：左侧信息区、中间 `28×28` AI 工具勾选单元格与右侧加载/开关/详情控件。
+//! 二维激活矩阵统一圆角表格与单行渲染（MCPs 与技能库共用）：
+//! 左侧信息区 + 中间 `28×28` AI 工具勾选列 + 「加载方式」列 + 「启用开关」列。
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_decl::LoadMode;
 
 use super::app_grid::{
-    AGENT_COL_W, DisplayGridRow, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX, MCP_LOAD_MODE_COL_W,
-    MCP_SWITCH_COL_W, MCP_TABLE_PX, RIGHT_ACTIONS_W,
+    AGENT_COL_W, DisplayGridRow, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SWITCH_COL_W,
 };
 use super::skill_meta::load_mode_short_label;
 use super::{AgentColumnSpec, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
-    MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle, is_agent_enabled_on_assignment,
-    toggle_agent_on_assignment,
+    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle,
+    is_agent_enabled_on_assignment, toggle_agent_on_assignment,
 };
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -24,9 +24,9 @@ use crate::ui::motion::overlay_shadow;
 impl MatrixWorkbenchState {
     #[expect(
         clippy::too_many_arguments,
-        reason = "MCP unified table forwards precomputed rows and deferred parent actions"
+        reason = "Unified table forwards precomputed rows and deferred parent actions"
     )]
-    pub(super) fn render_mcp_unified_table(
+    pub(super) fn render_unified_table(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
@@ -35,17 +35,26 @@ impl MatrixWorkbenchState {
         filtered_underlying: &[MatrixRow],
         all_col_ids: &[String],
         filter: MatrixFilter,
+        show_external_skills: bool,
         effects: &mut Vec<MatrixSideEffect>,
         inspect_entry_id: &mut Option<String>,
         switch_to_directory: &mut bool,
     ) {
         let mut next_hovered_col: Option<String> = None;
         let mut toggled_bulk_col: Option<String> = None;
+        let first_col_title = match props.capability {
+            Capability::Mcp => "服务名称与接口地址",
+            Capability::Skills => "技能名称与来源路径",
+        };
 
         scroll_column(ui)
             .pt(4.0)
             .gap(12.0)
             .children(|ui| {
+                if show_external_skills {
+                    self.render_external_skills_section(ui, p, props);
+                }
+
                 self.render_bulk_action_bar(
                     ui,
                     p,
@@ -53,7 +62,6 @@ impl MatrixWorkbenchState {
                     filtered_rows,
                     filtered_underlying,
                     all_col_ids,
-                    false,
                     effects,
                 );
 
@@ -72,7 +80,7 @@ impl MatrixWorkbenchState {
                     .children_with_response(|ui| {
                         ui.row()
                             .w_fill()
-                            .px(MCP_TABLE_PX)
+                            .px(TABLE_ROW_PX)
                             .py(12.0)
                             .rounded_t(inner_r)
                             .bg(c(p.surface_container_low))
@@ -80,13 +88,8 @@ impl MatrixWorkbenchState {
                             .gap(12.0)
                             .children(|ui| {
                                 ui.row().w_fill().min_w(220.0).children(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        "服务名称与接口地址",
-                                    )
-                                    .font_weight(weight(500));
+                                    label(ui, type_scale::SUB, p.text_secondary, first_col_title)
+                                        .font_weight(weight(500));
                                 });
 
                                 self.render_agent_column_headers(
@@ -99,7 +102,7 @@ impl MatrixWorkbenchState {
                                 );
 
                                 ui.row()
-                                    .w(MCP_LOAD_MODE_COL_W)
+                                    .w(TABLE_LOAD_MODE_COL_W)
                                     .items_center()
                                     .justify_center()
                                     .children(|ui| {
@@ -108,7 +111,7 @@ impl MatrixWorkbenchState {
                                     });
 
                                 ui.row()
-                                    .w(MCP_SWITCH_COL_W)
+                                    .w(TABLE_SWITCH_COL_W)
                                     .items_center()
                                     .justify_center()
                                     .children(|ui| {
@@ -121,7 +124,7 @@ impl MatrixWorkbenchState {
                         if filtered_rows.is_empty() {
                             ui.column()
                                 .w_fill()
-                                .px(MCP_TABLE_PX)
+                                .px(TABLE_ROW_PX)
                                 .py(28.0)
                                 .rounded_b(inner_r)
                                 .items_center()
@@ -144,7 +147,7 @@ impl MatrixWorkbenchState {
                                 }
                                 let is_last = idx == last_idx;
                                 ui.key(("matrix-row", dr.row_id.as_str()), |ui| {
-                                    if let Some(id) = self.render_mcp_table_row(
+                                    if let Some(id) = self.render_unified_table_row(
                                         ui,
                                         p,
                                         dr,
@@ -166,7 +169,10 @@ impl MatrixWorkbenchState {
                 #[cfg(not(test))]
                 let _ = card_resp;
 
-                if props.mcp_servers.is_empty() && filter == MatrixFilter::All {
+                if props.capability == Capability::Mcp
+                    && props.mcp_servers.is_empty()
+                    && filter == MatrixFilter::All
+                {
                     tonal_section(ui, p)
                         .p(16.0)
                         .border(1.0, c(p.hairline))
@@ -307,7 +313,7 @@ impl MatrixWorkbenchState {
         clippy::too_many_arguments,
         reason = "Bulk action bar needs columns, filtered rows, and side-effect collector"
     )]
-    pub(super) fn render_bulk_action_bar(
+    fn render_bulk_action_bar(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
@@ -315,7 +321,6 @@ impl MatrixWorkbenchState {
         filtered_rows: &[DisplayGridRow],
         filtered_underlying: &[MatrixRow],
         all_col_ids: &[String],
-        with_outer_margin: bool,
         effects: &mut Vec<MatrixSideEffect>,
     ) {
         if let Some(active_col_id) = self.bulk_popover_col.clone()
@@ -325,7 +330,6 @@ impl MatrixWorkbenchState {
             let (blur, oy, col) = overlay_shadow(p);
             ui.row()
                 .w_fill()
-                .when(with_outer_margin, |r| r.mt(8.0))
                 .px(14.0)
                 .py(8.0)
                 .rounded(size::COMPACT_TRACK_RADIUS)
@@ -380,12 +384,12 @@ impl MatrixWorkbenchState {
         }
     }
 
-    /// 渲染 MCPs 统一圆角表格内的单条数据行（左信息区 + 中间工具勾选列 + 「加载方式」列 + 「启用开关」列）。
+    /// 渲染统一圆角表格内的单条数据行（左信息区 + 中间工具勾选列 + 「加载方式」列 + 「启用开关」列）。
     #[expect(
         clippy::too_many_arguments,
         reason = "Unified table row accepts optional bottom corner radius for last row"
     )]
-    pub(super) fn render_mcp_table_row(
+    fn render_unified_table_row(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
@@ -403,7 +407,7 @@ impl MatrixWorkbenchState {
 
         ui.row()
             .w_fill()
-            .px(MCP_TABLE_PX)
+            .px(TABLE_ROW_PX)
             .py(14.0)
             .when_some(bottom_radius, |r, rad| r.rounded_b(rad))
             .bg(if is_inspected {
@@ -465,7 +469,7 @@ impl MatrixWorkbenchState {
 
                 // 「加载方式」column (centered)
                 ui.row()
-                    .w(MCP_LOAD_MODE_COL_W)
+                    .w(TABLE_LOAD_MODE_COL_W)
                     .items_center()
                     .justify_center()
                     .children(|ui| {
@@ -474,119 +478,11 @@ impl MatrixWorkbenchState {
 
                 // 「启用开关」column (centered)
                 ui.row()
-                    .w(MCP_SWITCH_COL_W)
+                    .w(TABLE_SWITCH_COL_W)
                     .items_center()
                     .justify_center()
                     .children(|ui| {
                         self.render_enable_switch_control(ui, dr, effects);
-                    });
-            });
-
-        inspect_clicked.then(|| dr.row_id.clone())
-    }
-
-    /// 渲染单条 2D 分配矩阵行卡片；若用户点击左侧信息区或右侧「详情」按钮，返回 `Some(row_id)`。
-    pub(super) fn render_single_grid_row(
-        &mut self,
-        ui: &mut Ui<'_>,
-        p: &Palette,
-        dr: &DisplayGridRow,
-        columns: &[AgentColumnSpec],
-        all_col_ids: &[String],
-        effects: &mut Vec<MatrixSideEffect>,
-    ) -> Option<String> {
-        let is_inspected = self.inspected_entry_id.as_deref() == Some(dr.row_id.as_str());
-        let row_hover_bg = state_layer_hover(p, is_inspected);
-        let row_detached_peer =
-            dr.row_id.starts_with(PEER_PREFIX) && dr.title.contains("（已移除）");
-        let mut inspect_clicked = false;
-
-        // CPUI draws border inset without offsetting child coordinates, so pad by `14 + 1 = 15px`
-        // to match `GRID_HEADER_PX = 24 + 14 + 1 = 39px` at 0.0px center-to-center delta.
-        let card_px = GRID_ROW_CARD_PX + GRID_ROW_CARD_BORDER_PX;
-
-        ui.row()
-            .w_fill()
-            .px(card_px)
-            .py(10.0)
-            .rounded(size::CARD_RADIUS)
-            .bg(if is_inspected {
-                c_alpha(p.primary_container, 0.55)
-            } else {
-                c(p.canvas)
-            })
-            .border(
-                GRID_ROW_CARD_BORDER_PX,
-                c(if is_inspected {
-                    p.border_strong
-                } else {
-                    p.hairline
-                }),
-            )
-            .hover(|s| s.bg(row_hover_bg))
-            .items_center()
-            .gap(12.0)
-            .children(|ui| {
-                // Left info area (click to open 480px detail inspector)
-                let (_, left_resp) = ui
-                    .row()
-                    .w_fill()
-                    .min_w(220.0)
-                    .items_center()
-                    .gap(12.0)
-                    .children_with_response(|ui| {
-                        ui.row()
-                            .size(34.0, 34.0)
-                            .rounded(8.0)
-                            .bg(c(p.surface_container_high))
-                            .center()
-                            .children(|ui| {
-                                ui.icon(dr.icon).size(16.0).text_color(c(p.text_secondary));
-                            });
-                        ui.column().w_fill().gap(2.0).children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                label(ui, type_scale::BODY, p.text_primary, &dr.title)
-                                    .font_weight(weight(600))
-                                    .truncate();
-                                if dr.source_is_accent {
-                                    info_pill(ui, p, &dr.source_chip);
-                                } else {
-                                    subtle_pill(ui, p, &dr.source_chip);
-                                }
-                                status_pill(ui, p, dr.health_status, &dr.health_label);
-                            });
-                            label(ui, type_scale::SUB, p.text_secondary, &dr.summary_line)
-                                .truncate();
-                        });
-                    });
-                pointer_on_hover(ui, &left_resp);
-                if left_resp.clicked() {
-                    inspect_clicked = true;
-                }
-
-                // Middle Agent columns: each `AGENT_COL_W` (`96px`) with centered `28×28` hitbox
-                self.render_agent_cells(
-                    ui,
-                    p,
-                    dr,
-                    columns,
-                    all_col_ids,
-                    row_detached_peer,
-                    effects,
-                );
-
-                // Right `178px` fixed controls: LoadMode pill + Enable switch + Inspector button
-                ui.row()
-                    .w(RIGHT_ACTIONS_W)
-                    .items_center()
-                    .justify_end()
-                    .gap(8.0)
-                    .children(|ui| {
-                        self.render_load_mode_control(ui, p, dr, effects);
-                        self.render_enable_switch_control(ui, dr, effects);
-                        if ui.button("详情").ghost().clicked() {
-                            inspect_clicked = true;
-                        }
                     });
             });
 
