@@ -6,7 +6,7 @@ use zenpie_decl::LoadMode;
 
 use super::app_grid::{
     AGENT_COL_W, DisplayGridRow, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX,
-    MCP_LOAD_SWITCH_COL_W, MCP_OPS_COL_W, MCP_TABLE_PX, RIGHT_ACTIONS_W,
+    MCP_LOAD_MODE_COL_W, MCP_SWITCH_COL_W, MCP_TABLE_PX, RIGHT_ACTIONS_W,
 };
 use super::skill_meta::load_mode_short_label;
 use super::{AgentColumnSpec, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
@@ -100,25 +100,20 @@ impl MatrixWorkbenchState {
                                 );
 
                                 ui.row()
-                                    .w(MCP_LOAD_SWITCH_COL_W)
+                                    .w(MCP_LOAD_MODE_COL_W)
                                     .items_center()
                                     .justify_center()
                                     .children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            "加载 · 开关",
-                                        )
-                                        .font_weight(weight(500));
+                                        label(ui, type_scale::SUB, p.text_secondary, "加载方式")
+                                            .font_weight(weight(500));
                                     });
 
                                 ui.row()
-                                    .w(MCP_OPS_COL_W)
+                                    .w(MCP_SWITCH_COL_W)
                                     .items_center()
                                     .justify_center()
                                     .children(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, "操作")
+                                        label(ui, type_scale::SUB, p.text_secondary, "启用开关")
                                             .font_weight(weight(500));
                                     });
                             });
@@ -386,7 +381,7 @@ impl MatrixWorkbenchState {
         }
     }
 
-    /// 渲染 MCPs 统一圆角表格内的单条数据行（左信息区 + 中间工具勾选列 + 「加载 · 开关」列 + 「操作」`···` 列）。
+    /// 渲染 MCPs 统一圆角表格内的单条数据行（左信息区 + 中间工具勾选列 + 「加载方式」列 + 「启用开关」列）。
     #[expect(
         clippy::too_many_arguments,
         reason = "Unified table row accepts optional bottom corner radius for last row"
@@ -469,32 +464,22 @@ impl MatrixWorkbenchState {
                     effects,
                 );
 
-                // 「加载 · 开关」column (centered)
+                // 「加载方式」column (centered)
                 ui.row()
-                    .w(MCP_LOAD_SWITCH_COL_W)
+                    .w(MCP_LOAD_MODE_COL_W)
                     .items_center()
                     .justify_center()
-                    .gap(10.0)
                     .children(|ui| {
-                        self.render_load_and_switch_controls(ui, p, dr, effects);
+                        self.render_load_mode_control(ui, p, dr, effects);
                     });
 
-                // 「操作」column (centered `···` icon button)
+                // 「启用开关」column (centered)
                 ui.row()
-                    .w(MCP_OPS_COL_W)
+                    .w(MCP_SWITCH_COL_W)
                     .items_center()
                     .justify_center()
                     .children(|ui| {
-                        if ui
-                            .button("更多操作")
-                            .icon(IconName::More)
-                            .ghost()
-                            .icon_only()
-                            .tooltip("查看详情与操作")
-                            .clicked()
-                        {
-                            inspect_clicked = true;
-                        }
+                        self.render_enable_switch_control(ui, dr, effects);
                     });
             });
 
@@ -598,7 +583,8 @@ impl MatrixWorkbenchState {
                     .justify_end()
                     .gap(8.0)
                     .children(|ui| {
-                        self.render_load_and_switch_controls(ui, p, dr, effects);
+                        self.render_load_mode_control(ui, p, dr, effects);
+                        self.render_enable_switch_control(ui, dr, effects);
                         if ui.button("详情").ghost().clicked() {
                             inspect_clicked = true;
                         }
@@ -749,7 +735,7 @@ impl MatrixWorkbenchState {
         });
     }
 
-    fn render_load_and_switch_controls(
+    fn render_load_mode_control(
         &self,
         ui: &mut Ui<'_>,
         p: &Palette,
@@ -763,7 +749,6 @@ impl MatrixWorkbenchState {
         };
         let is_dynamic = dr.load_mode == LoadMode::Dynamic;
         let mode_hover = state_layer_hover(p, false);
-        let mut enabled_val = dr.enabled;
 
         let (_, mode_resp) = ui
             .row()
@@ -802,7 +787,15 @@ impl MatrixWorkbenchState {
                 batch,
             });
         }
+    }
 
+    fn render_enable_switch_control(
+        &self,
+        ui: &mut Ui<'_>,
+        dr: &DisplayGridRow,
+        effects: &mut Vec<MatrixSideEffect>,
+    ) {
+        let mut enabled_val = dr.enabled;
         if ui.switch(&mut enabled_val, "").changed() {
             let batch: Vec<MatrixRow> = dr
                 .underlying_rows

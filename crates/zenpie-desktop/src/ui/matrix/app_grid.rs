@@ -28,8 +28,8 @@ use crate::ui::components::{
 
 pub(super) const AGENT_COL_W: f32 = 82.0;
 pub(super) const RIGHT_ACTIONS_W: f32 = 178.0;
-pub(super) const MCP_LOAD_SWITCH_COL_W: f32 = 128.0;
-pub(super) const MCP_OPS_COL_W: f32 = 84.0;
+pub(super) const MCP_LOAD_MODE_COL_W: f32 = 96.0;
+pub(super) const MCP_SWITCH_COL_W: f32 = 96.0;
 pub(super) const MCP_TABLE_PX: f32 = 20.0;
 pub(super) const GRID_PAGE_PX: f32 = 24.0;
 pub(super) const GRID_ROW_CARD_PX: f32 = 14.0;
