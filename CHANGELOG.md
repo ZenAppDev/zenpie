@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-13
+
 ### Added
 
 - 远程备份传输和合并规划改由 `tools-git-sync` 插件做。
@@ -195,7 +197,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6...HEAD
+[0.0.6]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...v0.0.3

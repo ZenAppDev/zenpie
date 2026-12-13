@@ -9,7 +9,7 @@ use zenpie_api::{McpServerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use super::MatrixPageTab;
-use super::app_grid::{GRID_HEADER_PX, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX};
+use super::app_grid::{AGENT_COL_W, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SWITCH_COL_W};
 use super::paste_import::PasteImportState;
 use crate::hub::Request;
 use crate::matrix::{Capability, MatrixRow, apply_column_bulk_toggle, toggle_agent_on_assignment};
@@ -189,10 +189,10 @@ fn make_shell(page: PageId, live: LiveMatrix) -> ShellView {
 
 #[test]
 fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen() {
-    assert_eq!(GRID_PAGE_PX, 24.0);
-    assert_eq!(GRID_ROW_CARD_PX, 14.0);
-    assert_eq!(GRID_ROW_CARD_BORDER_PX, 1.0);
-    assert_eq!(GRID_HEADER_PX, 39.0);
+    assert_eq!(TABLE_ROW_PX, 20.0);
+    assert_eq!(AGENT_COL_W, 96.0);
+    assert_eq!(TABLE_LOAD_MODE_COL_W, 96.0);
+    assert_eq!(TABLE_SWITCH_COL_W, 96.0);
 
     let (live, _rx) = sample_live_matrix();
     let mut shell = make_shell(PageId::Mcp, live);
@@ -229,6 +229,11 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
         "reflected tools-media plugin must normalize to unified row id `tool:tools-media`"
     );
     assert!(probes.row_ids_rendered.iter().any(|id| id == "context7"));
+    assert!(
+        probes.mcp_table_card_height > 80.0,
+        "MCP unified table card must grow to fit header and rows (got height {:.2}px)",
+        probes.mcp_table_card_height
+    );
     assert_eq!(
         probes.header_col_centers.len(),
         4,
@@ -250,6 +255,35 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
         }
     }
     assert!(!off.snapshot().pixels.is_empty());
+
+    // Skills page uses the exact same unified table card layout and <= 1.0px alignment
+    shell.goto(PageId::Skills);
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    let skill_probes = &shell.matrix_search.workbench.test_probes;
+    assert!(
+        skill_probes.mcp_table_card_height > 80.0,
+        "Skills unified table card must grow to fit header and rows (got {:.2}px)",
+        skill_probes.mcp_table_card_height
+    );
+    assert!(
+        skill_probes
+            .row_ids_rendered
+            .iter()
+            .any(|id| id == "rust-best-practices")
+    );
+    for (col_id, &hdr_cx) in &skill_probes.header_col_centers {
+        let cell_cx = skill_probes
+            .cell_centers
+            .get(&("rust-best-practices".to_string(), col_id.clone()))
+            .copied()
+            .unwrap_or_else(|| panic!("missing skills cell center for ({col_id})"));
+        let delta = (hdr_cx - cell_cx).abs();
+        assert!(
+            delta <= 1.0,
+            "skills column `{col_id}` misaligned: header_cx={hdr_cx:.2}, cell_cx={cell_cx:.2}, delta={delta:.2}px"
+        );
+    }
 }
 
 #[test]
@@ -470,7 +504,6 @@ fn detached_generation_result_row_heals_title_and_renders_offscreen() {
         mcp_test_results: Default::default(),
         keypools: vec![],
         peers: vec![],
-        skills_checked: Default::default(),
         external_skills: vec![],
         external_skills_loading: false,
         current_entry_id: None,
@@ -828,7 +861,6 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
         mcp_test_results: Default::default(),
         keypools: vec![],
         peers: vec![],
-        skills_checked: Default::default(),
         external_skills: vec![],
         external_skills_loading: false,
         current_entry_id: None,
@@ -906,4 +938,39 @@ fn mcp_sources_drawer_renders_sources_and_closes_on_capability_switch() {
             .test_probes
             .mcp_sources_drawer_rendered
     );
+}
+
+#[test]
+fn mcp_inspector_renders_discovered_tools_list_offscreen() {
+    let (mut live, _rx) = sample_live_matrix();
+    live.mcp_test_results.insert(
+        "context7".into(),
+        zenpie_api::McpServerTestResult {
+            id: "context7".into(),
+            ok: true,
+            tool_count: Some(2),
+            tools: vec![
+                zenpie_api::McpServerToolInfo {
+                    name: "resolve-library-id".into(),
+                    title: Some("Resolve Library".into()),
+                    description: "Resolve a package name to a Context7 library ID.".into(),
+                },
+                zenpie_api::McpServerToolInfo {
+                    name: "get-library-docs".into(),
+                    title: None,
+                    description: "Fetch up-to-date documentation for a library.".into(),
+                },
+            ],
+            latency_ms: 142,
+            message: None,
+        },
+    );
+    let mut shell = make_shell(PageId::Mcp, live);
+    shell.matrix_search.workbench.inspected_entry_id = Some("context7".into());
+    let mut off =
+        Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    assert!(!off.snapshot().pixels.is_empty());
 }

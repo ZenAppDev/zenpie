@@ -168,14 +168,6 @@ impl ShellView {
         padded_page(ui).gap(14.0).children(|ui| {
             page_header_bar(ui, &p, "全局规则", Some(subtitle), |ui| {
                 if ui
-                    .button("前往 AI 工具")
-                    .icon(IconName::Wrench)
-                    .ghost()
-                    .clicked()
-                {
-                    nav_target = Some(PageId::Agents);
-                }
-                if ui
                     .button("多设备同步")
                     .icon(IconName::Sync)
                     .outline()

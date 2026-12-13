@@ -20,10 +20,11 @@ use axum::{Json, Router};
 use reqwest::Url;
 use serde_json::{Value, json};
 use zenpie_api::{
-    AddMcpServerRequest, McpServerInfo, McpServerTestResult, PluginState, UpdateMcpServerRequest,
-    paths,
+    AddMcpServerRequest, McpServerInfo, McpServerTestResult, McpServerToolInfo, PluginState,
+    UpdateMcpServerRequest, paths,
 };
 use zenpie_core::config::GatewayConfig;
+use zenpie_decl::{Targets, assignments_of};
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::{HttpPolicy, unwrap_result};
 use zenpie_host::{Capabilities, Slot};
@@ -562,6 +563,130 @@ async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> 
     Ok(Json(json!({"ok": true, "id": id})))
 }
 
+fn parse_direct_test_tools(val: &Value) -> Vec<McpServerToolInfo> {
+    val.get("tools")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let name = t.get("name").and_then(Value::as_str)?.trim();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let title = t
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != name)
+                        .map(str::to_string);
+                    let description = t
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_string();
+                    Some(McpServerToolInfo {
+                        name: name.to_string(),
+                        title,
+                        description,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn catalog_probe_agent(settings: &Value, server_id: &str) -> Option<Option<String>> {
+    let assign = assignments_of(settings)
+        .into_iter()
+        .find(|a| a.id == server_id);
+    match assign {
+        None => Some(None),
+        Some(a) if !a.enabled => None,
+        Some(a) => match a.targets {
+            Targets::Global => Some(None),
+            Targets::Specific { agents } => agents.into_iter().next().map(Some),
+            _ => None,
+        },
+    }
+}
+
+async fn fetch_server_tools_via_catalog(
+    s: &Shared,
+    server_id: &str,
+    server_label: Option<&str>,
+    agent: Option<&str>,
+) -> Vec<McpServerToolInfo> {
+    let payload = serde_json::to_vec(&json!({
+        "ctx": {
+            "agent": agent,
+            "include_dynamic": true,
+            "peers": [],
+            "plugin_tools": [],
+            "available_media_models": [],
+            "now_unix_secs": zenpie_x::now_unix_secs(),
+        }
+    }))
+    .unwrap_or_default();
+    let Ok(raw) = s
+        .bus
+        .invoke(
+            &CallContext::host().with_budget(TEST_SERVER_BUDGET),
+            Slot::Mcp,
+            "discover-catalog",
+            &payload,
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let items: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    let prefix = format!("{server_id}::");
+    let label_prefix = server_label
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| format!("[{l}] "));
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            if item.get("placeholder").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            let id = item.get("id").and_then(Value::as_str)?;
+            let raw_name = id.strip_prefix(&prefix)?.trim();
+            if raw_name.is_empty() || raw_name == "*" {
+                return None;
+            }
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != raw_name)
+                .map(str::to_string);
+            let raw_desc = item
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let description = match &label_prefix {
+                Some(lp) => raw_desc
+                    .strip_prefix(lp.as_str())
+                    .unwrap_or(raw_desc)
+                    .trim(),
+                None => raw_desc,
+            }
+            .to_string();
+            Some(McpServerToolInfo {
+                name: raw_name.to_string(),
+                title,
+                description,
+            })
+        })
+        .collect()
+}
+
 async fn test_server(
     State(s): State<Arc<Shared>>,
     Path(id): Path<String>,
@@ -577,11 +702,16 @@ async fn test_server(
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(&id))
         })
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
+    let server_label = record
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     if record.get("command").and_then(Value::as_str).is_some() && !s.allow_stdio_mcp {
         return Ok(Json(McpServerTestResult {
             id,
             ok: false,
             tool_count: None,
+            tools: Vec::new(),
             latency_ms: 0,
             message: Some(
                 "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp".into(),
@@ -599,14 +729,31 @@ async fn test_server(
     let latency_ms = t0.elapsed().as_millis() as u64;
     let result = match out {
         Ok(val) => {
-            let tool_count = val
+            let mut tools = parse_direct_test_tools(&val);
+            let mut tool_count = val
                 .get("tool_count")
                 .and_then(Value::as_u64)
                 .and_then(|n| usize::try_from(n).ok());
+            if tools.is_empty()
+                && tool_count != Some(0)
+                && let Some(probe_agent) = catalog_probe_agent(&settings, &id)
+            {
+                tools = fetch_server_tools_via_catalog(
+                    &s,
+                    &id,
+                    server_label.as_deref(),
+                    probe_agent.as_deref(),
+                )
+                .await;
+            }
+            if tool_count.is_none() && !tools.is_empty() {
+                tool_count = Some(tools.len());
+            }
             McpServerTestResult {
                 id,
                 ok: true,
                 tool_count,
+                tools,
                 latency_ms,
                 message: None,
             }
@@ -615,6 +762,7 @@ async fn test_server(
             id,
             ok: false,
             tool_count: None,
+            tools: Vec::new(),
             latency_ms,
             message: Some("当前 MCP 工具核心组件版本暂不支持在线测试，请更新插件".into()),
         },
@@ -622,9 +770,54 @@ async fn test_server(
             id,
             ok: false,
             tool_count: None,
+            tools: Vec::new(),
             latency_ms,
             message: Some(redact_quota_message(&s, &e.message)),
         },
     };
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod test_tools_parsing {
+    use super::*;
+
+    #[test]
+    fn parses_direct_tools_and_selects_catalog_probe_agent() {
+        let parsed = parse_direct_test_tools(&json!({
+            "tool_count": 2,
+            "tools": [
+                {"name": "search_docs", "title": "Search Docs", "description": "Search docs"},
+                {"name": "migrate_guide", "title": "migrate_guide", "description": "Read guide"},
+                {"name": "   ", "description": "ignored"}
+            ]
+        }));
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "search_docs");
+        assert_eq!(parsed[0].title.as_deref(), Some("Search Docs"));
+        assert_eq!(parsed[1].title, None);
+
+        let global_settings = json!({
+            "assignments": [{"id": "srv-a", "enabled": true, "targets": {"mode": "global"}}]
+        });
+        assert_eq!(catalog_probe_agent(&global_settings, "srv-a"), Some(None));
+
+        let specific_settings = json!({
+            "assignments": [{"id": "srv-b", "enabled": true, "targets": {"mode": "specific", "agents": ["demo-agent"]}}]
+        });
+        assert_eq!(
+            catalog_probe_agent(&specific_settings, "srv-b"),
+            Some(Some("demo-agent".to_string()))
+        );
+
+        let unassigned_settings = json!({
+            "assignments": [{"id": "srv-c", "enabled": true, "targets": {"mode": "specific", "agents": []}}]
+        });
+        assert_eq!(catalog_probe_agent(&unassigned_settings, "srv-c"), None);
+
+        let disabled_settings = json!({
+            "assignments": [{"id": "srv-d", "enabled": false, "targets": {"mode": "global"}}]
+        });
+        assert_eq!(catalog_probe_agent(&disabled_settings, "srv-d"), None);
+    }
 }
