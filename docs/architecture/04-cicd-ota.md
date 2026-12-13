@@ -27,7 +27,7 @@ PR 上跑一组轻量检查：格式、依赖与许可证、核心与网关在�
 - 给同仓库的 PR 贴 `release:rc` 标签，发一个 `-rc.N` 预发布。贴标签的人需要有写权限，发版结束后标签自动移除。
 - 往 `main` 推送带 `[release]` 的提交，发正式版。
 
-三个入口都要过同一道检查：要发布的那一版在 `CHANGELOG.md` 里必须有真实条目，没有就在规划阶段失败。
+正式版在规划阶段必须通过 `CHANGELOG.md` 非空检查，目标版本没有真实条目就直接失败；`-rc.N` 预发布不强制填写 `CHANGELOG.md`，为空时不改写 `CHANGELOG.md`，直接用提交记录生成发布说明。
 
 阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-cleanup`。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
 

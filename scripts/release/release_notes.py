@@ -2,6 +2,7 @@
 """三段式 Release 正文（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）。
 
 1. 人工变更摘要（置顶）：CHANGELOG.md 的该版本区段，绝不用 commit 主题覆盖；
+   正式版强制非空，`-rc.N` 预发布为空时跳过本段，直接由下一段承接；
 2. `## What's Changed`：`POST /repos/{repo}/releases/generate-notes`；不可用时降级为 `compare` 接口的提交列表；
 3. `## Fixed issues` + `**Full Changelog**`：GraphQL `closingIssuesReferences` 与提交信息里的
    `Closes / Fixes / Resolves #N`（过滤跨仓引用、按 URL 去重）。
@@ -21,7 +22,7 @@ import urllib.request
 from typing import Callable, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from releaselib import ReleaseError, changelog_section, has_real_entries  # noqa: E402
+from releaselib import ReleaseError, changelog_section, has_real_entries, parse_release_version  # noqa: E402
 
 CLOSING_RE = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+"
@@ -116,11 +117,14 @@ def fixed_issues(api: Api, repo: str, commits: List[dict]) -> List[str]:
 
 
 def compose(changelog: str, version: str, repo: str, tag: str, prev_tag: str, sha: str, api: Api) -> str:
+    _, rc = parse_release_version(version)
+    is_prerelease = rc is not None
     summary = changelog_section(changelog, version)
-    if not has_real_entries(summary):
+    has_summary = has_real_entries(summary)
+    if not has_summary and not is_prerelease:
         raise ReleaseError(f"CHANGELOG.md 缺少 {version} 的真实条目")
     changed, commits = whats_changed(api, repo, tag, prev_tag, sha)
-    parts = [summary.strip(), changed.strip()]
+    parts = [summary.strip(), changed.strip()] if has_summary else [changed.strip()]
     issues = fixed_issues(api, repo, commits)
     if issues:
         parts.append("## Fixed issues\n\n" + "\n".join(issues))
@@ -175,12 +179,23 @@ def self_test() -> None:
     notes = compose(changelog, "0.1.0", repo, "v0.1.0", "", "deadbeef", down_api)
     assert "commits/v0.1.0" in notes and "- 首个版本" in notes, notes
 
-    print("  · 空 CHANGELOG 区段拒绝组装")
+    print("  · 正式版空 CHANGELOG 区段拒绝组装")
     try:
         compose("## [0.1.0]\n\n<!-- x -->\n", "0.1.0", repo, "v0.1.0", "", "d", ok_api)
         raise AssertionError("必须失败")
     except ReleaseError:
         pass
+
+    print("  · 预发布版无 CHANGELOG 条目时跳过摘要直接用 What's Changed")
+    rc_notes = compose("# Changelog\n\n## [Unreleased]\n", "0.1.0-rc.1", repo, "v0.1.0-rc.1", "v0.0.9", "deadbeef", ok_api)
+    assert rc_notes.startswith("## What's Changed\n* gateway by @a in #13"), rc_notes
+    assert "[#4](https://github.com/ZenAppDev/zenpie/issues/4)" in rc_notes, rc_notes
+    assert "**Full Changelog**: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0-rc.1" in rc_notes, rc_notes
+
+    print("  · 预发布版有 CHANGELOG 条目时照旧置顶展示")
+    rc_with_summary = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0-rc.1] - 2026-01-01\n\n- RC note\n"
+    rc_notes2 = compose(rc_with_summary, "0.1.0-rc.1", repo, "v0.1.0-rc.1", "v0.0.9", "deadbeef", ok_api)
+    assert rc_notes2.startswith("- RC note\n\n## What's Changed"), rc_notes2
     print("release_notes self-test: ok")
 
 
@@ -200,8 +215,15 @@ def main() -> int:
         return 0
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
     try:
-        with open(a.changelog, encoding="utf-8") as f:
-            text = f.read()
+        _, rc = parse_release_version(a.version or "")
+        try:
+            with open(a.changelog, encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            if rc is not None:
+                text = ""
+            else:
+                raise ReleaseError(f"缺少 {a.changelog}") from None
         notes = compose(text, a.version, a.repo, a.tag, a.prev_tag, a.sha, github_api(token))
     except ReleaseError as e:
         print(f"::error::release-notes: {e}")
