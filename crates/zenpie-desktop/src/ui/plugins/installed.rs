@@ -186,12 +186,20 @@ impl ShellView {
                     )
                     .w_fill();
                 });
-                if ui
-                    .button("一键更新常规插件")
-                    .icon(IconName::Refresh)
-                    .primary()
-                    .clicked()
-                {
+                let hover_bg = state_layer_hover(&p, false);
+                let (_, update_link_resp) = ui
+                    .row()
+                    .items_center()
+                    .px(8.0)
+                    .py(4.0)
+                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                    .hover(|s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        label(ui, type_scale::SUB, p.accent_text(), "一键更新常规插件")
+                            .font_weight(weight(500));
+                    });
+                pointer_on_hover(ui, &update_link_resp);
+                if update_link_resp.clicked() {
                     apply_safe = true;
                 }
             });
