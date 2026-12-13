@@ -1,7 +1,7 @@
 //! MCPs 页顶部三段式头部布局（参照插件管理页 `ui/plugins.rs` 的头部层级与视觉规范）：
-//! - 标题行：`H1("MCPs")` + 刷新图标按钮 + 副标题；右侧同步状态与 `+ 手动添加 / 粘贴导入`
+//! - 标题行：`H1("MCPs")` + 刷新图标按钮 + 副标题；右侧展示同步状态
 //! - Row 1：主切换分段器（`已添加 (N)` | `MCP市场`）+「管理市场源」文字链；右侧固定宽度搜索框
-//! - Row 2：`rounded_full()` 筛选胶囊条（`已添加` 展示状态筛选，`MCP市场` 展示动态分类）
+//! - Row 2：`rounded_full()` 筛选胶囊条（`已添加` 展示状态筛选，`MCP市场` 展示动态分类）+ 右侧「手动添加」文字链
 
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,22 @@ use crate::ui::hub_drawer::format_synced_ago;
 pub(super) struct McpHeaderActions {
     pub(super) open_paste: Option<Option<String>>,
     pub(super) trigger_refresh: bool,
+}
+
+fn render_text_link(ui: &mut Ui<'_>, p: &Palette, text: &str) -> bool {
+    let hover_bg = state_layer_hover(p, false);
+    let (_, resp) = ui
+        .row()
+        .items_center()
+        .px(8.0)
+        .py(4.0)
+        .rounded(size::COMPACT_CONTROL_RADIUS)
+        .hover(|s| s.bg(hover_bg))
+        .children_with_response(|ui| {
+            label(ui, type_scale::SUB, p.accent_text(), text);
+        });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
 }
 
 fn render_full_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) -> bool {
@@ -113,7 +129,7 @@ impl MatrixWorkbenchState {
             .pb(12.0)
             .gap(12.0)
             .children(|ui| {
-                // 主标题栏：标题旁提供刷新图标按钮，右侧展示同步状态与主添加入口
+                // 主标题栏：标题旁提供刷新图标按钮，右侧展示目录同步状态
                 ui.row()
                     .w_fill()
                     .pb(6.0)
@@ -148,12 +164,9 @@ impl MatrixWorkbenchState {
                                 "管理已添加的 MCP 服务与 AI 工具分配，或从 MCP 市场发现并一键接入",
                             );
                         });
-                        ui.row().items_center().gap(10.0).children(|ui| {
+                        ui.row().items_center().gap(8.0).children(|ui| {
                             if let Some(note) = &sync_status {
                                 label(ui, type_scale::SUB, p.text_secondary, note);
-                            }
-                            if ui.button("+ 手动添加 / 粘贴导入").primary().clicked() {
-                                actions.open_paste = Some(None);
                             }
                         });
                     });
@@ -182,19 +195,7 @@ impl MatrixWorkbenchState {
                                 });
                             }
 
-                            let hover_bg = state_layer_hover(&p, false);
-                            let (_, manage_resp) = ui
-                                .row()
-                                .items_center()
-                                .px(8.0)
-                                .py(4.0)
-                                .rounded(size::COMPACT_CONTROL_RADIUS)
-                                .hover(|s| s.bg(hover_bg))
-                                .children_with_response(|ui| {
-                                    label(ui, type_scale::SUB, p.accent_text(), "管理市场源");
-                                });
-                            pointer_on_hover(ui, &manage_resp);
-                            if manage_resp.clicked() {
+                            if render_text_link(ui, &p, "管理市场源") {
                                 open_sources = true;
                             }
                         });
@@ -298,55 +299,63 @@ impl MatrixWorkbenchState {
                             });
                     });
 
-                // Row 2: 胶囊筛选栏（`已添加` 为状态筛选，`MCP市场` 为动态分类筛选）
+                // Row 2: 胶囊筛选栏（`已添加` 为状态筛选，`MCP市场` 为动态分类筛选）+ 右侧「手动添加」文字链
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| match active_tab {
-                        MatrixPageTab::Assigned => {
-                            let filter = self.active_filter(Capability::Mcp);
-                            let unhealthy_total =
-                                assigned_rows.iter().filter(|r| r.is_unhealthy).count();
-                            let unassigned_total =
-                                assigned_rows.iter().filter(|r| r.is_unassigned).count();
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                                for f in MatrixFilter::ALL {
-                                    let count = match f {
-                                        MatrixFilter::All => assigned_rows.len(),
-                                        MatrixFilter::Unhealthy => unhealthy_total,
-                                        MatrixFilter::Unassigned => unassigned_total,
-                                    };
-                                    let text = format!("{} ({count})", f.label());
-                                    if render_full_pill(ui, &p, &text, filter == f) {
-                                        self.set_active_filter(Capability::Mcp, f);
+                    .children(|ui| {
+                        match active_tab {
+                            MatrixPageTab::Assigned => {
+                                let filter = self.active_filter(Capability::Mcp);
+                                let unhealthy_total =
+                                    assigned_rows.iter().filter(|r| r.is_unhealthy).count();
+                                let unassigned_total =
+                                    assigned_rows.iter().filter(|r| r.is_unassigned).count();
+                                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                                    for f in MatrixFilter::ALL {
+                                        let count = match f {
+                                            MatrixFilter::All => assigned_rows.len(),
+                                            MatrixFilter::Unhealthy => unhealthy_total,
+                                            MatrixFilter::Unassigned => unassigned_total,
+                                        };
+                                        let text = format!("{} ({count})", f.label());
+                                        if render_full_pill(ui, &p, &text, filter == f) {
+                                            self.set_active_filter(Capability::Mcp, f);
+                                        }
                                     }
-                                }
-                            });
-                            if let Some(hint) = &self.status_hint {
-                                label(ui, type_scale::SUB, p.warn, hint);
+                                });
+                            }
+                            MatrixPageTab::Directory => {
+                                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                                    for cat in meta.categories_or_default() {
+                                        #[cfg(test)]
+                                        self.test_probes
+                                            .mcp_dir_categories_rendered
+                                            .push(cat.code.clone());
+
+                                        let active = self
+                                            .mcp_directory
+                                            .category_code
+                                            .eq_ignore_ascii_case(&cat.code);
+                                        if render_full_pill(ui, &p, &cat.label, active) {
+                                            self.mcp_directory.category_code = cat.code.clone();
+                                        }
+                                    }
+                                });
                             }
                         }
-                        MatrixPageTab::Directory => {
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                                for cat in meta.categories_or_default() {
-                                    #[cfg(test)]
-                                    self.test_probes
-                                        .mcp_dir_categories_rendered
-                                        .push(cat.code.clone());
 
-                                    let active = self
-                                        .mcp_directory
-                                        .category_code
-                                        .eq_ignore_ascii_case(&cat.code);
-                                    if render_full_pill(ui, &p, &cat.label, active) {
-                                        self.mcp_directory.category_code = cat.code.clone();
-                                    }
-                                }
-                            });
-                            if !active_source.id.eq_ignore_ascii_case("all") {
+                        ui.row().items_center().gap(10.0).children(|ui| {
+                            if active_tab == MatrixPageTab::Assigned
+                                && let Some(hint) = &self.status_hint
+                            {
+                                label(ui, type_scale::SUB, p.warn, hint);
+                            } else if active_tab == MatrixPageTab::Directory
+                                && !active_source.id.eq_ignore_ascii_case("all")
+                            {
                                 let hover_bg = state_layer_hover(&p, false);
                                 let (_, src_resp) = ui
                                     .row()
@@ -368,7 +377,10 @@ impl MatrixWorkbenchState {
                                     open_sources = true;
                                 }
                             }
-                        }
+                            if render_text_link(ui, &p, "手动添加") {
+                                actions.open_paste = Some(None);
+                            }
+                        });
                     });
             });
 
